@@ -72,6 +72,13 @@ struct Camera {
     float                  orthographic_width_m = 2;
     float                  orthographic_height_m = 2;
     float                  roll = 0;
+    // Homogeneous medium at the camera origin. Coefficients are inverse metres.
+    DirectX::XMFLOAT3 medium_absorption{};
+    DirectX::XMFLOAT3 medium_scattering{};
+    float             medium_anisotropy = 0;
+    // Evaluated camera transforms may reflect their film plane. The proper
+    // view rotation retains X/Z; projection restores the authored Y direction.
+    bool reflected_y = false;
 
     [[nodiscard]] DirectX::XMVECTOR forward() const;
     [[nodiscard]] DirectX::XMMATRIX view() const;
@@ -81,15 +88,26 @@ struct Camera {
 };
 
 struct CameraComponent {
-    float            near_distance_m = Camera::near_clip;
-    float            far_distance_m = Camera::far_clip;
-    float            vertical_fov_degrees = Camera::default_vertical_fov_degrees;
-    CameraProjection projection_kind = CameraProjection::Perspective;
-    float            aspect_ratio = 0;
-    float            orthographic_width_m = 2;
-    float            orthographic_height_m = 2;
+    float             near_distance_m = Camera::near_clip;
+    float             far_distance_m = Camera::far_clip;
+    float             vertical_fov_degrees = Camera::default_vertical_fov_degrees;
+    CameraProjection  projection_kind = CameraProjection::Perspective;
+    float             aspect_ratio = 0;
+    float             orthographic_width_m = 2;
+    float             orthographic_height_m = 2;
+    DirectX::XMFLOAT3 medium_absorption{};
+    DirectX::XMFLOAT3 medium_scattering{};
+    float             medium_anisotropy = 0;
 
-    bool operator==(CameraComponent const&) const = default;
+    bool operator==(CameraComponent const& other) const {
+        return near_distance_m == other.near_distance_m && far_distance_m == other.far_distance_m &&
+               vertical_fov_degrees == other.vertical_fov_degrees && projection_kind == other.projection_kind &&
+               aspect_ratio == other.aspect_ratio && orthographic_width_m == other.orthographic_width_m &&
+               orthographic_height_m == other.orthographic_height_m && medium_absorption.x == other.medium_absorption.x &&
+               medium_absorption.y == other.medium_absorption.y && medium_absorption.z == other.medium_absorption.z &&
+               medium_scattering.x == other.medium_scattering.x && medium_scattering.y == other.medium_scattering.y &&
+               medium_scattering.z == other.medium_scattering.z && medium_anisotropy == other.medium_anisotropy;
+    }
 };
 
 struct LightProperties {

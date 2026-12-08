@@ -123,6 +123,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 dirty_ = true;
                 has_frame_ = false;
             }
+            renderer_->prepare(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false});
         }
     } catch (std::exception const& error) {
         diagnostic_ = error.what();

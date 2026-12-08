@@ -41,6 +41,16 @@ public struct PbrSurface
     public float3 multiscatter_color;
     public float scatter_anisotropy;
     public bool scatter_volume;
+    public float interface_ior;
+    public bool interface_thin;
+    public bool null_interface;
+    public bool medium_interface;
+    public float3 medium_inside_absorption;
+    public float3 medium_inside_scattering;
+    public float medium_inside_anisotropy;
+    public float3 medium_outside_absorption;
+    public float3 medium_outside_scattering;
+    public float medium_outside_anisotropy;
 };
 
 public float pbr_max_component(float3 color)

@@ -1,0 +1,284 @@
+#include "render_fixture.h"
+#include "engine/platform/pfm_image.h"
+#include "engine/renderer/frame/frame_layout.h"
+#include "engine/scene/components.h"
+
+#include <array>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+using namespace DirectX;
+using Rgb = std::array<float, 3>;
+constexpr unsigned                width = 65, height = 49;
+constexpr Rgb                     background{.03125F, .0625F, .125F};
+constexpr std::array<Rgb, 4>      colors{{{.5F, .0625F, .03125F}, {.0625F, .5F, .03125F}, {.03125F, .125F, .5F}, {.5F, .25F, .03125F}}};
+constexpr std::array<XMFLOAT3, 4> centers{{{-.85F, .65F, 0}, {.85F, .65F, 0}, {-.85F, -.65F, 0}, {.85F, -.65F, 0}}};
+
+void require(bool condition, std::string const& message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+void rgb(core::LinearImage const& image, std::size_t pixel, Rgb expected, std::string const& label, bool retained_primary = false) {
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        auto const actual = image.pixels[pixel * 4 + channel];
+        // Shared primary stores interpolated unit vertex modulation in FP16.
+        // A float barycentric sum just below one truncates to its predecessor,
+        // 1 - 2^-11; load_primary multiplies that retained value into base color.
+        // Bound exactly this storage interval, with only float arithmetic slack.
+        float const lower = expected[channel] * (retained_primary ? 1.F - 0x1p-11F : 1.F);
+        float const slack = retained_primary ? 8.F * std::numeric_limits<float>::epsilon() : .0002F;
+        require(std::isfinite(actual) && actual >= lower - slack && actual <= expected[channel] + slack,
+                std::format("{}: channel {} is {}, expected [{}, {}] with arithmetic slack {}.", label, channel, actual, lower,
+                            expected[channel], slack));
+    }
+}
+
+std::shared_ptr<std::vector<std::uint8_t> const> environment(bool hemispheres) {
+    core::LinearImage image{.width = 32, .height = 16, .pixels = std::vector<float>(32 * 16 * 4, 1.F)};
+    for (unsigned y = 0; y < image.height; ++y) {
+        auto const color = hemispheres ? (y < image.height / 2 ? Rgb{1, 0, 0} : Rgb{0, 0, 1}) : background;
+        for (unsigned x = 0; x < image.width; ++x)
+            for (unsigned channel = 0; channel < 3; ++channel)
+                image.pixels[(y * image.width + x) * 4 + channel] = color[channel];
+    }
+    // Preserve these analytic texels exactly. RGBE reconstructs mantissa-bin
+    // midpoints, including nonzero values in the red/blue sky's zero channels.
+    return std::make_shared<std::vector<std::uint8_t> const>(platform::encode_pfm(image));
+}
+
+std::shared_ptr<assets::MeshAsset const> plane(bool front) {
+    auto        mesh = std::make_shared<assets::MeshAsset>();
+    float const normal = front ? -1.F : 1.F;
+    mesh->vertices = {{.position = {-.33F, -.33F, 0}, .normal = {0, 0, normal}, .uv = {0, 0}, .tangent = {1, 0, 0, normal}},
+                      {.position = {.33F, -.33F, 0}, .normal = {0, 0, normal}, .uv = {1, 0}, .tangent = {1, 0, 0, normal}},
+                      {.position = {.33F, .33F, 0}, .normal = {0, 0, normal}, .uv = {1, 1}, .tangent = {1, 0, 0, normal}},
+                      {.position = {-.33F, .33F, 0}, .normal = {0, 0, normal}, .uv = {0, 1}, .tangent = {1, 0, 0, normal}}};
+    mesh->indices = front ? std::vector<std::uint32_t>{0, 2, 1, 0, 3, 2} : std::vector<std::uint32_t>{0, 1, 2, 0, 2, 3};
+    mesh->min = {-.33F, -.33F, 0};
+    mesh->max = {.33F, .33F, 0};
+    return mesh;
+}
+
+scene::RenderWorldSnapshot geometry_world() {
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    world.sun.illuminance = 0;
+    world.environment.encoded = environment(false);
+    auto normal = std::make_shared<assets::ImageAsset>();
+    normal->encoded = platform::encode_pfm({.width = 1, .height = 1, .pixels = {.5F, .75F, 1.F, 1.F}});
+    for (unsigned index = 0; index < centers.size(); ++index) {
+        auto section = test::section(index + 1);
+        section.mesh = plane(index == 0 || index == 2);
+        section.authored_outward_normals = false;
+        section.material.unlit = true;
+        section.material.base_color = {colors[index][0], colors[index][1], colors[index][2]};
+        section.material.double_sided = index == 3;
+        if (index == 0) {
+            section.material.normal_texture.image = normal;
+            section.material.normal_texture.color_space = assets::TextureColorSpace::Linear;
+        }
+        test::set_translation(section, centers[index]);
+        world.sections.push_back(std::move(section));
+    }
+    return world;
+}
+
+std::size_t pixel_for(scene::Camera const& camera, XMFLOAT3 point) {
+    XMFLOAT3 view{};
+    XMStoreFloat3(&view, XMVector3TransformCoord(XMLoadFloat3(&point), camera.view()));
+    bool const  orthographic = camera.projection_kind == scene::CameraProjection::Orthographic;
+    float const half_height =
+        orthographic ? camera.orthographic_height_m * .5F : view.z * std::tan(XMConvertToRadians(camera.vertical_fov_degrees * .5F));
+    float const    half_width = orthographic ? camera.orthographic_width_m * .5F : half_height * float(width) / float(height);
+    float const    image_y = (camera.reflected_y ? -view.y : view.y) / half_height;
+    unsigned const x = static_cast<unsigned>((.5F + .5F * view.x / half_width) * width);
+    unsigned const y = static_cast<unsigned>((.5F - .5F * image_y) * height);
+    require(x < width && y < height, "The independent camera fixture point must be inside the film.");
+    return static_cast<std::size_t>(y) * width + x;
+}
+
+renderer::FrameOptions options(unsigned provider) {
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.visibility_buffer = provider == 1 || provider == 4;
+    frame.software_primary = provider == 2 || provider == 5;
+    frame.path_transport = provider >= 3 && provider <= 5;
+    frame.output = provider == 6 ? renderer::Output::PathReference : renderer::Output::Lighting;
+    frame.gpu_occlusion_culling = frame.visibility_buffer;
+    frame.reference_samples = frame.reference_samples_per_frame = frame.reference_bounces = 1;
+    return frame;
+}
+
+void geometry(renderer::Renderer& viewer) {
+    auto world = geometry_world();
+    static_cast<void>(test::publish(viewer, world, true));
+    auto const check = [&](unsigned provider, bool back) {
+        auto const frame = options(provider);
+        auto const label = std::format("Camera provider {}, projection {}, reflected {}, back {}", provider,
+                                       unsigned(world.camera.projection_kind), world.camera.reflected_y, back);
+        viewer.reset_surface_history();
+        viewer.draw(world.camera, frame);
+        auto const radiance = viewer.capture_linear(frame.output);
+        for (float value : radiance.pixels)
+            require(std::isfinite(value), label + " produced nonfinite radiance.");
+        for (unsigned index = 0; index < centers.size(); ++index) {
+            bool const visible = index == 3 || ((index == 0 || index == 2) != back);
+            rgb(radiance, pixel_for(world.camera, centers[index]), visible ? colors[index] : background, label,
+                visible && provider >= 3 && provider <= 5);
+        }
+        if (viewer.frame_plan().executes(renderer::Stage::Surface)) {
+            auto const ids = viewer.capture_surface_ids();
+            for (unsigned index = 0; index < centers.size(); ++index) {
+                bool const visible = index == 3 || ((index == 0 || index == 2) != back);
+                require(ids.pixels[pixel_for(world.camera, centers[index])] == (visible ? index + 1U : 0U),
+                        label + " changed single-sided coverage or durable identity.");
+            }
+            if (!back) {
+                auto const normals = viewer.capture_linear(renderer::Output::Normals);
+                auto const offset = pixel_for(world.camera, centers[0]) * 4;
+                Rgb const  expected{0.F, 1.F / std::sqrt(5.F), -2.F / std::sqrt(5.F)};
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    require(std::abs(normals.pixels[offset + channel] - expected[channel]) < .0015F,
+                            label + " changed the authored tangent frame while correcting camera winding.");
+            }
+        }
+    };
+    for (unsigned projection = 0; projection < 3; ++projection) {
+        world.camera.projection_kind = projection == 2 ? scene::CameraProjection::Orthographic : scene::CameraProjection::Perspective;
+        world.camera.far_distance_m = projection == 1 ? 0.F : 100.F;
+        world.camera.orthographic_width_m = 6;
+        world.camera.orthographic_height_m = 4;
+        for (bool reflected : {false, true}) {
+            world.camera.reflected_y = reflected;
+            for (unsigned provider = 0; provider < 7; ++provider)
+                check(provider, false);
+        }
+    }
+    world.camera.projection_kind = scene::CameraProjection::Perspective;
+    world.camera.position.z = 4;
+    world.camera.yaw = std::numbers::pi_v<float>;
+    for (bool reflected : {false, true}) {
+        world.camera.reflected_y = reflected;
+        for (unsigned provider : {0U, 1U, 2U, 6U})
+            check(provider, true);
+    }
+    std::cout
+        << "Camera geometry: finite/infinite/orthographic, both parities, seven primary routes, front/back coverage and tangent normals passed.\n";
+}
+
+void sky(renderer::Renderer& viewer) {
+    auto world = test::world();
+    world.sun.illuminance = 0;
+    world.environment.encoded = environment(true);
+    world.camera.position = {1'000'000.F, -2'000'000.F, 3'000'000.F};
+    static_cast<void>(test::publish(viewer, world, true));
+    for (unsigned projection = 0; projection < 3; ++projection) {
+        bool const orthographic = projection == 2;
+        world.camera.projection_kind = orthographic ? scene::CameraProjection::Orthographic : scene::CameraProjection::Perspective;
+        world.camera.far_distance_m = projection == 1 ? 0.F : 100.F;
+        world.camera.pitch = orthographic ? .2F : 0.F;
+        for (bool reflected : {false, true}) {
+            world.camera.reflected_y = reflected;
+            for (unsigned provider : {0U, 6U}) {
+                auto const frame = options(provider);
+                viewer.reset_surface_history();
+                viewer.draw(world.camera, frame);
+                auto const image = viewer.capture_linear(frame.output);
+                auto const label = std::format("Sky projection {}, reflected {}, provider {}", projection, reflected, provider);
+                for (float value : image.pixels)
+                    require(std::isfinite(value), label + " must avoid infinite-far and large-origin reconstruction singularities.");
+                if (orthographic) {
+                    for (std::size_t pixel = 0; pixel < image.width * image.height; ++pixel)
+                        rgb(image, pixel, {1, 0, 0}, label + " must use parallel camera rays");
+                } else {
+                    rgb(image, (height / 4) * width + width / 2, reflected ? Rgb{0, 0, 1} : Rgb{1, 0, 0}, label);
+                    rgb(image, (height * 3 / 4) * width + width / 2, reflected ? Rgb{1, 0, 0} : Rgb{0, 0, 1}, label);
+                }
+            }
+        }
+    }
+    std::cout << "Camera sky: finite/infinite/reflected perspective and parallel orthographic rays at a large world origin passed.\n";
+}
+
+void history(graphics::Device& device) {
+    using namespace renderer::frame_layout;
+    graphics::DescriptorHeap rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, temporal_target_rtv + 4U,
+                                  D3D12_DESCRIPTOR_HEAP_FLAG_NONE, L"Camera history RTVs");
+    graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, temporal_depth_srv + 2U,
+                                  D3D12_DESCRIPTOR_HEAP_FLAG_NONE, L"Camera history SRVs");
+    renderer::ViewHistory    state(device, rtvs, srvs);
+    state.resize(8, 8);
+    scene::Camera          camera;
+    renderer::FrameOptions frame;
+    XMFLOAT4X4             matrix{};
+    auto const             begin = [&] {
+        auto const projection = camera.projection(1.F);
+        XMStoreFloat4x4(&matrix, camera.view() * projection);
+        return state.begin_temporal(camera.view(), projection, camera, frame);
+    };
+    static_cast<void>(begin());
+    state.finish_frame(matrix, frame, 0, true);
+    static_cast<void>(begin());
+    require(state.temporal_valid(), "A stable camera must retain temporal history.");
+    camera.reflected_y = true;
+    static_cast<void>(begin());
+    require(!state.temporal_valid(), "Changing film reflection must invalidate TAA history before reconstruction.");
+    state.begin_path(matrix, camera, 1);
+    state.finish_frame(matrix, frame, 2, false);
+    state.begin_path(matrix, camera, 1);
+    require(state.path_samples() == 2, "A stable reflected camera must retain path accumulation.");
+    camera.reflected_y = false;
+    XMStoreFloat4x4(&matrix, camera.view() * camera.projection(1.F));
+    state.begin_path(matrix, camera, 1);
+    require(state.path_samples() == 0, "Changing film reflection must reset path accumulation without geometry publication.");
+    camera.reflected_y = true;
+    camera.yaw = .3F;
+    camera.pitch = .2F;
+    camera.roll = .4F;
+    auto const restored = scene::evaluate_scene_camera(scene::create_default_level(camera));
+    require(restored.reflected_y, "Creating a Level from an evaluated camera must preserve the reflected authored basis.");
+    auto const before = camera.view() * camera.projection(1.F);
+    auto const after = restored.view() * restored.projection(1.F);
+    for (unsigned row = 0; row < 4; ++row)
+        require(XMVector4NearEqual(before.r[row], after.r[row], XMVectorReplicate(.0001F)),
+                "Default-Level camera roundtrip must preserve reflected projection and roll.");
+    std::cout << "Camera history: stable accumulation, reflected TAA/path resets and default-Level preservation passed.\n";
+}
+} // namespace
+
+int wmain(int count, wchar_t** arguments) try {
+    if (count < 2)
+        throw std::invalid_argument("Expected the staged shader directory.");
+    bool hardware = false;
+    auto validation = graphics::ValidationMode::Api;
+    for (int index = 2; index < count; ++index) {
+        std::wstring_view const argument(arguments[index]);
+        if (argument == L"--hardware")
+            hardware = true;
+        else if (argument == L"--debug-layer")
+            validation = graphics::ValidationMode::Api;
+        else if (argument == L"--validate")
+            validation = graphics::ValidationMode::Gpu;
+        else
+            throw std::invalid_argument("Unknown camera projection test argument.");
+    }
+    graphics::Device device(!hardware, validation);
+    history(device);
+    renderer::Renderer viewer(device, arguments[1]);
+    viewer.resize(width, height);
+    geometry(viewer);
+    sky(viewer);
+    device.wait_idle();
+    return 0;
+} catch (std::exception const& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

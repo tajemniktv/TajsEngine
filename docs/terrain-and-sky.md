@@ -11,8 +11,8 @@ one undoable transaction. Use **New terrain** in the Content browser to create
 the asset independently, then drag it into a Level. Every placement of the same
 asset shares its heightfield, mesh, default material and collision settings.
 
-Open the terrain asset to set sample counts, width, depth, height scale and
-texture tile size. Resizing the sample grid bilinearly resamples existing
+Open the terrain asset to set sample counts, width, depth, height scale,
+texture tile size, chunk size and LOD error. Resizing the sample grid bilinearly resamples existing
 heights. Width and depth change the horizontal extent; height scale converts
 stored dimensionless samples to meters. The mesh is centered on its local XZ
 origin. Positive heights extend along local +Y.
@@ -26,32 +26,73 @@ into the authored grid and stores the resulting samples inside the native
 asset; reopening the project does not require the original image file.
 
 The asset inspector provides **Raise**, **Lower**, **Smooth** and **Flatten**.
-Choose a mode and radius, then click the heightfield map or enter an exact local
-center and press **Apply brush**. Each click is one undoable stroke. Stroke height
-is measured in meters. Smooth reads the previous field for all affected samples,
-so traversal order cannot bias its result. Flatten approaches the authored target
-height. Both use the stroke height as their maximum height change. **Clear
-heights** returns to an exactly flat field and is also undoable.
+Choose a mode and radius, then drag the heightfield map. The map previews the
+whole stroke while the pointer is captured, including movement outside its
+bounds. Releasing applies one native edit and one Undo step; Escape or lost
+capture cancels the preview. The 3D mesh updates on release. An edit to the
+underlying terrain during a gesture rejects the stale stroke instead of
+overwriting the newer source. Enter an exact local center and press **Apply
+brush** for a single dab.
+
+Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
+quarter of the radius along the pointer polyline, with both endpoints included,
+so extra pointer events on the same path do not change the result. Smooth reads
+the previous field for all samples of each dab, so traversal order cannot bias
+its result. Flatten approaches the authored target height. Both modes use
+Height per dab as their maximum height change before falloff. **Clear heights**
+returns to an exactly flat field and is also undoable. Invalid or excessively
+large strokes leave the source unchanged.
 
 Generated UV0 tiles once per authored texture tile size. UV1 spans [0,1] over the
 whole terrain. Normals use heightfield derivatives and tangents follow increasing
 local X with the correct handedness for increasing local Z. The material slot is
 the ordinary `surface` slot, initially assigned to the project's Default Surface.
 Terrain uses ordinary indexed geometry in raster, VisBuffer, ray visibility,
-path transport, picking, shadows and mesh-triangle collision queries.
+path transport, picking, shadows and shared mesh-triangle collision geometry.
 
-This implementation is a single editable heightfield, with 2–1025 samples per
-axis. It does not implement streamed terrain tiles, clipmap LOD, erosion,
-multi-layer terrain paint, continuous 3D brush dragging or foliage placement.
-Large grids therefore have the same geometry/ray-acceleration costs as another
-mesh with that triangle count.
+### Chunks and camera LOD
+
+The source remains one editable heightfield with 2–1025 samples per axis. It is
+divided into deterministic row-major chunks. **Chunk cells** is a power of two
+from 8 to 1024; the default is 64. Partial outer chunks preserve arbitrary valid
+sample counts. Edits regenerate only chunks whose heights or one-sample normal
+halo changed. Unchanged chunks reuse their immutable fine and coarse products.
+
+Each coarser mesh retains every sample along its outer boundary. Adjacent chunks
+can therefore select different levels while sharing exactly the same boundary
+segments, normals and UVs. There are no skirts or extra collision walls. The
+interior is simplified with a conservative vertical error measured against the
+authored piecewise-planar triangle surface, including crossed triangle edges.
+
+**LOD error (px)** selects the coarsest level whose bound fits the current
+display-pixel budget. The default is two pixels; zero explicitly keeps full
+geometry. Projection includes the actual camera, viewport dimensions and
+affine placement, including nonuniform scale, shear and the perspective depth
+term. This is a geometric displacement bound, not a bound on changes to shading,
+reflections or shadow images. Terrain intersecting the near plane conservatively
+retains fine geometry unless its geometric error is exactly zero.
+
+The renderer publishes the selected mesh through the ordinary scene-resource
+transaction before recording a frame. Camera depth, native visibility geometry,
+lighting, shadows and ray acceleration consequently use the same topology.
+Changing topology invalidates previous-vertex motion correspondence and affected
+render histories. The live asset preview also selects from its current orbit
+camera and viewport extent. Picking and mesh-triangle collision always retain
+the authored fine meshes. Independent **Path Reference** explicitly restores
+full geometry; ordinary path transport follows the live LOD policy.
+
+All source samples and derived chunk levels remain resident on the CPU. This is
+camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
+rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
+hysteresis. Erosion, layered material painting, continuous 3D viewport brush
+dragging and foliage placement remain future work.
 
 ## Sky workflow
 
 Use **New sky** in the Content browser, then assign it to the Level's Environment
 component using the existing environment asset action. The asset inspector
-exposes air density, aerosol density and directionality, observer altitude,
-ground RGB albedo and bake resolution. Preview images use a neutral default sun;
+exposes air density, aerosol density and directionality, ozone density,
+multiple scattering, observer altitude, ground RGB albedo and bake resolution. Preview images use a neutral default sun;
 the Level's generated image uses its active directional sun, including intensity
 and color. Changing the sun or recipe regenerates the cached HDR environment.
 
@@ -62,11 +103,30 @@ An explicitly zero-intensity first sun produces a dark atmosphere; hiding it
 selects the next visible directional light. With no visible directional light,
 the Composition's atmosphere is dark.
 
-The CPU baker integrates RGB single scattering through exponential Rayleigh and
-Mie density profiles above spherical ground. It accounts for atmospheric
-attenuation on view and sun segments, ground shadowing and direct Lambertian
-ground reflection. It does not model multiple scattering, ozone absorption,
-spectral dispersion, clouds, stars or terrain's shadow on the atmosphere.
+The CPU baker integrates RGB Rayleigh and Mie scattering above spherical ground.
+Ozone adds wavelength-dependent absorption through a tent-shaped density profile
+between 10 and 40 km, peaking at 25 km. A density of one uses absorption
+coefficients `(0.650, 1.881, 0.085) × 10⁻⁶ m⁻¹` at the peak. Ozone contributes
+no scattering. All three constituents attenuate both view and sun segments.
+Ground blocks sunlight and contributes direct Lambertian reflection.
+
+Multiple scattering uses the isotropic higher-order approximation from
+[Hillaire (2020), section 5.5](https://doi.org/10.1111/cgf.14050). It integrates
+second-order light and an energy-transfer factor over 64 spherical directions,
+then sums subsequent orders with a geometric series. The 32 × 32 table covers
+altitude and solar zenith; a separate 256 × 64 transmittance table resolves long
+grazing paths. Segments use the analytic constant-extinction integral, with
+`expm1` preserving accuracy in optically thin intervals. The first-order view
+integration retains the anisotropic Rayleigh/Henyey–Greenstein phase functions.
+The approximation includes sunlight reflected from ground into the atmosphere.
+It is not a full angular or spectral transport solution, and accuracy degrades
+for strongly forward-scattering dense aerosols.
+
+Up to three atmospheric table sets are cached. Sun movement, source intensity,
+observer altitude and bake resolution reuse these tables. The resulting HDR is
+still a CPU-baked distant environment; this does not apply aerial perspective
+between the camera and nearby terrain. Clouds, stars, terrain shadows in the
+atmosphere and a spectral model remain future work.
 
 The direct solar disc is deliberately excluded from the environment texture.
 The directional light owns direct sun illumination; putting the same source in
@@ -79,26 +139,95 @@ The generated HDR is shared by ordinary raster ambient lighting, environment
 preview and path transport. Environment strength continues to scale that image.
 No second sky-specific lighting component is introduced.
 
-The atmospheric geometry and Beer–Lambert/single-scattering formulation follow
-the public equations documented in [Bruneton's atmosphere functions](https://ebruneton.github.io/precomputed_atmospheric_scattering/atmosphere/functions.glsl.html).
-The implementation here is direct numerical quadrature, not that implementation's
-precomputed multiple-scattering model.
+The atmospheric geometry, Beer–Lambert formulation and transmittance-table
+coordinates follow the public equations documented in
+[Bruneton's atmosphere functions](https://ebruneton.github.io/precomputed_atmospheric_scattering/atmosphere/functions.glsl.html).
+The C++ integration and cache implementation are native to this engine.
 
 ## Persistence and validation
 
 `StaticMeshAsset::terrain` and `EnvironmentTextureAsset::sky` are optional and
 backward compatible. Native assets retain both recipe metadata and their normal
-mesh/HDR product. Terrain samples use a hashed little-endian float32 bulk file;
+mesh/HDR product. Sky recipe version two stores ozone density and the multiple
+scattering selection. Version-one skies reopen with zero ozone and single
+scattering, so loading old content does not silently enable new effects. New
+skies default to unit ozone density and multiple scattering. Terrain samples use a hashed little-endian float32 bulk file;
 an empty field is represented explicitly as flat. The recipe is authoritative,
 and native load regenerates the product so it cannot silently disagree with
 editable controls. Immutable asset replacement provides the existing project
 transaction, undo/redo, save, duplicate, rename and reference behavior.
+
+`assets.procedural_atmosphere` checks an independent analytic ozone-only
+Beer–Lambert/Lambertian reference, nonnegative higher-order contributions,
+linearity in illumination, ground-to-sky bounce, monotonic absorption and finite
+results at the supported density/altitude limits. Native tests also check both
+recipe versions, strict boolean decoding, invalid edit rollback and persistence.
 
 `assets.procedural_geometry` verifies analytic plane normals/tangents, grid
 resampling, brush symmetry and rollback, image value semantics, and sky
 radiometric invariants. `assets.procedural_authoring` checks actual 16-bit PNG
 and signed PFM decoding, shared placements, source-file independence,
 immutable publication, active-sun changes, undo/redo and native save/reopen.
+Terrain recipe version two stores chunk size and the geometric pixel budget.
+Version-one terrain reopens as one full-resolution chunk with LOD disabled, so
+loading existing content preserves its original section layout and detail.
+Derived LODs are regenerated from the source and are not independent authoring
+data.
+
+`assets.terrain_geometry` checks partial and thin grids, upward winding, complete
+area coverage, mixed-LOD seam segments, finite derivative frames, conservative
+triangle-interior error, immutable chunk reuse and atomic arc-length strokes.
+`scene.terrain_lod` compares actual projections under affine transforms against
+their pixel bounds and checks camera selection, full collision, whole-stroke
+history, stale-source rejection and both native recipe versions.
+`renderer.terrain` compares automatically selected geometry with explicit native
+mesh publication in raster, VisBuffer and software primary modes, then checks
+camera/extent changes, motion invalidation/recovery and full-resolution reference
+ray traversal.
+
+The real editor workflow can be exercised in an isolated project with:
+
+```powershell
+python tools/validation/procedural_editor.py cmake-build-clang-development/TajsEngine.exe --hardware --artifacts .codex/temp/procedural-editor
+```
+
+It checks pointer capture across presented frames, movement outside the map,
+one-step Undo/Redo, Escape and capture cancellation, LOD and sky controls, native
+save/reopen and preservation of unrelated documents. Omit `--hardware` to use
+WARP. These authoring and geometry checks do not claim reference-image agreement.
+
+### Recorded terrain/editor verification — 2026-12-08
+
+The development build passed `assets.terrain_geometry` (0.05 s),
+`scene.terrain_lod` (0.10 s), the existing `assets.procedural_geometry` (0.42 s)
+and `assets.procedural_authoring` (1.38 s) in the 43-test CPU gate. The existing
+exact raise/lower cancellation check exposed a float32/double increment mismatch;
+the corrected additive brush also passes a new nonintegral-center/radius case.
+
+`renderer.terrain` passed on hardware with the D3D12 API debug layer in 47.206 s.
+Its same terrain changed from 1,536 near triangles to 624 far triangles and back
+to 1,536 for independent Path Reference. The run compared native mesh publication
+across raster, VisBuffer and software primary, changed viewport dimensions, and
+verified both invalid motion immediately after a topology replacement and valid
+correspondence on the following unchanged frame.
+
+The actual editor workflow passed all three hardware sessions:
+
+| Session | Observed result |
+| --- | --- |
+| `create-native-assets` | Created the terrain placement and native sky through the editor and saved them. |
+| `stroke-and-sky-controls` | Saved a 33 × 25 grid as 12 chunks of 8 cells with a 1.25 px budget; a captured multi-frame stroke changed 127 samples. Release produced one Undo/Redo step, while Escape and pointer cancellation left the saved asset clean. Ozone 2.25, a 32 × 16 bake and multiple scattering Off survived editing and independent toggle Undo/Redo. |
+| `reopen-procedural-controls` | Reopened the saved chunk and sky settings, exercised live asset-preview orbit, and retained the exact saved asset bytes. The placement Level and one unrelated material remained byte-identical. |
+
+The passing UI process times were 1.243 s, 2.317 s and 0.943 s. Its report records
+the exact commands, executable SHA-256, script/trace hashes and terrain sample
+bulk digest at
+`.codex/temp/expansion-phase2-20261208/procedural-editor-fixed/report.json`.
+CPU and hardware records are `cpu-core-fixed.log`, `gpu-terrain.json` and
+`gpu-terrain.log` in the same evidence directory. The first UI attempt stopped
+before dragging because focus did not scroll the inspector; the passing workflow
+uses the existing inspector scrollbar and retains that earlier failure trace.
+
 `renderer.visibility_pipeline` includes generated terrain across direct raster,
 VisBuffer, software primary and path primary modes. `renderer.deformation_motion`
 separately verifies exact prior-pose motion across all three camera providers.

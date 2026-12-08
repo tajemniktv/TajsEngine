@@ -76,7 +76,7 @@ float3 instance_direction(Vertex input, float3 vector)
     return vector.x * input.axis_x + vector.y * input.axis_y + vector.z * input.axis_z;
 }
 
-public Surface instance_surface(Vertex input)
+public Surface instance_surface(Vertex input, bool camera_projection = true)
 {
     Surface output;
     output.world = instance_direction(input, input.position) + input.origin;
@@ -103,5 +103,12 @@ public Surface instance_surface(Vertex input)
     output.maps0 = input.maps0;
     output.maps1 = input.maps1;
     output.maps2 = input.maps2;
+    // A reflected film projection reverses raster winding but not the physical
+    // front of the material or its object-space tangent handedness. Shadow maps
+    // use their own unreflected projections and opt out of this correction.
+    if (camera_projection && camera_clip_distances.w != 0.0)
+    {
+        output.orientation = -output.orientation;
+    }
     return output;
 }

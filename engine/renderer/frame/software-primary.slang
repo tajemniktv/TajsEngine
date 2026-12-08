@@ -30,7 +30,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     const uint seed = coverage_hash(pixel.x ^ coverage_hash(pixel.y) ^ coverage_hash(path_options.x + 1u));
     RayHit hit;
     if (path_options.z == 0u || !ray_nearest(origin, direction, near_distance, far_distance,
-            hit, true, seed, surface_controls.w == 0.0))
+            hit, true, seed, surface_controls.w == 0.0, true))
     {
         return output;
     }

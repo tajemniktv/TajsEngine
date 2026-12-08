@@ -62,12 +62,18 @@ Json write_camera(CameraComponent const& camera) {
     if (camera.aspect_ratio != 0.0F) {
         result["aspect_ratio"] = camera.aspect_ratio;
     }
+    auto const nonzero = [](XMFLOAT3 value) { return value.x != 0.F || value.y != 0.F || value.z != 0.F; };
+    if (nonzero(camera.medium_absorption) || nonzero(camera.medium_scattering) || camera.medium_anisotropy != 0.F) {
+        result["medium_absorption"] = write_point(camera.medium_absorption);
+        result["medium_scattering"] = write_point(camera.medium_scattering);
+        result["medium_anisotropy"] = camera.medium_anisotropy;
+    }
     return result;
 }
 
 CameraComponent read_camera(Json const& value) {
-    require_fields(
-        value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m", "orthographic_height_m"});
+    require_fields(value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m",
+                           "orthographic_height_m", "medium_absorption", "medium_scattering", "medium_anisotropy"});
     CameraComponent camera;
     read_field(value, "near_m", camera.near_distance_m);
     read_field(value, "far_m", camera.far_distance_m);
@@ -75,6 +81,9 @@ CameraComponent read_camera(Json const& value) {
     read_field(value, "aspect_ratio", camera.aspect_ratio);
     read_field(value, "orthographic_width_m", camera.orthographic_width_m);
     read_field(value, "orthographic_height_m", camera.orthographic_height_m);
+    read_point_field(value, "medium_absorption", camera.medium_absorption);
+    read_point_field(value, "medium_scattering", camera.medium_scattering);
+    read_field(value, "medium_anisotropy", camera.medium_anisotropy);
     if (auto const projection = value.find("projection"); projection != value.end()) {
         auto const name = projection->get<std::string>();
         if (name == "orthographic") {

@@ -23,7 +23,8 @@ static_assert(static_cast<unsigned>(assets::MaterialProperty::BaseColorTexture) 
 static_assert(static_cast<unsigned>(assets::MaterialProperty::MultiscatterColorTexture) == 61U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpTexture) == 62U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpScale) == 63U);
-static_assert(assets::material_property_count == 64U && assets::material_texture_count == 24U);
+static_assert(static_cast<unsigned>(assets::MaterialProperty::InterfaceIor) == 64U);
+static_assert(assets::material_property_count == 74U && assets::material_texture_count == 24U);
 
 void require(bool condition, char const* message) {
     if (!condition) {

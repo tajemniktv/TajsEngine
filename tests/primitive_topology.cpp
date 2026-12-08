@@ -117,6 +117,15 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         view.resize(width, height);
         test::publish(view, world, true);
         view.draw(world.camera, options[mode]);
+        auto const& draws = view.lighting_draws();
+        if (mode == 0) {
+            require(draws.geometry.triangles > 0 && draws.geometry.lines > 0 && draws.geometry.points > 0 && draws.fullscreen_resolves == 0,
+                    "The direct lighting control must record native draws for every populated primitive topology.");
+        } else if (mode == 1) {
+            require(draws.geometry.triangles == 0 && draws.geometry.lines > 0 && draws.geometry.points > 0 &&
+                        draws.fullscreen_resolves == 1,
+                    "VisBuffer lighting must replace triangle replay while retaining native depth-tested point and line draws.");
+        }
         auto const ids = view.capture_surface_ids();
         if (mode == 0)
             reference_ids = ids.pixels;

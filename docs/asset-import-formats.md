@@ -75,6 +75,9 @@ constructs into native assets and entities.
 Film dimensions determine the imported camera aspect. The perspective field of
 view is converted from PBRT's shorter-axis convention to a vertical field of
 view. Finite aperture cameras currently become pinhole cameras with a diagnostic.
+Camera transforms retain reflection in their native entity basis. Evaluation
+derives projection parity from that basis so a reflected source camera preserves
+both its horizontal and vertical film directions through native save/reopen.
 Off-center screen windows and animated transforms are rejected. `TransformTimes`
 is parsed, but only `ActiveTransform All` is supported. Legacy `WorldEnd` and
 `TransformBegin`/`TransformEnd` are accepted for converted scenes.
@@ -161,11 +164,38 @@ spectral rendering or reproduce metamerism, wavelength-dependent angular
 reflection or dispersion. Data provenance and integration details are in
 `thirdparty/pbrt_spectra/README.md`.
 
-Non-sRGB source color spaces, participating media, hair, subsurface, measured
-and mix materials are not implemented. They are rejected instead of being
-substituted with a default surface. Relative dielectric IOR below one, such as
-an air/ice interface viewed from ice, also needs an explicit interface/medium
-representation; it is not clamped to air or inverted as a substitute. Area-light
+Ordinary `dielectric` materials now use an explicit oriented interface ratio,
+including values below one such as an air/ice boundary. They refract through
+the actual boundary and do not acquire an invented glTF thickness. Zero
+roughness selects a specular delta event. `thindielectric` retains its distinct
+zero-thickness two-interface reflection/transmission model. The original
+glTF IOR/thickness interpretation remains a separate native mode.
+
+`MakeNamedMedium` supports non-emissive `homogeneous` media with RGB or scalar
+`sigma_a`, `sigma_s`, `scale`, and Henyey-Greenstein `g`. Sampled/named coefficient
+spectra use an explicitly diagnosed D65-weighted RGB approximation without a
+reflectance clamp. Coefficients are in inverse metres; source `scale` applies
+once. Shape transformations change the measured world distance, not the
+homogeneous coefficients. `MediumInterface` preserves inside/outside scoping,
+including an explicit exterior medium; equal names do not create a transition.
+Native material identities include the medium pair so sharing a named BSDF
+does not merge different density boundaries. The camera captures its current
+exterior medium when `Camera` is specified. Declare a named medium before a
+camera or shape that uses it.
+
+`interface` becomes an invisible native boundary. Reference path transport
+crosses it without a BSDF bounce, updates the current medium, and evaluates
+Beer attenuation and physical volume scattering. Direct light connections
+traverse null boundaries as well. Ordinary raster/VisBuffer lighting remains a
+surface preview; path lighting requests with explicit media select and report
+software primary traversal. Native coefficients, camera values and scoped
+material identities participate in persistence and managed reimport. See
+[PBRT transport](pbrt-transport.md) for clipping semantics, limits, and the
+completed analytical, corpus and representative render checks.
+
+Non-sRGB source color spaces, heterogeneous or emissive media, measured medium
+presets, hair, subsurface, measured and mix materials remain unsupported. They
+are rejected instead of being substituted with a default surface. Area-light
 power normalization is not implemented; radiance-authored diffuse emitters are
 supported. Point/spot power and distant/infinite illuminance normalization are
 converted into the native light units.
@@ -283,25 +313,63 @@ JSON report outside the corpus. These gates establish conversion and native
 round-trip behavior. Visual fidelity, motion, spectral effects and source
 renderer equivalence require additional targeted render validation.
 
-The December 8, 2026 PBRT corpus run passed managed import, unchanged reimport
-and native placement/reopening for 23 of 32 `scene-v4.pbrt` documents. The first
-blocking constructs in the other nine documents were:
+The completed recovery baseline on December 8, 2026 passed managed import,
+unchanged reimport and native placement/reopening for 23 of 32 `scene-v4.pbrt`
+documents. The subsequent explicit-interface/homogeneous-medium run passed
+**27/32** through all three gates. `glass-of-water`, `staircase2`, `teapot-full`,
+and `volumetric-caustic` are the four additional passing documents. The current
+remaining blockers are:
 
 | Documents | First unsupported construct |
 | --- | --- |
 | `curly-hair`, `furball`, `hair-curl`, `straight-hair` | Hair material |
-| `living-room-3`, `staircase2`, `teapot-full`, `volumetric-caustic` | Participating medium declarations and boundaries |
-| `glass-of-water` | Relative dielectric IOR below one |
+| `living-room-3` | Cylindrical curve geometry: 400,000 records in `models/.pbrt`, exposed after its medium declarations became supported |
 
 These downloaded PBRT scene directories have no Git revision or dirty-state
 metadata. The report records each root document's SHA-256; all 32 were unchanged
 from the recovered baseline. No PBRT corpus render-fidelity result is implied by
 the conversion counts.
 
+The explicit-interface/homogeneous-medium implementation's coordinated Windows
+build and all 43 core/import CPU gates, including `assets.pbrt_import`, passed on
+December 8, 2026. The analytical `tajs_pbrt_transport_test` also passed on a Radeon RX 5700 XT with the
+D3D12 API validation layer (`--hardware --debug-layer`) in 56.078 seconds.
+After correcting reflected-camera parity, the full build, all 43 core/import
+CPU gates and four renderer CPU gates passed again. This includes the exact
+glass/teapot source-ray comparisons and their offline managed-native
+persistence checks. The focused hardware camera test passed in 0.985 seconds
+with API validation, covering both parities, perspective/orthographic rays,
+raster front/back coverage, tangent normals, sky rays and camera-history reset.
+Current evidence is under `.codex/temp/expansion-phase2-20261208/` in
+`pbrt-corpus-camera-final/report.json`, `cpu-camera-final.log`,
+`cpu-renderer-camera-final.log`, `gpu-pbrt-fixed.log`, and
+`gpu-camera-correctness.log`, with JSON command/status records for the latter gates.
+The refreshed corpus remains 27/32 with the same five explicit unsupported
+constructs. Its executable SHA-256 is
+`a486011566b66a7bf210933573ccc2bdad4274215aea4816ca524ad51b2458f7`.
+The corpus report records
+rendering as not run. A separate hardware run of
+`tools/validation/pbrt_render_scenes.py` passed `glass-of-water` and `teapot-full`
+at 160x90, 64 samples and 8 BSDF/phase events in 8.728 seconds including preparation.
+It selected the linked imported cameras, preserved imported lights/emission and
+the teapot environment, removed the synthetic default sun, and explicitly
+disabled the preview gradient when the glass scene had no source environment.
+Imported native entity/asset records and source root hashes were unchanged.
+Both captures used the requested software path provider with no fallback and
+produced finite nonnegative HDR output. Their report is
+`pbrt-authored-camera-final/report.json` under the same evidence root. Both
+records preserve the reflected source cameras as `camera.reflected_y: true`,
+and use the same final executable hash as the refreshed corpus run. These are
+native render smoke checks, not PBRT equivalence or convergence measurements.
+See [the transport contract](pbrt-transport.md) for the analytical cases,
+capture statistics and remaining rendering limitations.
+
 ## References
 
 - [PBRT v4 file format](https://www.pbrt.org/fileformat-v4)
 - [PBRT v4 transform/scoping implementation](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/scene.cpp)
+- [PBRT dielectric and thin dielectric models](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
+- [PBRT homogeneous medium implementation](https://github.com/mmp/pbrt-v4/blob/master/src/pbrt/media.h)
 - [PBRT equal-area mapping implementation](https://github.com/mmp/pbrt-v4/blob/96347e744107f70fafb70eb6054f148f51ff12e4/src/pbrt/util/math.cpp)
 - [PBRT v4 roughness convention discussion](https://github.com/mmp/pbrt-v4/issues/479)
 - [Blender glTF export API](https://docs.blender.org/api/main/bpy.ops.export_scene.html)

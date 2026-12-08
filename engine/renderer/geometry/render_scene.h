@@ -29,6 +29,15 @@ struct ViewLayerDraw {
     ViewLayerKind kind;
 };
 
+// CPU-recorded indexed draw commands, including indirect commands whose GPU
+// instance count may become zero. These are not visible-primitive counts.
+struct GeometryDrawCounts {
+    unsigned triangles = 0;
+    unsigned lines = 0;
+    unsigned points = 0;
+    unsigned indirect = 0;
+};
+
 class RenderScene {
 public:
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
@@ -43,7 +52,7 @@ public:
     void reset_surface_history();
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, bool include_view_layers = false) const;
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, PrimitivePipelines const& pipelines, bool include_view_layers = false,
-              bool nontriangles_only = false) const;
+              bool nontriangles_only = false, GeometryDrawCounts* recorded_draws = nullptr) const;
     // Draw rows retain source correspondence and are valid until the next publication.
     [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
     void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
@@ -52,6 +61,7 @@ public:
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] bool has_nontriangles() const;
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
+    [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
     [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
@@ -74,7 +84,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
     void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling, bool opaque_only = false,
-                      PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false) const;
+                      PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
+                      GeometryDrawCounts* recorded_draws = nullptr) const;
     std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
@@ -87,6 +98,7 @@ private:
     std::vector<unsigned>                                                     view_layers_;
     bool                                                                      refractive_layers_ = false;
     bool                                                                      blended_refractive_layers_ = false;
+    bool                                                                      medium_interfaces_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;

@@ -221,6 +221,25 @@ void verify_visibility_modes() {
     require(!plan.executes(Stage::Culling) && plan.executes(Stage::DepthPyramid) && plan.executes(Stage::OcclusionCulling) &&
                 includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
             "Current-depth occlusion must remain independently selectable from the preserved frustum control.");
+    options.output = Output::Lighting;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.output_producer.effective == Provider::VisibilityLighting && !plan.shared_surfaces &&
+                includes(plan.pass(Stage::Lighting).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::Visibility) &&
+                !includes(plan.pass(Stage::Lighting).reads, Product::OcclusionVisibleInstances) &&
+                !includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial),
+            "Visibility lighting must decode original winning triangles without wide material guides or compacted triangle replay.");
+    plan = make_frame_plan(options, {.has_instances = true, .has_nontriangles = true});
+    verify_dependencies(plan);
+    require(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility | Product::OcclusionVisibleInstances),
+            "Mixed visibility lighting must retain compacted native point/line draws after its fullscreen triangle resolve.");
+    options.fsr_quality = 1U;
+    plan = make_frame_plan(options, present);
+    require(plan.output_producer ==
+                ProviderChoice{Provider::FsrUpscaling, Provider::VisibilityLighting, FrameFallback::UpscalerUnavailable},
+            "Unavailable upscaling must report the actual visibility lighting fallback provider.");
+    options.fsr_quality = 0U;
+    options.output = Output::Normals;
     options.visibility_buffer = false;
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
@@ -340,6 +359,59 @@ void verify_nontriangle_primary() {
         verify_dependencies(software);
     }
 }
+
+void verify_medium_primary() {
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_medium_interfaces = true};
+    for (bool visibility : {false, true}) {
+        FrameOptions options;
+        options.visibility_buffer = visibility;
+        options.path_transport = true;
+        auto plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(
+            plan.available() && !plan.raster_path_primary && plan.effective.software_primary && !plan.shared_surfaces &&
+                plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) &&
+                !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial) &&
+                plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::SoftwarePath, FrameFallback::MediumInterfacePrimary},
+            "A participating camera medium or explicit interface must trace every camera boundary instead of skipping to a raster hit.");
+        options.reference_denoise = true;
+        plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(plan.primary.effective == Provider::SoftwarePrimary && plan.shared_surfaces && plan.executes(Stage::Denoise) &&
+                    includes(plan.pass(Stage::Surface).reads, Product::RayScene) &&
+                    !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial),
+                "Medium-aware independent path rays may publish separate software primary guides for denoising.");
+        plan = make_frame_plan(options, {.has_instances = true, .has_medium_interfaces = true});
+        verify_dependencies(plan);
+        require(!plan.available() && !plan.executes(Stage::Reference) &&
+                    plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::Unavailable, FrameFallback::RaySceneUnavailable},
+                "Required medium-aware camera rays must not fall back to a physically incomplete raster primary when ray data is absent.");
+        options.output = Output::PathReference;
+        plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(plan.output_producer == ProviderChoice{Provider::SoftwarePath, Provider::SoftwarePath, FrameFallback::None} &&
+                    !plan.raster_path_primary,
+                "An explicitly requested independent path reference already satisfies medium camera tracing without a fallback.");
+        auto mixed = available;
+        mixed.has_nontriangles = true;
+        for (auto output : {Output::PathReference, Output::Lighting}) {
+            options.output = output;
+            plan = make_frame_plan(options, mixed);
+            verify_dependencies(plan);
+            require(
+                !plan.available() && plan.output_producer.fallback == FrameFallback::NonTriangleMediumTransport &&
+                    !plan.executes(Stage::Reference) && !plan.executes(Stage::Denoise) && plan.pass(Stage::Preview).reads == Product::None,
+                "Unsupported mixed medium and point/line path transport must report unavailable instead of dropping geometry or boundaries.");
+        }
+        options.path_transport = false;
+        options.reference_denoise = false;
+        plan = make_frame_plan(options, mixed);
+        verify_dependencies(plan);
+        require(plan.available() && plan.executes(Stage::Lighting) && plan.effective.visibility_buffer == visibility &&
+                    plan.output_producer.fallback == FrameFallback::None,
+                "Participating-media path requirements must not disable ordinary opaque raster or visibility lighting.");
+    }
+}
 } // namespace
 
 int main() {
@@ -352,6 +424,7 @@ int main() {
         verify_visibility_modes();
         verify_upscaling();
         verify_nontriangle_primary();
+        verify_medium_primary();
         verify_combinations();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

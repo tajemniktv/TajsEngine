@@ -2,10 +2,13 @@
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/native_asset_codec.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
 #include "engine/platform/pfm_image.h"
 #include "engine/project/project_authoring.h"
+#include "engine/scene/components.h"
+#include "engine/scene/native_level.h"
 
 #include <algorithm>
 #include <array>
@@ -122,8 +125,8 @@ AttributeEnd
     rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "mismatched");
     write(root / "bad.pbrt", "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"integer indices\" [0 1 8]\n");
     rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "index");
-    write(root / "bad.pbrt", "WorldBegin\nMakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"]\n");
-    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "participating media");
+    write(root / "bad.pbrt", "WorldBegin\nMakeNamedMedium \"fog\" \"string type\" [\"uniformgrid\"]\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "spatial density-field");
     write(root / "missing.pbrt", R"(WorldBegin
 Texture "missing" "spectrum" "imagemap" "string filename" "absent.tga"
 Material "diffuse" "texture reflectance" "missing"
@@ -139,6 +142,134 @@ Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
     auto const recovered = assets::load_pbrt(root / "missing.pbrt", {}, false, {.allow_missing_textures = true});
     require(recovered.import_options.allow_missing_textures && !recovered.material_sources[0].surface->base_color_texture.image,
             "Missing-texture recovery must preserve the mesh without inventing an image.");
+}
+void camera_frames(Path const& root) {
+    using namespace DirectX;
+    struct Fixture {
+        std::string_view        name;
+        std::string_view        transform;
+        XMFLOAT3                position;
+        std::array<XMFLOAT3, 3> directions;
+    };
+    // Independent world-space rays from PBRT's inverse source transform and its
+    // raster convention: image-right is +camera X, image-up is +camera Y.
+    // https://pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models
+    // The last two transforms reproduce the reflected glass/teapot corpus cameras.
+    std::array const fixtures{
+        Fixture{"lookat", "LookAt 2 3 4 2 3 5 0 1 0", {2, 3, 4}, {{{0, 0, 1}, {.15572611F, 0, .98780027F}, {0, .08833115F, .99609116F}}}},
+        Fixture{"glass",
+                R"(Transform [ .999993 -.0000592354 .00373545 0
+ 7.27596e-12 .999874 .0158556 0
+ .00373592 .0158555 -.999867 0
+ -.0065528 -3.10084 25.6268 1 ])",
+                {-.08935860F, 2.69412230F, 25.67259759F},
+                {{{.003735450F, .015855615F, -.999867314F},
+                  {.159414853F, .015662181F, -.987087433F},
+                  {.003715617F, .104113684F, -.994558462F}}}},
+        Fixture{"teapot",
+                R"(Transform [ -.00561587 -.488405 -.872599 0
+ 0 .872613 -.488413 0
+ -.999984 .00273835 .00489243 0
+ -.0423531 -2.39555 27.8941 1 ])",
+                {23.17012673F, 15.71421472F, -.17247628F},
+                {{{-.872599069F, -.488412581F, .004900481F},
+                  {-.862827762F, -.482454676F, -.150883199F},
+                  {-.912329584F, -.409424570F, .005123606F}}}}};
+    std::array<XMFLOAT2, 3> const samples{{{.5F, .5F}, {.75F, .5F}, {.5F, .25F}}};
+    auto const                    directory = root / "CameraManaged";
+    std::filesystem::remove_all(directory);
+    auto const original = directory / "Original";
+    auto const project_file = directory / "Project" / "Cameras.tproject";
+    tajs::scene::create_native_project(project_file, "PBRT camera frames");
+    tajs::scene::NativeProject project(project_file);
+    auto                       database = project.asset_store().load_catalog();
+    auto const                 baseline = database;
+    struct Imported {
+        assets::AssetId id;
+        Path            snapshot;
+    };
+    std::vector<Imported> imported;
+    for (auto const& fixture : fixtures) {
+        auto const path = original / (std::string(fixture.name) + ".pbrt");
+        write(path, std::string("Film \"rgb\" \"integer xresolution\" 1280 \"integer yresolution\" 720\n") +
+                        std::string(fixture.transform) + "\nCamera \"perspective\" \"float fov\" 20.114292\nWorldBegin\n");
+        auto const source = assets::load_pbrt(path);
+        require(source.cameras.size() == 1 && source.nodes.size() == 1 && source.nodes[0].camera == 0,
+                "A camera-only PBRT scene must preserve its source pose.");
+        auto const pose = XMLoadFloat4x4(&source.nodes[0].transform);
+        require(XMVector3NearEqual(pose.r[3], XMLoadFloat3(&fixture.position), XMVectorReplicate(.00005F)),
+                "PBRT camera inversion must preserve its world-space origin.");
+        auto const tangent = std::tan(source.cameras[0].vertical_fov_radians * .5F);
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            auto const uv = samples[i];
+            auto const local = XMVectorSet((2 * uv.x - 1) * (16.F / 9.F) * tangent, (1 - 2 * uv.y) * tangent, 1, 0);
+            auto const direction = XMVector3Normalize(XMVector3TransformNormal(local, pose));
+            require(XMVector3NearEqual(direction, XMLoadFloat3(&fixture.directions[i]), XMVectorReplicate(.00002F)),
+                    "PBRT source center/right/up rays must follow the authored camera basis, including reflection.");
+        }
+        auto const result =
+            assets::apply_native_import(database, assets::read_native_import(path, assets::AssetKind::Composition, true),
+                                        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+        imported.push_back({result.asset, database.find(result.asset)->source});
+    }
+    auto const verify = [&] {
+        for (std::size_t i = 0; i < fixtures.size(); ++i) {
+            auto const* record = database.find(imported[i].id);
+            auto const* composition = record ? record->get<assets::CompositionAsset>() : nullptr;
+            require(composition, "Each PBRT camera needs its managed native Composition.");
+            tajs::scene::LevelDocument level;
+            static_cast<void>(tajs::scene::instantiate_composition(level, *composition, database));
+            for (std::size_t entity = 0; entity < level.size(); ++entity) {
+                auto const value = level.record_at(entity);
+                if (value.components.camera) {
+                    require(level.active_camera == 0, "Each camera fixture must resolve exactly one authored camera.");
+                    level.active_camera = value.id;
+                }
+            }
+            require(level.active_camera != 0, "The imported camera must be selectable after native instantiation.");
+            auto const restored =
+                tajs::scene::decode_native_level(tajs::scene::encode_native_level({assets::new_asset_id(), "Camera frame", 1, level}))
+                    .document;
+            for (auto const* document : std::array<tajs::scene::LevelDocument const*, 2>{&level, &restored}) {
+                auto const camera = tajs::scene::evaluate_scene_camera(*document);
+                require(XMVector3NearEqual(XMLoadFloat3(&camera.position), XMLoadFloat3(&fixtures[i].position), XMVectorReplicate(.00005F)),
+                        "Native camera evaluation must retain the PBRT source origin after save/reopen.");
+                auto const projection = camera.view() * camera.projection(16.F / 9.F);
+                auto       centered_view = camera.view();
+                centered_view.r[3] = XMVectorSet(0, 0, 0, 1);
+                auto const inverse = XMMatrixInverse(nullptr, centered_view * camera.projection(16.F / 9.F));
+                auto const origin = XMLoadFloat3(&camera.position);
+                for (std::size_t sample = 0; sample < samples.size(); ++sample) {
+                    auto const uv = samples[sample];
+                    auto const expected = XMLoadFloat3(&fixtures[i].directions[sample]);
+                    auto const ndc = XMVectorSet(2 * uv.x - 1, 1 - 2 * uv.y, .5F, 1);
+                    auto const point = XMVector3TransformCoord(ndc, inverse);
+                    auto const ray = XMVector3Normalize(point);
+                    require(XMVector3NearEqual(ray, expected, XMVectorReplicate(.00005F)),
+                            "Native primary rays must retain PBRT center/right/up directions, including a reflected camera frame.");
+                    auto const projected = XMVector3TransformCoord(origin + expected * 10, projection);
+                    require(std::abs(XMVectorGetX(projected) - XMVectorGetX(ndc)) < .00005F &&
+                                std::abs(XMVectorGetY(projected) - XMVectorGetY(ndc)) < .00005F,
+                            "Native raster projection and primary-ray reconstruction must agree with PBRT film coordinates.");
+                }
+            }
+        }
+    };
+    verify();
+    auto revisions = tajs::scene::project_asset_revisions(project);
+    tajs::scene::write_project_changes(project, baseline, database, revisions);
+    std::filesystem::rename(original, directory / "OriginalOffline");
+    tajs::scene::NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    verify();
+    for (auto const& value : imported) {
+        auto const result =
+            assets::apply_native_import(database, assets::read_native_import(value.snapshot, assets::AssetKind::Composition, true),
+                                        {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
+        require(result.asset == value.id && !result.replace_hierarchy,
+                "Unchanged managed camera reimport must retain the native identity and reflected transform.");
+    }
+    verify();
 }
 void textures(Path const& root) {
     // Same encoded bytes, two explicitly different native interpretations.
@@ -567,7 +698,7 @@ LightSource "point" "spectrum I" "stdillum-D65" "float scale" 3
                 near(rgb(source.material_sources[3].surface->base_color), {.5F, .5F, .5F}) &&
                 near(rgb(source.material_sources[7].surface->base_color), {.5F, .5F, .5F}),
             "File and inline sampled reflectance must import consistently, including cached file reuse.");
-    require(std::abs(source.material_sources[4].surface->index_of_refraction - 1.51842F) < .0001F &&
+    require(std::abs(source.material_sources[4].surface->interface_ior - 1.51842F) < .0001F &&
                 source.material_sources[5].surface->base_color.x == 1,
             "Named glass dispersion and out-of-gamut gold must map to explicit native IOR/RGB approximations.");
     require(std::ranges::any_of(source.diagnostics, [](auto const& message) { return message.find("gamut") != std::string::npos; }),
@@ -582,12 +713,138 @@ LightSource "point" "spectrum I" "stdillum-D65" "float scale" 3
     write(root / "spectral-error.pbrt", "WorldBegin\nLightSource \"point\" \"blackbody I\" [3000 2]\n");
     rejects([&] { static_cast<void>(assets::load_pbrt(root / "spectral-error.pbrt")); }, "one temperature");
 }
+
+void media(Path const& root) {
+    auto const directory = root / "MediumManaged";
+    std::filesystem::remove_all(directory);
+    auto const original = directory / "Original";
+    write(original / "media.pbrt", R"(MakeNamedMedium "Fog" "string type" "homogeneous"
+    "rgb sigma_a" [.2 .4 .6] "rgb sigma_s" [.1 .2 .3] "float scale" 2 "float g" .4
+MediumInterface "" "Fog"
+Camera "perspective"
+MediumInterface "" ""
+WorldBegin
+MakeNamedMaterial "Glass" "string type" "dielectric" "float eta" .763
+NamedMaterial "Glass"
+AttributeBegin
+  MediumInterface "Fog" ""
+  Shape "sphere"
+AttributeEnd
+AttributeBegin
+  MediumInterface "" "Fog"
+  Shape "sphere"
+AttributeEnd
+Shape "sphere"
+Material "interface"
+MediumInterface "Fog" ""
+Shape "sphere"
+Material "thindielectric" "float eta" 1.3
+MediumInterface "Fog"
+Shape "sphere"
+)");
+    auto const source = assets::load_pbrt(original / "media.pbrt");
+    require(source.cameras.size() == 1 && source.cameras[0].medium_absorption.x == .4F && source.cameras[0].medium_scattering.z == .6F &&
+                source.cameras[0].medium_anisotropy == .4F,
+            "The camera must capture its authored exterior medium before subsequent graphics-state changes.");
+    require(source.material_sources.size() == 5, "Every physical medium scope must preserve its shape.");
+    auto const& a = *source.material_sources[0].surface;
+    auto const& b = *source.material_sources[1].surface;
+    require(a.interface_ior == .763F && !a.interface_thin && a.thickness_m == 0 && a.medium_interface &&
+                a.medium_inside_absorption.y == .8F && a.medium_inside_scattering.z == .6F && a.medium_inside_anisotropy == .4F &&
+                b.medium_outside_absorption.y == .8F && b.medium_inside_absorption.y == 0 &&
+                source.material_sources[0].key != source.material_sources[1].key && !source.material_sources[2].surface->medium_interface,
+            "Relative IOR, scaled coefficients and independently scoped interface sides must survive without inventing glTF thickness.");
+    require(source.material_sources[3].surface->null_interface && source.material_sources[3].surface->medium_interface &&
+                source.material_sources[4].surface->interface_thin && source.material_sources[4].surface->interface_ior == 1.3F &&
+                !source.material_sources[4].surface->medium_interface,
+            "Null boundaries and thin dielectrics need explicit semantics; equal medium names are not a transition.");
+    auto const project_file = directory / "Project" / "Media.tproject";
+    tajs::scene::create_native_project(project_file, "PBRT homogeneous media");
+    tajs::scene::NativeProject project(project_file);
+    auto                       database = project.asset_store().load_catalog();
+    auto const                 baseline = database;
+    auto const                 imported =
+        assets::apply_native_import(database, assets::read_native_import(original / "media.pbrt", assets::AssetKind::Composition, true),
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    auto const                   snapshot = database.find(imported.asset)->source;
+    std::vector<assets::AssetId> ids;
+    for (auto const& material : source.material_sources) {
+        auto const* record = database.find(snapshot, "material:" + material.key);
+        require(record, "Each boundary pair needs a durable native material identity.");
+        ids.push_back(record->id);
+    }
+    auto revisions = tajs::scene::project_asset_revisions(project);
+    tajs::scene::write_project_changes(project, baseline, database, revisions);
+    std::filesystem::rename(original, directory / "OriginalOffline");
+    tajs::scene::NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    auto const verify = [&] {
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            auto const  material = database.resolve_material(ids[i]);
+            auto const& expected = *source.material_sources[i].surface;
+            auto const* record = database.find(snapshot, "material:" + source.material_sources[i].key);
+            require(record && record->id == ids[i] && material.interface_ior == expected.interface_ior &&
+                        material.interface_thin == expected.interface_thin && material.null_interface == expected.null_interface &&
+                        material.medium_interface == expected.medium_interface &&
+                        material.medium_inside_absorption.y == expected.medium_inside_absorption.y &&
+                        material.medium_inside_scattering.z == expected.medium_inside_scattering.z &&
+                        material.medium_inside_anisotropy == expected.medium_inside_anisotropy &&
+                        material.medium_outside_absorption.y == expected.medium_outside_absorption.y &&
+                        material.medium_outside_scattering.z == expected.medium_outside_scattering.z &&
+                        material.medium_outside_anisotropy == expected.medium_outside_anisotropy,
+                    "Offline reopening and managed reimport must preserve oriented physical media and stable source identities.");
+        }
+    };
+    verify();
+    auto const reimported =
+        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
+            "Unchanged managed medium reimport must preserve the composition identity and hierarchy.");
+    verify();
+    auto const instance = database.create("Medium override", assets::MaterialInstanceAsset{.parent = ids[0]}, "Materials");
+    database.set_material_parameter(instance, "interface_ior", std::string_view("0.5"));
+    database.set_material_parameter(instance, "medium_inside_scattering", std::string_view("1, 2, 3"));
+    auto const  decoded = assets::decode_native_asset(assets::encode_native_asset(*database.find(instance), project_file.parent_path()),
+                                                      project_file.parent_path());
+    auto const& override = std::get<assets::MaterialInstanceAsset>(*decoded.payload);
+    require(override.overridden.test(static_cast<std::size_t>(assets::MaterialProperty::InterfaceIor)) &&
+                override.overridden.test(static_cast<std::size_t>(assets::MaterialProperty::MediumInsideScattering)) &&
+                override.overridden.count() == 2 && override.overrides.surface.interface_ior == .5F &&
+                override.overrides.surface.medium_inside_scattering.z == 3,
+            "Appended properties above bit63 must roundtrip as sparse material-instance overrides without aliasing old IDs.");
+    assets::MaterialAsset dense;
+    dense.surface.medium_inside_scattering.x = std::numeric_limits<float>::max();
+    auto const                    dense_parent = database.create("Dense parent", dense, "Materials");
+    assets::MaterialInstanceAsset swap{.parent = dense_parent};
+    swap.overrides.surface.medium_inside_absorption.x = std::numeric_limits<float>::max();
+    swap.overridden.set(static_cast<std::size_t>(assets::MaterialProperty::MediumInsideAbsorption));
+    swap.overridden.set(static_cast<std::size_t>(assets::MaterialProperty::MediumInsideScattering));
+    auto const swapped = database.create("Swapped density", swap, "Materials");
+    require(database.resolve_material(swapped).medium_inside_scattering.x == 0 &&
+                database.resolve_material(swapped).medium_inside_absorption.x == std::numeric_limits<float>::max(),
+            "Joint medium validation must follow a complete override layer, not an invalid intermediate assignment order.");
+    swap.overridden.reset(static_cast<std::size_t>(assets::MaterialProperty::MediumInsideScattering));
+    rejects([&] { static_cast<void>(database.create("Overflow density", swap, "Materials")); }, "finite medium extinction");
+    for (auto const& bad : {std::pair{"\"float g\" 1", "anisotropy"}, std::pair{"\"rgb sigma_a\" [-1 0 0]", "negative"},
+                            std::pair{"\"float scale\" 3.4e38 \"rgb sigma_a\" [2 2 2]", "finite extinction"},
+                            std::pair{"\"rgb Le\" [1 0 0]", "volume emission"}}) {
+        write(root / "bad-medium.pbrt",
+              std::string("WorldBegin\nMakeNamedMedium \"Bad\" \"string type\" \"homogeneous\" ") + bad.first + "\n");
+        rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad-medium.pbrt")); }, bad.second);
+    }
+    write(root / "bad-medium.pbrt", "WorldBegin\nMakeNamedMedium \"\" \"string type\" \"homogeneous\"\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad-medium.pbrt")); }, "nonempty quoted name");
+    write(root / "bad-medium.pbrt", "WorldBegin\nMediumInterface vacuum\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad-medium.pbrt")); }, "quoted medium name");
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "Expected fixture output directory.");
         verify_scene(Path(argv[1]));
+        camera_frames(Path(argv[1]));
         textures(Path(argv[1]));
         material_maps(Path(argv[1]));
         diffuse_transmission(Path(argv[1]));
@@ -595,6 +852,7 @@ int main(int argc, char** argv) {
         bump_maps(Path(argv[1]));
         alpha_maps(Path(argv[1]));
         spectra(Path(argv[1]));
+        media(Path(argv[1]));
         ply();
         pfm();
         std::cout << "PBRT/PLY/PFM import contracts passed.\n";

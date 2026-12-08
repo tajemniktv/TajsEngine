@@ -95,13 +95,24 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     if (requested.software_primary || (plan.path_transport && requested.reference_denoise && !plan.raster_path_primary)) {
         plan.primary = ray_ready ? unchanged(Provider::SoftwarePrimary) : fallback(Provider::SoftwarePrimary, Provider::CameraSurfaces);
     }
-    if (plan.path_transport && availability.has_nontriangles && (requested.output == Output::PathReference || requested.software_primary)) {
+    if (plan.path_transport && availability.has_medium_interfaces && requested.output != Output::PathReference &&
+        !requested.software_primary) {
+        auto const requested_primary = requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces;
+        plan.primary = {.requested = requested_primary,
+                        .effective = ray_ready ? Provider::SoftwarePrimary : Provider::Unavailable,
+                        .fallback = ray_ready ? FrameFallback::MediumInterfacePrimary : FrameFallback::RaySceneUnavailable};
+    }
+    if (plan.path_transport && availability.has_nontriangles && !availability.has_medium_interfaces &&
+        (requested.output == Output::PathReference || requested.software_primary)) {
         plan.primary = {.requested = Provider::SoftwarePrimary,
                         .effective = requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces,
                         .fallback = FrameFallback::NonTriangleRasterPrimary};
     }
     plan.effective.software_primary = plan.primary.effective == Provider::SoftwarePrimary;
     plan.effective.visibility_buffer = plan.primary.effective == Provider::VisibilityBufferSurfaces;
+    if (plan.effective.visibility_buffer && plan.reconstruction.effective == Provider::RasterLighting) {
+        plan.reconstruction.effective = Provider::VisibilityLighting;
+    }
 
     if (needs.visibility) {
         if (requested.technique == Technique::RayTraced && !ray_ready) {
@@ -142,11 +153,17 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.diffuse_probes = needs.lighting && plan.uses_probes;
 }
 
-void describe_output(FramePlan& plan) {
+void describe_output(FramePlan& plan, FrameAvailability const& availability) {
     if (plan.path_transport) {
         plan.output_product = plan.effective.reference_denoise ? Product::DenoisedRadiance : Product::ReferenceRadiance;
         auto const provider = plan.raster_path_primary ? Provider::RasterPath : Provider::SoftwarePath;
-        plan.output_producer = includes(plan.published, Product::RayScene) ? unchanged(provider) : fallback(provider);
+        bool const medium_override =
+            availability.has_medium_interfaces && plan.requested.output != Output::PathReference && !plan.requested.software_primary;
+        auto const requested_provider = medium_override ? Provider::RasterPath : provider;
+        plan.output_producer = includes(plan.published, Product::RayScene)
+                                   ? ProviderChoice{requested_provider, provider,
+                                                    medium_override ? FrameFallback::MediumInterfacePrimary : FrameFallback::None}
+                                   : fallback(requested_provider);
         return;
     }
     switch (plan.requested.output) {
@@ -166,7 +183,9 @@ void describe_output(FramePlan& plan) {
                                                                    : Product::Lighting;
             plan.output_producer = plan.reconstruction.requested == Provider::FsrUpscaling
                                        ? plan.reconstruction
-                                       : unchanged(temporal ? Provider::TemporalLighting : Provider::RasterLighting);
+                                       : unchanged(temporal                           ? Provider::TemporalLighting
+                                                   : plan.effective.visibility_buffer ? Provider::VisibilityLighting
+                                                                                      : Provider::RasterLighting);
             break;
         }
         case Output::Occlusion:
@@ -276,8 +295,9 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.requested = requested;
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
-    plan.raster_path_primary = plan.path_transport && (availability.has_nontriangles ||
-                                                       (requested.output != Output::PathReference && !requested.software_primary));
+    plan.raster_path_primary =
+        plan.path_transport && !availability.has_medium_interfaces &&
+        (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
     if (ray_ready) {
@@ -297,7 +317,17 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                               (plan.composite_reflections || plan.effective.temporal_antialiasing || plan.effective.fsr_quality != 0U ||
                                plan.effective.frame_generation || availability.has_view_layers);
 
-    describe_output(plan);
+    describe_output(plan, availability);
+    if (plan.path_transport && availability.has_medium_interfaces && availability.has_nontriangles) {
+        // Camera rays must see every medium boundary, while points/lines still
+        // require native raster primary coverage. No current provider can satisfy both.
+        plan.output_producer.effective = Provider::Unavailable;
+        plan.output_producer.fallback = FrameFallback::NonTriangleMediumTransport;
+        plan.primary.effective = Provider::Unavailable;
+        plan.primary.fallback = FrameFallback::NonTriangleMediumTransport;
+        plan.effective.software_primary = false;
+        plan.effective.visibility_buffer = false;
+    }
     if (needs.visibility && plan.visibility.effective == Provider::Unavailable) {
         plan.output_producer.effective = Provider::Unavailable;
     }
@@ -348,8 +378,11 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         auto const source = plan.effective.ray_ambient_occlusion ? Product::RayScene | Product::GeometricNormals : Product::SurfaceNormals;
         schedule(plan, Stage::Occlusion, source | Product::CameraDepth, Product::Occlusion);
     }
-    schedule_lighting(plan, availability, plan.effective.software_primary ? Product::SurfaceMaterial | Product::RayScene : geometry,
-                      needs.lighting, raster_visibility, local_maps);
+    auto const lighting_geometry = plan.effective.software_primary ? Product::SurfaceMaterial | Product::RayScene
+                                   : plan.effective.visibility_buffer
+                                       ? Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene)
+                                       : geometry;
+    schedule_lighting(plan, availability, lighting_geometry, needs.lighting, raster_visibility, local_maps);
     if (needs.reflections) {
         auto inputs = Product::Lighting | Product::CameraDepth | Product::SurfaceNormals;
         if (plan.effective.hybrid_reflections) {
@@ -454,6 +487,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Ray-traced AO";
         case Provider::RasterLighting:
             return L"Raster lighting";
+        case Provider::VisibilityLighting:
+            return L"Visibility lighting resolve";
         case Provider::FsrUpscaling:
             return L"FSR temporal upscaling";
         case Provider::TemporalLighting:
@@ -484,6 +519,10 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return {};
         case FrameFallback::NonTriangleRasterPrimary:
             return L"Points and lines use 1-pixel raster primary coverage; secondary rays use surfaces";
+        case FrameFallback::MediumInterfacePrimary:
+            return L"Participating media require independent camera rays";
+        case FrameFallback::NonTriangleMediumTransport:
+            return L"Path transport cannot combine medium interfaces with point or line primitives";
         case FrameFallback::RaySceneUnavailable:
             return L"Ray scene is unavailable";
         case FrameFallback::UpscalerUnavailable:

@@ -209,20 +209,25 @@ public float4 ray_vertex_color(RayGeometryTriangle triangle, float2 barycentrics
 bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material,
         float maximum,
         bool reverse_sidedness, bool optical_boundaries,
-        out float distance, out float2 barycentrics, out bool front_face)
+        out float distance, out float2 barycentrics, out bool front_face,
+        float2 visible_range = float2(0.0, 3.402823466e38))
 {
     distance = 0.0;
     barycentrics = 0.0;
     front_face = false;
+    if (!optical_boundaries && material_is_null_interface(material.layers))
+    {
+        return false;
+    }
     const float3 edge_ab = triangle.b - triangle.a;
     const float3 edge_ac = triangle.c - triangle.a;
     const float3 perpendicular = cross(ray.direction, edge_ac);
     const float determinant = dot(edge_ab, perpendicular);
     // The ray is in mesh space. The determinant already excludes the instance's mirror.
     front_face = determinant > 0.0;
-    const bool volume_boundary = optical_boundaries && !material_is_unlit(material.layers) &&
+    const bool volume_boundary = optical_boundaries && (material_has_explicit_boundary(material.layers) || (!material_is_unlit(material.layers) &&
             !ray_material_is_constant_metal(material) && material.layers.transmission.y > 0.0 &&
-            (material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0);
+            (material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0)));
     if (determinant == 0.0 || !isfinite(
                     determinant) ||(material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness))
     {
@@ -236,6 +241,10 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     const float t = dot(edge_ac, origin_cross) * inverse_determinant;
     const float tolerance = 1.0e-6;
     if (!(u >= -tolerance && v >= -tolerance && u + v <= 1.0 + tolerance && t >= ray.minimum && t <= maximum))
+    {
+        return false;
+    }
+    if ((t < visible_range.x || t > visible_range.y) && !material_has_explicit_boundary(material.layers))
     {
         return false;
     }
@@ -258,13 +267,18 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     return true;
 }
 
-bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only,
+bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query, float2 visible_range,
         inout RayCandidate candidate)
 {
     const RayGpuMaterial material = ray_materials[instance_slot];
-    if (opaque_only && (material_is_blended(material.layers) ||
+    if (skip_null && material_is_null_interface(material.layers))
+    {
+        return false;
+    }
+    if (opaque_only && (material_is_null_interface(material.layers) || material_is_blended(material.layers) ||
             (!material_is_unlit(material.layers) && !ray_material_is_constant_metal(material) &&
-                    material.layers.transmission.x > 0.0 && material.layers.dielectric.w >= 1.0)))
+                    material.layers.transmission.x > 0.0 && (material.layers.dielectric.w >= 1.0 ||
+                            (uint(material.layers.diffuse_transmission.w) & 64u) != 0u))))
     {
         return false;
     }
@@ -306,8 +320,8 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
             float2 barycentrics;
             bool front_face;
             if (ray_intersects_triangle(ray, ray_triangles[index], material, candidate.distance,
-                            false, optical_boundaries,
-                            distance, barycentrics, front_face))
+                            shadow_query, optical_boundaries,
+                            distance, barycentrics, front_face, visible_range))
             {
                 candidate.instance = instance_slot;
                 candidate.triangle = index;
@@ -321,7 +335,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     return hit;
 }
 
-bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only,
+bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query, float2 visible_range,
         out RayCandidate candidate)
 {
     candidate =
@@ -359,7 +373,7 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
             ray_queue_children(world, node, tlas_nodes, candidate.distance, pending, stack);
             continue;
         }
-        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, candidate))
+        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range, candidate))
         {
             hit = true;
         }
@@ -488,12 +502,13 @@ public float4 ray_unpack_tangent(uint code)
 
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
         out RayHit hit,
-        bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false)
+        bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false, bool skip_null = false, bool shadow_query = false,
+        float2 visible_range = float2(0.0, 3.402823466e38))
 {
     hit =
     {};
     RayCandidate candidate;
-    if (!ray_walk_scene(ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed)), maximum, optical_boundaries, opaque_only,
+    if (!ray_walk_scene(ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed)), maximum, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range,
                     candidate))
     {
         return false;

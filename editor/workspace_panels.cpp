@@ -1033,6 +1033,17 @@ void Workspace::State::build_details(Item& root, Box b) {
         setting_field("camera.near", L"Near clip", scene::format_distance_meters(parts.camera->near_distance_m, meters));
         setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity",
                       scene::format_distance_meters(parts.camera->far_distance_m, meters));
+        auto const&          optics = *parts.camera;
+        std::array const     absorption{optics.medium_absorption.x, optics.medium_absorption.y, optics.medium_absorption.z};
+        std::array const     scattering{optics.medium_scattering.x, optics.medium_scattering.y, optics.medium_scattering.z};
+        constexpr std::array channels{L"R", L"G", L"B"};
+        for (unsigned channel = 0U; channel < channels.size(); ++channel) {
+            setting_field(std::string(scene::camera_absorption_properties[channel]),
+                          std::wstring(L"Medium absorption ") + channels[channel] + L" (m⁻¹)", number(absorption[channel]));
+            setting_field(std::string(scene::camera_scattering_properties[channel]),
+                          std::wstring(L"Medium scattering ") + channels[channel] + L" (m⁻¹)", number(scattering[channel]));
+        }
+        setting_field("camera.medium_anisotropy", L"Medium anisotropy", number(optics.medium_anisotropy));
         if (level) {
             activation("camera", L"Active Level camera", L"Set as Level camera", active_camera_entity == entity);
             component_button("details.camera.view", L"Look through camera",

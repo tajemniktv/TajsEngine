@@ -18,12 +18,14 @@ public cbuffer Frame : register(b0)
     public float4 probe_origin_spacing;
     public uint4 probe_dimensions;
     public float4 probe_controls;
-    public float4 camera_clip_distances;
+    public float4 camera_clip_distances; // near, far, orthographic, reflected camera Y
     public row_major float4x4 previous_surface_view_projection;
     public float4 surface_controls; // inverse viewport dimensions, previous raster view valid, reserved
     public row_major float4x4 surface_inverse_view_projection;
     public float4 environment_rotation;
     public float4 environment_irradiance[9];
+    public float4 camera_medium_absorption; // sigma_a (m^-1), HG anisotropy
+    public float4 camera_medium_scattering; // sigma_s (m^-1), explicit scene boundaries
 };
 
 // All primary providers use the same projected near plane. Far zero denotes

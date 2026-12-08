@@ -46,7 +46,7 @@ bool refractive(SceneInstance const& instance) {
     bool const  constant_metal =
         !material.specular_glossiness && material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
     return instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal && material.transmission > 0.0F &&
-           material.index_of_refraction >= 1.0F;
+           (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
 }
 
 bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
@@ -166,7 +166,9 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
         .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z,
                                  static_cast<float>((m.unlit || mesh_unlit ? 1U : 0U) | (m.alpha_blend ? 2U : 0U) |
-                                                    (mesh_unlit && !m.unlit ? 4U : 0U))},
+                                                    (mesh_unlit && !m.unlit ? 4U : 0U) | (m.interface_thin ? 8U : 0U) |
+                                                    (m.null_interface ? 16U : 0U) | (m.medium_interface ? 32U : 0U) |
+                                                    (m.interface_ior > 0 ? 64U : 0U))},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
@@ -202,7 +204,15 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
                              instance.mesh->shading == assets::MeshShading::Surface &&
                                      instance.mesh->topology == assets::MeshTopology::Triangles
                                  ? textures.binding(material.bump_texture, TextureColorSpace::Linear)
-                                 : 0U}};
+                                 : 0U},
+            .medium_inside_absorption = {material.medium_inside_absorption.x, material.medium_inside_absorption.y,
+                                         material.medium_inside_absorption.z, material.medium_inside_anisotropy},
+            .medium_inside_scattering = {material.medium_inside_scattering.x, material.medium_inside_scattering.y,
+                                         material.medium_inside_scattering.z, material.interface_ior},
+            .medium_outside_absorption = {material.medium_outside_absorption.x, material.medium_outside_absorption.y,
+                                          material.medium_outside_absorption.z, material.medium_outside_anisotropy},
+            .medium_outside_scattering = {material.medium_outside_scattering.x, material.medium_outside_scattering.y,
+                                          material.medium_outside_scattering.z, 0}};
 }
 } // namespace
 
@@ -688,6 +698,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (still_present) {
         previous_surfaces_.swap(*still_present);
     }
+    medium_interfaces_ = std::ranges::any_of(
+        sections, [](SceneInstance const& instance) { return instance.material.null_interface || instance.material.medium_interface; });
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);
     advanced_materials_ = std::move(new_advanced);
@@ -778,8 +790,8 @@ void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, 
 }
 
 void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, PrimitivePipelines const& pipelines,
-                       bool const include_view_layers, bool const nontriangles_only) const {
-    draw_batches(list, batches_, use_culling, !include_view_layers, &pipelines, nontriangles_only);
+                       bool const include_view_layers, bool const nontriangles_only, GeometryDrawCounts* recorded_draws) const {
+    draw_batches(list, batches_, use_culling, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
 }
 
 bool RenderScene::has_nontriangles() const {
@@ -823,7 +835,8 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
 void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list) const { draw_batches(list, shadow_batches_, false); }
 
 void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, bool const use_culling,
-                               bool const opaque_only, PrimitivePipelines const* pipelines, bool const nontriangles_only) const {
+                               bool const opaque_only, PrimitivePipelines const* pipelines, bool const nontriangles_only,
+                               GeometryDrawCounts* recorded_draws) const {
     if (batches.empty()) {
         return;
     }
@@ -853,6 +866,20 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             culling_.draw(list, index);
         } else {
             list.DrawIndexedInstanced(batch.index_count, batch.count, 0U, 0, batch.first);
+        }
+        if (recorded_draws != nullptr) {
+            switch (instance.mesh->topology) {
+                case assets::MeshTopology::Triangles:
+                    ++recorded_draws->triangles;
+                    break;
+                case assets::MeshTopology::Lines:
+                    ++recorded_draws->lines;
+                    break;
+                case assets::MeshTopology::Points:
+                    ++recorded_draws->points;
+                    break;
+            }
+            recorded_draws->indirect += use_culling ? 1U : 0U;
         }
     }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

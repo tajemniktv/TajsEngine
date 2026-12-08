@@ -214,15 +214,15 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
             break;
         case path_optical_interface:
             {
-            optical_delta = boundary.interface_data.from_ior == boundary.interface_data.to_ior;
-            if (optical_delta)
+            optical_delta = path_interface_delta(boundary.interface_data, material);
+            if (boundary.interface_data.from_ior == boundary.interface_data.to_ior)
             {
                 direction = -view;
                 back = true;
             }
             else
             {
-                const float3 half_vector = pbr_sample_surface_normal(material, view, xi);
+                const float3 half_vector = optical_delta ? material.normal : pbr_sample_surface_normal(material, view, xi);
                 back = path_transmit_interface(boundary.interface_data, material,
                         view, half_vector, interface_event, direction);
             }
@@ -243,8 +243,19 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     }
     if (optical_delta)
     {
-        weight = path_interface_tint(material, boundary) * pbr_substrate_transmittance(material,
-                view, direction) *(boundary.fraction / probabilities[selected]);
+        const float3 fresnel = path_boundary_fresnel(boundary.interface_data, material, saturate(dot(material.normal, view)));
+        const float probability = pbr_max_component(fresnel);
+        const float event_probability = back ? 1.0 - probability : probability;
+        if (!(event_probability > 0.0))
+        {
+            return false;
+        }
+        const float3 event_weight = (back ? 1.0 - fresnel : fresnel) / event_probability;
+        const float eta = boundary.interface_data.from_ior / boundary.interface_data.to_ior;
+        const float radiance_scale = back && !boundary.interface_data.thin ? eta * eta : 1.0;
+        const float3 tint = back ? path_interface_tint(material, boundary) : float3(1.0);
+        weight = event_weight * tint * pbr_substrate_transmittance(material,
+                view, direction) *(radiance_scale * boundary.fraction / probabilities[selected]);
         return all(isfinite(weight));
     }
 

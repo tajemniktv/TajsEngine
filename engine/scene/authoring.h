@@ -24,6 +24,10 @@ inline constexpr std::array<std::string_view, 3> local_rotation_properties{"tran
                                                                            "transform.rotation.z"};
 inline constexpr std::array<std::string_view, 3> local_scale_properties{"transform.scale.x", "transform.scale.y", "transform.scale.z"};
 inline constexpr std::array<std::string_view, 3> light_color_properties{"light.color.r", "light.color.g", "light.color.b"};
+inline constexpr std::array<std::string_view, 3> camera_absorption_properties{"camera.medium_absorption.r", "camera.medium_absorption.g",
+                                                                              "camera.medium_absorption.b"};
+inline constexpr std::array<std::string_view, 3> camera_scattering_properties{"camera.medium_scattering.r", "camera.medium_scattering.g",
+                                                                              "camera.medium_scattering.b"};
 
 struct StaticMeshProperty {
     std::string_view key;
@@ -140,15 +144,17 @@ enum class AssetOperation {
 };
 
 struct AssetEdit {
-    AssetOperation                             operation;
-    assets::AssetId                            asset{}, reference{};
-    assets::AssetKind                          kind = assets::AssetKind::StaticMesh;
-    std::string                                property{};
-    std::optional<std::string>                 value{};
-    assets::SharedCollision                    collision = assets::SharedCollision::None;
-    EntityId                                   entity = 0;
-    std::optional<assets::AssetTextureBinding> texture{};
-    std::optional<assets::TerrainBrush>        terrain_brush{};
+    AssetOperation                               operation;
+    assets::AssetId                              asset{}, reference{};
+    assets::AssetKind                            kind = assets::AssetKind::StaticMesh;
+    std::string                                  property{};
+    std::optional<std::string>                   value{};
+    assets::SharedCollision                      collision = assets::SharedCollision::None;
+    EntityId                                     entity = 0;
+    std::optional<assets::AssetTextureBinding>   texture{};
+    std::optional<assets::TerrainBrush>          terrain_brush{};
+    std::vector<assets::TerrainStrokePoint>      terrain_stroke{};
+    std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
 };
 
 struct AssetEditResult {

@@ -72,20 +72,22 @@ enum class AssetAction {
 };
 
 struct AssetEvent {
-    AssetAction                                action;
-    assets::AssetId                            asset{}, reference{};
-    assets::AssetKind                          kind = assets::AssetKind::StaticMesh;
-    std::string                                property{};
-    std::optional<std::wstring>                value{};
-    assets::SharedCollision                    collision = assets::SharedCollision::None;
-    scene::EntityId                            entity = 0;
-    std::optional<assets::AssetTextureBinding> texture_binding{};
-    bool                                       managed_source = false;
-    std::filesystem::path                      path{}, destination{};
-    std::optional<core::Point>                 viewport_drop{};
-    std::optional<scene::ProjectReference>     project_reference{};
-    ViewId                                     view = 0;
-    std::optional<assets::TerrainBrush>        terrain_brush{};
+    AssetAction                                  action;
+    assets::AssetId                              asset{}, reference{};
+    assets::AssetKind                            kind = assets::AssetKind::StaticMesh;
+    std::string                                  property{};
+    std::optional<std::wstring>                  value{};
+    assets::SharedCollision                      collision = assets::SharedCollision::None;
+    scene::EntityId                              entity = 0;
+    std::optional<assets::AssetTextureBinding>   texture_binding{};
+    bool                                         managed_source = false;
+    std::filesystem::path                        path{}, destination{};
+    std::optional<core::Point>                   viewport_drop{};
+    std::optional<scene::ProjectReference>       project_reference{};
+    ViewId                                       view = 0;
+    std::optional<assets::TerrainBrush>          terrain_brush{};
+    std::vector<assets::TerrainStrokePoint>      terrain_stroke{};
+    std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
 };
 
 enum class DocumentAction { Open, Activate, Close, Save, Detach, Dock };

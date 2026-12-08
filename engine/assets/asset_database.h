@@ -44,6 +44,9 @@ struct StaticMeshPrimitive {
     unsigned                         slot = 0;
     bool                             authored_outward_normals = false;
     bool                             cylindrical_bounds = false;
+    // Derived terrain products. The ordinary mesh above is always level zero,
+    // including collision and authoring/picking consumers.
+    std::shared_ptr<TerrainChunkGeometry const> terrain_lods{};
 };
 
 enum class SharedCollision { None, Bounds, MeshTriangles };

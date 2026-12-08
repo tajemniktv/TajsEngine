@@ -4,10 +4,13 @@
 #include "engine/scene/native_level.h"
 #include "engine/scene/components.h"
 #include "engine/project/project_authoring_session.h"
+#include "thirdparty/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -210,11 +213,100 @@ void shared_authoring() {
     expect(!session.can_redo() && document().record(document().entities().back()).name == "Fixture",
            "A new edit after undo replaces the redo branch.");
 }
+
+void camera_medium() {
+    scene::Camera camera;
+    camera.position = {1.0F, 2.0F, -3.0F};
+    camera.medium_absorption = {0.1F, 0.25F, 0.5F};
+    camera.medium_scattering = {0.01F, 0.02F, 0.03F};
+    camera.medium_anisotropy = -0.35F;
+    auto       level = scene::create_default_level(camera);
+    auto const id = level.active_camera;
+    auto const original = level.get<scene::CameraComponent>(id);
+    expect(close(original.medium_absorption.x, camera.medium_absorption.x) &&
+               close(original.medium_scattering.z, camera.medium_scattering.z) &&
+               close(original.medium_anisotropy, camera.medium_anisotropy),
+           "Creating a Level from a camera must preserve its initial participating medium.");
+    std::array const edits{
+        scene::PropertyEdit{id, "camera.medium_absorption.r", "0.2"},  scene::PropertyEdit{id, "camera.medium_absorption.g", "0.4"},
+        scene::PropertyEdit{id, "camera.medium_absorption.b", "0.6"},  scene::PropertyEdit{id, "camera.medium_scattering.r", "0.03"},
+        scene::PropertyEdit{id, "camera.medium_scattering.g", "0.02"}, scene::PropertyEdit{id, "camera.medium_scattering.b", "0.01"},
+        scene::PropertyEdit{id, "camera.medium_anisotropy", "0.45"},   scene::PropertyEdit{id, "transform.scale.x", "2"}};
+    expect(scene::apply_property_edits(level, edits), "Every camera-medium channel must be authorable through shared properties.");
+    auto const authored = level.get<scene::CameraComponent>(id);
+    expect(authored != original && close(authored.medium_absorption.x, 0.2F) && close(authored.medium_absorption.y, 0.4F) &&
+               close(authored.medium_absorption.z, 0.6F) && close(authored.medium_scattering.x, 0.03F) &&
+               close(authored.medium_scattering.y, 0.02F) && close(authored.medium_scattering.z, 0.01F) &&
+               close(authored.medium_anisotropy, 0.45F),
+           "Camera component equality and property edits must retain independent RGB coefficients and phase anisotropy.");
+    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Camera medium", 1U, level});
+    auto const restored = scene::decode_native_level(encoded).document;
+    expect(restored.get<scene::CameraComponent>(id) == authored, "Native Level camera media must round-trip without losing coefficients.");
+    auto const evaluated = scene::evaluate_scene_camera(restored);
+    expect(close(evaluated.medium_absorption.x, 0.2F) && close(evaluated.medium_absorption.y, 0.4F) &&
+               close(evaluated.medium_absorption.z, 0.6F) && close(evaluated.medium_scattering.x, 0.03F) &&
+               close(evaluated.medium_scattering.y, 0.02F) && close(evaluated.medium_scattering.z, 0.01F) &&
+               close(evaluated.medium_anisotropy, 0.45F),
+           "Camera transform evaluation must preserve world-distance medium coefficients instead of scaling them with the camera entity.");
+
+    auto const expect_rejected = [](auto const& operation, char const* message) {
+        bool rejected = false;
+        try {
+            operation();
+        } catch (std::exception const&) {
+            rejected = true;
+        }
+        expect(rejected, message);
+    };
+    std::array const invalid_edits{
+        scene::PropertyEdit{id, "camera.medium_absorption.r", "-0.1"}, scene::PropertyEdit{id, "camera.medium_scattering.g", "-0.1"},
+        scene::PropertyEdit{id, "camera.medium_absorption.b", "nan"},  scene::PropertyEdit{id, "camera.medium_scattering.b", "inf"},
+        scene::PropertyEdit{id, "camera.medium_anisotropy", "-1"},     scene::PropertyEdit{id, "camera.medium_anisotropy", "1"}};
+    for (auto const& edit : invalid_edits) {
+        expect_rejected([&] { static_cast<void>(scene::apply_property_edit(level, edit)); },
+                        "Invalid camera-medium property values must be rejected.");
+        expect(level.get<scene::CameraComponent>(id) == authored, "A rejected medium edit must preserve all authored camera values.");
+    }
+    std::array const invalid_batch{scene::PropertyEdit{id, "camera.medium_absorption.r", "0.9"},
+                                   scene::PropertyEdit{id, "camera.medium_anisotropy", "1"}};
+    expect_rejected([&] { static_cast<void>(scene::apply_property_edits(level, invalid_batch)); },
+                    "Invalid medium batches must reject the entire transaction.");
+    expect(level.get<scene::CameraComponent>(id) == authored, "A rejected medium batch must roll back its earlier valid coefficients.");
+
+    auto  encoded_json = nlohmann::json::parse(encoded);
+    auto& optics = encoded_json["graph"]["entities"][0]["components"]["camera"];
+    expect(encoded_json["graph"]["entities"][0]["id"] == id, "The fixture must address its active camera record.");
+    for (auto const* field : {"medium_absorption", "medium_scattering", "medium_anisotropy"}) {
+        optics.erase(field);
+    }
+    auto const legacy = scene::decode_native_level(encoded_json.dump()).document;
+    auto const vacuum = scene::evaluate_scene_camera(legacy);
+    expect(vacuum.medium_absorption.x == 0.0F && vacuum.medium_absorption.y == 0.0F && vacuum.medium_absorption.z == 0.0F &&
+               vacuum.medium_scattering.x == 0.0F && vacuum.medium_scattering.y == 0.0F && vacuum.medium_scattering.z == 0.0F &&
+               vacuum.medium_anisotropy == 0.0F,
+           "Older native cameras without medium fields must remain vacuum cameras.");
+    optics["medium_absorption"] = {-0.1F, 0.0F, 0.0F};
+    expect_rejected([&] { static_cast<void>(scene::decode_native_level(encoded_json.dump())); },
+                    "Native decoding must reject negative camera extinction.");
+    optics["medium_absorption"] = {std::numeric_limits<float>::max(), 0.0F, 0.0F};
+    optics["medium_scattering"] = {std::numeric_limits<float>::max(), 0.0F, 0.0F};
+    expect_rejected([&] { static_cast<void>(scene::decode_native_level(encoded_json.dump())); },
+                    "Finite coefficients whose total extinction overflows must be rejected before GPU publication.");
+    auto invalid = evaluated;
+    invalid.medium_scattering.z = std::numeric_limits<float>::infinity();
+    expect_rejected([&] { scene::validate_camera_clip(invalid); },
+                    "Direct camera publication must reject nonfinite scattering coefficients.");
+    invalid = evaluated;
+    invalid.medium_anisotropy = 1.0F;
+    expect_rejected([&] { scene::validate_camera_clip(invalid); },
+                    "Direct camera publication must reject singular HG anisotropy endpoints.");
+}
 } // namespace
 
 int main() try {
     native_scene();
     shared_authoring();
+    camera_medium();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

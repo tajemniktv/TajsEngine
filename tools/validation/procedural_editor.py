@@ -1,0 +1,200 @@
+"""Exercise terrain stroke capture, one-step history, LOD controls and sky settings in the Windows editor.
+
+Creates an isolated native project. UI events cross presented frames and use the
+same tree capture/keyboard dispatch as native input. The report proves authoring
+and persistence; it does not claim visual agreement with a reference renderer.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+
+
+def perform(widget, action="activate", value=None):
+    return "\t".join(["perform", widget, action] + ([] if value is None else [str(value)]))
+
+
+def menu(action):
+    return [perform("command.100"), perform(f"command.{action}.menu")]
+
+
+def pointer(action, u=.5, v=.5, widget="asset_inspector.terrain.map"):
+    return f"pointer\t{action}\t{widget}\t{u}\t{v}"
+
+
+def value(widget, expected):
+    return f"assert\t{widget}\tvalue\t{expected}"
+
+
+def label(widget, expected):
+    return f"assert\t{widget}\tlabel\t{expected}"
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--hardware", action="store_true", help="Use the default hardware adapter instead of WARP.")
+    parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated project, UI scripts and traces.")
+    args = parser.parse_args()
+    run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-procedural-ui-"))
+    if args.artifacts:
+        run.mkdir(parents=True)
+    project = run / "Project" / "Procedural.tproject"
+    phases = []
+    print(f"Artifacts: {run}", flush=True)
+
+    def cli(*arguments):
+        command = [str(args.exe), *map(str, arguments)]
+        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=80,
+                                   env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")))
+        if completed.returncode:
+            raise RuntimeError(completed.stdout + completed.stderr)
+        return completed.stdout
+
+    def execute(name, steps):
+        script = run / f"{name}.tsv"
+        script.write_text("\n".join(steps) + "\n", encoding="utf-8")
+        output = run / f"{name}.jsonl"
+        command = [str(args.exe), "--open", str(project), *([] if args.hardware else ["--warp"]), "--ui-script", str(script)]
+        start = time.monotonic()
+        with output.open("wb") as log:
+            completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=240,
+                                       env=dict(os.environ, LOCALAPPDATA=str(run / f"profile-{name}")))
+        lines = output.read_text(encoding="utf-8", errors="replace").splitlines()
+        if completed.returncode:
+            print("\n".join(line for line in lines if not line.startswith('{"op":"snapshot"'))[-9000:], flush=True)
+            completed.check_returncode()
+        events = [json.loads(line) for line in lines if line.startswith('{"op":')]
+        assert any(event["op"] == "complete" for event in events), output
+        phases.append({"name": name, "command": command, "seconds": time.monotonic() - start,
+                       "script_sha256": sha256(script), "trace_sha256": sha256(output), "events": len(events)})
+        return {event["label"]: event for event in events if event["op"] == "snapshot"}
+
+    cli("--project", project, "--init-project", "Procedural editor regression")
+    # These diagnostics exercise editing rather than path accumulation or probes.
+    for key in ["path_transport", "ambient_occlusion", "diffuse_probes", "temporal_antialiasing"]:
+        cli("--project", project, "--set-render-setting", key, "false")
+    execute("create-native-assets", [
+        perform("command.600"), perform("create.entity.terrain"), *menu(316),
+        perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
+        "click\tcontent.entries\tright", perform("content.asset_new.sky"),
+        perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(316),
+        "snapshot\tNative terrain and sky created",
+    ])
+    records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
+    terrain_path, terrain = next((path, item) for path, item in records if "terrain" in item["payload"])
+    sky_path, sky = next((path, item) for path, item in records if "sky" in item["payload"])
+    assert terrain["payload"]["terrain"]["version"] == 2 and sky["payload"]["sky"]["version"] == 2
+    assert sky["payload"]["sky"]["ozone_density"] == 1 and sky["payload"]["sky"]["multiple_scattering"] is True
+    level_path = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level_before = level_path.read_bytes()
+    unrelated = {path: path.read_bytes() for path, item in records if path not in (terrain_path, sky_path)}
+
+    def open_asset(item, show_content=False):
+        return [*([perform("command.126")] if show_content else []),
+                perform("content.asset_search", "set-value", item["name"]), perform(f"content.asset.{item['id']}")]
+
+    terrain_tab = "document.tab.2"
+    snapshots = execute("stroke-and-sky-controls", [
+        *open_asset(terrain, show_content=True),
+        *[perform(f"asset_inspector.procedural.{key}", "set-value", setting) for key, setting in [
+            ("columns", 33), ("rows", 25), ("width_m", "32 m"), ("depth_m", "24 m"),
+            ("chunk_cells", 8), ("lod_error_pixels", 1.25)]],
+        label("asset_inspector.terrain.chunks", "12"),
+        perform("asset_inspector.terrain.brush.radius", "set-value", "3 m"),
+        perform("asset_inspector.terrain.brush.strength", "set-value", "0.2 m"),
+        perform("asset_document.save"), label(terrain_tab, terrain["name"]),
+        # The editor's inspector uses its explicit scrollbar rather than the
+        # generic Tree ScrollView layout, so keyboard focus alone does not scroll.
+        perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
+        "snapshot\tHeightfield scrolled into view",
+        pointer("down", .48, .58), pointer("move", .53, .52), pointer("move", .58, .47),
+        label(terrain_tab, terrain["name"]), "snapshot\tCaptured stroke remains transient",
+        # A target outside the map must still route to its captured handler.
+        pointer("move", 1.05, .4), pointer("move", .6, .44), pointer("up", .61, .43),
+        label(terrain_tab, terrain["name"] + " *"), "snapshot\tReleased whole stroke",
+        perform("asset_document.undo"), label(terrain_tab, terrain["name"]),
+        "snapshot\tOne undo restores clean terrain",
+        perform("asset_document.redo"), label(terrain_tab, terrain["name"] + " *"),
+        perform("asset_document.save"), label(terrain_tab, terrain["name"]),
+        perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
+        pointer("down", .5, .5), pointer("move", .55, .55), "key\tEscape\t\thandled",
+        label(terrain_tab, terrain["name"]),
+        pointer("down", .5, .5), pointer("move", .45, .55), pointer("cancel"),
+        label(terrain_tab, terrain["name"]), perform("asset_document.save"),
+        "snapshot\tEscape and pointer cancel preserve saved terrain",
+        *open_asset(sky),
+        value("asset_inspector.procedural.ozone_density", "1"), value("asset_inspector.sky.multiple_scattering", "On"),
+        perform("asset_inspector.procedural.width", "set-value", 32),
+        perform("asset_inspector.procedural.height", "set-value", 16),
+        perform("asset_inspector.procedural.ozone_density", "set-value", 2.25),
+        perform("asset_inspector.sky.multiple_scattering"), value("asset_inspector.sky.multiple_scattering", "Off"),
+        perform("asset_document.undo"), value("asset_inspector.sky.multiple_scattering", "On"),
+        value("asset_inspector.procedural.ozone_density", "2.25"),
+        perform("asset_document.redo"), value("asset_inspector.sky.multiple_scattering", "Off"),
+        perform("asset_document.save"), "snapshot\tSky recipe edited and saved",
+    ])
+    terrain_saved = read(terrain_path)
+    source = terrain_saved["payload"]["terrain"]
+    assert (source["columns"], source["rows"], source["chunk_cells"], source["lod_error_pixels"]) == (33, 25, 8, 1.25), source
+    assert len(terrain_saved["payload"]["sections"]) == 12, terrain_saved
+    bulk = project.parent / "Bulk" / (source["heights_f32le"]["sha256"] + ".bin")
+    assert sha256(bulk) == source["heights_f32le"]["sha256"] and bulk.stat().st_size == 33 * 25 * 4
+    heights = struct.unpack("<" + "f" * (33 * 25), bulk.read_bytes())
+    assert all(math.isfinite(height) and height >= 0 for height in heights) and sum(height > 0 for height in heights) > 20
+    # The captured preview must span separate presented frames, not just an
+    # atomic click/drag helper that could hide lost capture after tree rebuilds.
+    assert snapshots["Released whole stroke"]["presented"] > snapshots["Captured stroke remains transient"]["presented"]
+    sky_saved = read(sky_path)["payload"]["sky"]
+    assert sky_saved["ozone_density"] == 2.25 and sky_saved["multiple_scattering"] is False
+    assert sky_saved["width"] == 32 and sky_saved["height"] == 16
+    saved_bytes = {terrain_path: terrain_path.read_bytes(), sky_path: sky_path.read_bytes()}
+    execute("reopen-procedural-controls", [
+        *open_asset(terrain_saved, show_content=True),
+        value("asset_inspector.procedural.columns", "33"), value("asset_inspector.procedural.rows", "25"),
+        value("asset_inspector.procedural.chunk_cells", "8"), value("asset_inspector.procedural.lod_error_pixels", "1.25"),
+        label("asset_inspector.terrain.chunks", "12"), label("document.tab.2", terrain_saved["name"]),
+        "wait-for\tasset_document.preview\tvalue\tReady",
+        # Exercise the live preview's orbit path after native chunks reopen.
+        pointer("down", .45, .45, "asset_document.preview"),
+        pointer("move", .55, .48, "asset_document.preview"),
+        pointer("up", .55, .48, "asset_document.preview"),
+        label("document.tab.2", terrain_saved["name"]),
+        *open_asset(read(sky_path)), value("asset_inspector.procedural.ozone_density", "2.25"),
+        value("asset_inspector.sky.multiple_scattering", "Off"),
+        value("asset_inspector.procedural.width", "32"), value("asset_inspector.procedural.height", "16"),
+        "snapshot\tReopened terrain and sky controls",
+    ])
+    assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
+    assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Level"
+    assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
+    report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
+              "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
+              "project": str(project), "phases": phases,
+              "terrain": {"id": terrain_saved["id"], "chunks": 12, "source": source,
+                          "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)]},
+              "sky": {"id": sky["id"], "source": sky_saved},
+              "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged": True}
+    (run / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print("PASS terrain: captured preview across frames, outside capture, one Undo/Redo, Escape/cancel, chunk/LOD edits, native reopen.", flush=True)
+    print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

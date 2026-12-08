@@ -72,6 +72,16 @@ enum class MaterialProperty {
     // Append properties to preserve existing animation and override-mask indices.
     BumpTexture,
     BumpScale,
+    InterfaceIor,
+    InterfaceThin,
+    NullInterface,
+    MediumInterface,
+    MediumInsideAbsorption,
+    MediumInsideScattering,
+    MediumInsideAnisotropy,
+    MediumOutsideAbsorption,
+    MediumOutsideScattering,
+    MediumOutsideAnisotropy,
     Count
 };
 

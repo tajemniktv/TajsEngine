@@ -9,7 +9,7 @@
 namespace tajs::assets {
 enum class MaterialPropertyKind { Number, Color, Toggle, Texture };
 
-enum class MaterialPropertyUnit { None, Meters, Luminance };
+enum class MaterialPropertyUnit { None, Meters, Luminance, InverseMeters };
 
 enum class MaterialPropertyRange {
     UnitInterval,
@@ -142,6 +142,32 @@ inline constexpr auto material_properties = [] {
             .name = "multiscatter_color_texture", .label = L"Scatter color map", .kind = Texture, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{.name = "bump_texture", .label = L"Height map", .kind = Texture, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{.name = "bump_scale_m", .label = L"Bump height", .kind = Number, .unit = Meters, .range = Finite},
+        MaterialPropertyMetadata{
+            .name = "interface_ior", .label = L"Relative IOR · 0 = automatic", .kind = Number, .unit = None, .range = Nonnegative},
+        MaterialPropertyMetadata{
+            .name = "interface_thin", .label = L"Thin optical interface", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "null_interface", .label = L"Invisible medium boundary", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "medium_interface", .label = L"Explicit boundary media", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "medium_inside_absorption", .label = L"Inside absorption", .kind = Color, .unit = InverseMeters, .range = Nonnegative},
+        MaterialPropertyMetadata{
+            .name = "medium_inside_scattering", .label = L"Inside scattering", .kind = Color, .unit = InverseMeters, .range = Nonnegative},
+        MaterialPropertyMetadata{
+            .name = "medium_inside_anisotropy", .label = L"Inside anisotropy", .kind = Number, .unit = None, .range = OpenSignedUnit},
+        MaterialPropertyMetadata{.name = "medium_outside_absorption",
+                                 .label = L"Outside absorption",
+                                 .kind = Color,
+                                 .unit = InverseMeters,
+                                 .range = Nonnegative},
+        MaterialPropertyMetadata{.name = "medium_outside_scattering",
+                                 .label = L"Outside scattering",
+                                 .kind = Color,
+                                 .unit = InverseMeters,
+                                 .range = Nonnegative},
+        MaterialPropertyMetadata{
+            .name = "medium_outside_anisotropy", .label = L"Outside anisotropy", .kind = Number, .unit = None, .range = OpenSignedUnit},
     };
 }();
 static_assert(material_properties.size() == material_property_count);

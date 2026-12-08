@@ -61,6 +61,13 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     view.draw(world.camera, frame);
     require(view.upscaling_status().resets == resets + 1U && view.capture().size() == 197U * 133U * 4U,
             "Odd-size resize must replace reconstruction resources and reset history exactly once.");
+    auto const reflection_resets = view.upscaling_status().resets;
+    world.camera.reflected_y = true;
+    view.draw(world.camera, frame);
+    require(view.upscaling_status().resets == reflection_resets + 1U,
+            "Changing camera film reflection must reset FSR history exactly once.");
+    view.draw(world.camera, frame);
+    require(view.upscaling_status().resets == reflection_resets + 1U, "A stable reflected camera must retain its FSR history.");
     world.camera.far_distance_m = 0.0F;
     view.draw(world.camera, frame);
     require(view.upscaling_status().effective_quality == 2U, "Infinite forward-Z projection must remain supported.");
@@ -74,6 +81,14 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     require(generated && generated->depth && generated->motion && generated->render_width == 197U && generated->display_width == 197U &&
                 !generated->depth_inverted && generated->depth_infinite,
             "Native-resolution frame generation needs real forward-Z depth and motion resources.");
+    require(generated->camera_up[1] == -1.F && generated->camera_right[0] == 1.F && generated->camera_forward[2] == 1.F,
+            "Frame generation must receive the actual reflected film up direction without changing right or forward.");
+    world.camera.reflected_y = false;
+    view.draw(world.camera, frame);
+    require(view.frame_generation_inputs()->reset && view.frame_generation_inputs()->camera_up[1] == 1.F,
+            "Native-resolution presentation inputs must reset when reflected film orientation changes.");
+    view.draw(world.camera, frame);
+    require(!view.frame_generation_inputs()->reset, "Stable presentation inputs must not keep resetting after a reflection change.");
     require(view.hudless_texture().resource && view.overlay_texture().resource,
             "Frame generation must separate scene color from viewport overlays.");
     auto const overlay = device.read_rgba(*view.overlay_texture().resource, renderer::PreviewTexture::state);
@@ -92,7 +107,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
             "Unsupported projection must report a full-resolution fallback and disable incompatible presentation inputs.");
     device.wait_idle();
     std::cout << "FSR " << initial.provider
-              << ": HDR reconstruction, history, resize, infinite depth and native/upscaled presentation inputs passed.\n";
+              << ": HDR reconstruction, history, resize, reflected film, infinite depth and native/upscaled presentation inputs passed.\n";
 }
 } // namespace
 

@@ -381,6 +381,7 @@ MaterialAsset read_material(Json const& serialized, MaterialMask& present) {
                 break;
         }
     }
+    validate_material_medium(result.surface);
     return result;
 }
 
@@ -483,13 +484,15 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
 
 Json write_terrain(TerrainSource const& source, std::filesystem::path const& project_root) {
     validate_terrain(source);
-    Json result{{"version", 1U},
+    Json result{{"version", 2U},
                 {"columns", source.columns},
                 {"rows", source.rows},
                 {"width_m", source.width_m},
                 {"depth_m", source.depth_m},
                 {"height_scale_m", source.height_scale_m},
-                {"uv_tile_m", source.uv_tile_m}};
+                {"uv_tile_m", source.uv_tile_m},
+                {"chunk_cells", source.chunk_cells},
+                {"lod_error_pixels", source.lod_error_pixels}};
     if (!source.heights.empty()) {
         std::vector<std::uint8_t> bytes(source.heights.size() * sizeof(float));
         for (std::size_t index = 0U; index < source.heights.size(); ++index) {
@@ -504,7 +507,8 @@ Json write_terrain(TerrainSource const& source, std::filesystem::path const& pro
 }
 
 TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& project_root) {
-    if (read_unsigned(recipe.at("version"), 1U) != 1U) {
+    auto const version = read_unsigned(recipe.at("version"), 2U);
+    if (version != 1U && version != 2U) {
         throw std::runtime_error("Unsupported native terrain recipe version.");
     }
     TerrainSource source{.columns = static_cast<unsigned>(read_unsigned(recipe.at("columns"), 1025U)),
@@ -513,7 +517,9 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
                          .depth_m = read_number(recipe.at("depth_m")),
                          .height_scale_m = read_number(recipe.at("height_scale_m")),
                          .uv_tile_m = read_number(recipe.at("uv_tile_m")),
-                         .heights = {}};
+                         .heights = {},
+                         .chunk_cells = version == 1U ? 1024U : static_cast<unsigned>(read_unsigned(recipe.at("chunk_cells"), 1024U)),
+                         .lod_error_pixels = version == 1U ? 0.0F : read_number(recipe.at("lod_error_pixels"))};
     validate_terrain(source);
     if (auto const data = recipe.find("heights_f32le"); data != recipe.end()) {
         auto const bytes = load_bulk(project_root, *data);
@@ -536,18 +542,21 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
 
 Json write_sky(ProceduralSkyParameters const& sky) {
     validate_procedural_sky(sky);
-    return {{"version", 1U},
+    return {{"version", 2U},
             {"rayleigh_density", sky.rayleigh_density},
             {"mie_density", sky.mie_density},
             {"mie_anisotropy", sky.mie_anisotropy},
             {"observer_altitude_m", sky.observer_altitude_m},
             {"ground_albedo", sky.ground_albedo},
+            {"ozone_density", sky.ozone_density},
+            {"multiple_scattering", sky.multiple_scattering},
             {"width", sky.width},
             {"height", sky.height}};
 }
 
 ProceduralSkyParameters read_sky(Json const& recipe) {
-    if (read_unsigned(recipe.at("version"), 1U) != 1U) {
+    auto const version = read_unsigned(recipe.at("version"), 2U);
+    if (version != 1U && version != 2U) {
         throw std::runtime_error("Unsupported native sky recipe version.");
     }
     ProceduralSkyParameters result{.rayleigh_density = read_number(recipe.at("rayleigh_density")),
@@ -556,7 +565,9 @@ ProceduralSkyParameters read_sky(Json const& recipe) {
                                    .observer_altitude_m = read_number(recipe.at("observer_altitude_m")),
                                    .ground_albedo = recipe.at("ground_albedo").get<std::array<float, 3U>>(),
                                    .width = static_cast<unsigned>(read_unsigned(recipe.at("width"), 1024U)),
-                                   .height = static_cast<unsigned>(read_unsigned(recipe.at("height"), 512U))};
+                                   .height = static_cast<unsigned>(read_unsigned(recipe.at("height"), 512U)),
+                                   .ozone_density = version >= 2U ? read_number(recipe.at("ozone_density")) : 0.F,
+                                   .multiple_scattering = version >= 2U ? recipe.at("multiple_scattering").get<bool>() : false};
     validate_procedural_sky(result);
     return result;
 }
@@ -659,15 +670,16 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
         }
     }
     if (auto const recipe = payload.find("terrain"); recipe != payload.end()) {
-        asset.terrain = read_terrain(*recipe, project_root);
-        if (asset.primitives.size() != 1U || asset.slots.size() != 1U) {
-            throw std::runtime_error("A native terrain must contain exactly one section and one material slot.");
+        auto       source = read_terrain(*recipe, project_root);
+        auto const columns = (source.columns - 2U) / source.chunk_cells + 1U;
+        auto const rows = (source.rows - 2U) / source.chunk_cells + 1U;
+        if (asset.slots.size() != 1U || asset.primitives.size() != static_cast<std::size_t>(columns) * rows ||
+            std::ranges::any_of(asset.primitives, [](auto const& primitive) { return primitive.slot != 0U; })) {
+            throw std::runtime_error("A native terrain must retain its complete chunk grid and one shared material slot.");
         }
         // The recipe is authoritative. Regeneration prevents stale cached mesh
         // data from silently disagreeing with the editable heightfield.
-        asset.primitives.front().mesh = build_terrain_mesh(*asset.terrain);
-        asset.primitives.front().authored_outward_normals = false;
-        asset.primitives.front().cylindrical_bounds = false;
+        rebuild_terrain_geometry(asset, std::move(source));
     }
     return asset;
 }

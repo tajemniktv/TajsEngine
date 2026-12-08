@@ -24,6 +24,10 @@ public struct GpuAdvancedMaterial
     public float4 scatter_retroreflection; // Scatter, phase g, retroreflection, bump height in metres.
     public float4 multiscatter_color;
     public uint4 scatter_maps; // Strength A, color RGB, retroreflection R, height R.
+    public float4 medium_inside_absorption;
+    public float4 medium_inside_scattering;
+    public float4 medium_outside_absorption;
+    public float4 medium_outside_scattering;
 };
 
 // Source SceneInstance rows are shared by raster, visibility reconstruction,
@@ -45,6 +49,16 @@ public bool material_is_unlit(GpuMaterialLayers layers)
 public bool material_is_blended(GpuMaterialLayers layers)
 {
     return (uint(layers.diffuse_transmission.w) & 2u) != 0u;
+}
+
+public bool material_is_null_interface(GpuMaterialLayers layers)
+{
+    return (uint(layers.diffuse_transmission.w) & 16u) != 0u;
+}
+
+public bool material_has_explicit_boundary(GpuMaterialLayers layers)
+{
+    return (uint(layers.diffuse_transmission.w) & (16u | 32u | 64u)) != 0u;
 }
 
 struct LayerCoordinates
@@ -116,6 +130,20 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.scatter_anisotropy = advanced.scatter_retroreflection.y;
     result.multiscatter_color = saturate(advanced.multiscatter_color.rgb * layer_sample(advanced.scatter_maps.y, coordinates).rgb);
     result.scatter_volume = layers.transmission.y > 0.0;
+    result.interface_ior = advanced.medium_inside_scattering.w;
+    result.interface_thin = (uint(layers.diffuse_transmission.w) & 8u) != 0u;
+    result.null_interface = material_is_null_interface(layers);
+    result.medium_interface = (uint(layers.diffuse_transmission.w) & 32u) != 0u;
+    result.medium_inside_absorption = advanced.medium_inside_absorption.rgb;
+    result.medium_inside_scattering = advanced.medium_inside_scattering.rgb;
+    result.medium_inside_anisotropy = advanced.medium_inside_absorption.w;
+    result.medium_outside_absorption = advanced.medium_outside_absorption.rgb;
+    result.medium_outside_scattering = advanced.medium_outside_scattering.rgb;
+    result.medium_outside_anisotropy = advanced.medium_outside_absorption.w;
+    if (result.interface_ior > 0.0)
+    {
+        result.ior = result.interface_ior;
+    }
     // A missing anisotropy image is +T with full strength, not a white RGB texel.
     const float3 anisotropy_map = advanced.maps.z != 0u ? layer_sample(advanced.maps.z, coordinates).rgb : float3(1.0, 0.5, 1.0);
     result.anisotropy = saturate(advanced.anisotropy_glossiness.x * anisotropy_map.b);

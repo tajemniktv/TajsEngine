@@ -10,6 +10,7 @@
 #include "engine/renderer/frame/frame_targets.h"
 #include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 #include "engine/renderer/reconstruction/view_history.h"
 #include "engine/renderer/reconstruction/fsr_upscaler.h"
@@ -24,6 +25,11 @@ struct SurfaceIdImage {
     unsigned                     width;
     unsigned                     height;
     std::vector<scene::EntityId> pixels;
+};
+
+struct LightingDrawCounts {
+    GeometryDrawCounts geometry;
+    unsigned           fullscreen_resolves = 0;
 };
 
 class Renderer {
@@ -68,8 +74,11 @@ public:
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
     PassTimings const& timings() const { return timings_; }
     FramePlan const& frame_plan() const { return last_plan_; }
+    LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
+    TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
 
 private:
+    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
@@ -77,8 +86,8 @@ private:
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& view_projection) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, DirectX::XMMATRIX const& inverse_view,
                         FrameOptions const& options) const;
-    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& inverse_view) const;
-    void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view) const;
+    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& centered_inverse_projection);
+    void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, bool hybrid) const;
     void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
@@ -99,8 +108,15 @@ private:
     std::shared_ptr<RenderResources> resources_;
     PassTimings                      timings_;
     FramePlan                        last_plan_;
+    LightingDrawCounts               lighting_draws_;
     PreviewInputs                    last_preview_inputs_{};
     scene::Camera                    last_camera_{};
+    // Authoring/collision snapshots stay full resolution. Only the renderer's
+    // transactional publication substitutes a camera-selected terrain mesh.
+    std::optional<scene::RenderWorldSnapshot> terrain_source_;
+    std::vector<unsigned>                     terrain_levels_;
+    TerrainLodStatus                          terrain_lod_status_{};
+    bool                                      terrain_ray_queries_ = false;
 
     struct FrameSlot {
         graphics::GpuTimestamps                               timestamps;

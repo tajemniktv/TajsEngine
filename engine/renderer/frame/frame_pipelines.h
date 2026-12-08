@@ -30,7 +30,8 @@ private:
         composition_pipeline_, view_layer_pipeline_, refractive_layer_pipeline_, path_denoise_pipeline_, shared_surface_pipeline_,
         software_primary_pipeline_, primary_lighting_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_,
         blended_refraction_depth_pipeline_, blended_refraction_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_,
-        visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
+        visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_, surface_prepassed_pipeline_,
+        shared_surface_prepassed_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
 };
 } // namespace tajs::renderer

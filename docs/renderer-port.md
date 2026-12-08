@@ -68,6 +68,42 @@ path output. It does not display raster lighting under a successful path label.
 The editor warning includes primary-provider fallbacks; capture reports expose the
 primary choice alongside lighting providers.
 
+## Camera projection and authored handedness
+
+Evaluating an authored camera produces a proper view rotation from its right and
+forward axes. The evaluated `Camera::reflected_y` records whether the authored up
+axis has the opposite sign to that rotation's up axis. A reflected camera negates
+the projection's vertical scale, preserving the authored film orientation for
+perspective and orthographic views. The native document retains the original
+transform; this derived flag is not an additional serialized camera setting.
+`create_default_level(Camera)` restores the reflected up axis when reconstructing
+that transform, and capture metadata includes `camera.reflected_y`.
+
+All camera providers consume the same view/projection contract: direct raster,
+visibility-buffer and software primary, their path-lighting variants, and
+independent Path Reference. Reflection changes projected triangle winding.
+`instance_surface` compensates the camera-facing orientation used by coverage and
+material normals, after computing the authored tangent handedness. It does not
+also reverse the rasterizer's front-face convention. Directional and local
+shadow-map vertex paths explicitly opt out because their light projections do
+not inherit the camera reflection. Native points and lines retain their authored
+normal convention and bypass triangle-facing rejection; their shared-primary
+physical face comes from the normal/view dot product.
+
+Sky preview uses the same primary-ray helper as the ray paths. It unprojects
+depth zero and an intermediate depth through the centered inverse projection,
+avoiding the zero homogeneous W at an infinite perspective far plane. Orthographic
+pixels use parallel directions, and camera translation is excluded from direction
+reconstruction so a large world origin cannot erase those differences. The
+centered projection retains the current camera jitter and reflected film mapping.
+
+A film-reflection change invalidates TAA and FSR reconstruction history and changes
+the unjittered matrix that keys path accumulation. A stable reflected camera can
+retain those histories normally. Frame-generation inputs export the authored up
+direction, including the reflection, alongside the unchanged right and forward
+directions. Editor gizmo scale and selection framing use absolute projection
+scales; projection itself retains the sign required by rendering and picking.
+
 ## Frame and resource ownership
 
 `Renderer` coordinates publication and pass execution. `RenderScene` owns per-view
@@ -321,12 +357,12 @@ on the RX 5700 XT target. The following source families remain explicit future w
 
 | Family | Current boundary |
 | --- | --- |
-| GPU geometry | Triangle visibility-buffer resolve, depth pyramid, conservative instance occlusion culling, frustum compaction and indexed indirect draws are implemented. Meshlet/cluster LOD, grouped arenas, fused lighting resolve and virtualized geometry remain future work. |
+| GPU geometry | Triangle visibility-buffer resolve, depth pyramid, conservative instance occlusion culling, frustum compaction and indexed indirect draws are implemented. Triangle lighting now reconstructs and shades the winning visibility sample in a fullscreen pass, with point/line depth-equal fallback. Meshlet/cluster LOD, grouped arenas and virtualized geometry remain future work. |
 | Virtualized geometry and fine directional shadow pages | Parked until a measured baseline justifies their memory and scheduling complexity; cascades provide the current directional map path |
 | Terrain and deformation | Editable native heightfields, glTF/FBX skinning and morphs, previous-pose motion and ray publication are implemented. Terrain streaming/clipmaps, particles and GPU placement streams remain future work. |
 | Native upscaling and frame generation | Signed FSR providers are integrated with independent render/display extents, HDR input, depth/motion/history, and a proxy swapchain with separate UI composition. Actual provider availability is reported; SDK version is not an adapter capability. |
 | Separate ray diffuse/specular accumulation budgets and screen-space indirect diffuse | No independent provider histories or SSIL pass have been added; current choices include existing AO/reflection providers, probes, and physical paths |
-| Atmosphere and participating media | Native single-scattering procedural sky and material-bound scattering are implemented. General camera/region media, volumetric clouds, multiple-scattering atmosphere and broad Godot postprocessing remain outside the current contract. |
+| Atmosphere and participating media | Native procedural sky includes ozone and approximate isotropic higher-order scattering. Path transport supports explicit homogeneous inside/outside and camera media alongside legacy material-bound scattering. Heterogeneous media, volumetric clouds, aerial perspective and broad Godot postprocessing remain outside the current contract. |
 | Streaming feedback, asynchronous acceleration residency and generalized memory admission | Whole meshes/textures, explicit view ownership, existing resource sharing, and fence retirement remain the load/lifetime model |
 | Additional source material mapping and light masks | Source features such as triplanar adapters and generated shader-material behavior require explicit native schema and rendering support |
 
@@ -342,6 +378,7 @@ The relevant tests specify these contracts:
 | Test | Checks |
 | --- | --- |
 | `renderer.frame_plan` | Product dependencies, requested/effective providers, minimal passes, and the four primary/transport choices |
+| `renderer.camera_projection` | Finite/infinite perspective, orthographic and reflected film mapping across seven primary routes; sidedness, tangent normals, sky rays and TAA/path history |
 | `renderer.primary_modes` | Shared material/identity output, inactive optical settings on unlit materials, software motion, raster-assisted accumulation, estimator switches, and missing-ray fallback |
 | `renderer.view_layers` | Alpha order and two-face accumulation, cutoff and zero coverage, classification, opaque occlusion, reactive history, matched-index and IOR-1.52 closed-slab refraction, absorption, triangle-order independence, and partial coverage |
 | `renderer.path_reconstruction` | Exact finite batch accounting, ping-pong parity, raw history preservation, and display filtering |
@@ -376,6 +413,33 @@ The Python authoring test takes the built editor executable and an optional new
 `--artifacts` directory for its isolated project and semantic traces. See
 [toolchain](toolchain.md) for the pinned shader target and native validation
 workflow.
+
+The focused camera gate passed on hardware with the D3D12 API debug layer on
+2026-12-08:
+
+```powershell
+.\cmake-build-clang-development\tests\tajs_camera_projection_test.exe .\cmake-build-clang-development\assets --hardware --debug-layer
+```
+
+`gpu-camera-correctness.log` and its JSON command/result record under
+`.codex/temp/expansion-phase2-20261208` retain that result. The fixture checks
+single-sided front/back rejection, double-sided coverage, exact durable IDs,
+unchanged authored tangent-space normals and finite radiance. An independent
+analytic pixel mapping checks the colored panels. Sky checks compare upper/lower
+hemispheres and every orthographic pixel at a large world origin. Separate CPU
+PBRT fixtures compare center/right/up source rays for ordinary LookAt and the
+authored reflected glass-of-water and teapot cameras, including managed native
+save/reopen, offline reimport and Level roundtrip.
+
+Two corrections belong to the camera fixture's numerical oracle. Its environment
+and normal texels use lossless float PFM, because RGBE decoding reconstructs each
+mantissa bin's midpoint rather than its original source value. For visible
+shared-primary material colors, the expected interval accounts for retained FP16
+vertex modulation: a float interpolation of constant one can lie just below one
+and truncate to `1 - 2^-11`. The lower color bound is therefore the authored color
+times that exact predecessor, with only eight float epsilons of arithmetic slack.
+Other radiance checks retain their original `0.0002` bound. These fixture changes
+do not modify production interpolation, render-target formats or material quality.
 
 A test's existence is not a recorded result. Keep native build/shader success,
 WARP behavior, hardware/debug validation, visual review, and performance measurements

@@ -1,10 +1,12 @@
 #include "engine/platform/heightmap_image.h"
+#include "engine/assets/native_asset_codec.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/composition.h"
 #include "engine/scene/procedural_authoring.h"
 #include "engine/scene/render_world.h"
+#include "thirdparty/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <array>
@@ -136,6 +138,61 @@ void composition_sky() {
     verify(alternate, 1U, 5.0F, true);
 }
 
+void sky_recipe_compatibility(std::filesystem::path const& root) {
+    auto const directory = std::filesystem::absolute(root) / ("sky-codec-" + asset_id_string(new_asset_id()));
+    std::filesystem::create_directories(directory);
+    AssetDatabase           database;
+    ProceduralSkyParameters recipe{.width = 16U, .height = 8U, .ozone_density = 1.7F, .multiple_scattering = false};
+    auto const              id =
+        database.create("Atmosphere recipe", EnvironmentTextureAsset{.encoded = *procedural_sky_environment(recipe), .sky = recipe});
+    auto const encoded = encode_native_asset(*database.find(id), directory);
+    auto const restored = decode_native_asset(encoded, directory);
+    require(restored.get<EnvironmentTextureAsset>()->sky == recipe,
+            "Native version-two skies must retain explicit ozone density and scattering selection.");
+    auto  legacy = nlohmann::json::parse(encoded);
+    auto& legacy_recipe = legacy["payload"]["sky"];
+    legacy_recipe["version"] = 1U;
+    legacy_recipe.erase("ozone_density");
+    legacy_recipe.erase("multiple_scattering");
+    auto const  old = decode_native_asset(legacy.dump(), directory);
+    auto const& old_sky = *old.get<EnvironmentTextureAsset>();
+    recipe.ozone_density = 0.F;
+    recipe.multiple_scattering = false;
+    require(old_sky.sky == recipe && old_sky.encoded == *procedural_sky_environment(recipe),
+            "Version-one recipes must reopen without silently enabling newly added ozone or higher scattering orders.");
+    auto const rejects = [](auto&& operation) {
+        try {
+            operation();
+        } catch (std::exception const&) {
+            return true;
+        }
+        return false;
+    };
+    auto malformed = nlohmann::json::parse(encoded);
+    malformed["payload"]["sky"]["multiple_scattering"] = 1U;
+    require(rejects([&] { static_cast<void>(decode_native_asset(malformed.dump(), directory)); }),
+            "A malformed numeric sky toggle must not be accepted as a native boolean.");
+    malformed = nlohmann::json::parse(encoded);
+    malformed["payload"]["sky"]["ozone_density"] = -1.F;
+    require(rejects([&] { static_cast<void>(decode_native_asset(malformed.dump(), directory)); }),
+            "Native sky load must validate ozone density before generating a product.");
+    auto const original = database.find(id)->get<EnvironmentTextureAsset>()->sky;
+    require(
+        rejects([&] {
+            static_cast<void>(apply_asset_edit(
+                database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = "multiple_scattering", .value = "yes"}));
+        }) &&
+            database.find(id)->get<EnvironmentTextureAsset>()->sky == original,
+        "A rejected sky toggle edit must preserve the previous immutable recipe.");
+    static_cast<void>(apply_asset_edit(
+        database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = "ozone_density", .value = "2.5"}));
+    static_cast<void>(apply_asset_edit(
+        database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = "multiple_scattering", .value = "true"}));
+    auto const edited = database.find(id)->get<EnvironmentTextureAsset>()->sky;
+    require(edited && edited->ozone_density == 2.5F && edited->multiple_scattering,
+            "The same sky authoring operations used by the editor must update both new native parameters.");
+}
+
 void history_and_reopen(std::filesystem::path const& root) {
     auto const directory = std::filesystem::absolute(root) / asset_id_string(new_asset_id());
     auto const path = directory / "Procedural.tproject";
@@ -249,6 +306,7 @@ int main(int argc, char** argv) {
     try {
         heightmap_precision();
         composition_sky();
+        sky_recipe_compatibility(argv[1]);
         history_and_reopen(argv[1]);
         std::cout << "Terrain/sky authoring, precise image import, immutable publication, undo/redo and native reopen passed.\n";
         return 0;

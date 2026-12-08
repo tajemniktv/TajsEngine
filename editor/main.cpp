@@ -355,7 +355,7 @@ std::filesystem::path assets_directory() {
 void write_property_list(std::ostream& out) {
     using namespace tajs::scene;
     constexpr std::array kinds{"number", "linear_rgb", "boolean", "path"};
-    constexpr std::array units{"-", "m", "cd/m2"};
+    constexpr std::array units{"-", "m", "cd/m2", "1/m"};
     out << "property\ttype\tunit\treset\nname\tstring\t-\tfalse\n";
     for (auto const property : local_position_properties) {
         out << property << "\tnumber\tm\tfalse\n";
@@ -371,6 +371,11 @@ void write_property_list(std::ostream& out) {
             out << key << "\tnumber\t-\tfalse\n";
         }
     }
+    for (auto const& group : {camera_absorption_properties, camera_scattering_properties}) {
+        for (auto const key : group) {
+            out << key << "\tnumber\t1/m\tfalse\n";
+        }
+    }
     out << "visibility.visible\tboolean\t-\tfalse\n"
            "camera.near\tnumber\tm\tfalse\n"
            "camera.far\tnumber\tm\tfalse\n"
@@ -379,6 +384,7 @@ void write_property_list(std::ostream& out) {
            "camera.aspect\tnumber\t-\tfalse\n"
            "camera.width\tnumber\tm\tfalse\n"
            "camera.height\tnumber\tm\tfalse\n"
+           "camera.medium_anisotropy\tnumber\t-\tfalse\n"
            "environment.strength\tnumber\tcd/m2\tfalse\n"
            "environment.yaw\tnumber\tdegrees\tfalse\n"
            "environment.pitch\tnumber\tdegrees\tfalse\n"

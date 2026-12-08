@@ -8,6 +8,7 @@ namespace tajs::assets {
 MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value);
 MaterialValue material_property_value(assets::SurfaceMaterial const& material, MaterialProperty property);
 assets::TextureBinding const& material_texture(assets::SurfaceMaterial const& material, MaterialProperty property);
+void validate_material_medium(assets::SurfaceMaterial const& material);
 } // namespace tajs::assets
 
 namespace tajs::assets::material_detail {

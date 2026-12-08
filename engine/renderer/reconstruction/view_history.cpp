@@ -84,11 +84,12 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
     XMFLOAT4X4 stable_view{};
     XMStoreFloat4x4(&stable_view, view * projection);
     if (!same_temporal_lighting_inputs(options, temporal_inputs_) || camera.near_distance_m != temporal_near_ ||
-        camera.far_distance_m != temporal_far_) {
+        camera.far_distance_m != temporal_far_ || camera.reflected_y != temporal_reflected_y_) {
         temporal_frames_ = 0U;
     }
     temporal_near_ = camera.near_distance_m;
     temporal_far_ = camera.far_distance_m;
+    temporal_reflected_y_ = camera.reflected_y;
     if (temporal_frames_ == 0U || !same_view(stable_view, temporal_camera_)) {
         temporal_settle_ = temporal_phases;
         temporal_camera_ = stable_view;
@@ -104,13 +105,20 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
 void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera const& camera, unsigned const bounces,
                              bool const raster_primary) {
     ensure_path_history();
+    std::array const medium{camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z, camera.medium_scattering.x,
+                            camera.medium_scattering.y, camera.medium_scattering.z, camera.medium_anisotropy};
+    bool const       medium_changed = medium != path_camera_medium_;
+    if (medium_changed) {
+        lighting_changed();
+    }
     if (path_bounces_ != bounces || path_raster_primary_ != raster_primary || path_near_ != camera.near_distance_m ||
-        path_far_ != camera.far_distance_m || !same_view(path_view_, view_projection)) {
+        path_far_ != camera.far_distance_m || medium_changed || !same_view(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_bounces_ = bounces;
         path_raster_primary_ = raster_primary;
         path_near_ = camera.near_distance_m;
         path_far_ = camera.far_distance_m;
+        path_camera_medium_ = medium;
         path_samples_ = 0U;
         path_frames_ = 0U;
     }

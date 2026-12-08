@@ -3,6 +3,9 @@
 #include "engine/assets/mesh_asset.h"
 #include "engine/core/image_pixels.h"
 
+#include <array>
+#include <span>
+
 namespace tajs::assets {
 struct TerrainSource {
     unsigned columns = 65U;
@@ -14,6 +17,11 @@ struct TerrainSource {
     // Empty denotes an exactly flat field. Otherwise one dimensionless sample
     // per grid vertex; sculpting can extend above or below the imported range.
     std::vector<float> heights;
+
+    // Power-of-two cells per chunk. Partial outer chunks retain the original
+    // sample grid. Zero screen error explicitly selects full geometry.
+    unsigned chunk_cells = 64U;
+    float    lod_error_pixels = 2.0F;
 
     bool operator==(TerrainSource const&) const = default;
 };
@@ -29,10 +37,36 @@ struct TerrainBrush {
     float            target_height_m = 0.0F;
 };
 
+using TerrainStrokePoint = std::array<float, 2U>;
+
+struct TerrainMeshLevel {
+    std::shared_ptr<MeshAsset const> mesh;
+    // Conservative vertical separation from the authored piecewise-planar
+    // heightfield, in local metres. Boundaries remain exactly full resolution.
+    float maximum_error_m = 0;
+};
+
+struct TerrainChunkGeometry {
+    unsigned                      first_column = 0, first_row = 0;
+    unsigned                      cell_columns = 0, cell_rows = 0;
+    std::vector<TerrainMeshLevel> levels;
+};
+
+struct StaticMeshAsset;
+
 void validate_terrain(TerrainSource const& source);
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source);
+std::vector<std::shared_ptr<TerrainChunkGeometry const>>
+build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_source = nullptr,
+                     std::span<std::shared_ptr<TerrainChunkGeometry const> const> previous_chunks = {});
+// Keeps the ordinary material/collision contract. Unchanged chunks reuse their
+// immutable products; the native recipe remains the only authored geometry.
+void rebuild_terrain_geometry(StaticMeshAsset& asset, TerrainSource source);
 TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsigned rows);
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::RgbaImage const& image);
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::LinearImage const& image);
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush);
+// Resamples the complete polyline at a fixed fraction of brush radius, not at
+// pointer-event frequency. The entire stroke has strong exception safety.
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points);
 } // namespace tajs::assets

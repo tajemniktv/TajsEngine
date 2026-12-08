@@ -8,6 +8,10 @@ import materials.pbr;
 
 public void require_coverage(Surface input, bool front_face)
 {
+    if (material_is_null_interface(surface_layers(input)))
+    {
+        discard;
+    }
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
     if (!front && input.emissive_sided.y == 0u)
     {

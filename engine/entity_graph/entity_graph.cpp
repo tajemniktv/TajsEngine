@@ -322,16 +322,19 @@ DirectX::XMMATRIX Camera::view() const {
 }
 
 DirectX::XMMATRIX Camera::projection(float const aspect) const {
+    float const image_y = reflected_y ? -1.F : 1.F;
     if (projection_kind == CameraProjection::Orthographic) {
-        return XMMatrixOrthographicLH(orthographic_width_m, orthographic_height_m, near_distance_m, far_distance_m);
+        auto projection = XMMatrixOrthographicLH(orthographic_width_m, orthographic_height_m, near_distance_m, far_distance_m);
+        projection.r[1] *= image_y;
+        return projection;
     }
     float sine{};
     float cosine{};
     XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5F));
     float const height = cosine / sine;
     float const depth = far_distance_m == 0.0F ? 1.0F : far_distance_m / (far_distance_m - near_distance_m);
-    return XMMatrixSet(height / (aspect_ratio > 0.0F ? aspect_ratio : aspect), 0.0F, 0.0F, 0.0F, 0.0F, height, 0.0F, 0.0F, 0.0F, 0.0F,
-                       depth, 1.0F, 0.0F, 0.0F, -near_distance_m * depth, 0.0F);
+    return XMMatrixSet(height / (aspect_ratio > 0.0F ? aspect_ratio : aspect), 0.0F, 0.0F, 0.0F, 0.0F, height * image_y, 0.0F, 0.0F, 0.0F,
+                       0.0F, depth, 1.0F, 0.0F, 0.0F, -near_distance_m * depth, 0.0F);
 }
 
 void Camera::move(float const forward_distance, float const right_distance, float const up_distance) {
@@ -368,7 +371,8 @@ EntityId allocate_entity_id(EntityWorld& document) {
 
 void validate_camera_clip(Camera const& camera) {
     validate_camera_clip(CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees, camera.projection_kind,
-                                         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m});
+                                         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m,
+                                         camera.medium_absorption, camera.medium_scattering, camera.medium_anisotropy});
 }
 
 void validate_camera_clip(CameraComponent const& camera) {
@@ -389,6 +393,17 @@ void validate_camera_clip(CameraComponent const& camera) {
     auto const depth = camera.far_distance_m == 0.0F ? 1.0F : camera.far_distance_m / (camera.far_distance_m - camera.near_distance_m);
     if (!std::isfinite(depth * camera.near_distance_m)) {
         throw std::runtime_error("The camera clipping range is too large to project.");
+    }
+    auto const valid_coefficients = [](DirectX::XMFLOAT3 value) {
+        return std::isfinite(value.x) && value.x >= 0.F && std::isfinite(value.y) && value.y >= 0.F && std::isfinite(value.z) &&
+               value.z >= 0.F;
+    };
+    if (!valid_coefficients(camera.medium_absorption) || !valid_coefficients(camera.medium_scattering) ||
+        !std::isfinite(camera.medium_anisotropy) || camera.medium_anisotropy <= -1.F || camera.medium_anisotropy >= 1.F ||
+        !valid_coefficients({camera.medium_absorption.x + camera.medium_scattering.x,
+                             camera.medium_absorption.y + camera.medium_scattering.y,
+                             camera.medium_absorption.z + camera.medium_scattering.z})) {
+        throw std::runtime_error("Camera medium needs finite nonnegative extinction and anisotropy strictly between -1 and 1.");
     }
 }
 

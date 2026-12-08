@@ -20,14 +20,16 @@ Transparent and refractive view layers retain their existing ordered composition
 | Depth pyramid | Optional maximum-depth reduction | Conservative current-frame Hi-Z |
 | Occlusion culling | Optional AABB tests and stable compaction | Fewer indexed indirect camera instances |
 | Surface | Raster material evaluation or fullscreen visibility decoding | Normal/roughness, geometric normal, motion, durable entity ID, optional primary material products |
+| Lighting | Direct raster shading, software-primary shading, or fullscreen visibility lighting resolve | Scene-linear HDR lighting |
 
 These are separately scheduled and timed stages. Enabling occlusion deliberately
 adds a coverage draw and a pyramid build; it can avoid subsequent surface and
 lighting geometry/material work. It does not guarantee a net speedup. Compare
 equal output quality and the total frame time, including the prepass and pyramid,
 on representative scenes before selecting a project default. Visibility decoding
-replaces camera surface material rasterization; ordinary raster lighting currently
-retains its established depth-equal material replay.
+replaces camera surface material rasterization. VisBuffer lighting also resolves
+the winning triangle directly, so its lighting stage records no indexed triangle
+draws. The direct raster control retains its established depth-equal material replay.
 
 ## Primitive identity and geometry
 
@@ -93,6 +95,15 @@ as direct rasterization. Raster-assisted path frames use the same deterministic
 stochastic coverage sample as their direct raster counterpart. Ordinary blended
 view layers do not silently become opaque depth occluders.
 
+An authored reflected camera retains a proper view rotation and restores its film
+orientation with a signed vertical projection scale. The identity image still
+stores raw raster front-facing orientation. Both raster material evaluation and
+visibility reconstruction compensate that orientation for camera reflection while
+preserving the authored tangent handedness. Shadow-map vertex paths opt out of
+the camera compensation because they use independent light projections. See the
+[camera contract](renderer-port.md#camera-projection-and-authored-handedness) for
+software/path rays, sky reconstruction and history behavior.
+
 The fullscreen resolve fetches the visible triangle's original vertices and
 solves homogeneous interpolation equations at the current pixel. This supports
 perspective and orthographic projections, including triangles crossing the near
@@ -109,6 +120,31 @@ normal-map tangent reconstruction, and color-space rules.
 Motion uses the same local surface point transformed by the previous instance
 and camera matrices. Entity correspondence, removal/reinsertion behavior, and
 resize history invalidation remain owned by the existing surface-history system.
+
+### Visibility lighting resolve
+
+`ShadeVisibility` uses the same triangle reconstruction module as the surface
+resolve, then evaluates the complete material and calls the shared surface
+lighting implementation in one fullscreen pass. It consumes the directional
+visibility, ambient occlusion, local light/shadow and probe products already
+selected by the frame plan. This combines triangle decoding, material evaluation
+and lighting without a second geometry rasterization or wide material guide
+allocation. Material sampling retains explicit same-triangle gradients rather
+than reading back the quantized normal/roughness guide.
+
+The normal/motion/ID pass remains separate: light visibility and ambient
+occlusion consume those products before lighting. This is not a merger of every
+surface, visibility and lighting stage, nor a claim of lower frame time without
+measurement. The additional decode trades native triangle replay for per-pixel
+vertex fetch and interpolation work. The ordinary raster, shared-primary path
+transport, ordered view layers and software-primary routes keep their existing
+implementations.
+
+Points and lines do not enter the triangle identity atlas. After the fullscreen
+triangle lighting resolve, their native depth-equal draws overwrite exactly the
+pixels where their earlier surface pass won depth. Hidden point/line samples
+remain rejected. Their shading and coverage do not reinterpret line or point IDs
+as triangle indices.
 
 Shared primary surfaces use an eighth `R16G16B16A16_FLOAT` target for vertex
 modulation. This retains vertex color separately from the compact albedo guide,
@@ -146,6 +182,63 @@ coverage and shading. Its fixtures cover durable identities with matching low
 words, real hidden-instance removal, alpha holes, transformed UV1 normal maps,
 large UV offsets, perspective gradients, camera/object motion, orthographic
 projection, odd viewport resize, a near-plane-crossing sheet, and empty scenes.
+Lighting comparisons include textured coat, anisotropy, sheen and iridescence,
+an unshadowed local-light control, hard/filtered local maps, ray shadows,
+screen/ray ambient occlusion, mirrored transforms and back-face views.
+`renderer.primitive_topology` also verifies exact mixed triangle/line/point depth,
+material and emission behavior through the visibility lighting path.
+`renderer.camera_projection` additionally checks reflected and ordinary cameras
+across finite/infinite perspective and orthographic projection, including direct
+raster, VisBuffer, software primary, their path-lighting variants and independent
+Path Reference. It checks coverage, durable IDs, authored tangent normals, sky
+directions and temporal/path resets. Its hardware/API-debug run passed on
+2026-12-08; the [renderer verification entry](renderer-port.md#verification-entry-points)
+records the command, evidence and format-aware fixture expectations.
+
+`Renderer::lighting_draws()` reports CPU-recorded fullscreen resolves and native
+indexed commands by topology. Its counters increment next to the actual command
+recording calls; indirect commands count even when GPU culling later yields zero
+instances. Tests require native triangle commands in the direct control, zero in
+VisBuffer lighting, one fullscreen lighting resolve, and retained native line/point
+commands in the mixed fixture. These counters establish removed command recording,
+not a GPU timing improvement or a count of executed visible primitives.
+
+The 2026-12-08 hardware run passed with the D3D12 API debug layer enabled:
+
+```powershell
+.\cmake-build-clang-development\tests\tajs_visibility_pipeline_test.exe .\cmake-build-clang-development\assets --hardware --debug-layer
+```
+
+The recorded lighting commands were:
+
+| Fixture | Direct indexed triangle commands | VisBuffer indexed triangle commands | VisBuffer fullscreen lighting resolves |
+| --- | --- | --- | --- |
+| Perspective sheet and rear box, each of the four local-light/shadow controls | 2 | 0 | 1 |
+| Orthographic, mirrored and back-face views, each | 2 | 0 | 1 |
+| Near-plane-crossing sheet | 1 | 0 | 1 |
+
+Every comparison preserves exact surface IDs and limits every display RGBA
+channel to three code values of the direct raster result. HDR values must be
+finite; their maximum absolute difference is logged separately rather than
+treated as bitwise equality. The final run reported maximum HDR differences
+from `0.000127245` to `0.0501719` across those fixtures. Terrain additionally
+checks an analytic unlit material value through raster, VisBuffer and both path
+primary modes. `gpu-visibility-final.log` and `gpu-visibility-final.json` under
+`.codex/temp/expansion-phase2-20261208` retain the command and
+per-fixture output. Use `--diagnostics <directory>` to save paired display,
+normal and radiance captures when an image comparison fails.
+
+The local-light fixture deliberately avoids a nearest-shadow-texel tie. At its
+original light height of `1.30 m`, independent double-precision projection places
+one rear-box receiver near shadow row `356.999845`; raster and analytic
+interpolation rounding selected different
+nearest texels and different filtered-kernel anchors. Only that pixel differed:
+the hard-shadow HDR delta `0.319297` matched the complete point-light contribution,
+while the unshadowed and ray-shadow controls passed the strict image threshold.
+Moving the fixture light up by `0.01 m` places that receiver at row `357.687`,
+away from the discontinuity. All four controls then pass. This corrects the
+test's numerical degeneracy without changing production interpolation, shadow
+precision or the three-code-value image threshold.
 
 `Renderer::capture_culling_counts()` is an explicit diagnostic operation. It
 reads all per-batch indirect instance counts in one submission to demonstrate
@@ -211,7 +304,7 @@ not complete feature or performance parity:
 | Area | Native TajsEngine scope | Further Synapse-style work |
 | --- | --- | --- |
 | Camera culling | Stable instance frustum and conservative current-frame Hi-Z compaction | Mesh/chunk hierarchies, GPU Morton construction and optional meshlet execution |
-| Visibility | Triangle/instance identity plus material surface decode | A fused visibility lighting resolve; current raster lighting still replays geometry |
+| Visibility | Triangle/instance identity, shared surface decode and fused material/lighting resolve without triangle replay | Representative bandwidth, occupancy and total-frame comparisons; further guide-pass fusion only where dependencies permit |
 | Local lights | Light-tree rejection and on-demand point/spot map arrays | Forward+ cluster lists and GPU shadow atlas allocation |
 | Directional shadows | Camera-fitted cached cascades | Separate static/dynamic GPU shadow compaction and atlas policies |
 | Transparent surfaces | Ordered alpha and refractive view layers | Weighted blended OIT as a separate approximation |

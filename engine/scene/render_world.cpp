@@ -19,6 +19,7 @@ struct ResolvedPrimitive {
     assets::StaticMeshPrimitive const* primitive = nullptr;
     assets::SurfaceMaterial const*     material = nullptr;
     assets::AssetId                    material_id;
+    float                              terrain_lod_error_pixels = 0;
 };
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
@@ -35,7 +36,10 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
             material->second = database.resolve_material(id);
         }
         assets::validate_material_geometry(*primitive.mesh, material->second);
-        result.push_back({.primitive = &primitive, .material = &material->second, .material_id = id});
+        result.push_back({.primitive = &primitive,
+                          .material = &material->second,
+                          .material_id = id,
+                          .terrain_lod_error_pixels = placement.mesh.terrain ? placement.mesh.terrain->lod_error_pixels : 0.0F});
     }
     return result;
 }
@@ -75,7 +79,9 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
                             .id = entity,
                             .primitive = section++,
                             .authored_outward_normals = primitive.authored_outward_normals,
-                            .casts_shadows = component.casts_shadows});
+                            .casts_shadows = component.casts_shadows,
+                            .terrain_lods = mesh == primitive.mesh ? primitive.terrain_lods : nullptr,
+                            .terrain_lod_error_pixels = resolved.terrain_lod_error_pixels});
     }
 }
 

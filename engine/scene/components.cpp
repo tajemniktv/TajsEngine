@@ -20,12 +20,18 @@ Camera evaluate_camera(CameraComponent const& optics, FXMMATRIX world) {
                   .projection_kind = optics.projection_kind,
                   .aspect_ratio = optics.aspect_ratio,
                   .orthographic_width_m = optics.orthographic_width_m,
-                  .orthographic_height_m = optics.orthographic_height_m};
+                  .orthographic_height_m = optics.orthographic_height_m,
+                  .medium_absorption = optics.medium_absorption,
+                  .medium_scattering = optics.medium_scattering,
+                  .medium_anisotropy = optics.medium_anisotropy};
     XMStoreFloat3(&camera.position, world.r[3]);
     if (!valid_point(camera.position)) {
         throw std::invalid_argument("Entity transform produces an invalid camera position.");
     }
-    auto const orientation = direction_orientation(world);
+    auto const  orientation = direction_orientation(world);
+    auto const  up_magnitude = XMVectorAbs(world.r[1]);
+    float const up_scale = std::max({XMVectorGetX(up_magnitude), XMVectorGetY(up_magnitude), XMVectorGetZ(up_magnitude)});
+    camera.reflected_y = up_scale > 0.F && XMVectorGetX(XMVector3Dot(orientation.r[1], world.r[1] / up_scale)) < 0.F;
     auto const forward = orientation.r[2];
     camera.yaw = std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward));
     camera.pitch = std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F));

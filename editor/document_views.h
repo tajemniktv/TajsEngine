@@ -31,6 +31,13 @@ struct AssetDocumentViewState {
     float                y = 0.F;
     std::array<bool, 3>  sections{true, false, true};
     assets::TerrainBrush terrain_brush{};
+    struct TerrainStroke {
+        std::shared_ptr<assets::TerrainSource const> source;
+        assets::TerrainSource                        preview;
+        assets::TerrainBrush                         brush;
+        std::vector<assets::TerrainStrokePoint>      points;
+    };
+    std::optional<TerrainStroke> terrain_stroke{};
 };
 
 struct ProjectSettingsViewState {

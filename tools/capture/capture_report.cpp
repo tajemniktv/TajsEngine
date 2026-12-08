@@ -59,6 +59,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "ray_traced_occlusion";
         case FrameProvider::RasterLighting:
             return "raster_lighting";
+        case FrameProvider::VisibilityLighting:
+            return "visibility_lighting";
         case FrameProvider::FsrUpscaling:
             return "fsr_upscaling";
         case FrameProvider::TemporalLighting:
@@ -91,6 +93,10 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "ray_scene_unavailable";
         case FrameFallback::NonTriangleRasterPrimary:
             return "non_triangle_raster_primary";
+        case FrameFallback::MediumInterfacePrimary:
+            return "medium_interface_primary";
+        case FrameFallback::NonTriangleMediumTransport:
+            return "non_triangle_medium_transport";
         case FrameFallback::UpscalerUnavailable:
             return "upscaler_unavailable";
         case FrameFallback::OrthographicUpscaling:
@@ -115,30 +121,30 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     const auto  technique = plan.requested.technique;
     const auto  samples = report.samples_per_pixel;
     auto const& camera = report.camera;
-    out << std::format("        {{\"output\": {}, \"technique\": {},\n"
-                       "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
-                       "         \"exposure_ev\": {}, \"path_samples_per_frame\": {}, \"path_denoising\": {},\n"
-                       "         \"camera\": {{\"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
-                       "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
-                       "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}]}},\n"
-                       "         \"linear_product\": {}, \"path_sequence\": {},\n"
-                       "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
-                       "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
-                       "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}}},\n"
-                       "         \"stages\": {{\n",
-                       json_path(outputs[static_cast<unsigned>(output)].file_stem),
-                       output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
-                       samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
-                       samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
-                       plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), camera.position.x, camera.position.y,
-                       camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m,
-                       camera.far_distance_m, camera.roll,
-                       json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
-                       camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m,
-                       report.linear.empty() ? "null" : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
-                       samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
-                       json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion),
-                       json_provider(plan.reflections), json_provider(plan.diffuse), json_provider(plan.primary));
+    out << std::format(
+        "        {{\"output\": {}, \"technique\": {},\n"
+        "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
+        "         \"exposure_ev\": {}, \"path_samples_per_frame\": {}, \"path_denoising\": {},\n"
+        "         \"camera\": {{\"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
+        "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
+        "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
+        "         \"linear_product\": {}, \"path_sequence\": {},\n"
+        "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
+        "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
+        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}}},\n"
+        "         \"stages\": {{\n",
+        json_path(outputs[static_cast<unsigned>(output)].file_stem),
+        output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
+        samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
+        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
+        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), camera.position.x, camera.position.y, camera.position.z,
+        camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m, camera.roll,
+        json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"), camera.aspect_ratio,
+        camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
+        report.linear.empty() ? "null" : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
+        samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
+        json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion), json_provider(plan.reflections),
+        json_provider(plan.diffuse), json_provider(plan.primary));
     for (unsigned index = 0; index < stages.size(); ++index) {
         const auto  stage = static_cast<Stage>(index);
         const auto& pass = plan.pass(stage);

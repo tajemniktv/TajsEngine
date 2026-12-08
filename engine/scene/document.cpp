@@ -41,11 +41,15 @@ LevelDocument create_default_level(Camera camera) {
     camera_entity.name = "Camera";
     camera_entity.position = camera.position;
     auto camera_basis = XMMatrixInverse(nullptr, camera.view());
+    if (camera.reflected_y) {
+        camera_basis.r[1] = -camera_basis.r[1];
+    }
     camera_basis.r[3] = XMVectorSet(0, 0, 0, 1);
     XMStoreFloat4x4(&camera_entity.local_basis, camera_basis);
     camera_entity.components.camera =
-        CameraComponent{camera.near_distance_m, camera.far_distance_m,       camera.vertical_fov_degrees, camera.projection_kind,
-                        camera.aspect_ratio,    camera.orthographic_width_m, camera.orthographic_height_m};
+        CameraComponent{camera.near_distance_m,   camera.far_distance_m,       camera.vertical_fov_degrees,  camera.projection_kind,
+                        camera.aspect_ratio,      camera.orthographic_width_m, camera.orthographic_height_m, camera.medium_absorption,
+                        camera.medium_scattering, camera.medium_anisotropy};
     document.active_camera = camera_entity.id;
     document.insert(std::move(camera_entity));
 

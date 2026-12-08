@@ -82,6 +82,16 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::multiscatter_color_texture,
     &SurfaceMaterial::bump_texture,
     &SurfaceMaterial::bump_scale,
+    &SurfaceMaterial::interface_ior,
+    &SurfaceMaterial::interface_thin,
+    &SurfaceMaterial::null_interface,
+    &SurfaceMaterial::medium_interface,
+    &SurfaceMaterial::medium_inside_absorption,
+    &SurfaceMaterial::medium_inside_scattering,
+    &SurfaceMaterial::medium_inside_anisotropy,
+    &SurfaceMaterial::medium_outside_absorption,
+    &SurfaceMaterial::medium_outside_scattering,
+    &SurfaceMaterial::medium_outside_anisotropy,
 };
 
 template <typename T> bool equal(T const& left, T const& right) { return left == right; }
@@ -156,6 +166,16 @@ DirectX::XMFLOAT3 color(std::string_view value) {
             scene::parse_finite_number(value.substr(second + 1U))};
 }
 } // namespace
+
+void validate_material_medium(SurfaceMaterial const& material) {
+    auto const finite_sum = [](XMFLOAT3 a, XMFLOAT3 b) {
+        return std::isfinite(a.x + b.x) && std::isfinite(a.y + b.y) && std::isfinite(a.z + b.z);
+    };
+    if (!finite_sum(material.medium_inside_absorption, material.medium_inside_scattering) ||
+        !finite_sum(material.medium_outside_absorption, material.medium_outside_scattering)) {
+        throw std::invalid_argument("Absorption plus scattering must form finite medium extinction coefficients.");
+    }
+}
 
 MaterialValue parse_material_parameter(MaterialProperty const property, std::string_view const value) {
     switch (auto const& metadata = material_property_metadata(property); metadata.kind) {

@@ -220,10 +220,10 @@ struct Parameter {
     std::vector<Token> values;
 };
 using Parameters = std::map<std::string, Parameter>;
-std::string string(Lexer& lexer) {
+std::string string(Lexer& lexer, bool const allow_empty = false) {
     auto token = lexer.take();
-    if (!token.quoted || token.text.empty())
-        lexer.fail("expected a nonempty quoted name");
+    if (!token.quoted || (!allow_empty && token.text.empty()))
+        lexer.fail(allow_empty ? "expected a quoted medium name" : "expected a nonempty quoted name");
     return std::move(token.text);
 }
 Parameters parameters(Lexer& lexer) {
@@ -322,12 +322,18 @@ struct Material {
     SurfaceMaterial        surface;
     std::optional<Mapping> mapping;
 };
+struct Medium {
+    std::string key;
+    Point       absorption{}, scattering{};
+    float       anisotropy = 0;
+};
 struct State {
     Matrix                          transform = identity();
     std::shared_ptr<Material const> material;
     Point                           emission{};
     TextureBinding                  emission_texture;
     bool                            emitter = false, two_sided = false, reversed = false;
+    std::string                     inside_medium, outside_medium;
 };
 struct Shape {
     std::size_t mesh;
@@ -391,7 +397,9 @@ private:
     pbrt_spectrum::Distribution spectrum(Parameter const& parameter, std::string const& name);
     Point spectral_rgb(std::array<float, 3> rgb, pbrt_spectrum::Use use);
     Point color(Parameters const& p, std::string const& name, Point fallback, pbrt_spectrum::Use use = pbrt_spectrum::Use::Reflectance);
-    float index_of_refraction(Parameters const& p, std::string const& name, float fallback);
+    float index_of_refraction(Parameters const& p, std::string const& name, float fallback, bool relative = false);
+    void define_medium(std::string const& name, std::string const& key, Parameters const& p);
+    Medium medium(std::string const& name) const;
     Point conductor_reflectance(Parameters const& p, std::string const& prefix);
     Texture texture(Parameters const& p, std::string const& name, Point fallback, bool scalar = false);
     Texture image_texture(Path const& path, bool linear, Mapping mapping = {});
@@ -417,6 +425,7 @@ private:
     std::map<std::string, Matrix>                                      coordinates_;
     std::map<std::pair<std::string, bool>, Texture>                    textures_;
     std::map<std::string, std::shared_ptr<Material const>>             materials_;
+    std::map<std::string, Medium>                                      media_;
     std::map<std::string, std::vector<Shape>>                          objects_;
     std::map<std::pair<Path, bool>, std::shared_ptr<ImageAsset const>> images_;
     std::map<std::string, pbrt_spectrum::Distribution>                 spectra_;
@@ -520,17 +529,62 @@ Point Reader::color(Parameters const& p, std::string const& name, Point fallback
     return result;
 }
 
-float Reader::index_of_refraction(Parameters const& p, std::string const& name, float fallback) {
+float Reader::index_of_refraction(Parameters const& p, std::string const& name, float fallback, bool relative) {
     auto const* entry = find(p, name);
     if (!entry)
         return fallback;
+    auto const validate = [relative](float value) {
+        if (relative) {
+            if (!(value > 0) || !std::isfinite(value))
+                throw std::invalid_argument("PBRT dielectric relative IOR must be finite and positive.");
+            return value;
+        }
+        return bounded(value, 1, 3, "dielectric IOR");
+    };
     if (entry->type == "float" || entry->type == "integer")
-        return bounded(scalar(p, name, fallback), 1, 3, "dielectric IOR");
+        return validate(scalar(p, name, fallback));
     auto const distribution = spectrum(*entry, name);
     auto const value = pbrt_spectrum::photopic_mean(distribution);
     diagnostic(
         "PBRT wavelength-dependent dielectric IOR is reduced to a D65/photopic mean; the native material does not retain dispersion.");
-    return bounded(static_cast<float>(value), 1, 3, "dielectric IOR");
+    return validate(static_cast<float>(value));
+}
+
+Medium Reader::medium(std::string const& name) const {
+    if (name.empty())
+        return {};
+    auto const found = media_.find(name);
+    if (found == media_.end())
+        throw std::invalid_argument("PBRT: undefined medium '" + name + "'. Declare the named medium before its camera or shape.");
+    return found->second;
+}
+
+void Reader::define_medium(std::string const& name, std::string const& key, Parameters const& p) {
+    if (name.empty())
+        throw std::invalid_argument("PBRT: the empty medium name denotes vacuum and cannot be redefined.");
+    auto const type = string(p, "type");
+    if (type != "homogeneous")
+        throw std::invalid_argument("PBRT: medium '" + type +
+                                    "' requires native spatial density-field transport; only homogeneous media are supported.");
+    if (!string(p, "preset").empty())
+        throw std::invalid_argument("PBRT: measured medium presets require explicit sigma_a and sigma_s coefficients before import.");
+    auto const  emission = color(p, "Le", {}, pbrt_spectrum::Use::Radiance);
+    float const emission_scale = bounded(scalar(p, "Lescale", 1), 0, std::numeric_limits<float>::max(), "medium emission scale");
+    if (emission_scale > 0 && std::max({emission.x, emission.y, emission.z}) > 0)
+        throw std::invalid_argument(
+            "PBRT: emissive homogeneous media require volume emission integration; absorption and scattering media are supported.");
+    float const factor = bounded(scalar(p, "scale", 1), 0, std::numeric_limits<float>::max(), "medium scale");
+    Medium      result{.key = key,
+                       .absorption = scale(color(p, "sigma_a", {1, 1, 1}, pbrt_spectrum::Use::Coefficient), factor),
+                       .scattering = scale(color(p, "sigma_s", {1, 1, 1}, pbrt_spectrum::Use::Coefficient), factor),
+                       .anisotropy = scalar(p, "g", 0)};
+    auto const  extinction = add(result.absorption, result.scattering);
+    if (!(std::abs(result.anisotropy) < 1) || !std::isfinite(extinction.x) || !std::isfinite(extinction.y) || !std::isfinite(extinction.z))
+        throw std::invalid_argument("PBRT homogeneous media require finite extinction and anisotropy strictly between -1 and 1.");
+    if (!media_.emplace(name, std::move(result)).second)
+        throw std::invalid_argument("PBRT: duplicate medium name '" + name + "'.");
+    diagnostic(
+        "PBRT homogeneous media retain RGB sigma_a/sigma_s per meter and Henyey-Greenstein g on oriented inside/outside boundaries; reference path transport integrates physical travel distances.");
 }
 
 Point Reader::conductor_reflectance(Parameters const& p, std::string const& prefix) {
@@ -934,9 +988,10 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
         surface.base_color = {1, 1, 1};
         surface.roughness = type == "thindielectric" ? 0 : rough(surface.metallic_roughness_texture);
         surface.transmission = 1;
-        surface.index_of_refraction = index_of_refraction(p, "eta", 1.5F);
+        surface.interface_ior = index_of_refraction(p, "eta", 1.5F, true);
+        surface.interface_thin = type == "thindielectric";
         diagnostic(
-            "PBRT dielectrics use the native transmission model; nested media and spectral dispersion require native transport support.");
+            "PBRT dielectric eta is an oriented relative IOR, including ratios below one; ordinary interfaces refract, while thindielectric uses a zero-thickness two-interface sheet. Spectral IOR remains reduced to RGB.");
     } else if (type == "diffusetransmission") {
         surface.roughness = 1;
         surface.specular_factor = 0;
@@ -974,8 +1029,10 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
         surface.diffuse_transmission_color = color(transmitted.factor, t);
         surface.diffuse_transmission_color_texture = transmitted.binding;
     } else if (type == "interface") {
-        throw std::invalid_argument(
-            "PBRT: interface materials mark participating-medium boundaries; importing them as visible surfaces would be incorrect.");
+        surface.null_interface = true;
+        surface.base_color = {1, 1, 1};
+        surface.transmission = 1;
+        surface.specular_factor = 0;
     } else {
         throw std::invalid_argument("PBRT: material '" + type + "' has no native surface translation.");
     }
@@ -1220,6 +1277,22 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         surface->double_sided = state_.two_sided;
     }
     std::string material_key = state_.emitter ? material->key + ":emitter:" + key : material->key;
+    if (state_.inside_medium != state_.outside_medium) {
+        auto const inside = medium(state_.inside_medium), outside = medium(state_.outside_medium);
+        surface->medium_interface = true;
+        surface->medium_inside_absorption = inside.absorption;
+        surface->medium_inside_scattering = inside.scattering;
+        surface->medium_inside_anisotropy = inside.anisotropy;
+        surface->medium_outside_absorption = outside.absorption;
+        surface->medium_outside_scattering = outside.scattering;
+        surface->medium_outside_anisotropy = outside.anisotropy;
+        // A named BSDF may border different media in separate attribute scopes.
+        // Length-prefix source keys so reimport cannot alias distinct pairs.
+        material_key +=
+            ":media:" + std::to_string(inside.key.size()) + ":" + inside.key + ":" + std::to_string(outside.key.size()) + ":" + outside.key;
+    } else if (!state_.inside_medium.empty()) {
+        static_cast<void>(medium(state_.inside_medium));
+    }
     if (find(p, "alpha")) {
         auto const coverage = texture(p, "alpha", {1, 1, 1}, true);
         if (!coverage.binding.image && !surface->base_color_texture.image) {
@@ -1263,6 +1336,10 @@ void Reader::camera(std::string const& type, Parameters const& p) {
     ModelCameraSource camera;
     camera.name = "PBRT Camera";
     camera.key = "camera";
+    auto const initial_medium = medium(state_.outside_medium);
+    camera.medium_absorption = initial_medium.absorption;
+    camera.medium_scattering = initial_medium.scattering;
+    camera.medium_anisotropy = initial_medium.anisotropy;
     float const aspect = scalar(p, "frameaspectratio", float(film_width_) / float(film_height_));
     if (!(aspect > 0))
         throw std::invalid_argument("PBRT camera aspect ratio must be positive.");
@@ -1461,6 +1538,7 @@ void Reader::parse(Path const& file) {
                 // definitions private, as in PBRT-v4's parallel parsing model.
                 auto       saved_textures = textures_;
                 auto       saved_materials = materials_;
+                auto       saved_media = media_;
                 auto       saved_objects = objects_;
                 auto const saved_state = state_;
                 auto const depth = states_.size();
@@ -1469,6 +1547,7 @@ void Reader::parse(Path const& file) {
                     lexer.fail("Import must leave its scopes balanced");
                 textures_ = std::move(saved_textures);
                 materials_ = std::move(saved_materials);
+                media_ = std::move(saved_media);
                 objects_ = std::move(saved_objects);
                 state_ = saved_state;
             }
@@ -1681,8 +1760,12 @@ void Reader::parse(Path const& file) {
         } else if (op == "ColorSpace") {
             if (string(lexer) != "srgb")
                 lexer.fail("wide-gamut PBRT RGB values require conversion to native linear sRGB");
-        } else if (op == "MakeNamedMedium" || op == "MediumInterface") {
-            lexer.fail("participating media require native volume assets and transport; this importer cannot preserve the medium boundary");
+        } else if (op == "MakeNamedMedium") {
+            auto const name = string(lexer);
+            define_medium(name, path_text(file) + ":" + name, parameters(lexer));
+        } else if (op == "MediumInterface") {
+            state_.inside_medium = string(lexer, true);
+            state_.outside_medium = !lexer.done() && lexer.peek().quoted ? string(lexer, true) : state_.inside_medium;
         } else {
             lexer.fail("unsupported directive " + op);
         }
@@ -1699,7 +1782,7 @@ ModelSource Reader::read(bool) {
     if (result_.nodes.empty())
         throw std::invalid_argument("PBRT scene contains no imported shapes, cameras, or lights.");
     diagnostic(
-        "PBRT is imported as native RGB scene assets. Spectral equivalence, PBRT integrator behavior, and nested media are not implied.");
+        "PBRT is imported as native RGB scene assets. Spectral equivalence and PBRT integrator/sampling equivalence are not implied.");
     return std::move(result_);
 }
 

@@ -24,7 +24,12 @@ float path_max_channel(float3 value)
     return max(value.x, max(value.y, value.z));
 }
 
-float3 path_boundary_fresnel(PathInterface boundary, PbrSurface material, float cosine)
+public bool path_interface_delta(PathInterface boundary, PbrSurface material)
+{
+    return boundary.from_ior == boundary.to_ior || (material.interface_ior > 0.0 && material.roughness == 0.0);
+}
+
+public float3 path_boundary_fresnel(PathInterface boundary, PbrSurface material, float cosine)
 {
     const float4 dielectric = pbr_dielectric(material);
     if (boundary.from_ior == boundary.to_ior)
@@ -54,9 +59,13 @@ float3 path_boundary_fresnel(PathInterface boundary, PbrSurface material, float 
             interface_f0);
     const float angular = saturate((physical - interface_f0) / max(1.0 - interface_f0, 1e-20));
     const float3 base = lerp(clamp(f0, 0.0, grazing), float3(grazing), angular);
-    return material.iridescence > 0.0 && material.iridescence_thickness_nm > 0.0 ?
+    const float3 reflected = material.iridescence > 0.0 && material.iridescence_thickness_nm > 0.0 ?
             lerp(base, thin_film_fresnel(dielectric.rgb, material.iridescence_ior,
                     material.iridescence_thickness_nm, cosine), material.iridescence) : base;
+    // A PBRT thin sheet includes all internal reflections between its two
+    // coincident interfaces: R + (1-R)^2 R / (1-R^2) = 2R/(1+R).
+    return material.interface_ior > 0.0 && material.interface_thin ?
+            (2.0 * reflected) / (1.0 + reflected) : reflected;
 }
 
 public bool path_transmit_interface(PathInterface boundary, PbrSurface material,
@@ -91,7 +100,7 @@ PathInterfaceEvaluation path_evaluate_interface_single(PathInterface boundary, P
     {};
     const float nv = dot(normal, view);
     const float nl = dot(normal, outgoing);
-    if (nv <= 0.0 || nl == 0.0 || boundary.from_ior == boundary.to_ior)
+    if (nv <= 0.0 || nl == 0.0 || path_interface_delta(boundary, material))
     {
         return result;
     }

@@ -447,6 +447,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const visibility_depth_ps = load_material_shader("VisibilityDepth.dxil");
     auto const visibility_resolve_ps = load_material_shader("ResolveVisibility.dxil");
     auto const visibility_resolve_shared_ps = load_material_shader("ResolveVisibilityShared.dxil");
+    auto const visibility_lighting_ps = load_material_shader("ShadeVisibility.dxil");
     auto const software_primary_ps = load_material_shader("TracePrimary.dxil");
     auto const primary_lighting_ps = load_material_shader("ShadePrimary.dxil");
     auto const primary_visibility_ps = load_material_shader("PrimaryVisibility.dxil");
@@ -604,6 +605,9 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
     check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_lighting_pipeline_)),
           "Create primary surface lighting pipeline");
+    primary.PS = bytecode(visibility_lighting_ps);
+    check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&visibility_lighting_pipeline_)),
+          "Create visibility lighting resolve pipeline");
     primary.PS = bytecode(primary_material_ps);
     check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_material_pipeline_)),
           "Create primary material preview pipeline");

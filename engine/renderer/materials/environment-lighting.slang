@@ -57,7 +57,7 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
 {
     material.scatter_volume = false;
     const float transmission = pbr_specular_transmission(material) *(1.0 - material.metallic);
-    if (transmission <= 0.0 || material.ior < 1.0)
+    if (transmission <= 0.0 || (material.interface_ior == 0.0 && material.ior < 1.0))
     {
         return 0.0;
     }

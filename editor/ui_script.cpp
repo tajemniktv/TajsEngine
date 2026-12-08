@@ -237,6 +237,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
+        Syntax{.name = "pointer", .operation = Operation::Pointer, .min_fields = 5ULL, .max_fields = 5ULL},
         Syntax{.name = "drop-file", .operation = Operation::DropFile, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "camera-step", .operation = Operation::CameraStep, .min_fields = 6ULL, .max_fields = 6ULL},
         Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
@@ -468,6 +469,41 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             report("edit-activate", command, state,
                    std::format(R"(,"field":{},"value":{},"button":{},"host":{},"activation_host":{})", json_quote(fields[1ULL]),
                                json_quote(fields[2ULL]), json_quote(fields[3ULL]), json_quote(edit_host), json_quote(activation_host)));
+            break;
+        }
+        case Operation::Pointer: {
+            constexpr std::array actions{std::pair{"down", ui::InputType::PointerDown}, std::pair{"move", ui::InputType::PointerMove},
+                                         std::pair{"up", ui::InputType::PointerUp}, std::pair{"cancel", ui::InputType::PointerCancel}};
+            auto const           action = std::ranges::find(actions, fields[1ULL], &decltype(actions)::value_type::first);
+            if (action == actions.end()) {
+                fail(command.line, "Pointer action must be down, move, up, or cancel.");
+            }
+            std::array<float, 2U> coordinates{};
+            for (std::size_t index = 0U; index < coordinates.size(); ++index) {
+                auto const& text = fields[index + 3U];
+                auto const  parsed = std::from_chars(text.data(), text.data() + text.size(), coordinates[index]);
+                if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !std::isfinite(coordinates[index])) {
+                    fail(command.line, "Pointer coordinates must be finite normalized widget coordinates.");
+                }
+            }
+            auto const nodes = tree.semantics();
+            auto const widget = std::ranges::find(nodes, fields[2ULL], &ui::SemanticNode::id);
+            if (widget == nodes.end() || !widget->enabled || widget->bounds.empty()) {
+                fail(command.line, "Pointer reference widget must be present, enabled and nonempty.");
+            }
+            ui::Point const position{widget->bounds.x + widget->bounds.width * coordinates[0],
+                                     widget->bounds.y + widget->bounds.height * coordinates[1]};
+            if (!std::isfinite(position.x) || !std::isfinite(position.y)) {
+                fail(command.line, "Pointer coordinates exceed the supported widget position range.");
+            }
+            // Separate commands run on separate presented frames. Coordinates
+            // outside [0,1] deliberately exercise captured drags beyond a widget.
+            if (!tree.dispatch({.type = action->second, .position = position, .button = ui::PointerButton::Left})) {
+                fail(command.line, "The pointer target or captured widget did not accept the event.");
+            }
+            report("pointer", command, state,
+                   std::format(R"(,"action":{},"id":{},"u":{},"v":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
+                               json_number(coordinates[0]), json_number(coordinates[1])));
             break;
         }
         case Operation::Click:

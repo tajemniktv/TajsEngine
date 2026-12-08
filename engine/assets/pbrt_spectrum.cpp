@@ -177,7 +177,7 @@ std::array<float, 3> to_rgb(Distribution const& spectrum, Use use) {
     std::array<double, 3> xyz{};
     for (unsigned i = 0; i < wavelength_count; ++i) {
         check_value(spectrum.values[i]);
-        double const weight = use == Use::Reflectance ? data.d65.values[i] / data.d65_y_integral : 1 / cie_y_integral;
+        double const weight = use != Use::Radiance ? data.d65.values[i] / data.d65_y_integral : 1 / cie_y_integral;
         double const value = spectrum.values[i] * weight;
         xyz[0] += value * pbrt_spectrum::data::CIE_X[i];
         xyz[1] += value * pbrt_spectrum::data::CIE_Y[i];

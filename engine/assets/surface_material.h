@@ -108,6 +108,22 @@ struct SurfaceMaterial {
     // shading normals only; it does not move vertices or change silhouettes.
     float bump_scale = 1;
 
+    // An explicit oriented optical interface uses the ratio eta_inside /
+    // eta_outside, which may be below one. Zero keeps the existing glTF IOR /
+    // thickness contract. This is independent of participating-medium density.
+    float interface_ior = 0;
+    bool  interface_thin = false;
+    bool  null_interface = false; // No BSDF; crossing only changes the medium.
+    bool  medium_interface = false;
+    // Homogeneous RGB absorption and scattering coefficients in inverse metres.
+    // The authored geometric normal points from the inside toward the outside.
+    DirectX::XMFLOAT3 medium_inside_absorption{};
+    DirectX::XMFLOAT3 medium_inside_scattering{};
+    float             medium_inside_anisotropy = 0;
+    DirectX::XMFLOAT3 medium_outside_absorption{};
+    DirectX::XMFLOAT3 medium_outside_scattering{};
+    float             medium_outside_anisotropy = 0;
+
     TextureBinding specular_texture, specular_color_texture;
     TextureBinding coat_texture, coat_roughness_texture, coat_normal_texture;
     TextureBinding sheen_color_texture, sheen_roughness_texture;

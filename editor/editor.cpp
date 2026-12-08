@@ -2013,7 +2013,9 @@ private:
                                                .collision = event.collision,
                                                .entity = event.entity,
                                                .texture = event.texture_binding,
-                                               .terrain_brush = event.terrain_brush};
+                                               .terrain_brush = event.terrain_brush,
+                                               .terrain_stroke = event.terrain_stroke,
+                                               .terrain_stroke_source = event.terrain_stroke_source};
         std::optional<scene::EntityWorld> document;
         if (scene::asset_edit_requires_graph(edit)) {
             auto const* view = views_.find(views_.active(context_host_));
@@ -2297,7 +2299,7 @@ private:
         auto const  center = (max + min) * 0.5F;
         float const radius = std::max(0.15F, XMVectorGetX(XMVector3Length(max - min)) * 0.5F);
         auto const  projection = level_view().camera.projection(static_cast<float>(size.cx) / static_cast<float>(size.cy));
-        float const scale = std::max(XMVectorGetX(projection.r[0]), XMVectorGetY(projection.r[1]));
+        float const scale = std::max(std::abs(XMVectorGetX(projection.r[0])), std::abs(XMVectorGetY(projection.r[1])));
         float const distance = radius * std::sqrt(1.0F + scale * scale) * 1.1F + level_view().camera.near_distance_m;
         XMStoreFloat3(&level_view().camera.position, center - level_view().camera.forward() * distance);
         level_runtime().viewport.camera_moved();

@@ -402,7 +402,10 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
                                                                                                     : scene::CameraProjection::Perspective,
                 .aspect_ratio = camera.aspect_ratio.value_or(0.F),
                 .orthographic_width_m = camera.orthographic_magnification.x * 2,
-                .orthographic_height_m = camera.orthographic_magnification.y * 2};
+                .orthographic_height_m = camera.orthographic_magnification.y * 2,
+                .medium_absorption = camera.medium_absorption,
+                .medium_scattering = camera.medium_scattering,
+                .medium_anisotropy = camera.medium_anisotropy};
         }
         if (node.light) {
             auto const& light = gltf.lights.at(*node.light);

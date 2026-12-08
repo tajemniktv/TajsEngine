@@ -31,6 +31,7 @@ add_library(tajs_engine STATIC
         assets/primitive_mesh.cpp
         assets/procedural_sky.cpp
         assets/terrain.cpp
+        assets/terrain_geometry.cpp
         assets/texture_product.cpp
         core/asset_id.cpp
         core/log.cpp
@@ -79,6 +80,7 @@ add_library(tajs_engine STATIC
         renderer/geometry/indexed_mesh.cpp
         renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp
+        renderer/geometry/terrain_lod.cpp
         renderer/materials/material_textures.cpp
         renderer/reconstruction/view_history.cpp
         renderer/reconstruction/fsr_upscaler.cpp

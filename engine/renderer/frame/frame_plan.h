@@ -22,6 +22,7 @@ struct FrameAvailability {
     bool           perspective_camera = true;
     bool           presentation_inputs = false;
     bool           has_nontriangles = false;
+    bool           has_medium_interfaces = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -91,7 +92,8 @@ enum class FrameProvider {
     SoftwarePrimary,
     RasterPath,
     VisibilityBufferSurfaces,
-    FsrUpscaling
+    FsrUpscaling,
+    VisibilityLighting
 };
 
 enum class FrameFallback {
@@ -101,7 +103,9 @@ enum class FrameFallback {
     UpscalerUnavailable,
     OrthographicUpscaling,
     ProgressiveUpscaling,
-    NonTriangleRasterPrimary
+    NonTriangleRasterPrimary,
+    MediumInterfacePrimary,
+    NonTriangleMediumTransport
 };
 
 struct ProviderChoice {

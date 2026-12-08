@@ -1,0 +1,158 @@
+module visibility_surface;
+
+import frame.frame_data;
+import frame.raster_surface;
+import frame.surface_history;
+import materials.surface_eval;
+import materials.material_layers;
+
+// The native 304-byte instance stream is also the source for indexed raster
+// draws. Decode its unchanged source rows, never a compacted instance index.
+struct VisibilityInstance
+{
+    float3 axis_x;
+    float3 axis_y;
+    float3 axis_z;
+    float3 normal_x;
+    float3 normal_y;
+    float3 normal_z;
+    float3 origin;
+    uint source_row_orientation;
+    float4 color_opacity;
+    float4 material_factors;
+    float4 emission_cutoff;
+    uint4 textures;
+    uint2 emissive_sided;
+    GpuMaterialLayers layers;
+};
+
+ByteAddressBuffer visibility_geometry : register(t133);
+StructuredBuffer<VisibilityInstance> visibility_instances : register(t134);
+Texture2D<uint2> visibility_identity : register(t135);
+StructuredBuffer<SurfaceInstance> visibility_history : register(t138);
+Texture2D<float> visibility_depth : register(t142);
+
+Vertex visibility_vertex(uint address, VisibilityInstance instance)
+{
+    Vertex result = {};
+    result.position = asfloat(visibility_geometry.Load3(address));
+    result.normal = asfloat(visibility_geometry.Load3(address + 12u));
+    result.uv = asfloat(visibility_geometry.Load2(address + 24u));
+    result.tangent = asfloat(visibility_geometry.Load4(address + 32u));
+    result.uv1 = asfloat(visibility_geometry.Load2(address + 48u));
+    result.color = asfloat(visibility_geometry.Load4(address + 56u));
+    result.axis_x = instance.axis_x;
+    result.axis_y = instance.axis_y;
+    result.axis_z = instance.axis_z;
+    result.normal_x = instance.normal_x;
+    result.normal_y = instance.normal_y;
+    result.normal_z = instance.normal_z;
+    result.origin = instance.origin;
+    result.source_row_orientation = instance.source_row_orientation;
+    result.color_opacity = instance.color_opacity;
+    result.material_factors = instance.material_factors;
+    result.emission_cutoff = instance.emission_cutoff;
+    result.textures = instance.textures;
+    result.emissive_sided = instance.emissive_sided;
+    result.dielectric = instance.layers.dielectric;
+    result.coat = instance.layers.coat;
+    result.sheen = instance.layers.sheen;
+    result.transmission = instance.layers.transmission;
+    result.attenuation = instance.layers.attenuation;
+    result.diffuse_transmission = instance.layers.diffuse_transmission;
+    result.maps0 = instance.layers.maps0;
+    result.maps1 = instance.layers.maps1;
+    result.maps2 = instance.layers.maps2;
+    return result;
+}
+
+float3 visibility_quad_delta(float3 area, float3 step, uint lane)
+{
+    // Evaluate both lanes of this triangle, even when its neighbor in the
+    // visibility image belongs to a different surface. Factoring the quotient
+    // difference preserves gradients when the UVs have a large common offset.
+    const float3 first = area - float(lane) * step;
+    const float first_sum = first.x + first.y + first.z;
+    const float step_sum = step.x + step.y + step.z;
+    return (step - first * (step_sum / first_sum)) / (first_sum + step_sum);
+}
+
+public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
+        out SurfaceDerivatives derivatives, out bool front_face)
+{
+    input = {};
+    derivatives = {};
+    front_face = true;
+    const uint2 identity = visibility_identity.Load(int3(uint2(pixel.xy), 0));
+    if (identity.x == 0u)
+    {
+        return false;
+    }
+    const uint row = identity.x - 1u;
+    const uint primitive = identity.y & 0x7fffffffu;
+    const SurfaceInstance history = visibility_history[row];
+    const VisibilityInstance instance = visibility_instances[row];
+    const uint4 geometry = visibility_geometry.Load4(history.geometry_offset);
+    if (primitive >= geometry.z)
+    {
+        return false;
+    }
+    const uint3 indices = visibility_geometry.Load3(geometry.y + primitive * 12u);
+    const Vertex va = visibility_vertex(geometry.x + indices.x * geometry.w, instance);
+    const Vertex vb = visibility_vertex(geometry.x + indices.y * geometry.w, instance);
+    const Vertex vc = visibility_vertex(geometry.x + indices.z * geometry.w, instance);
+    const Surface a = instance_surface(va);
+    const Surface b = instance_surface(vb);
+    const Surface c = instance_surface(vc);
+    const float2 ndc = pixel.xy * surface_controls.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    const float3 clip_w = float3(a.position.w, b.position.w, c.position.w);
+    const float3 plane_x = float3(a.position.x, b.position.x, c.position.x) - ndc.x * clip_w;
+    const float3 plane_y = float3(a.position.y, b.position.y, c.position.y) - ndc.y * clip_w;
+    // Homogeneous equations work for perspective, orthographic, and near-plane
+    // crossing triangles without dividing individual vertices by clip W.
+    const float3 area = cross(plane_x, plane_y);
+    const float total = area.x + area.y + area.z;
+    if (abs(total) <= 1e-30 || !isfinite(total))
+    {
+        return false;
+    }
+    const float3 weight = area / total;
+    const uint2 lane = uint2(pixel.xy) & 1u;
+    const float3 dx = visibility_quad_delta(area, cross(-2.0 * surface_controls.x * clip_w, plane_y), lane.x);
+    const float3 dy = visibility_quad_delta(area, cross(plane_x, 2.0 * surface_controls.y * clip_w), lane.y);
+    const float3 world_b = b.world - a.world;
+    const float3 world_c = c.world - a.world;
+    const float4 uv_b = b.uv - a.uv;
+    const float4 uv_c = c.uv - a.uv;
+    derivatives.world_x = world_b * dx.y + world_c * dx.z;
+    derivatives.world_y = world_b * dy.y + world_c * dy.z;
+    derivatives.normal_x = (b.normal - a.normal) * dx.y + (c.normal - a.normal) * dx.z;
+    derivatives.normal_y = (b.normal - a.normal) * dy.y + (c.normal - a.normal) * dy.z;
+    derivatives.uv_x = uv_b * dx.y + uv_c * dx.z;
+    derivatives.uv_y = uv_b * dy.y + uv_c * dy.z;
+    derivatives.explicit_gradients = true;
+    input.surface = a;
+    input.surface.position = float4(pixel.xy, visibility_depth.Load(int3(uint2(pixel.xy), 0)), 1.0);
+    input.surface.world = a.world + world_b * weight.y + world_c * weight.z;
+    input.surface.uv = a.uv + uv_b * weight.y + uv_c * weight.z;
+    input.surface.normal = a.normal * weight.x + b.normal * weight.y + c.normal * weight.z;
+    input.surface.tangent = a.tangent * weight.x + b.tangent * weight.y + c.tangent * weight.z;
+    input.surface.color_opacity = a.color_opacity * weight.x + b.color_opacity * weight.y + c.color_opacity * weight.z;
+    input.surface.vertex_color = a.vertex_color * weight.x + b.vertex_color * weight.y + c.vertex_color * weight.z;
+    float3 previous_a = va.position, previous_b = vb.position, previous_c = vc.position;
+    if ((history.has_previous & 2u) != 0u)
+    {
+        const uint2 previous_stream = visibility_geometry.Load2(history.geometry_offset + 16u);
+        previous_a = asfloat(visibility_geometry.Load3(previous_stream.x + indices.x * previous_stream.y));
+        previous_b = asfloat(visibility_geometry.Load3(previous_stream.x + indices.y * previous_stream.y));
+        previous_c = asfloat(visibility_geometry.Load3(previous_stream.x + indices.z * previous_stream.y));
+    }
+    const float3 local = previous_a + (previous_b - previous_a) * weight.y + (previous_c - previous_a) * weight.z;
+    const float4 previous_world = mul(float4(local, 1.0), history.previous_transform);
+    input.previous_clip = mul(previous_world, previous_surface_view_projection);
+    input.entity_id = history.entity_id;
+    input.has_previous = history.has_previous;
+    input.source_row = row;
+    front_face = (identity.y & 0x80000000u) != 0u;
+    return all(isfinite(weight)) && all(isfinite(dx)) && all(isfinite(dy));
+}

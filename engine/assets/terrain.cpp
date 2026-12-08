@@ -1,6 +1,7 @@
 #include "engine/assets/terrain.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -44,9 +45,12 @@ TerrainSource sample_heightmap(TerrainSource const& settings, unsigned width, un
 } // namespace
 
 void validate_terrain(TerrainSource const& source) {
-    if (source.columns < 2U || source.rows < 2U || source.columns > 1025U || source.rows > 1025U ||
+    if (source.columns < 2U || source.rows < 2U || source.columns > 1025U || source.rows > 1025U || source.chunk_cells < 8U ||
+        source.chunk_cells > 1024U || !std::has_single_bit(source.chunk_cells) || !std::isfinite(source.lod_error_pixels) ||
+        source.lod_error_pixels < 0 || source.lod_error_pixels > 64.0F ||
         (!source.heights.empty() && source.heights.size() != static_cast<std::size_t>(source.columns) * source.rows)) {
-        throw std::invalid_argument("Terrain resolution must be 2 to 1025 samples per axis with a matching heightfield.");
+        throw std::invalid_argument(
+            "Terrain needs 2 to 1025 samples per axis, a power-of-two chunk size from 8 to 1024 cells, and a finite LOD error from 0 to 64 pixels.");
     }
     auto const positive = [](float value, float maximum) { return std::isfinite(value) && value >= 0.001F && value <= maximum; };
     if (!positive(source.width_m, 100'000.0F) || !positive(source.depth_m, 100'000.0F) || !positive(source.height_scale_m, 100'000.0F) ||
@@ -54,54 +58,6 @@ void validate_terrain(TerrainSource const& source) {
         !std::ranges::all_of(source.heights, [](float value) { return std::isfinite(value) && std::abs(value) <= 10'000.0F; })) {
         throw std::invalid_argument("Terrain dimensions and heights must be finite and within supported scene ranges.");
     }
-}
-
-std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source) {
-    validate_terrain(source);
-    auto mesh = std::make_shared<MeshAsset>();
-    mesh->vertices.reserve(static_cast<std::size_t>(source.columns) * source.rows);
-    mesh->indices.reserve(static_cast<std::size_t>(source.columns - 1U) * (source.rows - 1U) * 6U);
-    float const step_x = source.width_m / static_cast<float>(source.columns - 1U);
-    float const step_z = source.depth_m / static_cast<float>(source.rows - 1U);
-    float       minimum = std::numeric_limits<float>::max();
-    float       maximum = std::numeric_limits<float>::lowest();
-    for (unsigned z = 0U; z < source.rows; ++z) {
-        for (unsigned x = 0U; x < source.columns; ++x) {
-            unsigned const left = x == 0U ? 0U : x - 1U;
-            unsigned const right = std::min(x + 1U, source.columns - 1U);
-            unsigned const top = z == 0U ? 0U : z - 1U;
-            unsigned const bottom = std::min(z + 1U, source.rows - 1U);
-            float const    dx =
-                (height(source, right, z) - height(source, left, z)) * source.height_scale_m / (static_cast<float>(right - left) * step_x);
-            float const dz =
-                (height(source, x, bottom) - height(source, x, top)) * source.height_scale_m / (static_cast<float>(bottom - top) * step_z);
-            float const normal_length = std::sqrt(dx * dx + dz * dz + 1.0F);
-            float const tangent_length = std::sqrt(dx * dx + 1.0F);
-            float const elevation = height(source, x, z) * source.height_scale_m;
-            float const world_x = static_cast<float>(x) * step_x;
-            float const world_z = static_cast<float>(z) * step_z;
-            mesh->vertices.push_back({.position = {world_x - source.width_m * 0.5F, elevation, world_z - source.depth_m * 0.5F},
-                                      .normal = {-dx / normal_length, 1.0F / normal_length, -dz / normal_length},
-                                      .uv = {world_x / source.uv_tile_m, world_z / source.uv_tile_m},
-                                      .tangent = {1.0F / tangent_length, dx / tangent_length, 0.0F, -1.0F},
-                                      .uv1 = {static_cast<float>(x) / static_cast<float>(source.columns - 1U),
-                                              static_cast<float>(z) / static_cast<float>(source.rows - 1U)}});
-            minimum = std::min(minimum, elevation);
-            maximum = std::max(maximum, elevation);
-            if (x + 1U < source.columns && z + 1U < source.rows) {
-                auto const a = z * source.columns + x;
-                auto const b = a + 1U;
-                auto const c = a + source.columns;
-                auto const d = c + 1U;
-                mesh->indices.insert(mesh->indices.end(), {a, c, b, b, c, d});
-            }
-        }
-    }
-    mesh->min = {-source.width_m * 0.5F, minimum, -source.depth_m * 0.5F};
-    mesh->max = {source.width_m * 0.5F, maximum, source.depth_m * 0.5F};
-    mesh->texcoord_mask = 3U;
-    mesh->source_mesh_name = "Terrain";
-    return mesh;
 }
 
 TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsigned rows) {
@@ -139,51 +95,183 @@ TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::Linear
     });
 }
 
-bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
-    validate_terrain(source);
+namespace {
+void validate_brush(TerrainBrush const& brush) {
     if (!std::isfinite(brush.x_m) || !std::isfinite(brush.z_m) || !std::isfinite(brush.radius_m) || brush.radius_m <= 0.0F ||
         !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m) ||
         brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Flatten) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
     }
-    auto const old = source;
-    auto       next = source;
-    if (next.heights.empty()) {
-        next.heights.resize(static_cast<std::size_t>(source.columns) * source.rows);
+}
+
+struct BrushBounds {
+    unsigned    first_x = 0, first_z = 0, end_x = 0, end_z = 0;
+    std::size_t samples = 0;
+};
+
+BrushBounds brush_bounds(TerrainSource const& source, TerrainBrush const& brush) {
+    double const min_x = (static_cast<double>(brush.x_m) - brush.radius_m + source.width_m * .5) * (source.columns - 1U) / source.width_m;
+    double const max_x = (static_cast<double>(brush.x_m) + brush.radius_m + source.width_m * .5) * (source.columns - 1U) / source.width_m;
+    double const min_z = (static_cast<double>(brush.z_m) - brush.radius_m + source.depth_m * .5) * (source.rows - 1U) / source.depth_m;
+    double const max_z = (static_cast<double>(brush.z_m) + brush.radius_m + source.depth_m * .5) * (source.rows - 1U) / source.depth_m;
+    if (min_x > source.columns - 1U || max_x < 0 || min_z > source.rows - 1U || max_z < 0) {
+        return {};
     }
-    bool changed = false;
-    for (unsigned z = 0U; z < source.rows; ++z) {
-        for (unsigned x = 0U; x < source.columns; ++x) {
-            float const px = (static_cast<float>(x) / static_cast<float>(source.columns - 1U) - 0.5F) * source.width_m - brush.x_m;
-            float const pz = (static_cast<float>(z) / static_cast<float>(source.rows - 1U) - 0.5F) * source.depth_m - brush.z_m;
-            float const distance = std::sqrt(px * px + pz * pz) / brush.radius_m;
-            if (distance >= 1.0F) {
+    BrushBounds result{.first_x = static_cast<unsigned>(std::clamp(std::floor(min_x), 0.0, static_cast<double>(source.columns - 1U))),
+                       .first_z = static_cast<unsigned>(std::clamp(std::floor(min_z), 0.0, static_cast<double>(source.rows - 1U))),
+                       .end_x = static_cast<unsigned>(std::clamp(std::ceil(max_x), 0.0, static_cast<double>(source.columns - 1U))),
+                       .end_z = static_cast<unsigned>(std::clamp(std::ceil(max_z), 0.0, static_cast<double>(source.rows - 1U)))};
+    result.samples = static_cast<std::size_t>(result.end_x - result.first_x + 1U) * (result.end_z - result.first_z + 1U);
+    return result;
+}
+
+bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
+    auto const bounds = brush_bounds(source, brush);
+    if (bounds.samples == 0U || brush.strength_m == 0.0F) {
+        return false;
+    }
+    struct Update {
+        std::size_t index;
+        float       value;
+    };
+    std::vector<Update> updates;
+    updates.reserve(bounds.samples);
+    for (unsigned z = bounds.first_z; z <= bounds.end_z; ++z) {
+        for (unsigned x = bounds.first_x; x <= bounds.end_x; ++x) {
+            double const px = (static_cast<double>(x) / (source.columns - 1U) - .5) * source.width_m - brush.x_m;
+            double const pz = (static_cast<double>(z) / (source.rows - 1U) - .5) * source.depth_m - brush.z_m;
+            double const distance = std::hypot(px, pz) / brush.radius_m;
+            if (distance >= 1.0) {
                 continue;
             }
-            float const falloff = (1.0F - distance * distance) * (1.0F - distance * distance);
-            float const before = height(old, x, z);
-            float       after = before;
+            double const falloff = (1.0 - distance * distance) * (1.0 - distance * distance);
+            float const  before = height(source, x, z);
+            double       after = before;
             if (brush.mode == TerrainBrushMode::Raise || brush.mode == TerrainBrushMode::Lower) {
-                after += (brush.mode == TerrainBrushMode::Raise ? 1.0F : -1.0F) * falloff * brush.strength_m / source.height_scale_m;
+                double const delta = falloff * brush.strength_m / source.height_scale_m;
+                if (delta > 20'000.0) {
+                    throw std::invalid_argument("The stroke would exceed the supported terrain height range.");
+                }
+                // Samples are float32. Round the additive increment once at
+                // that same precision so a matched raise/lower on a flat field
+                // cancels exactly instead of retaining its double-rounding tail.
+                float const increment = static_cast<float>(delta);
+                after += brush.mode == TerrainBrushMode::Raise ? increment : -increment;
             } else {
-                float target = brush.target_height_m / source.height_scale_m;
+                double target = static_cast<double>(brush.target_height_m) / source.height_scale_m;
                 if (brush.mode == TerrainBrushMode::Smooth) {
-                    target = 0.0F;
+                    target = 0;
                     unsigned count = 0U;
                     for (unsigned row = z == 0U ? 0U : z - 1U; row <= std::min(z + 1U, source.rows - 1U); ++row) {
                         for (unsigned column = x == 0U ? 0U : x - 1U; column <= std::min(x + 1U, source.columns - 1U); ++column) {
-                            target += height(old, column, row);
+                            target += height(source, column, row);
                             ++count;
                         }
                     }
-                    target /= static_cast<float>(count);
+                    target /= count;
                 }
-                float const maximum_delta = brush.strength_m * falloff / source.height_scale_m;
+                double const maximum_delta = brush.strength_m * falloff / source.height_scale_m;
                 after += std::clamp(target - before, -maximum_delta, maximum_delta);
             }
-            next.heights[static_cast<std::size_t>(z) * source.columns + x] = after;
-            changed |= after != before;
+            if (!std::isfinite(after) || std::abs(after) > 10'000.0) {
+                throw std::invalid_argument("The stroke would exceed the supported terrain height range.");
+            }
+            if (static_cast<float>(after) != before) {
+                updates.push_back({static_cast<std::size_t>(z) * source.columns + x, static_cast<float>(after)});
+            }
         }
+    }
+    if (updates.empty()) {
+        return false;
+    }
+    if (source.heights.empty()) {
+        source.heights.resize(static_cast<std::size_t>(source.columns) * source.rows);
+    }
+    // Defer every write until all samples have been read. Smooth therefore
+    // cannot feed updated neighbors back into the same dab.
+    for (auto const& update : updates) {
+        source.heights[update.index] = update.value;
+    }
+    return true;
+}
+
+std::vector<TerrainStrokePoint> stroke_dabs(TerrainBrush const& brush, std::span<TerrainStrokePoint const> points) {
+    constexpr std::size_t maximum_points = 4096U;
+    constexpr std::size_t maximum_dabs = 8192U;
+    if (points.empty() || points.size() > maximum_points ||
+        !std::ranges::all_of(points, [](auto const& p) { return std::isfinite(p[0]) && std::isfinite(p[1]); })) {
+        throw std::invalid_argument("A terrain stroke requires 1 to 4096 finite path points.");
+    }
+    double const spacing = static_cast<double>(brush.radius_m) * .25;
+    double       total = 0;
+    for (std::size_t index = 1U; index < points.size(); ++index) {
+        total += std::hypot(static_cast<double>(points[index][0]) - points[index - 1U][0],
+                            static_cast<double>(points[index][1]) - points[index - 1U][1]);
+    }
+    if (total / spacing > maximum_dabs - 2U) {
+        throw std::invalid_argument("The stroke is too long for this radius; increase the radius or use shorter strokes.");
+    }
+    std::vector<TerrainStrokePoint> result;
+    result.reserve(static_cast<std::size_t>(total / spacing) + 2U);
+    result.push_back(points.front());
+    double distance = 0;
+    double next = spacing;
+    for (std::size_t index = 1U; index < points.size(); ++index) {
+        auto const&  from = points[index - 1U];
+        auto const&  to = points[index];
+        double const dx = static_cast<double>(to[0]) - from[0];
+        double const dz = static_cast<double>(to[1]) - from[1];
+        double const length = std::hypot(dx, dz);
+        if (length == 0.0) {
+            continue;
+        }
+        while (next <= distance + length) {
+            double const fraction = (next - distance) / length;
+            result.push_back({static_cast<float>(from[0] + fraction * dx), static_cast<float>(from[1] + fraction * dz)});
+            next += spacing;
+        }
+        distance += length;
+    }
+    if (result.back() != points.back()) {
+        result.push_back(points.back());
+    }
+    return result;
+}
+} // namespace
+
+bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
+    validate_terrain(source);
+    validate_brush(brush);
+    auto next = source;
+    if (!apply_dab(next, brush)) {
+        return false;
+    }
+    validate_terrain(next);
+    source = std::move(next);
+    return true;
+}
+
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points) {
+    validate_terrain(source);
+    validate_brush(brush);
+    auto const  dabs = stroke_dabs(brush, points);
+    std::size_t samples = 0;
+    for (auto const& point : dabs) {
+        auto dab = brush;
+        dab.x_m = point[0];
+        dab.z_m = point[1];
+        samples += brush_bounds(source, dab).samples;
+        if (samples > 64U * 1024U * 1024U) {
+            throw std::invalid_argument("The stroke covers too many height samples; split it into shorter strokes.");
+        }
+    }
+    auto next = source;
+    bool changed = false;
+    for (auto const& point : dabs) {
+        auto dab = brush;
+        dab.x_m = point[0];
+        dab.z_m = point[1];
+        changed |= apply_dab(next, dab);
     }
     if (changed) {
         validate_terrain(next);

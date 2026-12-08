@@ -56,6 +56,7 @@ private:
     unsigned                       temporal_settle_ = 0;
     bool                           temporal_resolved_ = false;
     float                          temporal_near_ = 0, temporal_far_ = 0;
+    bool                           temporal_reflected_y_ = false;
 
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_denoise_;
@@ -66,5 +67,6 @@ private:
     unsigned                                              path_bounces_ = 0;
     bool                                                  path_raster_primary_ = false;
     float                                                 path_near_ = 0, path_far_ = 0;
+    std::array<float, 7U>                                 path_camera_medium_{};
 };
 } // namespace tajs::renderer

@@ -30,6 +30,10 @@ void terrain_parameter(assets::TerrainSource& source, std::string_view property,
         source.height_scale_m = value ? parse_distance_meters(*value) : defaults.height_scale_m;
     } else if (property == "uv_tile_m") {
         source.uv_tile_m = value ? parse_distance_meters(*value) : defaults.uv_tile_m;
+    } else if (property == "chunk_cells") {
+        source.chunk_cells = value ? grid_dimension(*value, 8U, 1024U) : defaults.chunk_cells;
+    } else if (property == "lod_error_pixels") {
+        source.lod_error_pixels = value ? parse_finite_number(*value) : defaults.lod_error_pixels;
     } else if (property == "clear_heights") {
         source.heights.clear();
     } else {
@@ -51,6 +55,13 @@ void sky_parameter(assets::ProceduralSkyParameters& source, std::string_view pro
         source.mie_density = value ? parse_finite_number(*value) : defaults.mie_density;
     } else if (property == "mie_anisotropy") {
         source.mie_anisotropy = value ? parse_finite_number(*value) : defaults.mie_anisotropy;
+    } else if (property == "ozone_density") {
+        source.ozone_density = value ? parse_finite_number(*value) : defaults.ozone_density;
+    } else if (property == "multiple_scattering") {
+        if (value && *value != "true" && *value != "false") {
+            throw std::invalid_argument("Multiple scattering must be true or false.");
+        }
+        source.multiple_scattering = value ? *value == "true" : defaults.multiple_scattering;
     } else if (property == "observer_altitude_m") {
         source.observer_altitude_m = value ? parse_distance_meters(*value) : defaults.observer_altitude_m;
     } else if (property == "ground.r" || property == "ground.g" || property == "ground.b") {
@@ -66,10 +77,10 @@ void sky_parameter(assets::ProceduralSkyParameters& source, std::string_view pro
 assets::AssetId create_terrain_asset(assets::AssetDatabase& database, std::string name) {
     assets::TerrainSource   recipe;
     auto const              material = ensure_default_material_asset(database);
-    assets::StaticMeshAsset mesh{.primitives = {{.mesh = assets::build_terrain_mesh(recipe)}},
+    assets::StaticMeshAsset mesh{.primitives = {},
                                  .slots = {{.name = "Surface", .material = material, .id = "surface", .source_key = {}}},
-                                 .collision = assets::SharedCollision::MeshTriangles,
-                                 .terrain = std::move(recipe)};
+                                 .collision = assets::SharedCollision::MeshTriangles};
+    assets::rebuild_terrain_geometry(mesh, std::move(recipe));
     return database.create(std::move(name), std::move(mesh), L"Meshes/Terrain");
 }
 
@@ -95,7 +106,14 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
             if (!edit.terrain_brush) {
                 throw std::invalid_argument("A terrain stroke requires brush settings.");
             }
-            static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));
+            if (edit.terrain_stroke_source && *edit.terrain_stroke_source != recipe) {
+                throw std::invalid_argument("The terrain changed during this stroke. Start a new stroke on the current heightfield.");
+            }
+            if (edit.terrain_stroke.empty()) {
+                static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));
+            } else {
+                static_cast<void>(assets::sculpt_terrain_stroke(recipe, *edit.terrain_brush, edit.terrain_stroke));
+            }
             break;
         case AssetOperation::ImportTerrainHeightmap: {
             if (!edit.value || edit.value->empty()) {
@@ -112,8 +130,7 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
         return {.selected = edit.asset, .changed = false};
     }
     auto next = *current;
-    next.primitives = {{.mesh = assets::build_terrain_mesh(recipe)}};
-    next.terrain = std::move(recipe);
+    assets::rebuild_terrain_geometry(next, std::move(recipe));
     database.replace(edit.asset, std::move(next));
     return {.selected = edit.asset, .affects_world = true};
 }

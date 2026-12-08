@@ -59,6 +59,7 @@ private:
         EditActivate,
         Click,
         Drag,
+        Pointer,
         DropFile,
         CameraStep,
         Key,

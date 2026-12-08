@@ -1,7 +1,9 @@
 #include "editor/scene_tools.h"
+#include "editor/transform_gizmo.h"
 
 #include "engine/platform/image.h"
 
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -126,12 +128,69 @@ void point_and_line_coverage() {
     require(editor::pick_object(world, camera, 32, 25, 65, 49) == 10,
             "A one-pixel line must not acquire world-space thickness during picking.");
 }
+
+void reflected_gizmo() {
+    using namespace DirectX;
+    XMFLOAT2 const viewport{641, 479};
+    auto const     world = XMMatrixTranslation(.25F, .4F, 0);
+    auto const     mirrored_pixel = [&](XMFLOAT2 first, XMFLOAT2 reflected) {
+        return std::abs(first.x - reflected.x) < .001F && std::abs(first.y + reflected.y - (viewport.y - 1.F)) < .001F;
+    };
+    for (auto kind : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
+        for (float roll : {0.F, .37F}) {
+            scene::Camera camera{
+                .position = {0, 0, -6}, .projection_kind = kind, .orthographic_width_m = 8, .orthographic_height_m = 6, .roll = roll};
+            auto reflected_camera = camera;
+            reflected_camera.reflected_y = true;
+            auto const first = editor::make_transform_gizmo(camera, world, viewport, editor::TransformTool::Combined, false);
+            auto const reflected = editor::make_transform_gizmo(reflected_camera, world, viewport, editor::TransformTool::Combined, false);
+            require(first && reflected && first->span_m > 0 && reflected->span_m > 0 && first->span_m == reflected->span_m,
+                    "A reflected camera must retain a positive unchanged physical gizmo size.");
+            require(mirrored_pixel(first->center, reflected->center), "The gizmo center must follow the reflected film projection.");
+            for (unsigned axis = 0; axis < first->axes.size(); ++axis) {
+                auto const& original_handle = first->axes[axis];
+                auto const& reflected_handle = reflected->axes[axis];
+                require(original_handle.tip.has_value() == reflected_handle.tip.has_value(),
+                        "Film reflection must retain the same visible positive-axis handles.");
+                if (original_handle.tip) {
+                    require(mirrored_pixel(*original_handle.tip, *reflected_handle.tip),
+                            "Film reflection must mirror handle pixels without reversing their physical axes.");
+                }
+                for (std::size_t point = 0; point < original_handle.ring.size(); ++point) {
+                    auto const& original_point = original_handle.ring[point];
+                    auto const& reflected_point = reflected_handle.ring[point];
+                    require(original_point.has_value() == reflected_point.has_value() &&
+                                (!original_point || mirrored_pixel(*original_point, *reflected_point)),
+                            "Each rotation-ring point must preserve its physical angle under film reflection.");
+                }
+            }
+            for (unsigned axis : {0U, 1U}) {
+                require(first->axes[axis].tip && reflected->axes[axis].tip, "Both in-plane gizmo handles must be visible.");
+                auto const start = *first->axes[axis].tip;
+                auto const reflected_start = *reflected->axes[axis].tip;
+                auto const drag = editor::begin_axis_drag(*first, camera, start, viewport);
+                auto const reflected_drag = editor::begin_axis_drag(*reflected, reflected_camera, reflected_start, viewport);
+                require(drag && reflected_drag && drag->axis == axis && reflected_drag->axis == axis,
+                        "Reflected handle picking must retain the same world axis.");
+                XMFLOAT2 const finish{start.x + .3F * (start.x - first->center.x), start.y + .3F * (start.y - first->center.y)};
+                XMFLOAT2 const reflected_finish{finish.x, viewport.y - 1.F - finish.y};
+                auto const     distance = editor::axis_drag_distance(*drag, first->origin, camera, finish, viewport);
+                auto const     reflected_distance =
+                    editor::axis_drag_distance(*reflected_drag, reflected->origin, reflected_camera, reflected_finish, viewport);
+                require(distance && reflected_distance && *distance > 0 && *reflected_distance > 0 &&
+                            std::abs(*distance - *reflected_distance) < .001F,
+                        "Dragging outward on a reflected handle must preserve positive world-axis displacement.");
+            }
+        }
+    }
+}
 } // namespace
 
 int main() {
     try {
         coverage();
         point_and_line_coverage();
+        reflected_gizmo();
         return 0;
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';

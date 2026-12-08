@@ -1017,10 +1017,16 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                              scene::format_distance_meters(terrain.height_scale_m, meters));
         procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size",
                              scene::format_distance_meters(terrain.uv_tile_m, meters));
+        procedural_parameter(AssetAction::SetTerrainParameter, "chunk_cells", L"Chunk cells", std::to_wstring(terrain.chunk_cells));
+        tooltips["asset_inspector.procedural.chunk_cells"] = L"Cells per chunk edge: a power of two from 8 to 1024.";
+        procedural_parameter(AssetAction::SetTerrainParameter, "lod_error_pixels", L"LOD error (px)", number(terrain.lod_error_pixels));
+        tooltips["asset_inspector.procedural.lod_error_pixels"] =
+            L"Maximum projected height error. Zero keeps full detail. Collision, picking and Path Reference always use full detail.";
+        readout("asset_inspector.terrain.chunks", L"Chunks", std::to_wstring(mesh->primitives.size()));
         button(list, "asset_inspector.terrain.import", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Import heightmap…",
                [this, id] { send_asset({.action = AssetAction::ImportTerrainHeightmap, .asset = id}); });
         tooltips["asset_inspector.terrain.import"] =
-            L"PNG/TIFF retain 16-bit samples; PFM/HDR/TIFF can retain floating-point heights. Image values are height data.";
+            L"PNG/TIFF retain 16-bit samples; PFM/HDR/EXR/TIFF can retain floating-point heights. Image values are height data.";
         y += row;
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
         y += row;
@@ -1047,7 +1053,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         constexpr std::array brush_fields{BrushField{"x", L"Center X", &assets::TerrainBrush::x_m},
                                           BrushField{"z", L"Center Z", &assets::TerrainBrush::z_m},
                                           BrushField{"radius", L"Radius", &assets::TerrainBrush::radius_m},
-                                          BrushField{"strength", L"Stroke height", &assets::TerrainBrush::strength_m},
+                                          BrushField{"strength", L"Height per dab", &assets::TerrainBrush::strength_m},
                                           BrushField{"target", L"Flatten height", &assets::TerrainBrush::target_height_m}};
         for (auto const& field : brush_fields) {
             if (field.member == &assets::TerrainBrush::target_height_m && view.terrain_brush.mode != assets::TerrainBrushMode::Flatten) {
@@ -1061,39 +1067,43 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                            float const value = scene::parse_distance_meters(utf8(next));
                            if ((member == &assets::TerrainBrush::radius_m && value <= 0.0F) ||
                                (member == &assets::TerrainBrush::strength_m && value < 0.0F)) {
-                               throw std::invalid_argument("Brush radius must be positive and stroke height cannot be negative.");
+                               throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
                            }
                            state->terrain_brush.*member = value;
                            request();
                        });
             y += row;
         }
-        auto       map = node("asset_inspector.terrain.map", Role::Image, {.x = 0.0F, .y = y, .width = w, .height = 180.0F},
-                              L"Terrain heightfield — click to sculpt");
-        auto const map_bounds = [width = terrain.width_m, depth = terrain.depth_m](Box const& box) {
-            float const scale = std::min(box.width / width, box.height / depth);
-            return Box{.x = box.x + (box.width - width * scale) * .5F,
-                       .y = box.y + (box.height - depth * scale) * .5F,
-                       .width = width * scale,
-                       .height = depth * scale};
+        auto map = node("asset_inspector.terrain.map", Role::Image, {.x = 0.0F, .y = y, .width = w, .height = 180.0F},
+                        L"Terrain heightfield — drag to sculpt");
+        map.focusable = true;
+        tooltips[map.id] =
+            L"Drag to preview a stroke. Release to apply it as one undo step; Escape cancels. Brush sizes use terrain-local metres.";
+        auto const map_bounds = [](Box const& box, assets::TerrainSource const& source) {
+            float const scale = std::min(box.width / source.width_m, box.height / source.depth_m);
+            return Box{.x = box.x + (box.width - source.width_m * scale) * .5F,
+                       .y = box.y + (box.height - source.depth_m * scale) * .5F,
+                       .width = source.width_m * scale,
+                       .height = source.depth_m * scale};
         };
         auto source = std::shared_ptr<assets::TerrainSource const>(record->payload_data(), &terrain);
         map.on_paint = [source, state = tab.asset_state, map_bounds](Item const& item, DrawList& out) {
-            auto const box = map_bounds(item.bounds);
+            auto const& preview = state->terrain_stroke ? state->terrain_stroke->preview : *source;
+            auto const  box = map_bounds(item.bounds, preview);
             surface(out, item.bounds, canvas, true);
             float minimum = 0.0F, maximum = 0.0F;
-            if (!source->heights.empty()) {
-                auto const extent = std::ranges::minmax(source->heights);
+            if (!preview.heights.empty()) {
+                auto const extent = std::ranges::minmax(preview.heights);
                 minimum = extent.min;
                 maximum = extent.max;
             }
             constexpr unsigned samples = 32U;
             for (unsigned z = 0U; z < samples; ++z) {
                 for (unsigned x = 0U; x < samples; ++x) {
-                    auto const  column = x * (source->columns - 1U) / (samples - 1U);
-                    auto const  row = z * (source->rows - 1U) / (samples - 1U);
+                    auto const  column = x * (preview.columns - 1U) / (samples - 1U);
+                    auto const  row = z * (preview.rows - 1U) / (samples - 1U);
                     float const height =
-                        source->heights.empty() ? 0.0F : source->heights[static_cast<std::size_t>(row) * source->columns + column];
+                        preview.heights.empty() ? 0.0F : preview.heights[static_cast<std::size_t>(row) * preview.columns + column];
                     float const value = maximum > minimum ? (height - minimum) / (maximum - minimum) : .5F;
                     out.rectangle({.x = box.x + box.width * static_cast<float>(x) / samples,
                                    .y = box.y + box.height * static_cast<float>(z) / samples,
@@ -1103,23 +1113,60 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 }
             }
             auto const& brush = state->terrain_brush;
-            float const radius = brush.radius_m / source->width_m * box.width;
-            float const x = box.x + (brush.x_m / source->width_m + .5F) * box.width;
-            float const z = box.y + (brush.z_m / source->depth_m + .5F) * box.height;
+            float const radius = brush.radius_m / preview.width_m * box.width;
+            float const x = box.x + (brush.x_m / preview.width_m + .5F) * box.width;
+            float const z = box.y + (brush.z_m / preview.depth_m + .5F) * box.height;
             out.push_clip(box);
             out.rectangle({.x = x - radius, .y = z - radius, .width = radius * 2.0F, .height = radius * 2.0F},
                           {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F}, radius, accent);
             out.pop_clip();
         };
         map.on_input = [this, id, source, state = tab.asset_state, map_bounds](Item& item, InputEvent const& event) {
-            auto const box = map_bounds(item.bounds);
-            if (event.type == InputType::PointerDown && event.button == PointerButton::Left && box.contains(event.position)) {
-                flush_edit();
-                state->terrain_brush.x_m = ((event.position.x - box.x) / box.width - .5F) * source->width_m;
-                state->terrain_brush.z_m = ((event.position.y - box.y) / box.height - .5F) * source->depth_m;
-                send_asset({.action = AssetAction::SculptTerrain, .asset = id, .terrain_brush = state->terrain_brush});
+            if (state->terrain_stroke &&
+                (event.type == InputType::PointerCancel || (event.type == InputType::KeyDown && event.key == VK_ESCAPE))) {
+                state->terrain_stroke.reset();
                 request();
-                return InputReply::Handled;
+                return InputReply::Release;
+            }
+            auto const& current = state->terrain_stroke ? *state->terrain_stroke->source : *source;
+            auto const  box = map_bounds(item.bounds, current);
+            bool const  begin = event.type == InputType::PointerDown && event.button == PointerButton::Left && box.contains(event.position);
+            bool const  finish = state->terrain_stroke && event.type == InputType::PointerUp && event.button == PointerButton::Left;
+            if (begin || finish || (state->terrain_stroke && event.type == InputType::PointerMove)) {
+                try {
+                    if (begin) {
+                        flush_edit();
+                        state->terrain_stroke =
+                            AssetDocumentViewState::TerrainStroke{.source = source, .preview = *source, .brush = state->terrain_brush};
+                    }
+                    auto&                            stroke = *state->terrain_stroke;
+                    assets::TerrainStrokePoint const point{((event.position.x - box.x) / box.width - .5F) * current.width_m,
+                                                           ((event.position.y - box.y) / box.height - .5F) * current.depth_m};
+                    state->terrain_brush.x_m = point[0];
+                    state->terrain_brush.z_m = point[1];
+                    if (stroke.points.empty() || stroke.points.back() != point) {
+                        stroke.points.push_back(point);
+                        auto preview = *stroke.source;
+                        static_cast<void>(assets::sculpt_terrain_stroke(preview, stroke.brush, stroke.points));
+                        stroke.preview = std::move(preview);
+                    }
+                    if (finish) {
+                        auto completed = std::move(stroke);
+                        state->terrain_stroke.reset();
+                        send_asset({.action = AssetAction::SculptTerrain,
+                                    .asset = id,
+                                    .terrain_brush = completed.brush,
+                                    .terrain_stroke = std::move(completed.points),
+                                    .terrain_stroke_source = std::move(completed.source)});
+                    }
+                    request();
+                    return finish ? InputReply::Release : begin ? InputReply::Capture : InputReply::Handled;
+                } catch (std::exception const& error) {
+                    state->terrain_stroke.reset();
+                    this->status = wide(error.what());
+                    request();
+                    return InputReply::Release;
+                }
             }
             return InputReply::Ignored;
         };
@@ -1258,7 +1305,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     property_id != MaterialProperty::Opacity || authored.surface.alpha_blend || authored.surface.alpha_cutoff > 0.F;
                 auto const value_color = !editable || inherited ? muted : instance ? accent : text;
                 auto const title =
-                    std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance ? L" (cd/m\u00b2)" : L"");
+                    std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance       ? L" (cd/m\u00b2)"
+                                                    : metadata.unit == assets::MaterialPropertyUnit::InverseMeters ? L" (m⁻¹)"
+                                                                                                                   : L"");
                 if (is_binding) {
                     auto const binding = authored.textures.at(i - first_binding);
                     auto const apply = [this, id, property](assets::AssetTextureBinding value) {
@@ -1456,6 +1505,15 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 } else if (property_id == MaterialProperty::Opacity) {
                     coverage_hint = editable ? L"Multiplies base-color alpha for blending or masking."
                                              : L"Enable Alpha blending or set a Mask cutoff to use opacity.";
+                } else if (property_id == MaterialProperty::InterfaceIor) {
+                    coverage_hint =
+                        L"Inside IOR divided by outside IOR. The outward geometric normal points outside. Zero uses the standard material optics.";
+                } else if (property_id == MaterialProperty::NullInterface) {
+                    coverage_hint =
+                        L"Pass through the surface without reflection or a scattering bounce. Explicit media change at the boundary in path transport.";
+                } else if (property_id == MaterialProperty::MediumInterface) {
+                    coverage_hint =
+                        L"Use the authored inside and outside medium coefficients at this boundary. Coefficients are linear RGB per metre.";
                 }
                 if (!coverage_hint.empty()) {
                     tooltips[widget_id] =
@@ -1583,6 +1641,20 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             procedural_parameter(AssetAction::SetSkyParameter, "mie_density", L"Aerosol density", std::format(L"{:.6g}", sky.mie_density));
             procedural_parameter(AssetAction::SetSkyParameter, "mie_anisotropy", L"Aerosol directionality",
                                  std::format(L"{:.6g}", sky.mie_anisotropy));
+            procedural_parameter(AssetAction::SetSkyParameter, "ozone_density", L"Ozone density",
+                                 std::format(L"{:.6g}", sky.ozone_density));
+            button(
+                list, "asset_inspector.sky.multiple_scattering", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Multiple scattering",
+                [this, id, next = !sky.multiple_scattering] {
+                    send_asset({.action = AssetAction::SetSkyParameter,
+                                .asset = id,
+                                .property = "multiple_scattering",
+                                .value = std::wstring(next ? L"true" : L"false")});
+                },
+                true, false, Role::Toggle, sky.multiple_scattering ? L"On" : L"Off");
+            tooltips["asset_inspector.sky.multiple_scattering"] =
+                L"Approximate higher-order scattering with an isotropic atmosphere model.";
+            y += row;
             procedural_parameter(AssetAction::SetSkyParameter, "observer_altitude_m", L"Observer altitude",
                                  scene::format_distance_meters(sky.observer_altitude_m, meters));
             constexpr std::array channels{"ground.r", "ground.g", "ground.b"};

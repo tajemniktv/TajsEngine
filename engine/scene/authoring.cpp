@@ -45,6 +45,7 @@ constexpr std::array camera_properties{
     NumericComponentProperty<CameraComponent>{"camera.aspect", &CameraComponent::aspect_ratio},
     NumericComponentProperty<CameraComponent>{"camera.width", &CameraComponent::orthographic_width_m, true},
     NumericComponentProperty<CameraComponent>{"camera.height", &CameraComponent::orthographic_height_m, true},
+    NumericComponentProperty<CameraComponent>{"camera.medium_anisotropy", &CameraComponent::medium_anisotropy},
 };
 
 constexpr std::array environment_properties{
@@ -244,6 +245,23 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
             return true;
         }
         if (edit.property.starts_with("camera.")) {
+            for (bool const absorption : {true, false}) {
+                auto const& properties = absorption ? camera_absorption_properties : camera_scattering_properties;
+                auto const  channel = std::ranges::find(properties, edit.property);
+                if (channel != properties.end()) {
+                    auto       staged = document.get<CameraComponent>(edit.entity);
+                    auto&      target = axis(absorption ? staged.medium_absorption : staged.medium_scattering,
+                                             static_cast<unsigned>(channel - properties.begin()));
+                    auto const next = parse_finite_number(value);
+                    if (target == next) {
+                        return false;
+                    }
+                    target = next;
+                    validate_camera_clip(staged);
+                    document.set<CameraComponent>(edit.entity, staged);
+                    return true;
+                }
+            }
             return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
         }
         if (edit.property.starts_with("environment.")) {

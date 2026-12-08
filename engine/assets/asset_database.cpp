@@ -125,6 +125,7 @@ void check_material(MaterialAsset const& material, MaterialMask const& active) {
             static_cast<void>(material_detail::set_value(validated, property, value));
         }
     }
+    validate_material_medium(validated);
 }
 
 void check_payload(AssetPayload const& payload) {
@@ -133,8 +134,31 @@ void check_payload(AssetPayload const& payload) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
                 if (asset.terrain) {
                     validate_terrain(*asset.terrain);
-                    if (asset.primitives.size() != 1U || asset.slots.size() != 1U) {
-                        throw std::invalid_argument("A terrain recipe produces one mesh section and one material slot.");
+                    auto const& source = *asset.terrain;
+                    auto const  columns = (source.columns - 2U) / source.chunk_cells + 1U;
+                    auto const  rows = (source.rows - 2U) / source.chunk_cells + 1U;
+                    if (asset.primitives.size() != static_cast<std::size_t>(columns) * rows || asset.slots.size() != 1U) {
+                        throw std::invalid_argument("A terrain recipe needs its complete chunk grid and one material slot.");
+                    }
+                    for (std::size_t index = 0U; index < asset.primitives.size(); ++index) {
+                        auto const& primitive = asset.primitives[index];
+                        auto const& chunk = primitive.terrain_lods;
+                        if (!chunk || chunk->levels.empty() || primitive.slot != 0U || chunk->levels.front().mesh != primitive.mesh ||
+                            chunk->levels.front().maximum_error_m != 0 || chunk->first_column != (index % columns) * source.chunk_cells ||
+                            chunk->first_row != (index / columns) * source.chunk_cells ||
+                            chunk->cell_columns != std::min(source.chunk_cells, source.columns - 1U - chunk->first_column) ||
+                            chunk->cell_rows != std::min(source.chunk_cells, source.rows - 1U - chunk->first_row)) {
+                            throw std::invalid_argument(
+                                "Terrain geometry must retain its full-resolution source and stable chunk identity.");
+                        }
+                        float previous_error = 0;
+                        for (auto const& level : chunk->levels) {
+                            if (!level.mesh || level.mesh->topology != MeshTopology::Triangles || level.mesh->indices.empty() ||
+                                !std::isfinite(level.maximum_error_m) || level.maximum_error_m < previous_error) {
+                                throw std::invalid_argument("Terrain LODs need triangle geometry and finite conservative error bounds.");
+                            }
+                            previous_error = level.maximum_error_m;
+                        }
                     }
                 }
                 if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles ||
@@ -317,6 +341,15 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
             throw std::invalid_argument("A material instance parent must be a material or material instance.");
         }
         check_textures(instance->overrides, instance->overridden);
+        auto effective = db.resolve_authored_material(instance->parent).surface;
+        for (std::size_t i = 0; i < material_property_count; ++i) {
+            auto const property = static_cast<MaterialProperty>(i);
+            if (instance->overridden.test(i) && !is_material_texture(property)) {
+                static_cast<void>(
+                    material_detail::set_value(effective, property, material_property_value(instance->overrides.surface, property)));
+            }
+        }
+        validate_material_medium(effective);
     }
     if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && texture->compression == TextureCompression::BC5) {
         auto const check_usage = [&](MaterialAsset const& material, MaterialMask const& active) {
@@ -828,6 +861,7 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
             }
         }
     }
+    validate_material_medium(effective.surface);
     return effective;
 }
 

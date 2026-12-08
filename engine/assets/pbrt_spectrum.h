@@ -18,7 +18,7 @@ struct Sample {
     double wavelength_nm;
     double value;
 };
-enum class Use { Reflectance, Radiance };
+enum class Use { Reflectance, Radiance, Coefficient };
 
 [[nodiscard]] Distribution constant(double value);
 // Authored samples are zero outside their specified wavelength interval, as in

@@ -44,6 +44,8 @@ struct FrameConstants {
     XMFLOAT4X4                    surface_inverse_view_projection;
     XMFLOAT4                      environment_rotation;
     std::array<XMFLOAT4, 9U>      environment_irradiance{};
+    XMFLOAT4                      camera_medium_absorption;
+    XMFLOAT4                      camera_medium_scattering;
 };
 
 static_assert(offsetof(FrameConstants, environment_controls) == 176U);
@@ -60,7 +62,9 @@ static_assert(offsetof(FrameConstants, surface_controls) == 432U);
 static_assert(offsetof(FrameConstants, surface_inverse_view_projection) == 448U);
 static_assert(offsetof(FrameConstants, environment_rotation) == 512U);
 static_assert(offsetof(FrameConstants, environment_irradiance) == 528U);
-static_assert(sizeof(FrameConstants) == 672U);
+static_assert(offsetof(FrameConstants, camera_medium_absorption) == 672U);
+static_assert(offsetof(FrameConstants, camera_medium_scattering) == 688U);
+static_assert(sizeof(FrameConstants) == 704U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
@@ -213,6 +217,23 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+    std::optional<scene::RenderWorldSnapshot> source;
+    TerrainLodSelection                       selection;
+    if (std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
+        source = world;
+        selection = select_terrain_lods(world, world.camera, targets_.display_width_, targets_.display_height_,
+                                        last_plan_.requested.output == Output::PathReference);
+        apply_terrain_lods(world, selection.levels);
+    }
+    auto const stats = publish_world(std::move(world), ray_queries);
+    terrain_source_ = std::move(source);
+    terrain_levels_ = std::move(selection.levels);
+    terrain_lod_status_ = selection.status;
+    terrain_ray_queries_ = ray_queries;
+    return stats;
+}
+
+SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
     auto const publication = scene_.publish(std::move(world), ray_queries, shadows_);
     if (publication.radiance_changed || publication.temporal_changed) {
         history_.scene_changed(publication.temporal_changed);
@@ -239,6 +260,20 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
+    if (terrain_source_) {
+        // Independent reference renders retain the authored geometry. Other
+        // providers share one selected publication, including rays and shadows.
+        auto selection = select_terrain_lods(*terrain_source_, camera, targets_.display_width_, targets_.display_height_,
+                                             requested.output == Output::PathReference);
+        if (selection.levels != terrain_levels_) {
+            auto world = *terrain_source_;
+            world.camera = camera;
+            apply_terrain_lods(world, selection.levels);
+            static_cast<void>(publish_world(std::move(world), terrain_ray_queries_));
+            terrain_levels_ = std::move(selection.levels);
+        }
+        terrain_lod_status_ = selection.status;
+    }
     static_cast<void>(fsr_.prepare(targets_.display_width_, targets_.display_height_, camera, requested));
     auto const& status = fsr_.status();
     if (targets_.resize(status.render_width, status.render_height, status.display_width, status.display_height)) {
@@ -271,6 +306,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
     }
+    lighting_draws_ = {};
     auto const        ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                                   : scene_.has_ray_geometry() ? RaySceneStatus::Populated
                                                               : RaySceneStatus::Empty;
@@ -283,7 +319,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                                    .fsr_available = fsr_.active(),
                                    .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
                                    .presentation_inputs = fsr_.inputs_ready(),
-                                   .has_nontriangles = scene_.has_nontriangles()};
+                                   .has_nontriangles = scene_.has_nontriangles(),
+                                   .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
+                                                            camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
+                                                            camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
+                                                            camera.medium_scattering.z > 0.F};
     auto              plan = make_frame_plan(requested, availability);
     if (plan.pass(Stage::Shadow).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
@@ -339,10 +379,15 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     frame.light_view_projection = shadows_.light_view_projection();
     frame.direction_to_light = shadows_.direction_to_light();
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1.0F};
+    frame.camera_medium_absorption = {camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z,
+                                      camera.medium_anisotropy};
+    frame.camera_medium_scattering = {camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
+                                      scene_.has_medium_interfaces() ? 1.F : 0.F};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
-                                   camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F, 0.0F};
+                                   camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
+                                   camera.reflected_y ? 1.0F : 0.0F};
     frame.previous_surface_view_projection = previous_surface_view_;
     frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.path_transport ? 1.0F : 0.0F};
     float const yaw = XMConvertToRadians(scene_.environment().yaw_degrees);
@@ -441,7 +486,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Lighting));
     if (plan.executes(Stage::Lighting)) {
-        draw_lighting(list, options, inverse_view);
+        draw_lighting(list, options, centered_inverse_projection);
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Reflections));
     if (plan.executes(Stage::Reflections)) {
@@ -619,7 +664,7 @@ std::optional<graphics::FrameGenerationInput> Renderer::frame_generation_inputs(
     input.camera_fov_y = XMConvertToRadians(camera.vertical_fov_degrees);
     input.camera_position = {camera.position.x, camera.position.y, camera.position.z};
     input.camera_right = vector(orientation.r[0]);
-    input.camera_up = vector(orientation.r[1]);
+    input.camera_up = vector(orientation.r[1] * (camera.reflected_y ? -1.F : 1.F));
     input.camera_forward = vector(orientation.r[2]);
     input.depth_inverted = false;
     input.depth_infinite = camera.far_distance_m == 0.0F;
@@ -816,19 +861,20 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& inverse_view) const {
+void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& centered_inverse_projection) {
     bool const show_probes = frame.output == Output::ProbeDiffuse;
+    bool const fullscreen = frame.software_primary || frame.visibility_buffer;
     auto&      color = show_probes ? *targets_.material_preview_.Get() : *targets_.lighting_.Get();
     Device::transition(list, color, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(show_probes ? 6U : 1U);
     auto const depth = dsvs_.cpu(2U);
-    list.OMSetRenderTargets(1U, &target, FALSE, frame.software_primary ? nullptr : &depth);
+    list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
     auto const& background = frame.output == Output::ProbeDiffuse ? empty_background : light_background;
     list.ClearRenderTargetView(target, background.data(), 0U, nullptr);
     if (scene_.has_environment() && frame.output != Output::ProbeDiffuse) {
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
-        draw_sky(list, inverse_view);
-        list.OMSetRenderTargets(1U, &target, FALSE, frame.software_primary ? nullptr : &depth);
+        draw_sky(list, centered_inverse_projection);
+        list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
     }
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Visibility)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Occlusion)));
@@ -842,16 +888,30 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     if (frame.software_primary) {
         list.SetPipelineState(pipelines_.primary_lighting_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
+        ++lighting_draws_.fullscreen_resolves;
+    } else if (frame.visibility_buffer) {
+        list.SetPipelineState(pipelines_.visibility_lighting_pipeline_.Get());
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+        ++lighting_draws_.fullscreen_resolves;
+        if (scene_.has_nontriangles()) {
+            // Point and line products already own their nearest camera depth.
+            // Their exact native raster coverage overwrites the triangle resolve
+            // only where that primitive won, without replaying triangle draws.
+            list.OMSetRenderTargets(1U, &target, FALSE, &depth);
+            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.lighting_pipeline_.Get()), false, true,
+                        &lighting_draws_.geometry);
+        }
     } else {
         list.SetPipelineState(pipelines_.lighting_pipeline_.Get());
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.lighting_pipeline_.Get()));
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.lighting_pipeline_.Get()), false, false,
+                    &lighting_draws_.geometry);
     }
     Device::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view) const {
+void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centered_inverse_projection) const {
     XMFLOAT4X4 matrix{};
-    XMStoreFloat4x4(&matrix, inverse_view);
+    XMStoreFloat4x4(&matrix, centered_inverse_projection);
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
     list.SetPipelineState(pipelines_.sky_pipeline_.Get());
     list.DrawInstanced(3U, 1U, 0U, 0U);

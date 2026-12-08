@@ -260,7 +260,7 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
     if (have_view_ &&
         (!same_temporal_lighting_inputs(options, previous_options_) || camera.near_distance_m != previous_camera_.near_distance_m ||
          camera.far_distance_m != previous_camera_.far_distance_m || camera.vertical_fov_degrees != previous_camera_.vertical_fov_degrees ||
-         camera.aspect_ratio != previous_camera_.aspect_ratio)) {
+         camera.aspect_ratio != previous_camera_.aspect_ratio || camera.reflected_y != previous_camera_.reflected_y)) {
         invalidate();
     }
     stable_view_ = stable;

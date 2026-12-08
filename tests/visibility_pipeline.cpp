@@ -2,13 +2,16 @@
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/assets/terrain.h"
 #include "engine/assets/procedural_sky.h"
+#include "engine/platform/png.h"
 
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -17,6 +20,7 @@ constexpr unsigned        width = 129U;
 constexpr unsigned        height = 97U;
 constexpr scene::EntityId foreground_id = 0x1234'5678'9ABC'DEF0ULL;
 constexpr scene::EntityId hidden_id = 0xFEDC'BA98'9ABC'DEF0ULL;
+std::filesystem::path     diagnostic_directory;
 
 void require(bool result, char const* message) {
     if (!result) {
@@ -103,7 +107,8 @@ void compare_ids(renderer::Renderer& direct, renderer::Renderer& tested) {
             "Visibility/depth culling must preserve every durable covered entity ID, including alpha holes and shared low words.");
 }
 
-void compare_preview(renderer::Renderer& direct, renderer::Renderer& tested, unsigned tolerance) {
+void compare_preview(renderer::Renderer& direct, renderer::Renderer& tested, unsigned tolerance, std::string_view label) {
+    std::cout << "Visibility comparison: " << label << '\n' << std::flush;
     auto const a = direct.capture();
     auto const b = tested.capture();
     require(a.size() == b.size(), "Visibility comparison must use equal viewport extents.");
@@ -115,7 +120,45 @@ void compare_preview(renderer::Renderer& direct, renderer::Renderer& tested, uns
         error += difference;
     }
     if (maximum > tolerance) {
-        std::cerr << "Visibility image error: maximum " << maximum << ", mean " << error / static_cast<double>(a.size()) << '\n';
+        auto const ids = tested.capture_surface_ids();
+        auto const direct_normals = direct.capture_linear(renderer::Output::Normals);
+        auto const resolved_normals = tested.capture_linear(renderer::Output::Normals);
+        unsigned   mismatched_pixels = 0;
+        for (std::size_t pixel = 0; pixel < ids.pixels.size(); ++pixel) {
+            unsigned pixel_error = 0;
+            for (unsigned channel = 0; channel < 4; ++channel)
+                pixel_error = std::max(pixel_error, static_cast<unsigned>(std::abs(static_cast<int>(a[pixel * 4 + channel]) -
+                                                                                   static_cast<int>(b[pixel * 4 + channel]))));
+            if (pixel_error <= tolerance)
+                continue;
+            ++mismatched_pixels;
+            if (mismatched_pixels <= 12 || pixel_error == maximum) {
+                std::cerr << "  pixel (" << pixel % ids.width << ", " << pixel / ids.width << "), entity " << ids.pixels[pixel]
+                          << ", error " << pixel_error << "; direct/resolved RGBA:";
+                for (unsigned channel = 0; channel < 4; ++channel)
+                    std::cerr << ' ' << static_cast<unsigned>(a[pixel * 4 + channel]) << '/'
+                              << static_cast<unsigned>(b[pixel * 4 + channel]);
+                std::cerr << "; normal/roughness:";
+                for (unsigned channel = 0; channel < 4; ++channel)
+                    std::cerr << ' ' << direct_normals.pixels[pixel * 4 + channel] << '/' << resolved_normals.pixels[pixel * 4 + channel];
+                std::cerr << '\n';
+            }
+        }
+        std::cerr << "Visibility image error in " << label << ": maximum " << maximum << ", mean " << error / static_cast<double>(a.size())
+                  << ", mismatched pixels " << mismatched_pixels << '\n';
+        if (!diagnostic_directory.empty()) {
+            auto const directory = diagnostic_directory / std::string(label);
+            std::filesystem::create_directories(directory);
+            platform::write_png(directory / "direct.png", ids.width, ids.height, a);
+            platform::write_png(directory / "resolved.png", ids.width, ids.height, b);
+            platform::write_pfm(directory / "direct-normals.pfm", direct_normals);
+            platform::write_pfm(directory / "resolved-normals.pfm", resolved_normals);
+            if (tested.frame_plan().executes(renderer::Stage::Lighting)) {
+                platform::write_pfm(directory / "direct-radiance.pfm", direct.capture_linear());
+                platform::write_pfm(directory / "resolved-radiance.pfm", tested.capture_linear());
+            }
+            std::cerr << "Visibility failure captures: " << directory.string() << '\n';
+        }
     }
     require(maximum <= tolerance, "Same-triangle material gradients must match the direct raster oracle within output quantization.");
 }
@@ -128,6 +171,30 @@ void compare_motion(renderer::Renderer& direct, renderer::Renderer& tested) {
         require(std::isfinite(b.pixels[i]) && std::abs(a.pixels[i] - b.pixels[i]) < 0.00015F,
                 "Visibility motion must reconstruct the same previous camera/object point as raster interpolation.");
     }
+}
+
+void compare_lighting(renderer::Renderer& direct, renderer::Renderer& tested, std::string_view label) {
+    compare_ids(direct, tested);
+    auto const& control_draws = direct.lighting_draws();
+    auto const& resolved_draws = tested.lighting_draws();
+    require(control_draws.geometry.triangles > 0U && control_draws.fullscreen_resolves == 0U && resolved_draws.geometry.triangles == 0U &&
+                resolved_draws.fullscreen_resolves == 1U,
+            "Visibility lighting must replace the direct control's actual triangle draw commands with one fullscreen resolve.");
+    require(tested.frame_plan().output_producer.effective == renderer::FrameProvider::VisibilityLighting &&
+                !tested.frame_plan().shared_surfaces,
+            "Visibility lighting must report its actual provider without allocating wide primary material guides.");
+    auto const control = direct.capture_linear();
+    auto const resolved = tested.capture_linear();
+    require(control.pixels.size() == resolved.pixels.size(), "Lighting resolve must preserve the radiance extent.");
+    float maximum = 0.0F;
+    for (std::size_t index = 0U; index < control.pixels.size(); ++index) {
+        require(std::isfinite(resolved.pixels[index]), "Visibility lighting must publish finite HDR values in every channel.");
+        maximum = std::max(maximum, std::abs(control.pixels[index] - resolved.pixels[index]));
+    }
+    std::cout << "Visibility lighting: direct triangle commands " << control_draws.geometry.triangles << ", resolved triangle commands "
+              << resolved_draws.geometry.triangles << ", fullscreen resolves " << resolved_draws.fullscreen_resolves
+              << ", maximum HDR difference " << maximum << '\n';
+    compare_preview(direct, tested, 3U, label);
 }
 
 void verify_modes(graphics::Device& device, std::filesystem::path const& assets) {
@@ -184,7 +251,13 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     sheet.material.normal_texture.transform = {.offset = {0.2F, -0.3F}, .scale = {13, 11}, .rotation = 0.31F};
     sheet.material.metallic_roughness_texture.image = texture(false, false);
     sheet.material.coat = 0.4F;
+    sheet.material.coat_roughness = 0.3F;
     sheet.material.coat_normal_texture = sheet.material.normal_texture;
+    sheet.material.anisotropy = 0.35F;
+    sheet.material.anisotropy_rotation = 0.29F;
+    sheet.material.sheen_color = {0.2F, 0.1F, 0.15F};
+    sheet.material.sheen_roughness = 0.6F;
+    sheet.material.iridescence = 0.4F;
     world.sections = {hidden, sheet};
     publish();
     auto options = reference;
@@ -197,8 +270,56 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
         direct.draw(world.camera, reference);
         tested.draw(world.camera, options);
         compare_ids(direct, tested);
-        compare_preview(direct, tested, output == renderer::Output::Normals ? 3U : 0U);
+        compare_preview(direct, tested, output == renderer::Output::Normals ? 3U : 0U,
+                        "perspective-surface-" + std::to_string(static_cast<unsigned>(output)));
     }
+
+    // The identity pass remains the coverage authority while the lighting
+    // resolve samples the same full material without replaying indexed triangles.
+    scene::EvaluatedLocalLight local;
+    local.entity = 17U;
+    // At y=1.30 the rear-box receiver at (66,50) projects to shadow row
+    // 356.999845: valid raster/analytic interpolation rounding can select
+    // different nearest texels (and different 3x3 filter anchors). A one-cm
+    // offset places that receiver at row 357.687, preserving the same shadowed
+    // scene while keeping this strict material/lighting oracle away from a tie.
+    local.position = {1.0F, 1.31F, -2.0F};
+    local.properties.intensity = 35.0F;
+    local.properties.range = 15.0F;
+    local.properties.shadows = true;
+    world.local_lights = {local};
+    reference.output = options.output = renderer::Output::Lighting;
+    // Separate smooth material/light evaluation from the discontinuous nearest
+    // shadow texel decision. Keep both controls on the same authored geometry.
+    world.local_lights.front().properties.shadows = false;
+    static_cast<void>(test::publish(direct, world, true));
+    static_cast<void>(test::publish(tested, world, true));
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, options);
+    compare_lighting(direct, tested, "perspective-lighting-unshadowed");
+    world.local_lights.front().properties.shadows = true;
+    static_cast<void>(test::publish(direct, world, true));
+    static_cast<void>(test::publish(tested, world, true));
+    bool lighting_matches = true;
+    for (auto technique : {renderer::Technique::Filtered, renderer::Technique::RayTraced, renderer::Technique::Hard}) {
+        reference.technique = options.technique = technique;
+        reference.ambient_occlusion = options.ambient_occlusion = technique != renderer::Technique::Hard;
+        reference.ray_ambient_occlusion = options.ray_ambient_occlusion = technique == renderer::Technique::RayTraced;
+        direct.draw(world.camera, reference);
+        tested.draw(world.camera, options);
+        try {
+            compare_lighting(direct, tested, "perspective-lighting-" + std::to_string(static_cast<unsigned>(technique)));
+        } catch (std::exception const& error) {
+            lighting_matches = false;
+            std::cerr << "Lighting control failed: " << error.what() << '\n';
+        }
+    }
+    require(lighting_matches, "Every independent shadow-provider visibility lighting control must pass.");
+    reference.technique = options.technique = renderer::Technique::Hard;
+    reference.ambient_occlusion = options.ambient_occlusion = false;
+    reference.ray_ambient_occlusion = options.ray_ambient_occlusion = false;
+    world.local_lights.clear();
+    publish();
 
     // Independent views carry the same previous publication. Motion must survive
     // an object change and a camera change without using adjacent surface records.
@@ -222,18 +343,37 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     direct.draw(world.camera, reference);
     tested.draw(world.camera, options);
     compare_ids(direct, tested);
-    compare_preview(direct, tested, 3U);
+    compare_preview(direct, tested, 3U, "orthographic-normals");
+    reference.output = options.output = renderer::Output::Lighting;
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, options);
+    compare_lighting(direct, tested, "orthographic-lighting");
+    world.sections[1].transform._11 = -1.0F;
+    publish();
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, options);
+    compare_lighting(direct, tested, "orthographic-mirrored-lighting");
+    world.camera.position = {0.0F, 0.0F, 6.0F};
+    world.camera.yaw = std::numbers::pi_v<float>;
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, options);
+    compare_lighting(direct, tested, "orthographic-backface-lighting");
 
     // A new near-plane crossing triangle is eligible for visibility decoding but
     // must conservatively bypass projected-corner occlusion rejection.
     world.camera.projection_kind = scene::CameraProjection::Perspective;
     world.camera.position = {0, 0, -0.04F};
+    world.camera.yaw = 0.0F;
     world.sections = {sheet};
     publish();
     reference.output = options.output = renderer::Output::SurfaceId;
     direct.draw(world.camera, reference);
     tested.draw(world.camera, options);
     compare_ids(direct, tested);
+    reference.output = options.output = renderer::Output::Lighting;
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, options);
+    compare_lighting(direct, tested, "near-plane-lighting");
 
     // Generated terrain is the ordinary indexed mesh contract, including UV
     // tangent frames, durable picking, ray visibility and both path primaries.
@@ -255,7 +395,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     direct.draw(world.camera, reference);
     tested.draw(world.camera, options);
     compare_ids(direct, tested);
-    compare_preview(direct, tested, 3U);
+    compare_preview(direct, tested, 3U, "terrain-normals");
     auto const require_terrain_color = [&](bool surface_ids = true) {
         auto const radiance = tested.capture_linear();
         auto const pixel = static_cast<std::size_t>(radiance.height / 2U) * radiance.width + radiance.width / 2U;
@@ -341,6 +481,8 @@ int wmain(int argc, wchar_t** argv) {
             else if (argument == L"--debug-layer") {
                 if (validation != graphics::ValidationMode::Gpu)
                     validation = graphics::ValidationMode::Api;
+            } else if (argument == L"--diagnostics" && i + 1 < argc) {
+                diagnostic_directory = argv[++i];
             } else
                 throw std::invalid_argument("Unknown visibility test option.");
         }

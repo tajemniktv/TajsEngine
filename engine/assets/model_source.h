@@ -60,6 +60,9 @@ struct ModelCameraSource {
     std::optional<float> aspect_ratio{};
     float                vertical_fov_radians = 0.9817477F;
     DirectX::XMFLOAT2    orthographic_magnification{1, 1};
+    DirectX::XMFLOAT3    medium_absorption{}; // Inverse metres.
+    DirectX::XMFLOAT3    medium_scattering{};
+    float                medium_anisotropy = 0;
 };
 
 struct ModelLightSource {

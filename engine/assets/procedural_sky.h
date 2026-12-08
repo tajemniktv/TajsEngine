@@ -14,6 +14,8 @@ struct ProceduralSkyParameters {
     std::array<float, 3U> ground_albedo{0.2F, 0.2F, 0.2F};
     unsigned              width = 256U;
     unsigned              height = 128U;
+    float                 ozone_density = 1.0F;
+    bool                  multiple_scattering = true;
 
     bool operator==(ProceduralSkyParameters const&) const = default;
 };
@@ -27,8 +29,10 @@ struct ProceduralSkySun {
 };
 
 void validate_procedural_sky(ProceduralSkyParameters const& parameters);
-// RGB single scattering through exponential Rayleigh/Mie profiles above a
-// spherical ground. The direct solar disc is excluded: the scene sun owns it.
+// RGB Rayleigh/Mie scattering, ozone absorption, and optional isotropic
+// higher-order scattering above spherical ground. The direct solar disc is
+// excluded: the scene sun owns it. This bakes a distant environment, not fog
+// between the camera and nearby surfaces.
 core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun = {});
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
                                                                             ProceduralSkySun const&        sun = {});

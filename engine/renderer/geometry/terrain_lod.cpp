@@ -1,0 +1,103 @@
+#include "engine/renderer/geometry/terrain_lod.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+namespace tajs::renderer {
+double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width,
+                               unsigned height, float local_error_m) {
+    if (!std::isfinite(local_error_m) || local_error_m < 0) {
+        throw std::invalid_argument("Terrain LOD error must be finite and nonnegative.");
+    }
+    if (local_error_m == 0) {
+        return 0;
+    }
+    if (width == 0U || height == 0U) {
+        return std::numeric_limits<double>::infinity();
+    }
+    using namespace DirectX;
+    auto const view = camera.view();
+    auto const world_view = XMLoadFloat4x4(&section.transform) * view;
+    XMFLOAT3   displacement{};
+    XMStoreFloat3(&displacement, XMVector3TransformNormal(XMVectorSet(0, 1, 0, 0), world_view));
+    XMFLOAT4X4 projection{};
+    XMStoreFloat4x4(&projection, camera.projection(static_cast<float>(width) / static_cast<float>(height)));
+    double const scale_x = .5 * width * std::abs(projection._11);
+    double const scale_y = .5 * height * std::abs(projection._22);
+    double       dx = std::abs(displacement.x), dy = std::abs(displacement.y);
+    if (camera.projection_kind == scene::CameraProjection::Perspective) {
+        // The authored world AABB contains both triangulations. Its transformed
+        // corners conservatively bound their complete camera-space extents.
+        double minimum_z = std::numeric_limits<double>::infinity();
+        double maximum_x = 0, maximum_y = 0;
+        for (unsigned corner = 0U; corner < 8U; ++corner) {
+            XMFLOAT3 position{};
+            XMStoreFloat3(&position, XMVector3TransformCoord(XMVectorSet((corner & 1U) ? section.bounds.max.x : section.bounds.min.x,
+                                                                         (corner & 2U) ? section.bounds.max.y : section.bounds.min.y,
+                                                                         (corner & 4U) ? section.bounds.max.z : section.bounds.min.z, 1),
+                                                             view));
+            minimum_z = std::min(minimum_z, static_cast<double>(position.z));
+            maximum_x = std::max(maximum_x, std::abs(static_cast<double>(position.x)));
+            maximum_y = std::max(maximum_y, std::abs(static_cast<double>(position.y)));
+        }
+        if (!(minimum_z > camera.near_distance_m)) {
+            return std::numeric_limits<double>::infinity();
+        }
+        // |(x+dx)/(z+dz) - x/z| <= |dx|/z_min + |x dz|/z_min^2.
+        // Using only focal_length * error / distance would miss the depth term
+        // on tilted/sheared terrain and near the sides of the image.
+        double const depth = std::abs(displacement.z) / (minimum_z * minimum_z);
+        dx = dx / minimum_z + maximum_x * depth;
+        dy = dy / minimum_z + maximum_y * depth;
+    }
+    double const projected = static_cast<double>(local_error_m) * std::hypot(scale_x * dx, scale_y * dy);
+    return std::isfinite(projected) ? projected : std::numeric_limits<double>::infinity();
+}
+
+TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,
+                                        unsigned height, bool full_resolution) {
+    TerrainLodSelection result;
+    result.levels.resize(world.sections.size());
+    for (std::size_t index = 0U; index < world.sections.size(); ++index) {
+        auto const& section = world.sections[index];
+        if (!section.terrain_lods) {
+            continue;
+        }
+        auto const& levels = section.terrain_lods->levels;
+        if (levels.empty() || !levels.front().mesh) {
+            throw std::invalid_argument("Terrain publication requires a full-resolution source mesh.");
+        }
+        unsigned chosen = 0;
+        if (!full_resolution && section.terrain_lod_error_pixels > 0 && width != 0U && height != 0U) {
+            for (unsigned level = 1U; level < levels.size(); ++level) {
+                if (terrain_projected_error(section, camera, width, height, levels[level].maximum_error_m) <=
+                    section.terrain_lod_error_pixels) {
+                    chosen = level;
+                }
+            }
+        }
+        result.levels[index] = chosen;
+        ++result.status.chunks;
+        result.status.coarsened_chunks += chosen != 0U;
+        result.status.full_resolution_triangles += levels.front().mesh->indices.size() / 3U;
+        result.status.rendered_triangles += levels[chosen].mesh->indices.size() / 3U;
+    }
+    return result;
+}
+
+void apply_terrain_lods(scene::RenderWorldSnapshot& world, std::span<unsigned const> levels) {
+    if (levels.size() != world.sections.size()) {
+        throw std::invalid_argument("Terrain LOD selections must match their publication's section identities.");
+    }
+    for (std::size_t index = 0U; index < world.sections.size(); ++index) {
+        auto& section = world.sections[index];
+        if (section.terrain_lods) {
+            section.mesh = section.terrain_lods->levels.at(levels[index]).mesh;
+        } else if (levels[index] != 0U) {
+            throw std::invalid_argument("A non-terrain section cannot select a terrain LOD.");
+        }
+    }
+}
+} // namespace tajs::renderer

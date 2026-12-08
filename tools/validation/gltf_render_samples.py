@@ -45,7 +45,17 @@ def read_json(path):
 def write_json(path, value):
     pending = path.with_suffix(path.suffix + ".pending")
     pending.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    pending.replace(path)
+    # A Windows reader can briefly deny replacement while inspecting a report.
+    # Keep atomic publication, retry only sharing/access conflicts, and retain
+    # the completed pending file if the bounded retry still cannot publish it.
+    for attempt in range(8):
+        try:
+            pending.replace(path)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 7:
+                raise
+            time.sleep(min(.05 * 2 ** attempt, .5))
 
 
 def object_digest(value):

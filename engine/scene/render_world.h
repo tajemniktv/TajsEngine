@@ -5,14 +5,16 @@
 namespace tajs::scene {
 class AnimationSystem;
 struct EvaluatedStaticMeshSection {
-    std::shared_ptr<assets::MeshAsset const> mesh;
-    DirectX::XMFLOAT4X4                      transform;
-    assets::SurfaceMaterial                  material;
-    Bounds                                   bounds;
-    EntityId                                 id = 0;
-    unsigned                                 primitive = 0;
-    bool                                     authored_outward_normals = false;
-    bool                                     casts_shadows = true;
+    std::shared_ptr<assets::MeshAsset const>            mesh;
+    DirectX::XMFLOAT4X4                                 transform;
+    assets::SurfaceMaterial                             material;
+    Bounds                                              bounds;
+    EntityId                                            id = 0;
+    unsigned                                            primitive = 0;
+    bool                                                authored_outward_normals = false;
+    bool                                                casts_shadows = true;
+    std::shared_ptr<assets::TerrainChunkGeometry const> terrain_lods{};
+    float                                               terrain_lod_error_pixels = 0;
 };
 
 struct LocalLight : LightProperties {

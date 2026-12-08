@@ -13,7 +13,7 @@ cbuffer ShadowFilter : register(b1)
 
 Surface ShadowVertex(Vertex input)
 {
-    Surface surface = instance_surface(input);
+    Surface surface = instance_surface(input, false);
     surface.position = mul(float4(surface.world, 1.0), light_view_projection);
     return surface;
 }

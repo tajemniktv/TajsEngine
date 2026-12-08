@@ -129,7 +129,7 @@ std::optional<TransformGizmo> make_transform_gizmo(scene::Camera const& camera, 
         return std::nullopt;
     }
     auto const     depth = XMVectorGetZ(XMVector4Transform(world.r[3], view));
-    float const    size = (2.0F * depth / (viewport.y * XMVectorGetY(projection.r[1]))) * axis_pixels;
+    float const    size = (2.0F * depth / (viewport.y * std::abs(XMVectorGetY(projection.r[1])))) * axis_pixels;
     TransformGizmo result{};
     XMStoreFloat3(&result.origin, world.r[3]);
     result.center = *center;
