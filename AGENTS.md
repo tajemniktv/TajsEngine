@@ -22,4 +22,4 @@
   [lightweight workflow](docs/development-workflow.md) for substantive work. Small fixes need no separate issue.
 - Search relevant issues before substantive changes. Use native Type, Priority and Status; set Area in Project #8
   when useful. Treat historical evidence as scoped to its recorded revision. Respect existing work and dependencies,
-  report validation gaps, and do not treat parked ideas or legacy capability records as assignments.
+  report validation gaps, and do not treat parked ideas or closed tickets as assignments.

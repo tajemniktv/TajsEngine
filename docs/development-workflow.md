@@ -24,8 +24,9 @@ changes before editing; do not overwrite another person's or agent's work. Recon
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
 - Native dependencies and sub-issues are optional. Status sync can close or reopen issues; change state intentionally.
   Mark a duplicate using the native Duplicate action and its canonical issue. Archived items are existing records.
-- Milestones describe achievable development outcomes. Legacy Capability records and Maturity remain for review;
-  they are not permanent assignments or proof of current functionality. Do not create new permanent capability issues.
+- Milestones describe achievable development outcomes. Close tickets when their defined scope is delivered or
+  intentionally deferred. Historical evidence in closed tickets is scoped to its recorded revision, not proof
+  of current functionality. Do not maintain a separate permanent capability inventory in Issues.
 - Labels are optional and are not synchronized with Area or Type. The temporary project Work type field mirrors
   native Type for reliable filters; keep it consistent until native filtering is reliable.
 

@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Native issue metadata and project Area are authoritative.
+issue_enrichment:
+  labeling:
+    auto_apply_labels: false
