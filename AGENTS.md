@@ -15,10 +15,10 @@
   safety, ownership, ABI/GPU layout and performance-sensitive code. Never batch-apply semantic cleanups or modify
   thirdparty/generated files merely to reduce warning counts.
 
-## Work coordination
+## Development
 
-- Follow the [development workflow](docs/development-workflow.md) and [Overview](https://github.com/users/tajemniktv/projects/8/views/1)
-  for substantive work. Reuse existing issues, check claims and dependencies, and coordinate creation, admission and status writes
-  through one authorized coordinator. Use native issue types, Area, Priority, Maturity, synchronized status and dependencies.
-  Keep the temporary project Work type consistent with native Type until the filter defect is resolved. For pull requests
-  use relevant labels and link the issue. Keep changes bounded and record evidence; do not promote parked work without authorization.
+- Understand the requested outcome, reuse or create an issue when useful, implement, validate, and record the result.
+  Use the [development board](https://github.com/users/tajemniktv/projects/8/views/1) and
+  [lightweight workflow](docs/development-workflow.md) for substantive work. Small fixes need no separate issue.
+- Respect existing work and dependencies. Keep changes scoped to the request, report validation gaps, and update
+  relevant capability records when evidence warrants it. Do not treat parked ideas as assignments.
