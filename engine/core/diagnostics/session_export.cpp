@@ -70,14 +70,15 @@ void write_events(SessionData const& session, std::filesystem::path const& path)
 void write_frames(SessionData const& session, std::filesystem::path const& path) {
     auto file = output(path);
     file
-        << "sequence,id,kind,view_id,host_id,update_id,project_generation,renderer_id,recording_id,submission_id,fence_value,scene_image_id,source_frame_id,settings_revision,scene_revision,camera_revision,begin_ticks,end_ticks,status,gpu_status,cpu_elapsed_ms,gpu_elapsed_ms,reused_image,generated,width,height,sample_begin,sample_end,label\n";
+        << "sequence,id,kind,view_id,host_id,update_id,project_generation,renderer_id,recording_id,submission_id,fence_value,scene_image_id,source_frame_id,settings_revision,render_settings_identity,scene_revision,camera_revision,begin_ticks,end_ticks,status,gpu_status,cpu_elapsed_ms,gpu_elapsed_ms,reused_image,generated,width,height,sample_begin,sample_end,label\n";
     file << std::setprecision(17);
     for (auto const& frame : session.frames) {
         file << frame.sequence << ',' << frame.id << ',' << frame_name(frame.kind) << ',' << frame.view_id << ',' << frame.host_id << ','
              << frame.update_id << ',' << frame.project_generation << ',' << frame.renderer_id << ',' << frame.recording_id << ','
              << frame.submission_id << ',' << frame.fence_value << ',' << frame.scene_image_id << ',' << frame.source_frame_id << ','
-             << frame.settings_revision << ',' << frame.scene_revision << ',' << frame.camera_revision << ',' << frame.begin << ','
-             << frame.end << ',' << status_name(frame.status) << ',' << status_name(frame.gpu_status) << ',';
+             << frame.settings_revision << ',' << frame.render_settings_identity << ',' << frame.scene_revision << ','
+             << frame.camera_revision << ',' << frame.begin << ',' << frame.end << ',' << status_name(frame.status) << ','
+             << status_name(frame.gpu_status) << ',';
         if (frame.status == Status::Valid) {
             file << frame.cpu_elapsed_ms;
         }

@@ -8,10 +8,19 @@
 #include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/scene/render_settings.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace tajs::editor {
 enum class DiagnosticsPage { Overview, Timeline, Cpu, Gpu, Presentation, Startup, Memory, Shaders, Messages, Captures, Device };
@@ -52,6 +61,7 @@ struct DiagnosticsView {
     std::function<void(DiagnosticsAction)>                            command;
     std::string                                                       message;
     bool                                                              worker_busy = false;
+    bool                                                              captures_available = false;
     std::uint64_t                                                     revision = 0;
 
     [[nodiscard]] diagnostics::Snapshot const* snapshot() const { return (frozen ? frozen_snapshot : live).get(); }
@@ -60,6 +70,14 @@ struct DiagnosticsView {
         // in raw history, but must not select or trigger a document capture.
         return context.view_id != 0 && (!host_filter || context.host_id == *host_filter) &&
                (!view_filter || context.view_id == *view_filter);
+    }
+    [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> latest_document_frame() const {
+        for (auto entry = render_frames.rbegin(); entry != render_frames.rend(); ++entry) {
+            if (matches_document_frame((*entry)->context)) {
+                return *entry;
+            }
+        }
+        return {};
     }
     [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> selected_frame() const;
     void freeze(bool value);
@@ -91,6 +109,7 @@ private:
     void start_capture(bool triggered, bool next_frame);
     void export_history(bool startup);
     void refresh_captures();
+    void configure_telemetry(scene::DiagnosticsSettings const& requested);
     void sample_telemetry();
     void check_spikes(diagnostics::Snapshot const& snapshot);
 

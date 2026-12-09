@@ -340,7 +340,7 @@ target_link_libraries(tajs_settings_test PRIVATE Tajs::Engine)
 target_include_directories(tajs_settings_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 add_test(NAME settings.typed_scopes COMMAND tajs_settings_test "${CMAKE_CURRENT_BINARY_DIR}/typed-settings")
 
-add_executable(tajs_document_views_test document_views.cpp)
+add_executable(tajs_document_views_test document_views.cpp ../editor/diagnostics/retained_history.cpp)
 target_link_libraries(tajs_document_views_test PRIVATE Tajs::Engine)
 add_test(NAME editor.document_views COMMAND tajs_document_views_test)
 

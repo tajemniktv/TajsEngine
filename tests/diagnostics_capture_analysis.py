@@ -65,6 +65,34 @@ class CaptureAnalysisTest(unittest.TestCase):
         self.assertEqual(result["scene_populations"], 2)
         self.assertTrue(any("lost records" in error for error in result["errors"]))
 
+    def test_render_content_identity_and_legacy_coverage_are_distinct(self):
+        source = fixture()
+        first = source["frames"][0]
+        second = {**first, "id": 101, "scene_image_id": 101, "sequence": 2, "sample_begin": 1, "sample_end": 2}
+        source["frames"].append(second)
+        self.assertEqual(analyze(source, require_static=True)["render_settings_identity_mode"], "legacy")
+        first["render_settings_identity"] = 50
+        mixed = analyze(source, require_static=True)
+        self.assertFalse(mixed["passed"])
+        self.assertTrue(any("legacy and explicit" in error for error in mixed["errors"]))
+        second["render_settings_identity"] = 50
+        current = analyze(source, require_static=True)
+        self.assertTrue(current["passed"], current["errors"])
+        self.assertEqual(current["render_settings_identity_mode"], "explicit")
+        second["render_settings_identity"] = 51
+        changed = analyze(source, require_static=True)
+        self.assertFalse(changed["passed"])
+        self.assertIn("render_settings_identity", changed["workload_variations"][0]["changed_fields"])
+
+    def test_invalid_explicit_render_identity_is_not_legacy(self):
+        for value in (0, True, None, -1, 1 << 64, {}, []):
+            with self.subTest(value=value):
+                source = fixture()
+                source["frames"][0]["render_settings_identity"] = value
+                result = analyze(source, require_static=True)
+                self.assertFalse(result["passed"])
+                self.assertTrue(any("Invalid explicit" in error for error in result["errors"]))
+
     def test_interval_union_handles_overlap_and_adjacency(self):
         self.assertEqual(interval_union([(0, 10), (5, 12), (12, 14), (20, 25)]), 19)
         with self.assertRaises(ValueError):

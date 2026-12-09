@@ -10,9 +10,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
-import subprocess
 import sys
-import time
 
 from diagnostics_tools import read_json, run_external, sha256, write_new
 
@@ -20,21 +18,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def workload_plan(config, executables, root, output, repetitions, background="unknown", lab=None):
-    if config.get("schema_version") != 1 or not isinstance(config.get("workloads"), list) or not config["workloads"]:
+    if (not isinstance(config, dict) or type(config.get("schema_version")) is not int or config["schema_version"] != 1
+            or not isinstance(config.get("workloads"), list) or not config["workloads"]):
         raise ValueError("Expected workload schema version 1")
-    if not 1 <= repetitions <= 100:
+    if type(repetitions) is not int or not 1 <= repetitions <= 100:
         raise ValueError("Repetitions must be between 1 and 100")
     runs = []
     lab = lab or root / "projects" / "Lab"
     names = set()
     for workload in config["workloads"]:
-        name = workload["name"]
+        if not isinstance(workload, dict):
+            raise ValueError("Each workload must be an object")
+        name = workload.get("name")
         if not isinstance(name, str) or not name or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for c in name):
             raise ValueError("Workload name must use letters, digits, hyphens and underscores")
         if name in names:
             raise ValueError("Duplicate workload name")
         names.add(name)
-        arguments = workload["arguments"]
+        arguments = workload.get("arguments")
         if not isinstance(arguments, list) or not all(isinstance(a, str) for a in arguments):
             raise ValueError("Workload arguments must be a string array")
         if any(a in ("--diagnostics-session", "--capture-dir", "--capture-report", "--diagnostics-context") for a in arguments):
@@ -43,6 +44,14 @@ def workload_plan(config, executables, root, output, repetitions, background="un
         phase = workload.get("phase", "offscreen_capture")
         if not isinstance(cache, str) or not cache or not isinstance(phase, str) or not phase:
             raise ValueError("Workload cache state and phase must be nonempty strings")
+        warmup = workload.get("warmup_scene_frames", 0)
+        timeout = workload.get("timeout_seconds", 600)
+        if type(warmup) is not int or not 0 <= warmup <= 100000 or type(timeout) is not int or not 1 <= timeout <= 7200:
+            raise ValueError("Invalid workload measurement bounds; expected integer counts")
+        quality = workload.get("quality_policy", "raw PFM identity when available")
+        linear = workload.get("require_linear_output", False)
+        if not isinstance(quality, str) or not quality or type(linear) is not bool:
+            raise ValueError("Workload quality policy must be a nonempty string and require_linear_output a boolean")
         for repetition in range(repetitions):
             # Alternate A/B and B/A to avoid always placing one condition later.
             order = list(executables.items())
@@ -59,14 +68,9 @@ def workload_plan(config, executables, root, output, repetitions, background="un
                            "--diagnostics-context", f"background={background}"]
                 runs.append({"workload": name, "variant": variant, "repetition": repetition,
                              "directory": str(destination), "command": command,
-                             "warmup_scene_frames": int(workload.get("warmup_scene_frames", 0)),
-                             "timeout_seconds": int(workload.get("timeout_seconds", 600)),
-                             "quality_policy": workload.get("quality_policy", "raw PFM identity when available"),
-                             "require_linear_output": bool(workload.get("require_linear_output", False)),
+                             "warmup_scene_frames": warmup, "timeout_seconds": timeout,
+                             "quality_policy": quality, "require_linear_output": linear,
                              "cache_state": cache, "phase": phase})
-    for run in runs:
-        if not 0 <= run["warmup_scene_frames"] <= 100000 or not 1 <= run["timeout_seconds"] <= 7200:
-            raise ValueError("Invalid workload measurement bounds")
     return runs
 
 
@@ -90,6 +94,22 @@ def require_clean_capture(session):
         raise ValueError("Native capture has pending or unknown final publication coverage")
 
 
+def render_settings_identity_mode(frames):
+    """Keep legacy overloaded revisions separate from explicit content identities."""
+    modes = set()
+    for frame in frames:
+        if "render_settings_identity" not in frame:
+            modes.add("legacy")
+            continue
+        value = frame["render_settings_identity"]
+        if type(value) is not int or not 1 <= value <= (1 << 64) - 1:
+            raise ValueError("Invalid explicit render settings identity")
+        modes.add("explicit")
+    if len(modes) > 1:
+        raise ValueError("Capture mixes legacy and explicit render settings identity")
+    return next(iter(modes)) if modes else "unavailable"
+
+
 def summarize_session(path, warmup):
     session = read_json(path)
     require_clean_capture(session)
@@ -104,6 +124,7 @@ def summarize_session(path, warmup):
     frames = [f for f in session["frames"] if f["kind"] == 1 and f["status"] == 0 and f["gpu_status"] == 0
               and not f["reused_image"] and not f["generated"]]
     frames.sort(key=lambda f: f["sequence"])
+    identity_mode = render_settings_identity_mode(frames)
     population = frames[warmup:]
     if not population:
         raise ValueError("Native scene capture has no valid GPU samples after warmup exclusion")
@@ -117,6 +138,7 @@ def summarize_session(path, warmup):
             "median_method": "nearest_rank p50, matching native session comparison",
             "tail_statistics_reported": False,
             "capture_complete": session["complete"], "truncated": session["truncated"],
+            "render_settings_identity_mode": identity_mode,
             "dropped_events": session["dropped_events"], "dropped_frames": session["dropped_frames"],
             "manifest": session["manifest"]}
 

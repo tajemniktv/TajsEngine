@@ -1,5 +1,6 @@
 #include "editor/document_views.h"
 #include "editor/diagnostics/diagnostics.h"
+#include "editor/diagnostics/retained_history.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -10,6 +11,60 @@ void require(bool condition, char const* message) {
         throw std::runtime_error(message);
     }
 }
+void retained_history_coverage() {
+    using namespace tajs;
+    diagnostics::Snapshot snapshot;
+    snapshot.settings.capture_event_limit = 2;
+    snapshot.settings.capture_frame_limit = 1;
+    snapshot.captured_at = 100;
+    snapshot.event_cursor = snapshot.publication_cut.event_sequence = 3;
+    snapshot.frame_cursor = snapshot.publication_cut.frame_sequence = 3;
+    snapshot.statistics.events_overwritten = 7;
+    snapshot.statistics.frames_overwritten = 4;
+    snapshot.statistics.event_contention_drops = 2;
+    snapshot.statistics.frame_contention_drops = 3;
+    snapshot.statistics.event_queue_overflows = 3;
+    snapshot.statistics.frame_queue_overflows = 2;
+    for (std::uint64_t sequence = 1; sequence <= 3; ++sequence) {
+        diagnostics::Event event;
+        event.sequence = sequence;
+        event.begin = sequence * 10;
+        event.end = event.begin + 5;
+        event.category = sequence == 2 ? diagnostics::Category::Editor : diagnostics::Category::Startup;
+        snapshot.events.push_back(event);
+        diagnostics::FrameSummary frame;
+        frame.sequence = sequence;
+        frame.begin = event.begin;
+        frame.end = event.end;
+        snapshot.frames.push_back(frame);
+    }
+    auto history = editor::retained_history(snapshot, {}, false);
+    require(history.complete && history.truncated && history.dropped_events == 13 && history.dropped_frames == 11,
+            "History loss must include overwritten records, staging losses and additional export-limit trimming.");
+    require(history.events.size() == 2 && history.events.front().sequence == 2 && history.frames.size() == 1 &&
+                history.frames.front().sequence == 3 && history.begin == 20 && history.end == 100,
+            "Bounded exports must retain the newest records and derive their time window from those records.");
+    diagnostics::CaptureManifest manifest;
+    manifest.workload = {{"scene", "current"}, {"camera", "current"}, {"settings", "current"}, {"extent", "current"}};
+    auto startup = editor::retained_history(snapshot, std::move(manifest), true);
+    require(startup.events.size() == 2 && startup.events.front().sequence == 1 && startup.events.back().sequence == 3 &&
+                startup.frames.empty() && startup.dropped_events == 12 && startup.dropped_frames == 9,
+            "Startup export must select startup events before trimming, while disclosing lifetime loss counts.");
+    require(startup.manifest.workload.at("scene") == "unknown" && !startup.manifest.workload.contains("camera") &&
+                !startup.manifest.workload.contains("settings") && !startup.manifest.workload.contains("extent"),
+            "Current project context cannot qualify the workload of retained startup events.");
+    snapshot.statistics = {};
+    snapshot.settings.capture_event_limit = snapshot.settings.capture_frame_limit = 3;
+    auto clean = editor::retained_history(snapshot, {}, false);
+    require(clean.complete && !clean.truncated && clean.dropped_events == 0 && clean.dropped_frames == 0,
+            "A fully retained snapshot without producer losses must remain complete and untruncated.");
+    snapshot.publication_cut.event_sequence = 4;
+    snapshot.publication_cut.frame_sequence = 5;
+    auto pending = editor::retained_history(snapshot, {}, false);
+    require(!pending.complete && pending.truncated && pending.manifest.metadata.at("pending_event_reservations") == "1" &&
+                pending.manifest.metadata.at("pending_frame_reservations") == "2",
+            "Unpublished reservations must preserve explicit incomplete coverage through retained-history export.");
+}
 }
 
 int main() {
@@ -18,6 +73,7 @@ int main() {
     using scene::DocumentKey;
     using scene::DocumentKind;
     try {
+        retained_history_coverage();
         editor::DocumentViews registry;
         DocumentKey const     level{DocumentKind::Level, assets::new_asset_id()};
         DocumentKey const     material{DocumentKind::Asset, assets::new_asset_id()};
@@ -45,7 +101,21 @@ int main() {
         require(diagnostics.matches_document_frame(main_frame) && diagnostics.matches_document_frame(detached_frame) &&
                     !diagnostics.matches_document_frame(thumbnail),
                 "Unfiltered document diagnostics must accept either document and ignore a later thumbnail completion.");
+        auto main_completed = std::make_shared<renderer::CompletedRenderFrame>();
+        main_completed->context = main_frame;
+        auto detached_completed = std::make_shared<renderer::CompletedRenderFrame>();
+        detached_completed->context = detached_frame;
+        auto thumbnail_completed = std::make_shared<renderer::CompletedRenderFrame>();
+        thumbnail_completed->context = thumbnail;
+        diagnostics.render_frames = {main_completed, detached_completed, thumbnail_completed};
+        require(diagnostics.latest_document_frame() == detached_completed,
+                "A later thumbnail must not replace the newest document frame used by menus or capture context.");
+        diagnostics.selected_render = main_completed;
+        require(diagnostics.latest_document_frame() == detached_completed,
+                "A frozen selection must not replace the live document context for a new capture.");
         diagnostics.host_filter = editor::main_document_host;
+        require(diagnostics.latest_document_frame() == main_completed,
+                "Live capture context must respect the host filter even after a later thumbnail or detached completion.");
         require(diagnostics.matches_document_frame(main_frame) && !diagnostics.matches_document_frame(detached_frame) &&
                     !diagnostics.matches_document_frame(thumbnail),
                 "Main host zero is a valid filter, but its background thumbnail cannot trigger a document capture.");

@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 
 from diagnostics_tools import read_json, sha256, write_new
-from regression import require_clean_capture
+from regression import render_settings_identity_mode, require_clean_capture
 
 CONDITIONS = {"control": None, "markers_off": ("gpu_markers", False),
               "timestamps_off": ("gpu_timestamps", False), "ray_counters": ("ray_counters", True)}
@@ -138,8 +138,10 @@ def summarize(specification, warmup=8, samples=64, recorded_executable_identity=
         for index, frame in enumerate(frames):
             if frame["status"] != 0 or frame["sample_begin"] != index or frame["sample_end"] != index + 1:
                 raise ValueError("Study contains failed, reset, missing or different sample batches")
+        identity_mode = render_settings_identity_mode(frames)
+        content_identities = {frame.get("render_settings_identity") for frame in frames}
         populations = {(frame["host_id"], frame["view_id"], frame["renderer_id"]) for frame in frames}
-        if len(populations) != 1 or any(len({frame[key] for frame in frames}) != 1 for key in
+        if len(populations) != 1 or len(content_identities) != 1 or any(len({frame[key] for frame in frames}) != 1 for key in
                                        ("settings_revision", "scene_revision", "camera_revision", "width", "height")):
             raise ValueError("Study requires one static rendering population per run")
         expected_gpu = 2 if condition == "timestamps_off" else 0
@@ -172,6 +174,7 @@ def summarize(specification, warmup=8, samples=64, recorded_executable_identity=
         if executable_hash is not None and metadata["executable_sha256"] != executable_hash:
             raise ValueError("Native session executable does not match the study runner")
         result = {"condition": condition, "repetition": repetition, "session": str(path), "policy": policy,
+                  "render_settings_identity_mode": identity_mode, "render_settings_identity": frames[0].get("render_settings_identity"),
                   "render_content_sha256": render_content, "linear_sha256": linear_hash,
                   "executable_sha256": metadata["executable_sha256"], "shader_sha256": metadata["shader_sha256"],
                   "device": metadata["device"], "driver": metadata["driver"],
@@ -194,7 +197,8 @@ def summarize(specification, warmup=8, samples=64, recorded_executable_identity=
         if control["policy"] != reference["policy"]:
             raise ValueError("Control diagnostics policy changed between repetitions")
         for condition, run in pair.items():
-            for key in ("render_content_sha256", "executable_sha256", "shader_sha256", "device", "driver", "workload", "instrumentation"):
+            for key in ("render_content_sha256", "executable_sha256", "shader_sha256", "device", "driver", "workload", "instrumentation",
+                        "render_settings_identity_mode"):
                 if run[key] != reference[key]:
                     raise ValueError(f"Study input identity differs: {condition}.{key}")
             expected_policy = dict(control["policy"])

@@ -85,6 +85,7 @@ add_executable(TajsEngine
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
     editor/diagnostics/diagnostics.cpp
+    editor/diagnostics/retained_history.cpp
     editor/diagnostics/diagnostics_panel.cpp
 )
 target_link_libraries(TajsEngine PRIVATE Tajs::Capture)

@@ -151,8 +151,11 @@ int wmain(int argc, wchar_t** argv) {
         tajs::graphics::GpuCounters           counters(options.library);
         std::optional<tajs::graphics::Device> device;
         struct Shutdown {
-            tajs::graphics::GpuCounters& counters;
+            explicit Shutdown(tajs::graphics::GpuCounters& owner) : counters(owner) {}
+            Shutdown(Shutdown const&) = delete;
+            Shutdown& operator=(Shutdown const&) = delete;
             ~Shutdown() { counters.close(); }
+            tajs::graphics::GpuCounters& counters;
         } shutdown{counters};
         device.emplace(false, tajs::graphics::ValidationMode::Default);
         counters.open(device->native());

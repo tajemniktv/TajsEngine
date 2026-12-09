@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 from diagnostics_tools import read_json, write_new
-from regression import require_clean_capture
+from regression import render_settings_identity_mode, require_clean_capture
 
 
 def interval_union(intervals):
@@ -76,6 +76,11 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
     aggregates = [{"label": key[0], "kind": key[1], **value} for key, value in grouped.items()]
     scene = sorted((frame for frame in frames if frame["kind"] == 1 and not frame["reused_image"] and not frame["generated"]),
                    key=lambda frame: frame["sequence"])
+    try:
+        identity_mode = render_settings_identity_mode(scene)
+    except ValueError as error:
+        errors.append(str(error))
+        identity_mode = "invalid"
     if expected_frames is not None and len(scene) != expected_frames:
         errors.append(f"Expected {expected_frames} scene frames, found {len(scene)}")
     if len({frame["id"] for frame in scene}) != len(scene):
@@ -120,6 +125,8 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
     for key, population in populations.items():
         changed = [field for field in ("settings_revision", "scene_revision", "camera_revision", "project_generation", "renderer_id", "width", "height")
                    if len({frame[field] for frame in population}) > 1]
+        if identity_mode != "invalid" and len({frame.get("render_settings_identity") for frame in population}) > 1:
+            changed.append("render_settings_identity")
         if changed:
             variations.append({"population": list(key), "changed_fields": changed})
         last_sample = 0
@@ -152,6 +159,7 @@ def analyze(session, expected_frames=None, expected_size=None, expected_samples=
                                       for thread, intervals in thread_intervals.items()],
             "scene_frames": len(scene), "scene_gpu_pass_sum_ms": sum(valid_gpu), "scene_frame_checks": stage_checks,
             "scene_populations": len(populations), "workload_variations": variations, "identity_worker_elapsed_ms": identity_ms,
+            "render_settings_identity_mode": identity_mode,
             "source_revision": metadata.get("source_revision"), "driver": metadata.get("driver"),
             "qualification_limit": "No FPS/display claim, no GPU execution, no cache reset; exact A/B eligibility still requires the native comparator"}
 

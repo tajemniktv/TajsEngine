@@ -3,6 +3,7 @@
 Creates an isolated project, profile, cache and capture directory. The actual run
 opens editor windows and uses the selected GPU backend; --plan-only does neither.
 Screenshots copy only the verified editor client area from the visible desktop.
+Requires Python 3.11 or newer (hashlib.file_digest).
 """
 from __future__ import annotations
 
@@ -274,6 +275,8 @@ def capture_client(hwnd_value, process_id, destination):
     for attempt in range(4):
         raised = bool(user.BringWindowToTop(hwnd))
         foreground = bool(user.SetForegroundWindow(hwnd))
+        # Foreground activation and compositor updates are asynchronous. Bound
+        # retries to four attempts; this delay never replaces ownership checks.
         time.sleep(.12)
         rect, origin = wintypes.RECT(), wintypes.POINT()
         if not user.GetClientRect(hwnd, ctypes.byref(rect)) or not user.ClientToScreen(hwnd, ctypes.byref(origin)):

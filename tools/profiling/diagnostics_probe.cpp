@@ -102,9 +102,11 @@ void validate_capture(tajs::diagnostics::SessionData const& data, unsigned accep
 
 // CPU-only integration fixture. It never constructs a graphics device. Used to
 // qualify Tracy handshake/zones and native session output while a GPU job runs.
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
-        tajs::platform::diagnostics::install_native_clock();
+        if (!tajs::platform::diagnostics::install_native_clock()) {
+            throw std::runtime_error("Could not install the native diagnostics clock");
+        }
         tajs::diagnostics::name_thread("DiagnosticsProbe");
         if (argc != 2) {
             std::cerr << "Usage: TajsDiagnosticsProbe NEW_SESSION_DIRECTORY\n";

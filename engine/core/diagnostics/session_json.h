@@ -14,13 +14,16 @@
 
 namespace tajs::diagnostics::session_json {
 using Json = nlohmann::ordered_json;
-inline void fields(Json const& value, std::initializer_list<std::string_view> names) {
-    if (!value.is_object() || value.size() != names.size()) {
+inline void fields(Json const& value, std::initializer_list<std::string_view> names,
+                   std::initializer_list<std::string_view> optional = {}) {
+    auto const present_optional = std::count_if(optional.begin(), optional.end(), [&](auto name) { return value.contains(name); });
+    if (!value.is_object() || value.size() != names.size() + static_cast<std::size_t>(present_optional)) {
         throw std::invalid_argument("Invalid session object field count.");
     }
     for (auto const& [key, item] : value.items()) {
         static_cast<void>(item);
-        if (std::find(names.begin(), names.end(), key) == names.end()) {
+        if (std::find(names.begin(), names.end(), key) == names.end() &&
+            std::find(optional.begin(), optional.end(), key) == optional.end()) {
             throw std::invalid_argument("Unknown session field: " + key);
         }
     }
@@ -211,67 +214,77 @@ inline Event decode_event(Json const& value) {
     return result;
 }
 inline Json encode(FrameSummary const& value) {
-    return {{"sequence", value.sequence},
-            {"id", value.id},
-            {"view_id", value.view_id},
-            {"host_id", value.host_id},
-            {"update_id", value.update_id},
-            {"project_generation", value.project_generation},
-            {"renderer_id", value.renderer_id},
-            {"recording_id", value.recording_id},
-            {"submission_id", value.submission_id},
-            {"fence_value", value.fence_value},
-            {"scene_image_id", value.scene_image_id},
-            {"source_frame_id", value.source_frame_id},
-            {"settings_revision", value.settings_revision},
-            {"scene_revision", value.scene_revision},
-            {"camera_revision", value.camera_revision},
-            {"begin", value.begin},
-            {"end", value.end},
-            {"kind", static_cast<unsigned>(value.kind)},
-            {"status", static_cast<unsigned>(value.status)},
-            {"gpu_status", static_cast<unsigned>(value.gpu_status)},
-            {"reused_image", value.reused_image},
-            {"generated", value.generated},
-            {"cpu_elapsed_ms", value.cpu_elapsed_ms},
-            {"gpu_elapsed_ms", value.gpu_elapsed_ms},
-            {"width", value.width},
-            {"height", value.height},
-            {"sample_begin", value.sample_begin},
-            {"sample_end", value.sample_end},
-            {"label", text_view(value.label)}};
+    Json result{{"sequence", value.sequence},
+                {"id", value.id},
+                {"view_id", value.view_id},
+                {"host_id", value.host_id},
+                {"update_id", value.update_id},
+                {"project_generation", value.project_generation},
+                {"renderer_id", value.renderer_id},
+                {"recording_id", value.recording_id},
+                {"submission_id", value.submission_id},
+                {"fence_value", value.fence_value},
+                {"scene_image_id", value.scene_image_id},
+                {"source_frame_id", value.source_frame_id},
+                {"settings_revision", value.settings_revision},
+                {"scene_revision", value.scene_revision},
+                {"camera_revision", value.camera_revision},
+                {"begin", value.begin},
+                {"end", value.end},
+                {"kind", static_cast<unsigned>(value.kind)},
+                {"status", static_cast<unsigned>(value.status)},
+                {"gpu_status", static_cast<unsigned>(value.gpu_status)},
+                {"reused_image", value.reused_image},
+                {"generated", value.generated},
+                {"cpu_elapsed_ms", value.cpu_elapsed_ms},
+                {"gpu_elapsed_ms", value.gpu_elapsed_ms},
+                {"width", value.width},
+                {"height", value.height},
+                {"sample_begin", value.sample_begin},
+                {"sample_end", value.sample_end},
+                {"label", text_view(value.label)}};
+    if (value.render_settings_identity != 0)
+        result["render_settings_identity"] = value.render_settings_identity;
+    return result;
 }
 inline FrameSummary decode_frame(Json const& value) {
-    fields(value, {"sequence",
-                   "id",
-                   "view_id",
-                   "host_id",
-                   "update_id",
-                   "project_generation",
-                   "renderer_id",
-                   "recording_id",
-                   "submission_id",
-                   "fence_value",
-                   "scene_image_id",
-                   "source_frame_id",
-                   "settings_revision",
-                   "scene_revision",
-                   "camera_revision",
-                   "begin",
-                   "end",
-                   "kind",
-                   "status",
-                   "gpu_status",
-                   "reused_image",
-                   "generated",
-                   "cpu_elapsed_ms",
-                   "gpu_elapsed_ms",
-                   "width",
-                   "height",
-                   "sample_begin",
-                   "sample_end",
-                   "label"});
+    fields(value,
+           {"sequence",
+            "id",
+            "view_id",
+            "host_id",
+            "update_id",
+            "project_generation",
+            "renderer_id",
+            "recording_id",
+            "submission_id",
+            "fence_value",
+            "scene_image_id",
+            "source_frame_id",
+            "settings_revision",
+            "scene_revision",
+            "camera_revision",
+            "begin",
+            "end",
+            "kind",
+            "status",
+            "gpu_status",
+            "reused_image",
+            "generated",
+            "cpu_elapsed_ms",
+            "gpu_elapsed_ms",
+            "width",
+            "height",
+            "sample_begin",
+            "sample_end",
+            "label"},
+           {"render_settings_identity"});
     FrameSummary result;
+    if (value.contains("render_settings_identity")) {
+        result.render_settings_identity = unsigned_number(value.at("render_settings_identity"));
+        if (result.render_settings_identity == 0)
+            throw std::invalid_argument("Explicit render settings identity must be nonzero.");
+    }
 #define TAJS_SESSION_FRAME_ID(field) result.field = unsigned_number(value.at(#field))
     TAJS_SESSION_FRAME_ID(sequence);
     TAJS_SESSION_FRAME_ID(id);

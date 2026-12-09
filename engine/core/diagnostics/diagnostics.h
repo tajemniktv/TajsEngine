@@ -125,19 +125,22 @@ void set_unit(Event& event, std::string_view unit) noexcept;
 // scene/GPU/display fields. Reused scene images are explicit, not new scene frames.
 enum class FrameKind : std::uint8_t { Editor, Scene, Composition, Present, Display };
 struct FrameSummary {
-    std::uint64_t        sequence = 0;
-    Id                   id = 0;
-    Id                   view_id = 0;
-    Id                   host_id = 0;
-    Id                   update_id = 0;
-    Id                   project_generation = 0;
-    Id                   renderer_id = 0;
-    Id                   recording_id = 0;
-    Id                   submission_id = 0;
-    std::uint64_t        fence_value = 0;
-    Id                   scene_image_id = 0;
-    Id                   source_frame_id = 0;
-    Id                   settings_revision = 0;
+    std::uint64_t sequence = 0;
+    Id            id = 0;
+    Id            view_id = 0;
+    Id            host_id = 0;
+    Id            update_id = 0;
+    Id            project_generation = 0;
+    Id            renderer_id = 0;
+    Id            recording_id = 0;
+    Id            submission_id = 0;
+    std::uint64_t fence_value = 0;
+    Id            scene_image_id = 0;
+    Id            source_frame_id = 0;
+    Id            settings_revision = 0;
+    // Nonzero effective-render hash is separate from the host's local revision.
+    // Zero retains legacy sessions whose settings_revision carried this hash.
+    Id                   render_settings_identity = 0;
     Id                   scene_revision = 0;
     Id                   camera_revision = 0;
     Tick                 begin = 0;

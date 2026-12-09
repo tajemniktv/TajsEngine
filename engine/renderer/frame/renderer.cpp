@@ -301,7 +301,8 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.submission_id = frame->submission_id;
     summary.fence_value = frame->fence_value;
     summary.scene_image_id = frame->frame_id;
-    summary.settings_revision = frame->render_settings_identity;
+    summary.settings_revision = frame->context.settings_revision;
+    summary.render_settings_identity = frame->render_settings_identity;
     summary.scene_revision = frame->scene_revision;
     summary.camera_revision = frame->context.camera_revision;
     summary.begin = frame->record_begin_ticks;
@@ -572,6 +573,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     lighting_draws_ = {};
     auto recorded = std::make_shared<CompletedRenderFrame>();
     struct FinishRecording {
+        explicit FinishRecording(CompletedRenderFrame& value) : frame(value) {}
+        FinishRecording(FinishRecording const&) = delete;
+        FinishRecording& operator=(FinishRecording const&) = delete;
         CompletedRenderFrame& frame;
         ~FinishRecording() {
             if (frame.record_end_ticks == 0) {

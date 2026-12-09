@@ -17,10 +17,14 @@ int main() {
     require(canceled.snapshot().completed_ns == 12);
 
     SubmissionLifecycle completed(1, 2, 20);
+    completed.fail(SubmissionError::None, -8);
+    require(completed.snapshot().error == SubmissionError::None && completed.snapshot().error_code == 0);
     completed.executed(900, 21);
     require(completed.snapshot().executed() && completed.snapshot().fence_value == 0);
     completed.fenced(7);
     completed.fail(SubmissionError::Presentation, -9);
+    completed.fail(SubmissionError::None, -10);
+    completed.fail(SubmissionError::Validation, -11);
     require(!completed.complete(6, 25));
     require(completed.complete(7, 26));
     require(completed.snapshot().complete() && completed.snapshot().submission_id == 900 &&

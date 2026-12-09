@@ -78,6 +78,10 @@ public:
         frame_.begin = diagnostics::now();
     }
     ~UpdateMeasurement() { finish(); }
+    UpdateMeasurement(UpdateMeasurement const&) = delete;
+    UpdateMeasurement& operator=(UpdateMeasurement const&) = delete;
+    UpdateMeasurement(UpdateMeasurement&&) = delete;
+    UpdateMeasurement& operator=(UpdateMeasurement&&) = delete;
     void finish() noexcept {
         if (finished_)
             return;
@@ -96,8 +100,9 @@ private:
 std::filesystem::path diagnostics_capture_root() {
     try {
         return editor_preferences_path().parent_path() / L"captures";
-    } catch (...) {
-        return std::filesystem::temp_directory_path() / L"TajsEngine" / L"captures";
+    } catch (std::exception const& error) {
+        core::log_format(core::LogLevel::Warning, "diagnostics", "Capture storage is unavailable: {}", error.what());
+        return {};
     }
 }
 
@@ -344,7 +349,7 @@ private:
     }
 
     void reclaim_inactive_render_views(Clock::time_point now) {
-        TAJS_PROFILE_SCOPE_CATEGORY("Retire inactive views", diagnostics::Category::Startup);
+        TAJS_PROFILE_SCOPE_CATEGORY("Retire inactive views", diagnostics::Category::Editor);
         constexpr auto grace = std::chrono::seconds(5);
         for (auto const& view : views_.ordered()) {
             if (views_.active(view.host) == view.id) {

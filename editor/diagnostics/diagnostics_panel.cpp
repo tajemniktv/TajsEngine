@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/options.h"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <format>
 #include <map>
@@ -418,7 +419,8 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                              bool active = false) {
         button(
             shell, std::move(id), {.x = x, .y = 39.F, .width = width, .height = 27.F}, std::move(text),
-            [action, requested] { action(requested); }, enabled, active);
+            [action, requested] { action(requested); }, enabled && (requested == DiagnosticsAction::Stop || state->captures_available),
+            active);
         x += width + 5.F;
     };
     control("diagnostics.record", L"Record", 70.F, DiagnosticsAction::Record, !recording);
@@ -479,8 +481,7 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                                 }});
                unsigned count = 0;
                for (auto frame = state->render_frames.rbegin(); frame != state->render_frames.rend() && count < 80; ++frame) {
-                   if ((state->host_filter && (*frame)->context.host_id != *state->host_filter) ||
-                       (state->view_filter && (*frame)->context.view_id != *state->view_filter)) {
+                   if (!state->matches_document_frame((*frame)->context)) {
                        continue;
                    }
                    auto saved = *frame;
@@ -600,15 +601,22 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     if (state->page == DiagnosticsPage::Captures) {
         button(
             list, "diagnostics.captures.refresh", {.x = 4.F, .y = y, .width = 86.F, .height = 27.F}, L"Refresh",
-            [action] { action(DiagnosticsAction::RefreshCaptures); }, !state->worker_busy);
+            [action] { action(DiagnosticsAction::RefreshCaptures); }, state->captures_available && !state->worker_busy);
         button(
             list, "diagnostics.captures.compare", {.x = 96.F, .y = y, .width = 86.F, .height = 27.F}, L"Compare",
             [action] { action(DiagnosticsAction::Compare); }, !state->worker_busy && state->compare_before && state->compare_after);
         button(
             list, "diagnostics.captures.folder", {.x = 188.F, .y = y, .width = 130.F, .height = 27.F}, L"Open capture folder",
-            [action] { action(DiagnosticsAction::OpenCaptureFolder); }, state->settings.external_tools);
+            [action] { action(DiagnosticsAction::OpenCaptureFolder); }, state->captures_available && state->settings.external_tools);
         y += 42.F;
-        for (std::size_t i = 0; i < state->captures.size(); ++i) {
+        // Keep semantic IDs tied to catalog indices while constructing only the
+        // visible rows plus one row of overscan on either side.
+        auto const count = static_cast<double>(state->captures.size());
+        auto const first = static_cast<std::size_t>(std::clamp(std::floor(-static_cast<double>(y) / line) - 1.0, 0.0, count));
+        auto const end = static_cast<std::size_t>(
+            std::clamp(std::ceil((static_cast<double>(bounds.height) - y) / line) + 1.0, static_cast<double>(first), count));
+        y += static_cast<float>(first) * line;
+        for (auto i = first; i < end; ++i) {
             button(
                 list, key("diagnostics.capture.before", i), {.x = 4.F, .y = y, .width = 32.F, .height = 25.F}, L"A",
                 [this, state, i] {

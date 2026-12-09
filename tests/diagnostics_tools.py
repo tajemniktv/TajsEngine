@@ -184,9 +184,9 @@ class DiagnosticsToolsTest(unittest.TestCase):
         TOOLS.write_new(config, {"schema_version": 1, "tools": {"presentmon": sys.executable}})
         for name in ("capture.log", "capture.capture.json"):
             output = self.root / name
-            def captured(command, log, timeout):
-                self.assertNotEqual(log, output)
-                output.write_text("CSV capture", encoding="utf-8")
+            def captured(command, log, timeout, captured_output=output):
+                self.assertNotEqual(log, captured_output)
+                captured_output.write_text("CSV capture", encoding="utf-8")
                 Path(log).write_text("collector log", encoding="utf-8")
                 return {"exit_code": 0}
             with mock.patch.object(TOOLS, "run_external", side_effect=captured):
@@ -268,6 +268,31 @@ class DiagnosticsToolsTest(unittest.TestCase):
         self.assertFalse((self.root / "uncreated").exists())
         self.assertIn("--diagnostics-session", result[0]["command"])
 
+    def test_malformed_workload_json_is_an_input_error(self):
+        workload = {"name": "cornell", "arguments": ["--open", "{lab}/Cornell.tlevel"]}
+        configs = [None, [], "invalid", 7, {}, {"schema_version": True, "workloads": [workload]}]
+        entries = [None, [], "invalid", 7, {}, {"name": "cornell"}]
+        for field, value in (("warmup_scene_frames", {}), ("warmup_scene_frames", 1.5),
+                             ("timeout_seconds", []), ("timeout_seconds", True),
+                             ("require_linear_output", "false"), ("quality_policy", None)):
+            entries.append({**workload, field: value})
+        configs.extend({"schema_version": 1, "workloads": [entry]} for entry in entries)
+        for config in configs:
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                RUNNER.workload_plan(config, {"before": self.root / "absent.exe"}, self.root, self.root / "out", 1)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_malformed_workload_cli_does_not_print_a_traceback(self):
+        config = self.root / "workloads.json"
+        TOOLS.write_new(config, {"schema_version": 1, "workloads": [None]})
+        log = self.root / "cli.log"
+        result = TOOLS.run_external([sys.executable, str(RUNNER_SPEC.origin), "plan", "--workloads", str(config),
+                                     "--before", str(self.root / "absent.exe"), "--output", str(self.root / "out")], log, 10)
+        self.assertEqual(result["exit_code"], 1)
+        self.assertIn("Regression runner: Each workload must be an object", log.read_text())
+        self.assertNotIn("Traceback", log.read_text())
+        self.assertFalse((self.root / "out").exists())
+
     def test_workload_output_override_rejected(self):
         config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--capture-dir", "shared"]}]}
         with self.assertRaisesRegex(ValueError, "owns capture"):
@@ -310,6 +335,17 @@ class DiagnosticsToolsTest(unittest.TestCase):
         self.assertEqual(result["scene_frame_ids"], [2, 3])
         self.assertEqual(result["median_scene_gpu_ms"], 2)
         self.assertFalse(result["tail_statistics_reported"])
+
+    def test_scene_summary_rejects_mixed_render_identity_coverage(self):
+        path = self.session_fixture([1, 2])
+        session = TOOLS.read_json(path)
+        session["frames"][0]["render_settings_identity"] = 70
+        path.write_text(json.dumps(session), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "legacy and explicit"):
+            RUNNER.summarize_session(path, warmup=0)
+        session["frames"][1]["render_settings_identity"] = 70
+        path.write_text(json.dumps(session), encoding="utf-8")
+        self.assertEqual(RUNNER.summarize_session(path, warmup=0)["render_settings_identity_mode"], "explicit")
 
     def test_invalid_scene_duration_is_not_a_measurement(self):
         with self.assertRaisesRegex(ValueError, "Invalid scene GPU"):

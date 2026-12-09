@@ -281,6 +281,9 @@ AgsInfo query_ags_info(std::filesystem::path const& absolute_library) {
         return result;
     }
     struct ModuleGuard {
+        explicit ModuleGuard(HMODULE module) : value(module) {}
+        ModuleGuard(ModuleGuard const&) = delete;
+        ModuleGuard& operator=(ModuleGuard const&) = delete;
         HMODULE value;
         ~ModuleGuard() { FreeLibrary(value); }
     } module_guard{library};
@@ -294,6 +297,9 @@ AgsInfo query_ags_info(std::filesystem::path const& absolute_library) {
         return result;
     }
     struct ContextGuard {
+        ContextGuard(AGSContext* context, AGS_DEINITIALIZE deinitialize) : value(context), terminate(deinitialize) {}
+        ContextGuard(ContextGuard const&) = delete;
+        ContextGuard& operator=(ContextGuard const&) = delete;
         AGSContext*      value;
         AGS_DEINITIALIZE terminate;
         ~ContextGuard() { terminate(value); }

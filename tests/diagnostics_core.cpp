@@ -367,12 +367,15 @@ SessionData fixture() {
 }
 
 void export_and_validation(std::filesystem::path const& directory) {
-    auto       data = fixture();
+    auto data = fixture();
+    for (auto& frame : data.frames)
+        frame.render_settings_identity = 777;
     auto const exported = directory / "complete";
     export_session(data, exported);
     auto loaded = read_session(exported);
     require(loaded.frames.size() == 100 && loaded.frames[9].scene_image_id == 509 && loaded.events[0].category == Category::Asset &&
-                loaded.manifest.workload == data.manifest.workload && loaded.clock_domain == 7,
+                loaded.manifest.workload == data.manifest.workload && loaded.clock_domain == 7 &&
+                loaded.frames[9].settings_revision == 99 && loaded.frames[9].render_settings_identity == 777,
             "Native session round-trip must preserve identity, raw clock, validity, revision and workload metadata.");
     require(std::filesystem::file_size(exported / "timeline.pftrace") > 0 && !std::filesystem::exists(exported / "incomplete.json"),
             "Complete sessions expose Perfetto and clear the incomplete marker.");
@@ -383,6 +386,28 @@ void export_and_validation(std::filesystem::path const& directory) {
     auto       original = Json::parse(read_text(exported / "session.json"));
     auto const invalid = directory / "invalid.json";
     auto       document = original;
+    for (auto& frame : document["frames"])
+        frame.erase("render_settings_identity");
+    auto const legacy = directory / "legacy-settings.json";
+    write_text(legacy, document.dump());
+    auto const legacy_loaded = read_session(legacy);
+    require(legacy_loaded.frames[9].render_settings_identity == 0 && legacy_loaded.frames[9].settings_revision == 99,
+            "Legacy v1 frames retain their original settings identity without inventing a host revision.");
+    require(!compare_sessions(legacy_loaded, loaded).comparable,
+            "Legacy and explicit settings identities must not silently compare across different semantics.");
+    document = original;
+    document["frames"][0]["render_settings_identity"] = 0U;
+    write_text(invalid, document.dump());
+    rejects([&] { read_session(invalid); }, "An explicitly present render settings identity cannot be zero.");
+    document = original;
+    document["frames"][0]["render_settings_identity"] = -1;
+    write_text(invalid, document.dump());
+    rejects([&] { read_session(invalid); }, "Render settings identity must be an unsigned integer.");
+    document = original;
+    document["frames"][0]["extra"] = 1U;
+    write_text(invalid, document.dump());
+    rejects([&] { read_session(invalid); }, "Optional identity support must not relax unrelated frame fields.");
+    document = original;
     document["version"] = 999U;
     write_text(invalid, document.dump());
     rejects([&] { read_session(invalid); }, "Future schema versions must be rejected.");
@@ -448,7 +473,39 @@ void export_and_validation(std::filesystem::path const& directory) {
     require(!std::filesystem::exists(directory / "large-header"), "Oversized metadata is rejected before output is created.");
 }
 
+void settings_identity_comparisons() {
+    auto before = fixture();
+    before.settings.sparse_events = false;
+    before.events.clear();
+    for (auto& frame : before.frames)
+        frame.render_settings_identity = 777;
+    auto after = before;
+    for (auto& frame : after.frames)
+        frame.settings_revision = 199;
+    require(compare_sessions(before, after).comparable,
+            "Local revision counters can differ between sessions with identical exact settings and no sparse events.");
+    after.frames.back().render_settings_identity = 778;
+    require(!compare_sessions(before, after).comparable,
+            "Effective render changes cannot hide behind an unchanged host revision or disabled sparse events.");
+    after = before;
+    after.frames.back().settings_revision = 100;
+    require(!compare_sessions(before, after).comparable,
+            "A host revision change remains explicit even when the effective settings hash is unchanged.");
+    after = before;
+    for (auto& frame : after.frames)
+        frame.settings_revision = 0;
+    require(compare_sessions(before, after).comparable,
+            "Direct-render callers may omit a local revision when they retain a stable effective settings identity.");
+    after.frames.back().render_settings_identity = 778;
+    require(!compare_sessions(before, after).comparable,
+            "Direct-render captures without host revisions still reject mixed effective settings.");
+    after = before;
+    after.frames.back().render_settings_identity = 0;
+    require(!compare_sessions(before, after).comparable, "A session cannot mix legacy and explicit settings identity semantics.");
+}
+
 void comparisons() {
+    settings_identity_comparisons();
     auto before = fixture();
     auto after = before;
     for (auto& frame : after.frames) {

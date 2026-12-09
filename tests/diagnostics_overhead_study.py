@@ -80,6 +80,35 @@ class OverheadStudyTest(unittest.TestCase):
             delta = next(row for row in result["paired_observations"] if row["condition"] == "timestamps_off")
             self.assertIsNone(delta["gpu_pass_median_ms_delta"])
 
+    def test_explicit_content_identity_must_be_stable_within_each_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = fixture(Path(directory))
+            for run in report["runs"]:
+                identity = 71 if run["case"] == "ray_counters" else 70
+                def record_identity(session, value=identity):
+                    for frame in session["frames"]:
+                        frame["render_settings_identity"] = value
+                update_session(run, record_identity)
+            result = summarize(report, 1, 3)
+            self.assertTrue(result["passed"])
+            self.assertTrue(all(run["render_settings_identity_mode"] == "explicit" for run in result["runs"]))
+            update_session(report["runs"][0], lambda session: session["frames"][-1].update(render_settings_identity=72))
+            with self.assertRaisesRegex(ValueError, "static rendering population"):
+                summarize(report, 1, 3)
+
+    def test_legacy_and_explicit_identity_cannot_mix_in_a_study(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = fixture(Path(directory))
+            def record_identity(session):
+                for frame in session["frames"]:
+                    frame["render_settings_identity"] = 70
+            update_session(report["runs"][0], record_identity)
+            with self.assertRaisesRegex(ValueError, "identity_mode"):
+                summarize(report, 1, 3)
+            update_session(report["runs"][0], lambda session: session["frames"][-1].pop("render_settings_identity"))
+            with self.assertRaisesRegex(ValueError, "legacy and explicit"):
+                summarize(report, 1, 3)
+
     def test_changed_image_and_changed_project_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             report = fixture(Path(directory))

@@ -84,7 +84,7 @@ public:
     void fail(SubmissionError error, std::int64_t code) noexcept {
         // Preserve the first failure; presentation failure can be followed by
         // validation or device removal without discarding the original context.
-        if (state_.error == SubmissionError::None) {
+        if (error != SubmissionError::None && state_.error == SubmissionError::None) {
             state_.error = error;
             state_.error_code = code;
         }

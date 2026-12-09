@@ -102,6 +102,17 @@ bool missing_hash(auto const& values, std::string_view key) {
                return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') || (digit >= 'A' && digit <= 'F');
            });
 }
+bool scene_workload_frame(SessionData const& session, FrameSummary const& frame) {
+    return frame.kind == FrameKind::Scene && frame.status == Status::Valid && !frame.reused_image && !frame.generated &&
+           frame.end >= session.begin && frame.begin <= session.end;
+}
+unsigned settings_identity_modes(SessionData const& session) {
+    unsigned modes = 0;
+    for (auto const& frame : session.frames)
+        if (scene_workload_frame(session, frame))
+            modes |= frame.render_settings_identity != 0 ? 2U : 1U;
+    return modes;
+}
 void check_scene_workload(SessionData const& session, std::string_view side, std::vector<std::string>& differences) {
     auto const failed_frame = std::any_of(session.frames.begin(), session.frames.end(), [&session](auto const& frame) {
         return frame.end >= session.begin && frame.begin <= session.end &&
@@ -119,7 +130,7 @@ void check_scene_workload(SessionData const& session, std::string_view side, std
             " session contains failed/canceled work or an error diagnostic; timings are observations, not successful-output benchmarks");
     }
     struct View {
-        std::set<Id>                                      settings, scenes, cameras, projects, renderers;
+        std::set<Id>                                      settings, render_settings, scenes, cameras, projects, renderers;
         std::set<std::pair<std::uint32_t, std::uint32_t>> extents;
         std::set<std::uint64_t>                           sample_batches;
         std::uint64_t                                     last_sample_end = 0;
@@ -127,8 +138,7 @@ void check_scene_workload(SessionData const& session, std::string_view side, std
     };
     std::map<std::pair<Id, Id>, View> views;
     for (auto const& frame : session.frames) {
-        if (frame.kind != FrameKind::Scene || frame.status != Status::Valid || frame.reused_image || frame.generated ||
-            frame.end < session.begin || frame.begin > session.end) {
+        if (!scene_workload_frame(session, frame)) {
             continue;
         }
         // A renderer with no host/view context remains a separate population;
@@ -137,6 +147,9 @@ void check_scene_workload(SessionData const& session, std::string_view side, std
         auto&      view = views[key];
         if (frame.settings_revision) {
             view.settings.insert(frame.settings_revision);
+        }
+        if (frame.render_settings_identity) {
+            view.render_settings.insert(frame.render_settings_identity);
         }
         if (frame.scene_revision) {
             view.scenes.insert(frame.scene_revision);
@@ -167,7 +180,7 @@ void check_scene_workload(SessionData const& session, std::string_view side, std
     }
     for (auto const& [key, view] : views) {
         auto const label = "view " + std::to_string(key.first) + ":" + std::to_string(key.second) + " ";
-        if (view.settings.size() > 1) {
+        if (view.settings.size() > 1 || view.render_settings.size() > 1) {
             issue(label + "changes render settings during capture");
         }
         if (view.scenes.size() > 1) {
@@ -299,6 +312,13 @@ SessionComparison compare_sessions(SessionData const& before, SessionData const&
     }
     if (before.manifest.application != after.manifest.application) {
         result.differences.push_back("Application identity differs");
+    }
+    // Legacy v1 frames stored a render-options hash in settings_revision.
+    // New frames retain the local host revision and carry that hash separately.
+    // Never equate captures across the two meanings, even if numeric IDs match.
+    auto const before_mode = settings_identity_modes(before), after_mode = settings_identity_modes(after);
+    if (before_mode == 3 || after_mode == 3 || (before_mode != 0 && after_mode != 0 && before_mode != after_mode)) {
+        result.differences.push_back("Legacy and explicit render settings identity semantics cannot be mixed");
     }
     check_scene_workload(before, "Before", result.differences);
     check_scene_workload(after, "After", result.differences);

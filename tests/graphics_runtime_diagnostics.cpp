@@ -208,6 +208,55 @@ void resource_switch(Device& device) {
             "Disabled resource events still emitted retirement/final-release records");
 }
 
+void resource_retirement_completion(Device& device) {
+    OptionsScope restore;
+    auto         options = graphics::graphics_diagnostics_options();
+    options.resource_events = true;
+    graphics::configure_graphics_diagnostics(options);
+    for (bool during_recording : {true, false}) {
+        auto const cursor = diagnostics::recorder().snapshot().event_cursor;
+        auto       resource = graphics::create_buffer(device.native(), 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                      L"Retirement completion fixture");
+        auto const id = graphics::resource_diagnostics_id(*resource.Get());
+        Gate       gate(device);
+        device.begin();
+        ID3D12Resource* retiring[]{resource.Get()};
+        if (during_recording)
+            device.defer_release(retiring);
+        device.submit(false);
+        auto const submitted = device.last_submission_snapshot();
+        if (!during_recording)
+            device.defer_release(retiring);
+        gate.release();
+        device.wait_idle();
+        auto records = diagnostics::recorder().snapshot(cursor);
+        auto retirement = std::find_if(records.events.begin(), records.events.end(), [&](auto const& event) {
+            return std::string_view(event.label.data()) == "GPU.Resource.Retire" && event.related_id == id;
+        });
+        auto terminal = std::find_if(records.events.begin(), records.events.end(), [&](auto const& event) {
+            return std::string_view(event.label.data()) == "GPU.Submission.Terminal" && event.related_id == submitted.submission_id;
+        });
+        require(retirement != records.events.end() && terminal != records.events.end() && terminal->status == Status::Valid &&
+                    std::string_view(terminal->detail.data()).starts_with("phase=completed;") &&
+                    retirement->payload[1] == terminal->payload[0] &&
+                    (during_recording ? retirement->parent_id == terminal->payload[1] : retirement->payload[0] == terminal->payload[2]),
+                "Resource retirement cannot join its observed queue completion");
+        require(std::none_of(records.events.begin(), records.events.end(),
+                             [&](auto const& event) {
+                                 return std::string_view(event.label.data()) == "GPU.Resource.FinalRelease" && event.related_id == id;
+                             }),
+                "An external COM owner did not keep final release distinct from GPU completion");
+        auto const completed_cursor = records.event_cursor;
+        resource.Reset();
+        records = diagnostics::recorder().snapshot(completed_cursor);
+        require(std::any_of(records.events.begin(), records.events.end(),
+                            [&](auto const& event) {
+                                return std::string_view(event.label.data()) == "GPU.Resource.FinalRelease" && event.related_id == id;
+                            }),
+                "Final native destruction was not recorded after queue completion");
+    }
+}
+
 void immutable_completion(Device& device, std::filesystem::path const& assets) {
     auto world = fixture();
     auto viewer = std::make_unique<renderer::Renderer>(device, assets);
@@ -235,6 +284,7 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     gate.release();
     collect_until(device, [&] { return viewer->diagnostics_history(warm->frame_id).size() == ids.size(); });
     auto frames = viewer->diagnostics_history(warm->frame_id);
+    auto native = diagnostics::recorder().snapshot();
     for (unsigned index = 0; index < frames.size(); ++index) {
         auto const& frame = *frames[index];
         assert_completed(frame, true);
@@ -243,6 +293,11 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
                     frame.plan.requested.reference_bounces == 3 + index && frame.path_samples_generated == 1 &&
                     frame.path_samples_total == 1 && frame.camera.position.x == static_cast<float>(index) * .1F,
                 "Delayed GPU completion was attached to newer view/camera/settings/sample state");
+        auto summary =
+            std::find_if(native.frames.begin(), native.frames.end(), [&](auto const& value) { return value.id == frame.frame_id; });
+        require(summary != native.frames.end() && summary->settings_revision == frame.context.settings_revision &&
+                    summary->render_settings_identity == frame.render_settings_identity && summary->render_settings_identity != 0,
+                "Native frame summary conflates the host revision with its effective render settings identity");
     }
     auto const frozen = frames.front();
     auto const frozen_ticks = frozen->gpu.ticks;
@@ -421,6 +476,7 @@ int wmain(int count, wchar_t** arguments) try {
     timestamp_contract(device);
     submission_contract(device);
     resource_switch(device);
+    resource_retirement_completion(device);
     immutable_completion(device, assets);
     for (auto binding : {scene::DescriptorBinding::Automatic, scene::DescriptorBinding::Bounded})
         for (bool optical : {false, true})

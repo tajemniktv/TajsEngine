@@ -1,4 +1,5 @@
 #include "editor/diagnostics/diagnostics.h"
+#include "editor/diagnostics/retained_history.h"
 
 #include "tajs_build_identity.h"
 #include "engine/graphics/diagnostics/options.h"
@@ -17,6 +18,8 @@
 
 namespace tajs::editor {
 namespace {
+constexpr char capture_folder_unavailable[] = "Capture folder is unavailable: LOCALAPPDATA must specify an absolute user profile path.";
+
 std::string path_text(std::filesystem::path const& path) {
     auto const text = path.u8string();
     return {text.begin(), text.end()};
@@ -40,6 +43,9 @@ std::uint32_t sensor_mask(scene::DiagnosticsSettings const& value) {
            (value.gpu_power ? 0x60U : 0U) | (value.gpu_memory ? 0x100U : 0U);
 }
 std::vector<DiagnosticsCapture> capture_catalog(std::filesystem::path const& root) {
+    if (!root.is_absolute()) {
+        throw std::runtime_error(capture_folder_unavailable);
+    }
     std::vector<DiagnosticsCapture> captures;
     auto                            append = [&](std::filesystem::path const& directory, bool failure) {
         if (!std::filesystem::exists(directory))
@@ -134,6 +140,18 @@ std::string camera_text(scene::Camera const& camera) {
         camera.medium_scattering.z, camera.medium_anisotropy);
 }
 
+void apply_graphics_policy(scene::DiagnosticsSettings const& settings) {
+    graphics::configure_graphics_diagnostics({.gpu_timestamps = settings.enabled && settings.gpu_timestamps,
+                                              .gpu_markers = settings.enabled && settings.gpu_markers,
+                                              .resource_events = settings.enabled && settings.resource_events,
+                                              .ray_counters = settings.enabled && settings.ray_counters,
+                                              .api_validation = settings.api_validation,
+                                              .gpu_validation = settings.gpu_validation,
+                                              .dred_breadcrumbs = settings.dred_breadcrumbs,
+                                              .dred_page_faults = settings.dred_page_faults,
+                                              .dred_contexts = settings.dred_contexts});
+}
+
 } // namespace
 
 void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window,
@@ -211,15 +229,7 @@ double completed_scene_ms(renderer::CompletedRenderFrame const& frame) {
 }
 
 std::shared_ptr<renderer::CompletedRenderFrame const> DiagnosticsView::selected_frame() const {
-    if (selected_render) {
-        return selected_render;
-    }
-    for (auto entry = render_frames.rbegin(); entry != render_frames.rend(); ++entry) {
-        if (matches_document_frame((*entry)->context)) {
-            return *entry;
-        }
-    }
-    return {};
+    return selected_render ? selected_render : latest_document_frame();
 }
 
 void DiagnosticsView::freeze(bool value) {
@@ -251,19 +261,16 @@ void apply_diagnostics_policy(scene::DiagnosticsSettings const& settings) {
                                        .pre_trigger_ms = settings.pre_trigger_ms,
                                        .post_trigger_ms = settings.post_trigger_ms,
                                        .spike_threshold_ms = settings.spike_threshold_ms});
-    graphics::configure_graphics_diagnostics({.gpu_timestamps = settings.enabled && settings.gpu_timestamps,
-                                              .gpu_markers = settings.enabled && settings.gpu_markers,
-                                              .resource_events = settings.enabled && settings.resource_events,
-                                              .ray_counters = settings.enabled && settings.ray_counters,
-                                              .api_validation = settings.api_validation,
-                                              .gpu_validation = settings.gpu_validation,
-                                              .dred_breadcrumbs = settings.dred_breadcrumbs,
-                                              .dred_page_faults = settings.dred_page_faults,
-                                              .dred_contexts = settings.dred_contexts});
+    apply_graphics_policy(settings);
 }
 
 EditorDiagnostics::EditorDiagnostics(graphics::Device& device, std::filesystem::path capture_root, std::filesystem::path shaders)
     : device_(device), root_(std::move(capture_root)), shaders_(std::move(shaders)) {
+    view_->captures_available = root_.is_absolute();
+    if (!view_->captures_available) {
+        root_.clear();
+        view_->message = capture_folder_unavailable;
+    }
     view_->caps = device.capabilities();
     auto const effective = device.diagnostics_status();
     view_->command = [this](DiagnosticsAction requested) { action(requested); };
@@ -302,29 +309,12 @@ void EditorDiagnostics::configure(scene::ProjectRenderSettings const& settings, 
     if (collection_key(requested) != collection_key(diagnostics::recorder().settings())) {
         apply_diagnostics_policy(requested);
     } else {
-        graphics::configure_graphics_diagnostics({.gpu_timestamps = requested.enabled && requested.gpu_timestamps,
-                                                  .gpu_markers = requested.enabled && requested.gpu_markers,
-                                                  .resource_events = requested.enabled && requested.resource_events,
-                                                  .ray_counters = requested.enabled && requested.ray_counters,
-                                                  .api_validation = requested.api_validation,
-                                                  .gpu_validation = requested.gpu_validation,
-                                                  .dred_breadcrumbs = requested.dred_breadcrumbs,
-                                                  .dred_page_faults = requested.dred_page_faults,
-                                                  .dred_contexts = requested.dred_contexts});
+        apply_graphics_policy(requested);
     }
     if (render_changed) {
         settings_revision_ = diagnostics::next_id();
     }
-    auto const& previous = project_settings_.diagnostics;
-    if (!configured_ || requested.enabled != previous.enabled || requested.adlx_telemetry != previous.adlx_telemetry ||
-        requested.telemetry_interval_ms != previous.telemetry_interval_ms || sensor_mask(requested) != sensor_mask(previous)) {
-        adlx_.reset();
-        if (requested.enabled && requested.adlx_telemetry) {
-            adlx_ = std::make_unique<graphics::AdlxTelemetry>(device_.native().GetAdapterLuid(), requested.telemetry_interval_ms,
-                                                              sensor_mask(requested));
-        }
-        view_->vendor = {};
-    }
+    configure_telemetry(requested);
     project_settings_ = settings;
     project_ = std::move(project);
     generation_ = generation;
@@ -341,6 +331,19 @@ void EditorDiagnostics::configure(scene::ProjectRenderSettings const& settings, 
                              encode_diagnostics_settings(requested), settings_revision_);
     }
     ++view_->revision;
+}
+
+void EditorDiagnostics::configure_telemetry(scene::DiagnosticsSettings const& requested) {
+    auto const& previous = project_settings_.diagnostics;
+    if (!configured_ || requested.enabled != previous.enabled || requested.adlx_telemetry != previous.adlx_telemetry ||
+        requested.telemetry_interval_ms != previous.telemetry_interval_ms || sensor_mask(requested) != sensor_mask(previous)) {
+        adlx_.reset();
+        if (requested.enabled && requested.adlx_telemetry) {
+            adlx_ = std::make_unique<graphics::AdlxTelemetry>(device_.native().GetAdapterLuid(), requested.telemetry_interval_ms,
+                                                              sensor_mask(requested));
+        }
+        view_->vendor = {};
+    }
 }
 
 renderer::RenderDiagnosticContext EditorDiagnostics::context(std::uint64_t host, std::uint64_t view, std::uint64_t update) const {
@@ -519,6 +522,9 @@ bool EditorDiagnostics::poll(platform::SystemLoad system, bool visible) {
 }
 
 std::filesystem::path EditorDiagnostics::next_directory(std::string_view kind) const {
+    if (!view_->captures_available) {
+        throw std::runtime_error(capture_folder_unavailable);
+    }
     auto const date = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
     return root_ / std::format("{:%Y%m%dT%H%M%S}Z-{}-{}", date, kind, diagnostics::next_id());
 }
@@ -566,7 +572,7 @@ diagnostics::CaptureManifest EditorDiagnostics::manifest() const {
     result.instrumentation["tracy_connected"] = diagnostics::tracy_connected() ? "true" : "false";
     result.instrumentation["clock"] = diagnostics::clock_provider().name;
     result.instrumentation["display_observations"] = "not_recorded";
-    if (auto const frame = view_->render_frames.empty() ? nullptr : view_->render_frames.back()) {
+    if (auto const frame = view_->latest_document_frame()) {
         if (auto source = view_sources_.find(frame->context.view_id); source != view_sources_.end()) {
             result.workload["scene"] = source->second;
         }
@@ -610,67 +616,7 @@ void EditorDiagnostics::export_history(bool startup) {
         view_->message = "Wait for the current export or comparison.";
         return;
     }
-    auto                     snapshot = diagnostics::recorder().snapshot();
-    diagnostics::SessionData data;
-    data.id = diagnostics::next_id();
-    data.manifest = manifest();
-    data.manifest.session_name = startup ? "Retained startup history" : "Retained diagnostics history";
-    data.settings = snapshot.settings;
-    data.clock_name = snapshot.clock.name;
-    data.clock_domain = snapshot.clock.domain;
-    data.clock_frequency = snapshot.clock.frequency;
-    data.end = snapshot.captured_at;
-    data.trigger = data.end;
-    data.statistics_end = snapshot.statistics;
-    data.events = std::move(snapshot.events);
-    if (startup) {
-        std::erase_if(data.events, [](auto const& event) { return event.category != diagnostics::Category::Startup; });
-    } else {
-        data.frames = std::move(snapshot.frames);
-    }
-    auto trim = [](auto& records, std::size_t limit) {
-        auto const removed = records.size() > limit ? records.size() - limit : 0;
-        if (removed)
-            records.erase(records.begin(), records.begin() + static_cast<std::ptrdiff_t>(removed));
-        return removed;
-    };
-    data.dropped_events = trim(data.events, data.settings.capture_event_limit) + snapshot.statistics.event_contention_drops +
-                          snapshot.statistics.event_queue_overflows;
-    data.dropped_frames = trim(data.frames, data.settings.capture_frame_limit) + snapshot.statistics.frame_contention_drops +
-                          snapshot.statistics.frame_queue_overflows;
-    data.begin = data.end;
-    for (auto const& event : data.events)
-        data.begin = std::min(data.begin, event.begin);
-    for (auto const& frame : data.frames)
-        data.begin = std::min(data.begin, frame.begin);
-    for (auto& event : data.events) {
-        if (event.status == diagnostics::Status::Pending || event.begin < data.begin || event.end > data.end)
-            event.boundary_truncated = true;
-    }
-    data.truncated = snapshot.statistics.events_overwritten != 0 || snapshot.statistics.frames_overwritten != 0 ||
-                     data.dropped_events != 0 || data.dropped_frames != 0;
-    auto const pending_events = snapshot.publication_cut.event_sequence > snapshot.event_cursor
-                                    ? snapshot.publication_cut.event_sequence - snapshot.event_cursor
-                                    : 0;
-    auto const pending_frames = snapshot.publication_cut.frame_sequence > snapshot.frame_cursor
-                                    ? snapshot.publication_cut.frame_sequence - snapshot.frame_cursor
-                                    : 0;
-    data.manifest.metadata["pending_event_reservations"] = std::to_string(pending_events);
-    data.manifest.metadata["pending_frame_reservations"] = std::to_string(pending_frames);
-    data.complete = pending_events == 0 && pending_frames == 0;
-    data.truncated |= !data.complete;
-    data.coarse_pre_trigger = true;
-    data.manifest.instrumentation["history_coverage"] =
-        "Retained bounded records; lifetime producer losses and export cap truncation are disclosed";
-    if (startup) {
-        data.manifest.workload["phase"] = "retained_startup_history";
-        data.manifest.workload["scene"] = "unknown";
-        data.manifest.workload.erase("camera");
-        data.manifest.workload.erase("settings");
-        data.manifest.workload.erase("extent");
-        data.manifest.metadata["workload_scope"] =
-            "Historical startup events; current project is export-time context, not a reconstructed startup workload";
-    }
+    auto data = retained_history(diagnostics::recorder().snapshot(), manifest(), startup);
     auto directory = next_directory(startup ? "startup" : "history");
     auto root = root_;
     worker_ = std::async(std::launch::async, [data = std::move(data), directory = std::move(directory), root = std::move(root),
@@ -687,6 +633,10 @@ void EditorDiagnostics::export_history(bool startup) {
 }
 
 void EditorDiagnostics::refresh_captures() {
+    if (!view_->captures_available) {
+        view_->message = capture_folder_unavailable;
+        return;
+    }
     if (worker_.valid()) {
         return;
     }
@@ -702,6 +652,9 @@ void EditorDiagnostics::refresh_captures() {
 
 void EditorDiagnostics::action(DiagnosticsAction requested) {
     try {
+        if (requested != DiagnosticsAction::Stop && !view_->captures_available) {
+            throw std::runtime_error(capture_folder_unavailable);
+        }
         switch (requested) {
             case DiagnosticsAction::Record:
                 start_capture(false, false);

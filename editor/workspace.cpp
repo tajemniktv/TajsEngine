@@ -1278,12 +1278,12 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         s.diagnostics_visible && (diagnostics_layout || s.timings.milliseconds != timings.milliseconds || s.provider != provider);
     s.timings = timings;
     s.provider = provider;
-    std::wstring gpu_timing = s.diagnostics_view && !s.diagnostics_view->settings.show_hud ? L"" : L"Scene GPU —";
+    std::wstring gpu_timing = L"Scene GPU —";
     std::wstring sample_progress;
     if (plan.available() && plan.path_transport) {
         sample_progress = std::format(L"{} spp", samples);
     }
-    if (plan.available() && s.gpu_timings && (!s.diagnostics_view || s.diagnostics_view->settings.show_hud)) {
+    if (plan.available() && s.gpu_timings) {
         if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
             gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
         }
@@ -1334,9 +1334,6 @@ void Workspace::refresh_diagnostics() {
         s.diagnostics_revision = s.diagnostics_view->revision;
         bool const hud_changed = s.diagnostics_hud != s.diagnostics_view->settings.show_hud;
         s.diagnostics_hud = s.diagnostics_view->settings.show_hud;
-        if (hud_changed && s.completed_frame) {
-            set_completed_frame(std::exchange(s.completed_frame, {}));
-        }
         if (s.diagnostics_detached || s.diagnostics_visible || hud_changed) {
             s.request();
         }

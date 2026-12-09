@@ -146,6 +146,48 @@ tajs::scene::EntityId entity_id(std::wstring_view const value) {
     return id;
 }
 
+bool parse_diagnostics_option(std::wstring_view flag, int& index, int argc, wchar_t** argv, Options& options) {
+    if (flag == L"--diagnostics-info") {
+        options.diagnostics_info = true;
+    } else if (flag == L"--list-diagnostics-settings") {
+        options.list_diagnostics_settings = true;
+    } else if (flag == L"--diagnostics-session" || flag == L"--diagnostics-ags-info") {
+        if (++index == argc || !argv[index][0] || std::wstring_view(argv[index]).starts_with(L"--")) {
+            throw std::runtime_error("Expected a path after a diagnostics option.");
+        }
+        if (flag == L"--diagnostics-session")
+            options.diagnostics_session = argv[index];
+        else
+            options.diagnostics_ags_library = argv[index];
+    } else if (flag == L"--diagnostics-duration-ms") {
+        if (++index == argc)
+            throw std::runtime_error("Expected a diagnostics duration in milliseconds.");
+        options.diagnostics_duration_ms = positive_number(argv[index], 86400000, "Diagnostics duration");
+    } else if (flag == L"--diagnostics-context") {
+        if (++index == argc)
+            throw std::runtime_error("Expected KEY=VALUE after --diagnostics-context.");
+        auto       value = tajs::editor::utf8(argv[index]);
+        auto const equal = value.find('=');
+        if (equal == std::string::npos || equal == 0 || equal + 1 == value.size())
+            throw std::runtime_error("Diagnostics context requires KEY=VALUE.");
+        auto const key = value.substr(0, equal);
+        if (key != "cache_state" && key != "phase" && key != "background") {
+            throw std::runtime_error("Declared diagnostics context accepts cache_state, phase or background.");
+        }
+        if (!options.diagnostics_context.emplace(key, value.substr(equal + 1)).second)
+            throw std::runtime_error("Duplicate diagnostics context key.");
+    } else if (flag == L"--diagnostics-compare") {
+        if (index + 2 >= argc)
+            throw std::runtime_error("Expected two saved sessions after --diagnostics-compare.");
+        auto first = std::filesystem::path(argv[++index]);
+        auto second = std::filesystem::path(argv[++index]);
+        options.diagnostics_compare = std::pair(std::move(first), std::move(second));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 Options parse_options(int argc, wchar_t** argv) {
     Options options;
     auto&   capture = options.capture;
@@ -158,43 +200,11 @@ Options parse_options(int argc, wchar_t** argv) {
         if (option == L"--save-scene") {
             flag = L"--save-level";
         }
-        if (flag == L"--diagnostics-info") {
-            options.diagnostics_info = true;
-        } else if (flag == L"--list-diagnostics-settings") {
-            options.list_diagnostics_settings = true;
-        } else if (flag == L"--diagnostics-session" || flag == L"--diagnostics-ags-info") {
-            if (++index == argc || !argv[index][0] || std::wstring_view(argv[index]).starts_with(L"--")) {
-                throw std::runtime_error("Expected a path after a diagnostics option.");
-            }
-            if (flag == L"--diagnostics-session")
-                options.diagnostics_session = argv[index];
-            else
-                options.diagnostics_ags_library = argv[index];
-        } else if (flag == L"--diagnostics-duration-ms") {
-            if (++index == argc)
-                throw std::runtime_error("Expected a diagnostics duration in milliseconds.");
-            options.diagnostics_duration_ms = positive_number(argv[index], 86400000, "Diagnostics duration");
-        } else if (flag == L"--diagnostics-context") {
-            if (++index == argc)
-                throw std::runtime_error("Expected KEY=VALUE after --diagnostics-context.");
-            auto       value = tajs::editor::utf8(argv[index]);
-            auto const equal = value.find('=');
-            if (equal == std::string::npos || equal == 0 || equal + 1 == value.size())
-                throw std::runtime_error("Diagnostics context requires KEY=VALUE.");
-            auto const key = value.substr(0, equal);
-            if (key != "cache_state" && key != "phase" && key != "background") {
-                throw std::runtime_error("Declared diagnostics context accepts cache_state, phase or background.");
-            }
-            if (!options.diagnostics_context.emplace(key, value.substr(equal + 1)).second)
-                throw std::runtime_error("Duplicate diagnostics context key.");
-        } else if (flag == L"--diagnostics-compare") {
-            if (index + 2 >= argc)
-                throw std::runtime_error("Expected two saved sessions after --diagnostics-compare.");
-            auto first = std::filesystem::path(argv[++index]);
-            auto second = std::filesystem::path(argv[++index]);
-            options.diagnostics_compare = std::pair(std::move(first), std::move(second));
-        } else if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-level" ||
-                   flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
+        if (parse_diagnostics_option(flag, index, argc, argv, options)) {
+            continue;
+        }
+        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-level" ||
+            flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
@@ -794,6 +804,12 @@ void author_native_assets(Options const& options) {
 }
 
 struct DiagnosticsSessionLifetime {
+    DiagnosticsSessionLifetime() = default;
+    DiagnosticsSessionLifetime(DiagnosticsSessionLifetime const&) = delete;
+    DiagnosticsSessionLifetime& operator=(DiagnosticsSessionLifetime const&) = delete;
+    DiagnosticsSessionLifetime(DiagnosticsSessionLifetime&&) = delete;
+    DiagnosticsSessionLifetime& operator=(DiagnosticsSessionLifetime&&) = delete;
+
     bool started = false;
     void finish() {
         if (!started)
@@ -828,10 +844,8 @@ tajs::scene::ProjectRenderSettings startup_diagnostics_policy(Options const& opt
     return settings;
 }
 
-void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRenderSettings const& settings,
-                               std::filesystem::path const& shaders, DiagnosticsSessionLifetime& lifetime) {
-    if (options.diagnostics_session.empty())
-        return;
+tajs::diagnostics::CaptureManifest diagnostics_session_manifest(Options const& options, tajs::scene::ProjectRenderSettings const& settings,
+                                                                std::filesystem::path const& shaders) {
     using namespace tajs;
     diagnostics::CaptureManifest manifest;
     manifest.session_name = options.capture.capture_directory.empty() ? "Editor startup" : "Offscreen capture";
@@ -885,9 +899,17 @@ void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRende
 #if defined(TAJS_BUILD_CONFIGURATION)
     manifest.metadata["build_configuration"] = TAJS_BUILD_CONFIGURATION;
 #endif
+    return manifest;
+}
+
+void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRenderSettings const& settings,
+                               std::filesystem::path const& shaders, DiagnosticsSessionLifetime& lifetime) {
+    if (options.diagnostics_session.empty())
+        return;
+    using namespace tajs;
     diagnostics::SessionRequest request{
         .directory = std::filesystem::absolute(options.diagnostics_session),
-        .manifest = std::move(manifest),
+        .manifest = diagnostics_session_manifest(options, settings, shaders),
         .duration_ms = options.diagnostics_duration_ms,
         .include_pre_trigger = true,
         .enrich_manifest = platform::diagnostics::enrich_manifest,
@@ -898,6 +920,58 @@ void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRende
     if (!diagnostics::sessions().start(std::move(request), &error))
         throw std::runtime_error("Diagnostics session: " + error);
     lifetime.started = true;
+}
+
+std::optional<int> run_diagnostics_command(Options const& options, int argc) {
+    if (options.diagnostics_info) {
+        if (argc != 2)
+            throw std::runtime_error("--diagnostics-info is standalone and does not create a graphics device.");
+        auto const                clock = tajs::diagnostics::clock_provider();
+        tajs::document_json::Json info{
+            {"schema_version", 1},
+            {"kind", "diagnostics_backend_info"},
+            {"native_recorder", {{"status", "available"}}},
+            {"clock", {{"name", clock.name}, {"domain", clock.domain}, {"frequency_hz", clock.frequency}}},
+            {"tracy", {{"compiled", tajs::diagnostics::tracy_compiled()}, {"connected", tajs::diagnostics::tracy_connected()}}},
+            {"pix_markers", {{"compiled", tajs::graphics::pix_markers_compiled()}, {"effective_status", "unqueried"}}},
+            {"adlx", {{"compiled", tajs::graphics::AdlxTelemetry::compiled()}, {"effective_status", "unqueried"}}},
+            {"gpa", {{"compiled", tajs::graphics::GpuCounters::compiled()}, {"effective_status", "unqueried"}}},
+            {"graphics_device", {{"created", false}, {"capability_status", "unqueried"}}},
+            {"display_observations", {{"status", "not_recorded"}, {"provider", "external PresentMon workflow"}}}};
+        std::cout << info.dump(2) << '\n';
+        return 0;
+    }
+    if (!options.diagnostics_ags_library.empty()) {
+        if (argc != 3 || !options.diagnostics_ags_library.is_absolute())
+            throw std::runtime_error("Use --diagnostics-ags-info ABSOLUTE_DLL_PATH as a standalone explicit query.");
+        auto const info = tajs::graphics::query_ags_info(options.diagnostics_ags_library);
+        std::cout << tajs::graphics::vendor_status_name(info.status) << ": " << info.reason << '\n'
+                  << "Driver: " << info.driver_version << "\nSoftware: " << info.software_version << '\n';
+        for (auto const& device : info.devices) {
+            std::cout << std::format("{} vendor=0x{:04x} device=0x{:04x} compute_units={} work_groups={} local_bytes={}\n", device.name,
+                                     device.vendor_id, device.device_id, device.compute_units, device.work_groups, device.local_bytes);
+        }
+        std::cout << "AGS enumeration is not silently matched to the rendering adapter.\n";
+        return info.status == tajs::graphics::VendorStatus::Error ? 1 : 0;
+    }
+    if (options.diagnostics_compare) {
+        if (argc != 4)
+            throw std::runtime_error("--diagnostics-compare requires only two saved session paths.");
+        auto const comparison = tajs::diagnostics::compare_sessions(tajs::diagnostics::read_session(options.diagnostics_compare->first),
+                                                                    tajs::diagnostics::read_session(options.diagnostics_compare->second));
+        std::cout << tajs::diagnostics::comparison_json(comparison) << '\n';
+        return comparison.comparable ? 0 : 2;
+    }
+    if ((options.diagnostics_duration_ms != 0 || !options.diagnostics_context.empty()) && options.diagnostics_session.empty()) {
+        throw std::runtime_error("Diagnostics duration/context require --diagnostics-session DIRECTORY.");
+    }
+    if (options.list_diagnostics_settings) {
+        if (argc != 4 || options.capture.input.empty())
+            throw std::runtime_error("--list-diagnostics-settings requires only --open FILE.tproject or FILE.tlevel.");
+        write_diagnostics_settings_list(options.capture.input);
+        return 0;
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -954,54 +1028,8 @@ int wmain(int const argc, wchar_t** argv) {
                 << "Open a .tproject or .tlevel. Import glTF, GLB, OBJ, or FBX as project assets. Save levels inside Content/Levels.\n";
             return 0;
         }
-        if (options.diagnostics_info) {
-            if (argc != 2)
-                throw std::runtime_error("--diagnostics-info is standalone and does not create a graphics device.");
-            auto const                clock = tajs::diagnostics::clock_provider();
-            tajs::document_json::Json info{
-                {"schema_version", 1},
-                {"kind", "diagnostics_backend_info"},
-                {"native_recorder", {{"status", "available"}}},
-                {"clock", {{"name", clock.name}, {"domain", clock.domain}, {"frequency_hz", clock.frequency}}},
-                {"tracy", {{"compiled", tajs::diagnostics::tracy_compiled()}, {"connected", tajs::diagnostics::tracy_connected()}}},
-                {"pix_markers", {{"compiled", tajs::graphics::pix_markers_compiled()}, {"effective_status", "unqueried"}}},
-                {"adlx", {{"compiled", tajs::graphics::AdlxTelemetry::compiled()}, {"effective_status", "unqueried"}}},
-                {"gpa", {{"compiled", tajs::graphics::GpuCounters::compiled()}, {"effective_status", "unqueried"}}},
-                {"graphics_device", {{"created", false}, {"capability_status", "unqueried"}}},
-                {"display_observations", {{"status", "not_recorded"}, {"provider", "external PresentMon workflow"}}}};
-            std::cout << info.dump(2) << '\n';
-            return 0;
-        }
-        if (!options.diagnostics_ags_library.empty()) {
-            if (argc != 3 || !options.diagnostics_ags_library.is_absolute())
-                throw std::runtime_error("Use --diagnostics-ags-info ABSOLUTE_DLL_PATH as a standalone explicit query.");
-            auto const info = tajs::graphics::query_ags_info(options.diagnostics_ags_library);
-            std::cout << tajs::graphics::vendor_status_name(info.status) << ": " << info.reason << '\n'
-                      << "Driver: " << info.driver_version << "\nSoftware: " << info.software_version << '\n';
-            for (auto const& device : info.devices) {
-                std::cout << std::format("{} vendor=0x{:04x} device=0x{:04x} compute_units={} work_groups={} local_bytes={}\n", device.name,
-                                         device.vendor_id, device.device_id, device.compute_units, device.work_groups, device.local_bytes);
-            }
-            std::cout << "AGS enumeration is not silently matched to the rendering adapter.\n";
-            return info.status == tajs::graphics::VendorStatus::Error ? 1 : 0;
-        }
-        if (options.diagnostics_compare) {
-            if (argc != 4)
-                throw std::runtime_error("--diagnostics-compare requires only two saved session paths.");
-            auto const comparison =
-                tajs::diagnostics::compare_sessions(tajs::diagnostics::read_session(options.diagnostics_compare->first),
-                                                    tajs::diagnostics::read_session(options.diagnostics_compare->second));
-            std::cout << tajs::diagnostics::comparison_json(comparison) << '\n';
-            return comparison.comparable ? 0 : 2;
-        }
-        if ((options.diagnostics_duration_ms != 0 || !options.diagnostics_context.empty()) && options.diagnostics_session.empty()) {
-            throw std::runtime_error("Diagnostics duration/context require --diagnostics-session DIRECTORY.");
-        }
-        if (options.list_diagnostics_settings) {
-            if (argc != 4 || options.capture.input.empty())
-                throw std::runtime_error("--list-diagnostics-settings requires only --open FILE.tproject or FILE.tlevel.");
-            write_diagnostics_settings_list(options.capture.input);
-            return 0;
+        if (auto const result = run_diagnostics_command(options, argc)) {
+            return *result;
         }
         if (options.list_properties) {
             if (argc != 2) {
