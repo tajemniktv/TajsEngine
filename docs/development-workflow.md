@@ -17,9 +17,9 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 
 ## Using the board
 
-- Use native Priority and Status, and Type when it clarifies the expected outcome: Feature, Bug, Refactor,
-  Research, Decision or Verification (tests, measurement or audit). Tickets describe finite work.
-  Priority: Parked means unscheduled.
+- Use native Priority and Status. Type is optional: assign Feature, Bug, Refactor, Research, Decision or
+  Verification (tests, measurement or audit) when one fits the expected outcome; otherwise leave Type unset.
+  Tickets describe finite work. Priority: Parked means unscheduled.
 - Area is a project-specific field in Project #8, not an account-wide issue field. Add the ticket to the project
   when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
@@ -31,9 +31,10 @@ changes before editing; do not overwrite another person's or agent's work. Recon
   Close delivered scopes as Done and scopes no longer planned (including superseded work) as Not planned, or use
   Duplicate where appropriate. Historical evidence in closed tickets is scoped to its recorded revision, not proof
   of current functionality. Do not maintain a separate permanent capability inventory in Issues.
-- Area and native Type are authoritative; do not duplicate them as labels. Optional labels identify cross-cutting
-  concerns. The temporary project Work type field mirrors native Type for reliable filters; keep it consistent
-  until native filtering is reliable.
+- Use project Area for subsystem ownership and native Type for classification when assigned; do not duplicate
+  either as labels. Optional labels identify cross-cutting concerns. For issues, the temporary project Work type
+  field mirrors native Type for reliable filters, including clearing it when Type is unset. PRs may use Work type
+  independently because they have no native issue Type.
 
 Use the GitHub UI, native tools or authenticated CLI. For bulk operations, include archived items and follow pagination;
 for issue-field GraphQL requests, use the issue_fields feature header where required. Do not expose credentials.
