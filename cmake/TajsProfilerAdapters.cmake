@@ -6,10 +6,12 @@ set(TAJS_GPA_SDK_ROOT "" CACHE PATH "GPUPerfAPI distribution root containing inc
 
 function(tajs_configure_profiler_adapters target)
     if(TAJS_PIX_SDK_ROOT)
-        if(NOT EXISTS "${TAJS_PIX_SDK_ROOT}/Include/WinPixEventRuntime/pix3.h" OR
-           NOT EXISTS "${TAJS_PIX_SDK_ROOT}/bin/x64/WinPixEventRuntime.lib")
-            message(FATAL_ERROR "TAJS_PIX_SDK_ROOT must contain the WinPixEventRuntime x64 headers and library")
-        endif()
+        foreach(pix_file IN ITEMS Include/WinPixEventRuntime/pix3.h bin/x64/WinPixEventRuntime.lib
+                                  bin/x64/WinPixEventRuntime.dll license.txt ThirdPartyNotices.txt)
+            if(NOT EXISTS "${TAJS_PIX_SDK_ROOT}/${pix_file}")
+                message(FATAL_ERROR "TAJS_PIX_SDK_ROOT is missing required WinPixEventRuntime file: ${pix_file}")
+            endif()
+        endforeach()
         add_library(tajs_pix_runtime SHARED IMPORTED GLOBAL)
         set_target_properties(tajs_pix_runtime PROPERTIES
             IMPORTED_IMPLIB "${TAJS_PIX_SDK_ROOT}/bin/x64/WinPixEventRuntime.lib"

@@ -199,7 +199,7 @@ struct SessionRecorder::Impl {
             data.manifest.instrumentation["tracy_compiled"] = tracy_compiled() ? "true" : "false";
             data.manifest.instrumentation["tracy_connected_at_export"] = tracy_connected() ? "true" : "false";
             if (request.finalize_manifest) {
-                request.finalize_manifest(data.manifest);
+                request.finalize_manifest(data.manifest, CaptureWindow{data.begin, data.end, data.frames});
             }
             observe_tracy_connection();
             export_session(data, request.directory);

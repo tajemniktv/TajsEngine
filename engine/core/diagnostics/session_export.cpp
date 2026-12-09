@@ -58,7 +58,7 @@ void write_events(SessionData const& session, std::filesystem::path const& path)
         if (event.status == Status::Valid || event.status == Status::Cached) {
             file << event.value;
         }
-        file << ',' << csv(event.unit.data()) << ',' << csv(event.label.data()) << ',' << csv(event.detail.data()) << ','
+        file << ',' << csv(text_view(event.unit)) << ',' << csv(text_view(event.label)) << ',' << csv(text_view(event.detail)) << ','
              << event.text_truncated << ',' << event.boundary_truncated;
         for (auto value : event.payload) {
             file << ',' << value;
@@ -86,7 +86,7 @@ void write_frames(SessionData const& session, std::filesystem::path const& path)
             file << frame.gpu_elapsed_ms;
         }
         file << ',' << frame.reused_image << ',' << frame.generated << ',' << frame.width << ',' << frame.height << ','
-             << frame.sample_begin << ',' << frame.sample_end << ',' << csv(frame.label.data()) << '\n';
+             << frame.sample_begin << ',' << frame.sample_end << ',' << csv(text_view(frame.label)) << '\n';
         check_size(file);
     }
 }
@@ -116,26 +116,42 @@ void write_native(SessionData const& session, std::filesystem::path const& path)
     auto header = session_header(session).dump();
     header.pop_back();
     file << header << ",\"events\":[";
-    bool first = true;
+    check_size(file);
+    bool          first = true;
+    std::uint64_t previous = 0;
     for (auto const& event : session.events) {
         if (!first) {
             file << ',';
         }
         first = false;
-        file << encode(event).dump();
+        auto       encoded = encode(event);
+        auto const validated = decode_event(encoded);
+        if (validated.sequence <= previous || validated.clock_domain != session.clock_domain) {
+            throw std::invalid_argument("Unordered event sequence or foreign CPU clock domain in export.");
+        }
+        previous = validated.sequence;
+        file << encoded.dump();
         check_size(file);
     }
     file << "],\"frames\":[";
     first = true;
+    previous = 0;
     for (auto const& frame : session.frames) {
         if (!first) {
             file << ',';
         }
         first = false;
-        file << encode(frame).dump();
+        auto       encoded = encode(frame);
+        auto const validated = decode_frame(encoded);
+        if (validated.sequence <= previous) {
+            throw std::invalid_argument("Unordered frame sequence in export.");
+        }
+        previous = validated.sequence;
+        file << encoded.dump();
         check_size(file);
     }
     file << "]}\n";
+    check_size(file);
     file.flush();
 }
 } // namespace
@@ -143,12 +159,13 @@ void write_native(SessionData const& session, std::filesystem::path const& path)
 void export_session(SessionData const& session, std::filesystem::path const& directory) {
     validate_settings(session.settings);
     if (session.version != session_schema_version || session.id == 0 || session.clock_frequency == 0 || session.clock_domain == 0 ||
-        session.end < session.begin || session.events.size() > session.settings.capture_event_limit ||
-        session.frames.size() > session.settings.capture_frame_limit) {
+        session.end < session.begin || session.trigger < session.begin || session.trigger > session.end || session.detailed_pre_trigger ||
+        session.events.size() > session.settings.capture_event_limit || session.frames.size() > session.settings.capture_frame_limit) {
         throw std::invalid_argument("Invalid session for export.");
     }
     // Validate public metadata before making output visible.
     static_cast<void>(decode_manifest(encode(session.manifest)));
+    static_cast<void>(string(Json(session.clock_name)));
     if (directory.empty()) {
         throw std::invalid_argument("Missing session export directory.");
     }
@@ -186,7 +203,15 @@ void export_session(SessionData const& session, std::filesystem::path const& dir
             std::filesystem::rename(directory / (std::string(name) + ".part"), directory / name);
         }
         std::filesystem::rename(directory / "session.json.part", directory / "session.json");
-        std::filesystem::remove(directory / "incomplete.json");
+        if (session.complete) {
+            std::filesystem::remove(directory / "incomplete.json");
+        } else {
+            auto marker = output(directory / "incomplete.json");
+            marker << Json{{"format", "tajs.diagnostics.partial"},
+                           {"complete", false},
+                           {"reason", "Native capture coverage is incomplete; inspect with --allow-incomplete"}}
+                          .dump();
+        }
     } catch (std::exception const& error) {
         try {
             auto marker = output(directory / "incomplete.json");

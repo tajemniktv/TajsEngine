@@ -1,0 +1,75 @@
+"""CPU-only contracts for analysis of existing native render captures."""
+
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "profiling"))
+from analyze_capture import analyze, interval_union
+
+
+def fixture():
+    def event(identity, parent, begin, end, kind, label):
+        return {"id": identity, "parent_id": parent, "thread": 1, "begin": begin, "end": end, "kind": kind,
+                "status": 0, "category": 6, "label": label, "boundary_truncated": False}
+    events = [event(1, 0, 0, 100000, 0, "parent"), event(2, 1, 10000, 40000, 0, "child"),
+              event(3, 1, 60000, 80000, 4, "wait")]
+    for identity, first, last in ((4, 1000, 1100), (5, 1100, 1300)):
+        events.append({**event(identity, 0, 90000, 90000, 6, "GPU pass"), "frame_id": 100, "related_id": 77,
+                       "payload": [first, last, 10000000, 22], "value": (last - first) / 10000})
+    frame = {"kind": 1, "id": 100, "sequence": 1, "renderer_id": 10, "recording_id": 11, "submission_id": 77,
+             "fence_value": 4, "scene_image_id": 100, "host_id": 0, "view_id": 0, "status": 0, "gpu_status": 0,
+             "reused_image": False, "generated": False, "gpu_elapsed_ms": .03, "sample_begin": 0, "sample_end": 1,
+             "width": 320, "height": 240, "settings_revision": 1, "scene_revision": 1, "camera_revision": 1,
+             "project_generation": 1}
+    counters = {"contention_drops": 0, "event_queue_overflows": 0, "frame_queue_overflows": 0}
+    return {"format": "tajs.diagnostics.session", "version": 1, "clock_name": "fixture", "clock_domain": 1,
+            "clock_frequency": 1000000, "begin": 0, "trigger": 0, "end": 100000, "events": events, "frames": [frame],
+            "complete": True, "truncated": False, "dropped_events": 0, "dropped_frames": 0,
+            "statistics_begin": counters.copy(), "statistics_end": counters.copy(),
+            "manifest": {"metadata": {"pending_event_reservations": "0", "pending_frame_reservations": "0"}}}
+
+
+class CaptureAnalysisTest(unittest.TestCase):
+    def test_nested_wall_time_is_not_double_counted(self):
+        result = analyze(fixture(), 1, (320, 240), 1, True)
+        self.assertTrue(result["passed"], result["errors"])
+        parent = next(row for row in result["longest_cpu_scopes"] if row["label"] == "parent")
+        self.assertEqual(parent["inclusive_ms"], 100)
+        self.assertEqual(parent["recorded_child_exclusive_wall_ms"], 50)
+        self.assertEqual(result["thread_wall_coverage"][0]["instrumented_union_ms"], 100)
+        self.assertEqual(result["thread_wall_coverage"][0]["explicit_wait_union_ms"], 20)
+        self.assertAlmostEqual(result["scene_gpu_pass_sum_ms"], .03)
+
+    def test_raw_gpu_tick_disagreement_fails(self):
+        source = fixture()
+        source["events"][-1]["payload"][1] += 100
+        result = analyze(source)
+        self.assertFalse(result["passed"])
+        self.assertTrue(any("raw timestamp" in error for error in result["errors"]))
+
+    def test_wrong_extent_or_sample_budget_fails(self):
+        result = analyze(fixture(), 2, (640, 480), 8)
+        self.assertFalse(result["passed"])
+        self.assertEqual(len(result["errors"]), 3)
+
+    def test_mixed_population_and_loss_are_qualified(self):
+        source = fixture()
+        other = copy.deepcopy(source["frames"][0])
+        other.update(id=101, scene_image_id=101, renderer_id=12, sequence=2)
+        source["frames"].append(other)
+        source["statistics_end"]["frame_queue_overflows"] = 1
+        result = analyze(source, require_static=True)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["scene_populations"], 2)
+        self.assertTrue(any("lost records" in error for error in result["errors"]))
+
+    def test_interval_union_handles_overlap_and_adjacency(self):
+        self.assertEqual(interval_union([(0, 10), (5, 12), (12, 14), (20, 25)]), 19)
+        with self.assertRaises(ValueError):
+            interval_union([(10, 5)])
+
+
+if __name__ == "__main__":
+    unittest.main()

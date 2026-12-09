@@ -161,10 +161,10 @@ void export_perfetto(SessionData const& session, std::filesystem::path const& pa
         }
         auto track = thread->second;
         if ((event.kind == EventKind::Counter || event.kind == EventKind::Telemetry) && event.status == Status::Valid) {
-            auto const key = std::make_tuple(std::string(event.label.data()), std::string(event.unit.data()), event.related_id);
+            auto const key = std::make_tuple(std::string(text_view(event.label)), std::string(text_view(event.unit)), event.related_id);
             auto [counter, new_counter] = counter_tracks.try_emplace(key, next_track);
             if (new_counter) {
-                descriptor(file, next_track, std::get<0>(key) + " [" + std::to_string(event.related_id) + "]", true, event.unit.data());
+                descriptor(file, next_track, std::get<0>(key) + " [" + std::to_string(event.related_id) + "]", true, text_view(event.unit));
                 ++next_track;
             }
             points.push_back({std::max(event.begin, session.begin), 4, counter->second, index});
@@ -206,7 +206,7 @@ void export_perfetto(SessionData const& session, std::filesystem::path const& pa
         integer(event, 11, point.track);
         if (point.frame) {
             auto const& frame = session.frames[point.source];
-            message(event, 23, frame.label.data());
+            message(event, 23, text_view(frame.label));
             annotation(event, "frame_id", frame.id);
             annotation(event, "kind", static_cast<std::uint64_t>(frame.kind));
             annotation(event, "status", status_name(frame.status));
@@ -226,7 +226,7 @@ void export_perfetto(SessionData const& session, std::filesystem::path const& pa
             }
         } else if (point.type != 2) {
             auto const& source = session.events[point.source];
-            message(event, 23, source.label.data());
+            message(event, 23, text_view(source.label));
             message(event, 22, category_name(source.category));
             annotation(event, "id", source.id);
             annotation(event, "parent_id", source.parent_id);
@@ -235,7 +235,7 @@ void export_perfetto(SessionData const& session, std::filesystem::path const& pa
             annotation(event, "kind", event_kind_name(source.kind));
             annotation(event, "raw_begin", source.begin);
             annotation(event, "raw_end", source.end);
-            annotation(event, "detail", source.detail.data());
+            annotation(event, "detail", text_view(source.detail));
             annotation(event, "boundary_truncated", static_cast<std::uint64_t>(source.boundary_truncated));
             if (point.type == 4) {
                 fixed(event, 44, std::bit_cast<std::uint64_t>(source.value));

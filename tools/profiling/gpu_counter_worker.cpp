@@ -49,6 +49,9 @@ Json description(tajs::graphics::GpuCounterDescription const& value) {
             {"unit", value.unit},   {"uuid_bytes", value.uuid}, {"data_type", value.data_type},     {"sample_type", value.sample_type}};
 }
 void write_report(std::filesystem::path const& path, Json const& report) {
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path());
+    }
     auto temporary = path;
     temporary += L".writing";
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
@@ -139,9 +142,6 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (options.assets.empty()) {
             options.assets = std::filesystem::absolute(argv[0]).parent_path() / "assets";
-        }
-        if (!options.output.parent_path().empty()) {
-            std::filesystem::create_directories(options.output.parent_path());
         }
         report["driver_package_user_qualified"] = options.driver_package;
         report["library"] = options.library.string();

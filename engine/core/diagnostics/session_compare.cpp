@@ -53,7 +53,7 @@ Samples metrics(SessionData const& session) {
         if (frame.kind == FrameKind::Scene && (frame.reused_image || frame.generated)) {
             continue;
         }
-        auto const key = std::string(names.at(static_cast<std::size_t>(frame.kind))) + ":" + frame.label.data();
+        auto const key = std::string(names.at(static_cast<std::size_t>(frame.kind))) + ":" + std::string(text_view(frame.label));
         if (frame.status == Status::Valid) {
             result[key + ":cpu_elapsed_ms"].push_back(frame.cpu_elapsed_ms);
         }
@@ -67,7 +67,7 @@ Samples metrics(SessionData const& session) {
         }
         if (event.kind == EventKind::CpuSpan || event.kind == EventKind::CpuWait) {
             auto const key = std::string(event_kind_name(event.kind)) + ":" + std::string(category_name(event.category)) + ":" +
-                             event.label.data() + ":inclusive_ms";
+                             std::string(text_view(event.label)) + ":inclusive_ms";
             result[key].push_back(static_cast<double>(event.end - event.begin) * 1000.0 / static_cast<double>(session.clock_frequency));
         }
     }
@@ -105,7 +105,8 @@ bool missing_hash(auto const& values, std::string_view key) {
 void check_scene_workload(SessionData const& session, std::string_view side, std::vector<std::string>& differences) {
     auto const failed_frame = std::any_of(session.frames.begin(), session.frames.end(), [&session](auto const& frame) {
         return frame.end >= session.begin && frame.begin <= session.end &&
-               (frame.status == Status::Error || frame.status == Status::Canceled || frame.status == Status::Dropped);
+               (frame.status == Status::Error || frame.status == Status::Canceled || frame.status == Status::Dropped ||
+                frame.gpu_status == Status::Error || frame.gpu_status == Status::Canceled || frame.gpu_status == Status::Dropped);
     });
     auto const failed_event = std::any_of(session.events.begin(), session.events.end(), [&session](auto const& event) {
         return event.begin >= session.begin && event.begin <= session.end &&
@@ -196,7 +197,7 @@ void check_scene_workload(SessionData const& session, std::string_view side, std
         if (event.status != Status::Valid || event.begin < session.begin || event.begin > session.end) {
             continue;
         }
-        auto const label = std::string_view(event.label.data());
+        auto const label = std::string_view(text_view(event.label));
         if ((event.kind == EventKind::Lifecycle || event.kind == EventKind::Instant) && event.category == Category::Capture &&
             label == "Diagnostics settings changed") {
             instrumentation_changed = true;

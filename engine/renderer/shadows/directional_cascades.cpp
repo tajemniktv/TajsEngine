@@ -1,6 +1,7 @@
 #include "engine/renderer/shadows/directional_cascades.h"
 
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
 
@@ -146,6 +147,7 @@ void DirectionalCascades::allocate() {
     check(device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, readable, &clear, IID_PPV_ARGS(&depth)),
           "Create directional cascade array");
     check(depth->SetName(L"Directional cascades"), "Name directional cascade array");
+    graphics::track_resource(device, *depth.Get(), desc, heap.Type, L"Directional cascades");
     graphics::DescriptorHeap views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, directional_cascade_count);
     for (unsigned index = 0; index < directional_cascade_count; ++index) {
         D3D12_DEPTH_STENCIL_VIEW_DESC const view{.Format = depth_format,

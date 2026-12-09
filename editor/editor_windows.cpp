@@ -231,6 +231,9 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         if (started) {
             present.id = call.id;
             present.begin = call.begin;
+            std::string_view const label =
+                call.proxy ? (call.vsync ? "FSRProxy.vsync" : "FSRProxy.immediate") : (call.vsync ? "DXGI.vsync" : "DXGI.immediate");
+            std::ranges::copy(label, present.label.begin());
         }
         if (completed) {
             present.end = call.end;

@@ -270,11 +270,14 @@ void Device::wait_idle() {
 }
 
 void Device::enqueue_wait(ID3D12Fence& fence, std::uint64_t const value) {
+    HRESULT const result = commands_->native().Wait(&fence, value);
     auto event = diagnostics::make_event(diagnostics::EventKind::GpuDependency, diagnostics::Category::Submit, "GPU.Queue.Dependency");
     event.related_id = diagnostics_queue_id();
     event.payload[0] = value;
+    event.payload[1] = static_cast<std::uint32_t>(result);
+    event.status = SUCCEEDED(result) ? diagnostics::Status::Valid : diagnostics::Status::Error;
     static_cast<void>(diagnostics::record(event));
-    check(commands_->native().Wait(&fence, value), "Queue graphics dependency");
+    check(result, "Queue graphics dependency");
 }
 
 void Device::validate(bool const clear) {

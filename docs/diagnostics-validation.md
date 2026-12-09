@@ -1,6 +1,18 @@
 # Diagnostics validation
 
-## Validation status
+## Latest qualification
+
+The subsequent **9 December 2026 live GPU/editor qualification** is recorded in
+[Live diagnostics validation](diagnostics-live-validation.md). It includes the
+native hardware contracts, the 16-run instrumentation-cost study, actual startup
+attribution, ADLX observations, completed UI and PIX-marker workflows, RGP capture,
+and the explicitly recorded FSR/PresentMon qualification limits.
+
+The rest of this page preserves the **earlier CPU-only checkpoint**. Its deferred
+GPU/UI statements describe that original window and are superseded only by the
+specific later evidence in the live validation record.
+
+## Historical CPU-only validation status
 
 **The native development build, all eight selected CPU tests and the strict Tracy/native recorder probe passed after the recorder correction.** The probe retained all 600 frame summaries and all 3000 named native event records, with no drops, pending reservations or truncation. CPU contracts, a real Tracy connection and Windows process-dump output have been exercised. GPU/editor runtime qualification remains deferred; this is not a rendering-performance result.
 

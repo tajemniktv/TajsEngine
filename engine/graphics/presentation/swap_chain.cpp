@@ -5,6 +5,7 @@
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
+#include <format>
 #include <stdexcept>
 #include <utility>
 
@@ -128,6 +129,8 @@ HRESULT SwapChain::present(bool const vsync, SubmissionSnapshot const& submissio
     event.value = diagnostics::milliseconds(event.begin, event.end);
     event.status = SUCCEEDED(result) ? diagnostics::Status::Valid : diagnostics::Status::Error;
     event.payload = {diagnostics_id_, generation_, submission.recording_id, static_cast<std::uint64_t>(static_cast<std::uint32_t>(result))};
+    diagnostics::set_detail(event, std::format("CPU API entry/return; vsync={}; proxy={}; flags={}; display time is not observed", vsync,
+                                               proxy_presentation_, flags));
     diagnostics::set_unit(event, "ms");
     static_cast<void>(diagnostics::record(event));
     return result;

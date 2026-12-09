@@ -8,6 +8,7 @@
 #include <fstream>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 namespace tajs::platform::diagnostics {
 namespace {
@@ -51,6 +52,80 @@ public:
 private:
     BCRYPT_ALG_HANDLE  algorithm_ = nullptr;
     BCRYPT_HASH_HANDLE hash_ = nullptr;
+};
+
+class StableFile {
+public:
+    explicit StableFile(std::filesystem::path const& path)
+        : handle_(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)) {
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            throw std::runtime_error("Artifact cannot be opened for a stable read (it may be open for writing)");
+        }
+        try {
+            stamp_ = stamp();
+            if (GetFileType(handle_) != FILE_TYPE_DISK ||
+                (stamp_.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+                throw std::runtime_error("Artifact identity requires a regular file, not a link or directory");
+            }
+        } catch (...) {
+            CloseHandle(handle_);
+            throw;
+        }
+    }
+    ~StableFile() {
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle_);
+        }
+    }
+    StableFile(StableFile const&) = delete;
+    StableFile& operator=(StableFile const&) = delete;
+    StableFile(StableFile&& other) noexcept : handle_(std::exchange(other.handle_, INVALID_HANDLE_VALUE)), stamp_(other.stamp_) {}
+
+    std::string digest() {
+        Hash                    hash;
+        std::array<char, 65536> buffer{};
+        std::uint64_t           total = 0;
+        for (;;) {
+            DWORD count = 0;
+            if (!ReadFile(handle_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
+                throw std::runtime_error("Artifact read failed");
+            }
+            if (count == 0) {
+                break;
+            }
+            hash.add(std::span(buffer.data(), static_cast<std::size_t>(count)));
+            total += count;
+        }
+        if (total != size() || !same_identity(stamp_, stamp())) {
+            throw std::runtime_error("Artifact changed during hashing");
+        }
+        return hash.finish();
+    }
+    bool still_names(std::filesystem::path const& path) const {
+        StableFile current(path);
+        return same_identity(stamp_, current.stamp_);
+    }
+    std::uint64_t size() const noexcept { return (static_cast<std::uint64_t>(stamp_.nFileSizeHigh) << 32U) | stamp_.nFileSizeLow; }
+
+private:
+    BY_HANDLE_FILE_INFORMATION stamp() const {
+        BY_HANDLE_FILE_INFORMATION result{};
+        if (!GetFileInformationByHandle(handle_, &result)) {
+            throw std::runtime_error("Artifact handle identity is unavailable");
+        }
+        return result;
+    }
+    static bool same_identity(BY_HANDLE_FILE_INFORMATION const& a, BY_HANDLE_FILE_INFORMATION const& b) noexcept {
+        return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+               a.nFileIndexLow == b.nFileIndexLow && a.nFileSizeHigh == b.nFileSizeHigh && a.nFileSizeLow == b.nFileSizeLow &&
+               a.ftLastWriteTime.dwHighDateTime == b.ftLastWriteTime.dwHighDateTime &&
+               a.ftLastWriteTime.dwLowDateTime == b.ftLastWriteTime.dwLowDateTime &&
+               a.ftCreationTime.dwHighDateTime == b.ftCreationTime.dwHighDateTime &&
+               a.ftCreationTime.dwLowDateTime == b.ftCreationTime.dwLowDateTime;
+    }
+    HANDLE                     handle_ = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION stamp_{};
 };
 
 struct FileStamp {
@@ -107,15 +182,25 @@ std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool sha
 
 std::string tree_hash(std::filesystem::path const& root, bool shaders) {
     auto const before = tree_snapshot(root, shaders);
-    Hash       hash;
+    // Keep every selected file open without write sharing for the full tree
+    // observation. Atomic replacement remains allowed, but identity rechecks
+    // reject it instead of mistaking same-size/timestamp replacement for a match.
+    std::vector<StableFile> pinned;
+    pinned.reserve(before.size());
     for (auto const& stamp : before) {
+        pinned.emplace_back(stamp.path);
+    }
+    Hash hash;
+    for (std::size_t index = 0; index != before.size(); ++index) {
+        auto const& stamp = before[index];
         auto const& path = stamp.path;
-        if (std::filesystem::file_size(path) != stamp.size || std::filesystem::last_write_time(path) != stamp.modified) {
+        if (pinned[index].size() != stamp.size || std::filesystem::file_size(path) != stamp.size ||
+            std::filesystem::last_write_time(path) != stamp.modified) {
             throw std::runtime_error("Artifact tree changed after enumeration");
         }
         auto relative = path.lexically_relative(root).generic_u8string();
         auto name = std::string(reinterpret_cast<char const*>(relative.data()), relative.size());
-        auto digest = file_sha256(path);
+        auto digest = pinned[index].digest();
         auto record = std::to_string(name.size()) + ":" + name + ":" + digest + "\n";
         hash.add(record);
     }
@@ -124,45 +209,35 @@ std::string tree_hash(std::filesystem::path const& root, bool shaders) {
     if (tree_snapshot(root, shaders) != before) {
         throw std::runtime_error("Artifact tree changed during hashing");
     }
+    for (std::size_t index = 0; index != before.size(); ++index) {
+        if (!pinned[index].still_names(before[index].path)) {
+            throw std::runtime_error("Artifact path was replaced during tree hashing");
+        }
+    }
     return hash.finish();
 }
 } // namespace
 
 std::string file_sha256(std::filesystem::path const& path) {
-    auto          size = std::filesystem::file_size(path);
-    auto          modified = std::filesystem::last_write_time(path);
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        throw std::runtime_error("Artifact file could not be opened");
+    StableFile file(path);
+    auto       digest = file.digest();
+    if (!file.still_names(path)) {
+        throw std::runtime_error("Artifact path was replaced during hashing");
     }
-    Hash                    hash;
-    std::array<char, 65536> buffer{};
-    std::uint64_t           read = 0;
-    while (input) {
-        input.read(buffer.data(), buffer.size());
-        auto count = static_cast<std::size_t>(input.gcount());
-        if (count) {
-            hash.add(std::span(buffer.data(), count));
-            read += count;
-        }
-    }
-    if (input.bad() || read != size || std::filesystem::file_size(path) != size || std::filesystem::last_write_time(path) != modified) {
-        throw std::runtime_error("Artifact changed during hashing or could not be read completely");
-    }
-    return hash.finish();
+    return digest;
 }
 
 void enrich_manifest(tajs::diagnostics::CaptureManifest& manifest) {
     auto before = tajs::diagnostics::now();
     auto enrich = [&](char const* input, char const* output, int kind) {
-        auto found = manifest.metadata.find(input);
-        if (found == manifest.metadata.end() || found->second.empty()) {
-            return;
-        }
         manifest.metadata.erase(output);
         manifest.metadata.erase(std::string(output) + "_error");
         if (kind == 2) {
             manifest.workload.erase("scene_content_sha256");
+        }
+        auto found = manifest.metadata.find(input);
+        if (found == manifest.metadata.end() || found->second.empty()) {
+            return;
         }
         try {
             auto path = std::filesystem::u8path(found->second);

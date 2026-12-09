@@ -861,13 +861,13 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     stamp_stage(Stage::Upscaling);
     if (plan.executes(Stage::Upscaling)) {
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
-                    *targets_.motion_.Get(), camera, options);
+                    *targets_.motion_.Get(), camera, options, recorded->frame_id);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
     stamp_stage(Stage::PresentationInputs);
     if (plan.executes(Stage::PresentationInputs) && !plan.executes(Stage::Upscaling)) {
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
-                    *targets_.motion_.Get(), camera, options);
+                    *targets_.motion_.Get(), camera, options, recorded->frame_id);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
     stamp_stage(Stage::Preview);

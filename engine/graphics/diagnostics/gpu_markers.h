@@ -29,6 +29,8 @@ class GpuStageEvents {
 public:
     explicit GpuStageEvents(ID3D12GraphicsCommandList& list) : list_(list) {}
     ~GpuStageEvents() { finish(); }
+    GpuStageEvents(GpuStageEvents const&) = delete;
+    GpuStageEvents& operator=(GpuStageEvents const&) = delete;
     void next(char const* name, std::uint64_t correlation = 0) noexcept {
         finish();
         if (name)

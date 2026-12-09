@@ -7,7 +7,6 @@ set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab" CACHE PATH "Lab fixt
 add_executable(tajs_diagnostics_core_test diagnostics_core.cpp)
 target_link_libraries(tajs_diagnostics_core_test PRIVATE Tajs::Engine)
 target_include_directories(tajs_diagnostics_core_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
-tajs_profiler_runtime(tajs_diagnostics_core_test)
 add_test(NAME diagnostics.core COMMAND tajs_diagnostics_core_test "${CMAKE_CURRENT_BINARY_DIR}/diagnostics-core")
 add_executable(tajs_graphics_submission_diagnostics_test graphics_submission_diagnostics.cpp)
 target_include_directories(tajs_graphics_submission_diagnostics_test PRIVATE "${PROJECT_SOURCE_DIR}")
@@ -19,11 +18,12 @@ target_compile_features(tajs_graphics_timestamp_diagnostics_test PRIVATE cxx_std
 add_test(NAME diagnostics.timestamps COMMAND tajs_graphics_timestamp_diagnostics_test)
 add_executable(tajs_diagnostics_platform_test diagnostics_platform.cpp)
 target_link_libraries(tajs_diagnostics_platform_test PRIVATE Tajs::Engine)
-tajs_profiler_runtime(tajs_diagnostics_platform_test)
 add_test(NAME diagnostics.platform COMMAND tajs_diagnostics_platform_test "${CMAKE_CURRENT_BINARY_DIR}/diagnostics-platform")
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME diagnostics.external_tools COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics_tools.py")
+    add_test(NAME diagnostics.capture_analysis COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics_capture_analysis.py")
+    add_test(NAME diagnostics.overhead_study COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics_overhead_study.py")
 endif()
 add_compile_definitions(TAJS_LAB_DIR="${tajs_lab_directory}")
 
@@ -474,6 +474,20 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
 endif()
 
 tajs_graphics_runtime(tajs_tests_graphics_runtime tajs_capture_report_test)
+if(TARGET tajs_pix_runtime)
+    # Existing GPU tests also link the optional marker runtime. Keep its copy on
+    # the shared directory target so a fresh targeted build is self-contained
+    # and parallel test links do not race to write the same DLL.
+    add_custom_command(TARGET tajs_tests_graphics_runtime POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:tajs_pix_runtime>" "$<TARGET_FILE_DIR:tajs_capture_report_test>"
+        VERBATIM)
+endif()
+add_executable(tajs_graphics_runtime_diagnostics_test graphics_runtime_diagnostics.cpp)
+target_link_libraries(tajs_graphics_runtime_diagnostics_test PRIVATE Tajs::Engine)
+add_dependencies(tajs_graphics_runtime_diagnostics_test TajsEngineAssets tajs_tests_graphics_runtime)
+add_test(NAME graphics.runtime_diagnostics COMMAND tajs_graphics_runtime_diagnostics_test "$<TARGET_FILE_DIR:TajsEngine>/assets")
+set_tests_properties(graphics.runtime_diagnostics PROPERTIES TIMEOUT 180)
 get_property(tajs_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS tajs_test_targets)
     get_target_property(target_type ${target} TYPE)

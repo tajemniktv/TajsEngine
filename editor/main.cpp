@@ -1,5 +1,6 @@
 #include <iostream>
 
+#include "tajs_build_identity.h"
 #include "editor/editor.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "engine/core/diagnostics/session.h"
@@ -889,9 +890,10 @@ void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRende
         .manifest = std::move(manifest),
         .duration_ms = options.diagnostics_duration_ms,
         .include_pre_trigger = true,
-        .pre_trigger_ms = 600000,
         .enrich_manifest = platform::diagnostics::enrich_manifest,
-        .finalize_manifest = [](diagnostics::CaptureManifest& manifest) { editor::finalize_render_manifest(manifest); }};
+        .finalize_manifest = [](diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window) {
+            editor::finalize_render_manifest(manifest, window);
+        }};
     std::string error;
     if (!diagnostics::sessions().start(std::move(request), &error))
         throw std::runtime_error("Diagnostics session: " + error);

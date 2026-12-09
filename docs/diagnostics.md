@@ -80,6 +80,8 @@ Stopping a session freezes the producer reservation boundaries and gives already
 
 Strict comparison requires complete coverage, known scene/camera/settings/extent/cache/phase identity, matching device/driver/build configuration, matching instrumentation, and exact asset-content hashes. Executable/shader hashes may differ for a code comparison and are reported. Intra-capture configuration changes, path resets, mixed extents or ambiguous view mapping make a static comparison incompatible. A capture can still be useful for a transition investigation.
 
+The editor refreshes its embedded Git revision and dirty flag at each build, including incremental builds without reconfiguration. Tracked, staged and untracked changes count as dirty; ignored build outputs do not. The generated header changes only when these values change, and only its two consumers need recompilation. Missing Git metadata leaves the provenance fields absent. This identifies the source state observed at build time; executable and shader hashes still identify the actual artifacts.
+
 The comparator's percentiles use **nearest rank**, including p50; p95/p99 have a sample-sufficiency flag and should not be treated as a reliable tail from a tiny population. Nested CPU scopes are inclusive. Multiple threads or GPU queues are not summed into a fictitious critical path.
 
 `TajsDiagnostics compare` exits 0 for comparable conditions, 2 for incompatible/insufficient coverage, and 1 for an input/I/O error. The original sessions remain unchanged. Artifact hashing runs on the capture worker and is recorded as instrumentation work, not presented as free. Native project identity includes material/scene assets and bulk payloads, not merely the project filename.
@@ -95,7 +97,7 @@ cmake --preset development -DTAJS_TRACY=ON -DTAJS_TRACY_SOURCE_DIR=C:/tools/trac
 cmake --build --preset development --parallel 4
 ```
 
-`TAJS_TRACY_FETCH=ON` is a separate explicit opt-in if a local checkout is unavailable. No dependency download is triggered by the default build. The adapter uses on-demand CPU zones, localhost-only connections and no broadcast/source-code transfer. OS sampling/context-switch collection, automatic stack collection and frame images are disabled by this initial configuration. No second Tracy D3D12 query system is installed beside native queue queries.
+`TAJS_TRACY_FETCH=ON` is a separate explicit opt-in if a local checkout is unavailable. Both source routes require Git to verify the pinned revision and a clean checkout, including untracked files; build Tracy out of source. No dependency download is triggered by the default build. The adapter uses on-demand CPU zones, localhost-only connections and no broadcast/source-code transfer. OS sampling/context-switch collection, automatic stack collection and frame images are disabled by this initial configuration. No second Tracy D3D12 query system is installed beside native queue queries.
 
 Launch the matching Tracy viewer/capture executable and attach locally. A CPU-only functional fixture is available:
 
@@ -143,7 +145,7 @@ python tools/profiling/diagnostics_tools.py presentmon --pid 1234 --seconds 10 -
 python tools/profiling/diagnostics_tools.py import-presentmon new-present.csv --pid 1234 --anchors host-lifetimes.json --output imported-present.json
 ```
 
-PresentMon capture uses QPC output and its own named session, without elevation or stopping an existing trace. Import preserves exact 64-bit QPC values, original columns and provider frame-type classifications. A displayed duration is not an absolute timestamp. An anchor file is an array of `{process_id, swapchain_address, host_id, swapchain_generation, begin_qpc, end_qpc}` lifetimes. Missing or ambiguous association remains unresolved; a top-level swapchain observation cannot independently identify an offscreen viewport's source frame. No generated-frame classification is guessed.
+PresentMon capture uses QPC output and its own named session, without elevation or stopping an existing trace. Import preserves exact 64-bit QPC values, original columns and provider frame-type classifications. Display status recognizes `DisplayedTime` and `MsUntilDisplayed`, recording which provider column supplied it. Their meanings remain distinct: the former is a displayed duration, the latter is latency from Present to display. `MsBetweenDisplayChange` describes the preceding displayed frame and is not used as a substitute status. No displayed duration is an absolute timestamp. An anchor file is an array of `{process_id, swapchain_address, host_id, swapchain_generation, begin_qpc, end_qpc}` lifetimes. Missing or ambiguous association remains unresolved; a top-level swapchain observation cannot independently identify an offscreen viewport's source frame. No generated-frame classification is guessed.
 
 The importer writes a separate JSON artifact. It does not populate the native Presentation page or automatically obtain validated lifetime anchors from a running editor. Supply externally established anchors when available; without them, host and scene association remain unavailable. Parsing synthetic CSV fixtures does not qualify a live PresentMon capture or a driver's frame-type reporting.
 

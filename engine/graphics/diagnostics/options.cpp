@@ -38,10 +38,13 @@ std::uint64_t diagnostics_nanoseconds() noexcept {
     auto const ticks = diagnostics::now();
     if (clock.frequency == 0)
         return 0;
-    auto const seconds = ticks / clock.frequency;
-    if (seconds > std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL)
-        return 0;
-    return seconds * 1'000'000'000ULL + static_cast<std::uint64_t>(static_cast<long double>(ticks % clock.frequency) * 1'000'000'000.0L /
-                                                                   static_cast<long double>(clock.frequency));
+    auto const     seconds = ticks / clock.frequency;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    if (seconds > maximum / 1'000'000'000ULL)
+        return maximum;
+    auto const whole = seconds * 1'000'000'000ULL;
+    auto const fraction = static_cast<std::uint64_t>(static_cast<long double>(ticks % clock.frequency) * 1'000'000'000.0L /
+                                                     static_cast<long double>(clock.frequency));
+    return fraction > maximum - whole ? maximum : whole + fraction;
 }
 } // namespace tajs::graphics

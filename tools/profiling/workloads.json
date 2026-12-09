@@ -13,12 +13,12 @@
     },
     {
       "name": "cornell-lighting-startup",
-      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--output", "lighting", "--linear"],
+      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--output", "lighting", "--technique", "hard", "--linear"],
       "warmup_scene_frames": 0,
       "require_linear_output": true,
       "phase": "first_lighting_capture",
       "timeout_seconds": 600,
-      "quality_policy": "raw linear PFM with the project's exact settings; startup scenario, not warmed throughput",
+      "quality_policy": "raw linear PFM with hard-shadow lighting and the remaining project settings; startup scenario, not warmed throughput",
       "cache_state": "fresh process; driver and disk caches retained"
     }
   ]

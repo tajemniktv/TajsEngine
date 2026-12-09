@@ -135,10 +135,10 @@ SystemUtilization::SystemUtilization(std::optional<LUID> adapter)
                   break;
               }
               bool const    collected = PdhCollectQueryData(query.handle) == ERROR_SUCCESS;
-              auto          cpu_value = collected ? cpu_load(cpu) : -1;
-              auto          gpu_value = collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1;
               LARGE_INTEGER sampled{};
               QueryPerformanceCounter(&sampled);
+              auto cpu_value = collected ? cpu_load(cpu) : -1;
+              auto gpu_value = collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1;
               sequence_.fetch_add(1);
               cpu_.store(cpu_value);
               gpu_.store(gpu_value);

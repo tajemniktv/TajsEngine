@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 
 namespace tajs::diagnostics {
 inline constexpr std::uint32_t session_schema_version = 1;
@@ -21,6 +22,13 @@ struct CaptureManifest {
     std::vector<std::string>                        artifacts;
 };
 enum class SessionState : std::uint8_t { Idle, Recording, PostTrigger, Exporting, Complete, Failed };
+struct CaptureWindow {
+    Tick begin = 0;
+    Tick end = 0;
+    // Immutable collected records, after final publication/time cuts. The view
+    // is valid only for the finalizer callback; do not retain these references.
+    std::span<FrameSummary const> frames;
+};
 struct SessionRequest {
     std::filesystem::path directory;
     CaptureManifest       manifest;
@@ -34,7 +42,7 @@ struct SessionRequest {
     std::function<void(CaptureManifest&)> enrich_manifest;
     // Optional worker-only finalization from immutable/thread-safe completion
     // records. Callers must not capture editor/renderer objects with shorter lives.
-    std::function<void(CaptureManifest&)> finalize_manifest;
+    std::function<void(CaptureManifest&, CaptureWindow const&)> finalize_manifest;
 };
 struct SessionProgress {
     SessionState          state = SessionState::Idle;

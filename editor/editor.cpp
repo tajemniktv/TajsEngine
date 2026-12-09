@@ -622,6 +622,18 @@ private:
     }
 
     bool step_script(UiScript& script, UiScriptState& state, Clock::time_point tick, std::chrono::milliseconds& delay) {
+        auto const script_window = [this](std::string_view name) -> EditorWindow* {
+            if (name == "main") {
+                return &main_window();
+            }
+            if (name == "diagnostics") {
+                return windows_.secondary(diagnostics_host_);
+            }
+            if (name == "preferences") {
+                return preferences_window();
+            }
+            return nullptr;
+        };
         auto const& viewport = level_runtime().viewport;
         state.path_samples = viewport.path_samples();
         state.probes_pending = viewport.probes_pending();
@@ -639,9 +651,27 @@ private:
             std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
         state.resident_render_views += static_cast<std::uint64_t>(
             std::ranges::count_if(document_previews_, [](auto const& entry) { return entry.second->has_render_resources(); }));
-        state.workspace = main_window().workspace.profile();
+        auto* const selected_host = script_window(script.host());
+        state.window_handle = selected_host ? reinterpret_cast<std::uintptr_t>(selected_host->window.handle()) : 0;
+        state.workspace = selected_host ? selected_host->workspace.profile() : main_window().workspace.profile();
         state.text = ui::text_layout_stats();
         state.composition = compositor_.stats();
+        auto const& diagnostic = *diagnostics_.view();
+        auto const  selected_render = diagnostic.selected_frame();
+        auto const* selected_snapshot = diagnostic.snapshot();
+        state.diagnostics = {{"diagnostics_open", windows_.secondary(diagnostics_host_) != nullptr},
+                             {"diagnostics_frozen", diagnostic.frozen},
+                             {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
+                             {"diagnostics_live_tick", diagnostic.live ? diagnostic.live->captured_at : 0},
+                             {"diagnostics_selected_frame", selected_render ? selected_render->frame_id : 0},
+                             {"diagnostics_selected_view", selected_render ? selected_render->context.view_id : 0},
+                             {"diagnostics_completion_sequence", completion_cursor_},
+                             {"diagnostics_capture_state", static_cast<std::uint64_t>(diagnostic.session.state)},
+                             {"diagnostics_capture_id", diagnostic.session.session_id},
+                             {"diagnostics_capture_frames", diagnostic.session.frame_count},
+                             {"diagnostics_capture_truncated", diagnostic.session.truncated},
+                             {"diagnostics_worker_busy", diagnostic.worker_busy},
+                             {"active_view", views_.active(main_document_host)}};
         auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
             auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
@@ -665,8 +695,20 @@ private:
             set_viewport_camera(camera, false);
             return true;
         };
-        auto const input_dispatch = [this](ui::InputEvent const& event) { return main_window().workspace.input(event); };
-        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch)) {
+        auto const input_dispatch = [script_window, name = std::string(script.host())](ui::InputEvent const& event) {
+            auto* host = script_window(name);
+            return host && host->workspace.input(event);
+        };
+        auto const host_tree = [script_window](std::string_view name) -> ui::Tree* {
+            auto* host = script_window(name);
+            return host ? &host->workspace.semantic_tree() : nullptr;
+        };
+        auto const close_host = [script_window](std::string_view name) {
+            auto* host = script_window(name);
+            return host && host->role != WindowRole::Main && PostMessageW(host->window.handle(), WM_CLOSE, 0, 0) != FALSE;
+        };
+        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch,
+                        host_tree, close_host)) {
             return true;
         }
 

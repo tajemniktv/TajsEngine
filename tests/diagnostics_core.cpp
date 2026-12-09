@@ -92,6 +92,19 @@ void recorder_contract() {
     invalid.value = std::numeric_limits<double>::quiet_NaN();
     source.publish(invalid);
     require(source.snapshot().events.back().status == Status::Error, "Nonfinite input must be an error, never a valid zero.");
+    auto reversed_event = make_event(EventKind::Diagnostic, Category::General, "reversed");
+    reversed_event.end = reversed_event.begin - 1;
+    source.publish(reversed_event);
+    auto repaired_event = session_json::decode_event(session_json::encode(source.snapshot().events.back()));
+    require(repaired_event.status == Status::Error && repaired_event.end == repaired_event.begin,
+            "Erroneous event intervals remain inspectable through strict session decoding.");
+    FrameSummary reversed_frame;
+    reversed_frame.begin = now();
+    reversed_frame.end = reversed_frame.begin - 1;
+    source.publish(reversed_frame);
+    auto repaired_frame = session_json::decode_frame(session_json::encode(source.snapshot().frames.back()));
+    require(repaired_frame.status == Status::Error && repaired_frame.end == repaired_frame.begin,
+            "Erroneous frame intervals remain inspectable through strict session decoding.");
     require(source.statistics().observer_calls > 0 && source.statistics().observer_ticks > 0, "Recorder self-cost must be exposed.");
     rejects(
         [&] {
@@ -403,6 +416,36 @@ void export_and_validation(std::filesystem::path const& directory) {
     require(!read_session(exported, 128ULL * 1024 * 1024, true).complete,
             "Explicit inspection of an interrupted export must never promote its complete flag.");
     std::filesystem::remove(exported / "incomplete.json");
+    data.complete = false;
+    auto const incomplete_directory = directory / "explicit-incomplete";
+    export_session(data, incomplete_directory);
+    require(std::filesystem::exists(incomplete_directory / "incomplete.json") &&
+                !read_session(incomplete_directory, 128ULL * 1024 * 1024, true).complete,
+            "An incomplete native capture retains its catalog marker even when every artifact file was written.");
+    data = fixture();
+    data.trigger = data.begin - 1;
+    rejects([&] { export_session(data, directory / "bad-trigger"); }, "Export rejects trigger bounds that its reader cannot accept.");
+    require(!std::filesystem::exists(directory / "bad-trigger"), "Invalid header must be rejected before creating output.");
+    data = fixture();
+    data.detailed_pre_trigger = true;
+    rejects([&] { export_session(data, directory / "bad-coverage"); }, "Native export cannot claim detailed pretrigger coverage.");
+    data = fixture();
+    data.events.front().label.fill('x');
+    require(session_json::encode(data.events.front()).at("label").get<std::string>().size() == data.events.front().label.size(),
+            "Encoding a nonterminated fixed buffer is bounded to that buffer.");
+    rejects([&] { export_session(data, directory / "nonterminated"); },
+            "Nonterminated public records cannot produce unreadable complete sessions.");
+    require(std::filesystem::exists(directory / "nonterminated" / "incomplete.json"),
+            "Invalid record export retains an incomplete marker.");
+    data = fixture();
+    data.events.clear();
+    data.frames.clear();
+    for (unsigned index = 0; index != 300; ++index) {
+        data.manifest.metadata["large-" + std::to_string(index)] = std::string(16384, 'x');
+    }
+    rejects([&] { export_session(data, directory / "large-header"); },
+            "Aggregate metadata must be bounded even with no event/frame records.");
+    require(!std::filesystem::exists(directory / "large-header"), "Oversized metadata is rejected before output is created.");
 }
 
 void comparisons() {
@@ -459,6 +502,9 @@ void comparisons() {
     after.frames.back().status = Status::Error;
     require(!compare_sessions(before, after).comparable, "A valid GPU interval from failed output cannot pass a regression comparison.");
     after = before;
+    after.frames.back().gpu_status = Status::Error;
+    require(!compare_sessions(before, after).comparable, "A valid CPU record cannot conceal failed GPU work in a regression comparison.");
+    after = before;
     after.events.front().status = Status::Error;
     require(!compare_sessions(before, after).comparable, "Explicit error diagnostics invalidate successful-workload comparison.");
     after = before;
@@ -496,17 +542,25 @@ void asynchronous_session(std::filesystem::path const& directory) {
     request.pre_trigger_ms = 1000;
     request.post_trigger_ms = 100;
     request.enrich_manifest = [](CaptureManifest& manifest) { manifest.metadata["worker_enriched"] = "yes"; };
+    request.finalize_manifest = [](CaptureManifest& manifest, CaptureWindow const& window) {
+        require(window.begin <= window.end, "Finalizer receives actual capture bounds.");
+        manifest.metadata["finalized_frames"] = std::to_string(window.frames.size());
+    };
     std::string error;
     require(session.trigger(request, &error), "Trigger session should start asynchronously.");
     require(!session.start(request, &error), "Overlapping sessions must be rejected.");
     source.publish(make_event(EventKind::Instant, Category::Editor, "after trigger"));
+    FrameSummary completed;
+    completed.begin = completed.end = now();
+    source.publish(completed);
     test_clock.fetch_add(200000); // deterministic deadline advance; no GPU or benchmark
     session.wait();
     auto progress = session.progress();
     require(progress.state == SessionState::Complete && !progress.detailed_pre_trigger,
             "Async session must finish with truthful coarse coverage.");
     auto result = read_session(request.directory);
-    require(result.coarse_pre_trigger && result.events.size() >= 2 && result.manifest.metadata.at("worker_enriched") == "yes",
+    require(result.coarse_pre_trigger && result.events.size() >= 2 && result.manifest.metadata.at("worker_enriched") == "yes" &&
+                result.manifest.metadata.at("finalized_frames") == "1",
             "Trigger capture retains actual pre/post events and enriches metadata off the producer thread.");
     request.directory = directory / "manual";
     request.include_pre_trigger = false;

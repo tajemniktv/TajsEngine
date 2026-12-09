@@ -159,7 +159,7 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
                                                    std::string_view(report).substr(offset, end - offset));
         event.related_id = failure_id;
         event.status = diagnostics::Status::Error;
-        event.payload[0] = static_cast<std::uint64_t>(reason);
+        event.payload[0] = static_cast<std::uint32_t>(reason);
         static_cast<void>(diagnostics::record(event));
         if (end == std::string::npos)
             break;

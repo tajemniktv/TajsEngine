@@ -55,6 +55,12 @@ struct DiagnosticsView {
     std::uint64_t                                                     revision = 0;
 
     [[nodiscard]] diagnostics::Snapshot const* snapshot() const { return (frozen ? frozen_snapshot : live).get(); }
+    [[nodiscard]] bool matches_document_frame(renderer::RenderDiagnosticContext const& context) const {
+        // View zero identifies background thumbnails in the editor. They remain
+        // in raw history, but must not select or trigger a document capture.
+        return context.view_id != 0 && (!host_filter || context.host_id == *host_filter) &&
+               (!view_filter || context.view_id == *view_filter);
+    }
     [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> selected_frame() const;
     void freeze(bool value);
 };
@@ -112,6 +118,6 @@ private:
 void apply_diagnostics_policy(scene::DiagnosticsSettings const& settings);
 double completed_scene_ms(renderer::CompletedRenderFrame const& frame);
 // Worker-only finalizer: snapshots are immutable and remain valid after the renderer closes.
-void finalize_render_manifest(diagnostics::CaptureManifest& manifest, std::uint64_t after_completion = 0, diagnostics::Tick begin = 0,
-                              diagnostics::Tick end = 0);
+void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window,
+                              std::map<std::uint64_t, std::string> const& view_sources = {});
 } // namespace tajs::editor

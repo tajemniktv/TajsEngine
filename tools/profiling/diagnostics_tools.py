@@ -16,7 +16,7 @@ import time
 TOOLS = {
     "tracy": ("tracy-profiler.exe", "tracy-profiler"),
     "tracy-capture": ("tracy-capture.exe", "tracy-capture"),
-    "pix": ("WinPixGpuCapturer.exe", "PIX.exe"),
+    "pix": ("WinPix.exe", "PIX.exe"),
     "rgp": ("RadeonGPUProfiler.exe",),
     "rga": ("rga.exe", "rga"),
     "rmv": ("RadeonMemoryVisualizer.exe",),
@@ -78,13 +78,17 @@ def load_config(path):
     if not Path(path).exists():
         return {"schema_version": 1, "tools": {}}
     config = read_json(path, 1024 * 1024)
-    if config.get("schema_version") != 1 or not isinstance(config.get("tools"), dict):
+    if not isinstance(config, dict) or config.get("schema_version") != 1 or not isinstance(config.get("tools"), dict):
         raise ValueError("Unsupported tool preference schema")
+    if any(not isinstance(value, str) or not value.strip() for value in config["tools"].values()):
+        raise ValueError("Configured tool paths must be nonempty strings")
     return config
 
 
 def resolve_tool(name, config):
     configured = config["tools"].get(name)
+    if configured is not None and (not isinstance(configured, str) or not configured.strip()):
+        raise ValueError(f"Configured {name} executable must be a nonempty path string")
     if configured:
         path = Path(configured)
         if not path.is_absolute() or not path.is_file():
@@ -224,6 +228,10 @@ def address(value):
 
 
 def import_presentmon(source, process_id=None, anchors=(), max_rows=1_000_000):
+    if process_id is not None and (type(process_id) is not int or process_id <= 0):
+        raise ValueError("PID must be positive")
+    if not isinstance(anchors, (list, tuple)):
+        raise ValueError("Host/swapchain lifetime anchors must be an array")
     source = Path(source)
     with source.open("rb") as file:
         contents = file.read(LIMIT + 1)
@@ -231,9 +239,20 @@ def import_presentmon(source, process_id=None, anchors=(), max_rows=1_000_000):
         raise ValueError("PresentMon CSV exceeds the import limit")
     normalized_anchors = []
     for anchor in anchors:
+        required = {"process_id", "swapchain_address", "host_id", "swapchain_generation", "begin_qpc", "end_qpc"}
+        if not isinstance(anchor, dict) or not required.issubset(anchor):
+            raise ValueError("Host/swapchain lifetime anchor is missing required fields")
         item = dict(anchor)
+        if not isinstance(item["swapchain_address"], str):
+            raise ValueError("Host/swapchain address must be a hexadecimal string")
         item["swapchain_address"] = address(item["swapchain_address"])
-        if int(item["begin_qpc"]) < 0 or int(item["end_qpc"]) <= int(item["begin_qpc"]):
+        integer_fields = required - {"swapchain_address"}
+        if any(type(item[key]) is not int for key in integer_fields):
+            raise ValueError("Host/swapchain lifetime anchor fields must be integers")
+        # EditorWindows uses host zero for its main window. Missing association
+        # is represented by None, so zero must remain a valid explicit identity.
+        if (item["process_id"] <= 0 or item["host_id"] < 0 or item["swapchain_generation"] <= 0
+                or item["begin_qpc"] < 0 or item["end_qpc"] <= item["begin_qpc"]):
             raise ValueError("Invalid host/swapchain lifetime anchor")
         normalized_anchors.append(item)
     records = []
@@ -276,8 +295,17 @@ def import_presentmon(source, process_id=None, anchors=(), max_rows=1_000_000):
                 if key in row:
                     record[key + "_ms"] = numeric(row[key], key)
             record["frame_type_observed"] = row.get("FrameType") or None
-            record["display_status"] = ("unavailable" if "DisplayedTime" not in row else
-                                         "not_displayed" if record.get("DisplayedTime_ms") is None else "observed")
+            # PresentMon v2 metrics use DisplayedTime; current metrics use
+            # MsUntilDisplayed. Both writers emit NA when there is no display
+            # observation. A numeric zero can be a positive value rounded for CSV.
+            # MsBetweenDisplayChange describes the preceding frame's interval,
+            # so it cannot substitute for either current-frame observation.
+            display_column = next((key for key in ("DisplayedTime", "MsUntilDisplayed") if key in row), None)
+            record["display_status_source"] = display_column
+            if display_column is None or row[display_column].strip() in ("", "N/A"):
+                record["display_status"] = "unavailable"
+            else:
+                record["display_status"] = "not_displayed" if record[display_column + "_ms"] is None else "observed"
             records.append(record)
     return {"schema_version": 1, "kind": "tajs_presentmon_import", "source": str(source.resolve()),
             "source_sha256": hashlib.sha256(contents).hexdigest(), "source_columns": fields, "clock_domain": "QPC",
@@ -373,11 +401,11 @@ def main(argv=None):
                    "--session_name", f"TajsEngine-{os.getpid()}-{time.time_ns()}"]
         if args.track_frame_type:
             command.append("--track_frame_type")
-        status = run_external(command, args.output.with_suffix(".log"), args.seconds + 30)
+        status = run_external(command, Path(str(args.output) + ".log"), args.seconds + 30)
         status.update(command=command, executable_sha256=sha256(executable), elevated_by_engine=False,
                       frame_type_qualification="provider dependent; no classification is guessed")
         status["artifact_exists"] = args.output.is_file() and args.output.stat().st_size > 0
-        write_new(args.output.with_suffix(".capture.json"), status)
+        write_new(Path(str(args.output) + ".capture.json"), status)
         if status["exit_code"] or not status["artifact_exists"]:
             raise RuntimeError("PresentMon did not produce a successful nonempty capture; inspect its log")
     elif args.command == "import-presentmon":

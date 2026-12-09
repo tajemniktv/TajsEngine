@@ -1,5 +1,6 @@
 #include "editor/diagnostics/diagnostics.h"
 
+#include "tajs_build_identity.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/core/document_json.h"
 #include "editor/scene_tools.h"
@@ -135,14 +136,38 @@ std::string camera_text(scene::Camera const& camera) {
 
 } // namespace
 
-void finalize_render_manifest(diagnostics::CaptureManifest& manifest, std::uint64_t after_completion, diagnostics::Tick begin,
-                              diagnostics::Tick end) {
-    auto const                                            frames = renderer::completed_diagnostics_history(after_completion);
+void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window,
+                              std::map<std::uint64_t, std::string> const& view_sources) {
+    using Identity = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
+    std::set<Identity>                                wanted;
+    std::set<std::pair<std::uint64_t, std::uint64_t>> populations;
+    for (auto const& frame : window.frames) {
+        if (frame.kind != diagnostics::FrameKind::Scene || frame.status != diagnostics::Status::Valid || frame.reused_image ||
+            frame.generated || frame.begin < window.begin || frame.end > window.end) {
+            continue;
+        }
+        wanted.emplace(frame.renderer_id, frame.recording_id, frame.scene_image_id);
+        populations.insert(frame.view_id != 0 ? std::pair(frame.host_id, frame.view_id) : std::pair(std::uint64_t{0}, frame.renderer_id));
+    }
+    for (auto key : {"camera", "settings", "effective_settings", "extent", "integrator"}) {
+        manifest.workload[key] = "unknown";
+    }
+    manifest.workload.erase("display_extent");
+    manifest.workload.erase("output");
+    manifest.metadata["completed_workload_frames"] = std::to_string(wanted.size());
+    manifest.metadata["completed_workload_populations"] = std::to_string(populations.size());
+    if (populations.size() != 1) {
+        manifest.metadata["completed_workload"] = wanted.empty()
+                                                      ? "No completed Scene frame fully inside this capture window"
+                                                      : "Multiple captured Scene populations; exact workload identity unavailable";
+        return;
+    }
+    auto const                                            frames = renderer::completed_diagnostics_history();
     std::set<std::string>                                 cameras, settings, effective, extents, integrators;
     std::shared_ptr<renderer::CompletedRenderFrame const> last;
     for (auto const& frame : frames) {
-        if (frame->status != diagnostics::Status::Valid || (begin && frame->record_begin_ticks < begin) ||
-            (end && frame->record_end_ticks > end)) {
+        if (frame->status != diagnostics::Status::Valid || frame->record_begin_ticks < window.begin ||
+            frame->record_end_ticks > window.end || !wanted.erase({frame->renderer_id, frame->recording_id, frame->frame_id})) {
             continue;
         }
         cameras.insert(camera_text(frame->camera));
@@ -152,16 +177,22 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, std::uint6
         integrators.insert(frame->integrator);
         last = frame;
     }
-    if (!last) {
-        manifest.metadata["completed_workload"] = "No completed render frame in this capture window";
+    if (!wanted.empty() || !last) {
+        manifest.metadata["completed_workload"] =
+            "Captured Scene packet missing from bounded completed history; exact workload identity unavailable";
+        manifest.metadata["missing_completed_workload_packets"] = std::to_string(wanted.size());
         return;
+    }
+    if (!view_sources.empty()) {
+        auto source = view_sources.find(last->context.view_id);
+        manifest.workload["scene"] = source == view_sources.end() ? "unknown" : source->second;
     }
     manifest.workload["camera"] = document_json::Json(cameras).dump();
     manifest.workload["settings"] = document_json::Json(settings).dump();
     manifest.workload["effective_settings"] = document_json::Json(effective).dump();
     manifest.workload["extent"] = document_json::Json(extents).dump();
     manifest.workload["integrator"] = document_json::Json(integrators).dump();
-    manifest.metadata["completed_workload"] = "Actual completed immutable render frames; includes CLI and per-view overrides";
+    manifest.metadata["completed_workload"] = "Exact captured Scene tuples and window; one population, all immutable packets retained";
     manifest.metadata["completed_history_capacity"] = "512";
     auto const identity =
         native_adapter_identity(LUID{.LowPart = last->adapter_luid_low, .HighPart = static_cast<LONG>(last->adapter_luid_high)});
@@ -184,7 +215,7 @@ std::shared_ptr<renderer::CompletedRenderFrame const> DiagnosticsView::selected_
         return selected_render;
     }
     for (auto entry = render_frames.rbegin(); entry != render_frames.rend(); ++entry) {
-        if ((!host_filter || (*entry)->context.host_id == *host_filter) && (!view_filter || (*entry)->context.view_id == *view_filter)) {
+        if (matches_document_frame((*entry)->context)) {
             return *entry;
         }
     }
@@ -327,8 +358,7 @@ void EditorDiagnostics::consume(std::shared_ptr<renderer::CompletedRenderFrame c
         view_->render_frames.pop_front();
     }
     auto const& completed = *view_->render_frames.back();
-    bool const  selected = (!view_->host_filter || completed.context.host_id == *view_->host_filter) &&
-                           (!view_->view_filter || completed.context.view_id == *view_->view_filter);
+    bool const  selected = view_->matches_document_frame(completed.context);
     if (view_->next_frame && selected) {
         diagnostics::sessions().stop();
         view_->next_frame = false;
@@ -353,6 +383,8 @@ void EditorDiagnostics::sample_telemetry() {
                                  diagnostics::Category::Memory);
             diagnostics::counter("Process working set", static_cast<double>(view_->process.working_set_bytes), "bytes",
                                  diagnostics::Category::Memory);
+            diagnostics::counter("Process page faults", static_cast<double>(view_->process.page_faults), "count",
+                                 diagnostics::Category::Memory);
         }
         if (view_->process.cpu_core_percent) {
             diagnostics::counter("Process CPU (100%=one logical core)", *view_->process.cpu_core_percent, "%",
@@ -374,19 +406,38 @@ void EditorDiagnostics::sample_telemetry() {
         view_->vendor = adlx_->latest();
         if (view_->vendor.end_qpc != last_vendor_qpc_) {
             last_vendor_qpc_ = view_->vendor.end_qpc;
+            auto const& sample = view_->vendor;
+            bool const  missing_epoch = sample.source_epoch_ms <= 0;
+            bool const  uncertain_alignment = missing_epoch || sample.source_clock_discontinuity;
+            auto const  detail = sample.source_clock_discontinuity
+                                     ? "QPC read bracket valid; source clock discontinuous; alignment uncertain"
+                                 : missing_epoch ? "QPC read bracket valid; source epoch missing; alignment uncertain"
+                                                 : "QPC read bracket; source epoch observed, not a calibrated GPU timestamp";
+            bool        recorded_metric = false;
             for (auto const& metric : view_->vendor.metrics) {
                 if (metric.value && metric.status == graphics::VendorStatus::Available) {
-                    auto event =
-                        diagnostics::make_event(diagnostics::EventKind::Telemetry, diagnostics::Category::Device, "ADLX " + metric.name,
-                                                "Device-wide current sensor sample; QPC collection bracket");
+                    auto event = diagnostics::make_event(diagnostics::EventKind::Telemetry, diagnostics::Category::Device,
+                                                         "ADLX " + metric.name, detail);
                     event.begin = view_->vendor.begin_qpc;
                     event.end = view_->vendor.end_qpc;
                     event.value = *metric.value;
-                    event.payload = {view_->vendor.qpc_frequency, static_cast<std::uint64_t>(view_->vendor.source_epoch_ms),
+                    event.payload = {view_->vendor.qpc_frequency,
+                                     missing_epoch ? 0 : static_cast<std::uint64_t>(view_->vendor.source_epoch_ms),
                                      view_->vendor.requested_interval_ms, view_->vendor.effective_interval_ms};
                     diagnostics::set_unit(event, metric.unit);
                     static_cast<void>(diagnostics::record(event));
+                    recorded_metric = true;
                 }
+            }
+            if (recorded_metric && uncertain_alignment) {
+                auto alignment = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Device,
+                                                         "ADLX source clock alignment", detail);
+                alignment.begin = sample.begin_qpc;
+                alignment.end = sample.end_qpc;
+                alignment.status = diagnostics::Status::Error;
+                alignment.payload = {sample.qpc_frequency, missing_epoch ? 0 : static_cast<std::uint64_t>(sample.source_epoch_ms),
+                                     sample.source_clock_discontinuity ? 1U : 0U, missing_epoch ? 1U : 0U};
+                static_cast<void>(diagnostics::record(alignment));
             }
         }
     }
@@ -504,6 +555,9 @@ diagnostics::CaptureManifest EditorDiagnostics::manifest() const {
 #endif
     result.metadata["adlx_driver_version"] = view_->vendor.driver_version;
     result.metadata["adlx_software_version"] = view_->vendor.software_version;
+    result.metadata["adlx_source_epoch_ms"] = std::to_string(view_->vendor.source_epoch_ms);
+    result.metadata["adlx_source_clock_discontinuity"] = view_->vendor.source_clock_discontinuity ? "true" : "false";
+    result.instrumentation["adlx_time_alignment"] = "QPC read brackets; source epoch is provenance, not calibrated GPU time";
     result.workload["settings"] = scene::encode_render_settings(project_settings_.values);
     result.workload["phase"] = "interactive";
     result.workload["cache_state"] = "unknown";
@@ -534,8 +588,9 @@ void EditorDiagnostics::start_capture(bool triggered, bool next_frame) {
                                                  : "session"),
         .manifest = manifest(),
         .enrich_manifest = platform::diagnostics::enrich_manifest,
-        .finalize_manifest = [after = view_->render_frames.empty() ? 0 : view_->render_frames.back()->completion_sequence](
-                                 diagnostics::CaptureManifest& manifest) { finalize_render_manifest(manifest, after); }};
+        .finalize_manifest = [sources = view_sources_](diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window) {
+            finalize_render_manifest(manifest, window, sources);
+        }};
     std::string error;
     bool const  started =
         triggered ? diagnostics::sessions().trigger(std::move(request), &error) : diagnostics::sessions().start(std::move(request), &error);
@@ -618,12 +673,13 @@ void EditorDiagnostics::export_history(bool startup) {
     }
     auto directory = next_directory(startup ? "startup" : "history");
     auto root = root_;
-    worker_ = std::async(std::launch::async, [data = std::move(data), directory = std::move(directory), root = std::move(root), startup] {
+    worker_ = std::async(std::launch::async, [data = std::move(data), directory = std::move(directory), root = std::move(root),
+                                              sources = view_sources_, startup] {
         diagnostics::name_thread("Diagnostics export");
         auto enriched = data;
         platform::diagnostics::enrich_manifest(enriched.manifest);
         if (!startup)
-            finalize_render_manifest(enriched.manifest, 0, data.begin, data.end);
+            finalize_render_manifest(enriched.manifest, {.begin = data.begin, .end = data.end, .frames = data.frames}, sources);
         diagnostics::export_session(enriched, directory);
         return WorkerResult{.captures = capture_catalog(root), .comparison = {}, .message = "Exported " + path_text(directory)};
     });

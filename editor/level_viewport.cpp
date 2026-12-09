@@ -182,7 +182,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
 }
 
 void LevelViewport::resize(SIZE viewport) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Viewport resize", diagnostics::Category::Startup);
+    TAJS_PROFILE_SCOPE_CATEGORY("Viewport resize", diagnostics::Category::Render);
     renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy));
     renderer_->prepare(world_.camera, frame_);
 }

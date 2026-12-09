@@ -4,6 +4,7 @@
 #include "engine/platform/diagnostics/failure_bundle.h"
 #include "engine/platform/diagnostics/process_metrics.h"
 
+#include <windows.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -37,6 +38,17 @@ int wmain(int argc, wchar_t** argv) {
         require(platform::diagnostics::file_sha256(root / "engine.bin") ==
                     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 "Native BCrypt SHA-256 must match the known abc vector");
+        auto writable = CreateFileW((root / "engine.bin").c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        require(writable != INVALID_HANDLE_VALUE, "Writable identity fixture handle required");
+        bool writable_rejected = false;
+        try {
+            static_cast<void>(platform::diagnostics::file_sha256(root / "engine.bin"));
+        } catch (std::runtime_error const&) {
+            writable_rejected = true;
+        }
+        CloseHandle(writable);
+        require(writable_rejected, "An open writer must prevent a false stable-handle artifact identity");
         write(root / "shaders" / "stage.dxil", "fixture identity only; not executable shader code");
         write(root / "project" / "scene.tlevel", "{}");
         write(root / "project" / "Bulk" / "payload.bin", "first payload");
@@ -54,6 +66,16 @@ int wmain(int argc, wchar_t** argv) {
         platform::diagnostics::enrich_manifest(manifest);
         require(!manifest.metadata.contains("project_sha256") && !manifest.workload.contains("scene_content_sha256"),
                 "Failed hashing must not preserve a stale exact identity");
+        manifest.metadata["project_directory"] = path_text(root / "project");
+        platform::diagnostics::enrich_manifest(manifest);
+        manifest.metadata.erase("project_directory");
+        manifest.metadata["shader_directory"].clear();
+        manifest.metadata.erase("executable_path");
+        platform::diagnostics::enrich_manifest(manifest);
+        require(!manifest.metadata.contains("project_sha256") && !manifest.metadata.contains("project_sha256_error") &&
+                    !manifest.metadata.contains("shader_sha256") && !manifest.metadata.contains("executable_sha256") &&
+                    !manifest.workload.contains("scene_content_sha256"),
+                "Removed or cleared identity paths clear all derived digests and stale errors");
 
         platform::ProcessMetricsSampler sampler;
         auto                            first = sampler.sample();
@@ -84,6 +106,9 @@ int wmain(int argc, wchar_t** argv) {
                     failed.dropped_events > 0,
                 "Explicit failure inspection must retain honest bounds and completeness");
         require(failed.manifest.metadata.at("failure_text_truncated") == "true", "Long UTF-8 failure text must report truncation");
+        require(failed.statistics_begin.events_published == failed.statistics_end.events_published &&
+                    failed.statistics_begin.events_overwritten == failed.statistics_end.events_overwritten,
+                "Failure snapshot statistics are point-in-time endpoints, not lifetime-as-interval deltas");
         std::filesystem::remove_all(root);
         std::cout << "Native diagnostics platform contracts passed; no GPU device created.\n";
         return 0;

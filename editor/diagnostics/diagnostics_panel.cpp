@@ -270,6 +270,8 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
     row(rows, L"Private commit", state.process.memory_valid ? bytes(state.process.private_commit_bytes) : L"Not recorded");
     row(rows, L"Resident working set", state.process.memory_valid ? bytes(state.process.working_set_bytes) : L"Not recorded");
     row(rows, L"Peak working set", state.process.memory_valid ? bytes(state.process.peak_working_set_bytes) : L"Not recorded");
+    row(rows, L"Process page faults",
+        state.process.memory_valid ? std::to_wstring(state.process.page_faults) + L" cumulative" : L"Not recorded");
     row(rows, L"Process CPU",
         state.process.cpu_core_percent ? std::format(L"{:.1f}% · 100% = one logical core", *state.process.cpu_core_percent)
                                        : L"Not recorded");
@@ -322,7 +324,7 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
                 }
             }
         }
-        row(rows, L"Ray counters",
+        row(rows, L"Current ray-counter policy",
             state.settings.ray_counters ? L"Requested · inspect instrumented records and backend availability"
                                         : L"Not recorded · ordinary shader variant");
         row(rows, L"Hardware shader evidence", L"Open exported shader identities in RGA/RGP; external results are separate artifacts");
@@ -372,6 +374,14 @@ void device(Readouts& rows, DiagnosticsView const& state) {
     heading(rows, L"AMD ADLX", wide(graphics::vendor_status_name(state.vendor.status)));
     row(rows, L"Provider", wide(state.vendor.reason));
     row(rows, L"Sample age", age(state.vendor.end_qpc, state.vendor.qpc_frequency, state.settings.telemetry_stale_ms));
+    bool const uncertain_alignment = state.vendor.source_clock_discontinuity || state.vendor.source_epoch_ms <= 0;
+    row(rows, L"Source time alignment",
+        state.vendor.status != graphics::VendorStatus::Available ? L"Not recorded"
+        : state.vendor.source_clock_discontinuity                ? L"Uncertain · source clock discontinuity; QPC read bracket remains valid"
+        : state.vendor.source_epoch_ms <= 0
+            ? L"Uncertain · source epoch unavailable; QPC read bracket remains valid"
+            : std::format(L"Epoch {} ms · observation bracket only; no GPU clock calibration", state.vendor.source_epoch_ms),
+        state.vendor.status == graphics::VendorStatus::Available && uncertain_alignment);
     row(rows, L"Requested / effective interval",
         std::format(L"{} / {} ms", state.vendor.requested_interval_ms, state.vendor.effective_interval_ms));
     for (auto const& metric : state.vendor.metrics) {
@@ -443,9 +453,11 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                 state->scroll_y = 0;
                 request();
             };
-            items.push_back({.label = host ? L"All hosts" : L"All views", .choose = [choose] { choose({}); }});
-            for (auto id : ids) {
-                items.push_back({.label = std::format(L"{} {}", host ? L"Host" : L"View", id), .choose = [choose, id] { choose(id); }});
+            items.push_back({.id = id + ".all", .label = host ? L"All hosts" : L"All views", .choose = [choose] { choose({}); }});
+            for (auto value : ids) {
+                items.push_back({.id = id + "." + std::to_string(value),
+                                 .label = std::format(L"{} {}", host ? L"Host" : L"View", value),
+                                 .choose = [choose, value] { choose(value); }});
             }
             if (auto const* widget = tree.find(id)) {
                 open_menu("menu." + id, widget->bounds, std::move(items));
@@ -460,7 +472,7 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                     : L"No completed scene",
            [this, state] {
                std::vector<MenuItem> items;
-               items.push_back({.label = L"Latest completed scene", .choose = [this, state] {
+               items.push_back({.id = "diagnostics.frame.latest", .label = L"Latest completed scene", .choose = [this, state] {
                                     state->freeze(false);
                                     state->selected_render.reset();
                                     request();
@@ -472,7 +484,8 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
                        continue;
                    }
                    auto saved = *frame;
-                   items.push_back({.label = std::format(L"{}:{} · host {} / view {} · {:.2f} ms", saved->renderer_id, saved->frame_id,
+                   items.push_back({.id = std::format("diagnostics.frame.{}.{}", saved->renderer_id, saved->frame_id),
+                                    .label = std::format(L"{}:{} · host {} / view {} · {:.2f} ms", saved->renderer_id, saved->frame_id,
                                                          saved->context.host_id, saved->context.view_id, completed_scene_ms(*saved)),
                                     .choose = [this, state, saved] {
                                         state->freeze(true);

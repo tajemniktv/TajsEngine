@@ -299,9 +299,10 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
 }
 
 void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const frame_constants, ID3D12Resource& color,
-                         ID3D12Resource& depth, ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options) {
+                         ID3D12Resource& depth, ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options,
+                         std::uint64_t frame_id) {
     TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.Record", diagnostics::Category::Render);
-    graphics::GpuEventScope marker(list, "FSR.Upscale");
+    graphics::GpuEventScope marker(list, "FSR.Upscale", frame_id);
     if (!inputs_ready_)
         throw std::logic_error("Prepare FSR inputs before dispatch.");
     frame_layout::shader_view(device_.native(), color, color.GetDesc().Format, views_.cpu(0U));

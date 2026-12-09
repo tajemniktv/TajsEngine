@@ -17,6 +17,11 @@ namespace tajs::diagnostics {
 using Id = std::uint64_t;
 using Tick = std::uint64_t;
 
+template <std::size_t Size> constexpr std::string_view text_view(std::array<char, Size> const& text) noexcept {
+    std::string_view const bounded(text.data(), text.size());
+    return bounded.substr(0, bounded.find('\0'));
+}
+
 enum class Status : std::uint8_t { Valid, Pending, NotRecorded, Unsupported, Cached, Canceled, Dropped, Error };
 enum class EventKind : std::uint8_t {
     CpuSpan,

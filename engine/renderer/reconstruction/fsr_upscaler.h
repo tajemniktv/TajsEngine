@@ -23,7 +23,7 @@ public:
     bool prepare(unsigned width, unsigned height, scene::Camera const& camera, FrameOptions const& requested);
     DirectX::XMMATRIX begin(DirectX::XMMATRIX const& projection, scene::Camera const& camera, FrameOptions const& options);
     void record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS frame_constants, ID3D12Resource& color, ID3D12Resource& depth,
-                ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options);
+                ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options, std::uint64_t frame_id);
     void invalidate(bool reset = true);
     bool inputs_ready() const { return inputs_ready_; }
     bool active() const { return status_.effective_quality != 0U; }

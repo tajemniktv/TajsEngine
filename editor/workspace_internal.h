@@ -262,6 +262,7 @@ struct Workspace::State {
     std::shared_ptr<DiagnosticsView>                              diagnostics_view;
     std::shared_ptr<renderer::CompletedRenderFrame const>         completed_frame;
     bool                                                          diagnostics_detached = false;
+    bool                                                          diagnostics_hud = true;
     std::uint64_t                                                 diagnostics_revision = 0;
     ui::DockTabDrag                                               docking_drag;
     ui::PointerDrag                                               hierarchy_drag;

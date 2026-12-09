@@ -1332,7 +1332,12 @@ void Workspace::refresh_diagnostics() {
     auto& s = *state_;
     if (s.diagnostics_view && s.diagnostics_revision != s.diagnostics_view->revision) {
         s.diagnostics_revision = s.diagnostics_view->revision;
-        if (s.diagnostics_detached || s.diagnostics_visible) {
+        bool const hud_changed = s.diagnostics_hud != s.diagnostics_view->settings.show_hud;
+        s.diagnostics_hud = s.diagnostics_view->settings.show_hud;
+        if (hud_changed && s.completed_frame) {
+            set_completed_frame(std::exchange(s.completed_frame, {}));
+        }
+        if (s.diagnostics_detached || s.diagnostics_visible || hud_changed) {
             s.request();
         }
     }

@@ -39,7 +39,7 @@ public:
 
 private:
     ~Lifetime() {
-        if (!attached_)
+        if (!attached_ || !graphics_diagnostics_options().resource_events)
             return;
         auto event = diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.FinalRelease");
         event.related_id = metadata_.related_id;
@@ -96,14 +96,19 @@ std::uint64_t resource_diagnostics_id(ID3D12Resource& resource) noexcept {
     return id;
 }
 
-void record_resource_retirement(ID3D12Resource& resource, std::uint64_t recording_id, std::uint64_t fence_value) noexcept {
+void record_resource_retirement(ID3D12Resource& resource, std::uint64_t recording_id, std::uint64_t fence_value,
+                                std::uint64_t queue_id) noexcept {
+    if (!graphics_diagnostics_options().resource_events)
+        return;
     auto const id = resource_diagnostics_id(resource);
     if (!id)
         return;
-    auto event = diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.Retire");
+    auto event = diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.Retire",
+                                         "GPU completion joins GPU.Submission.Terminal by recording ID or queue and fence value");
     event.related_id = id;
     event.parent_id = recording_id;
     event.payload[0] = fence_value;
+    event.payload[1] = queue_id;
     static_cast<void>(diagnostics::record(event));
 }
 } // namespace tajs::graphics

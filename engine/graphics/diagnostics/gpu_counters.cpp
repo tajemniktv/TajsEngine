@@ -189,6 +189,13 @@ unsigned GpuCounters::select(std::span<std::string const> names) {
     for (GpaUInt32 ordinal = 0; ordinal < count; ++ordinal) {
         GpaUInt32 index = 0;
         impl_->check(impl_->api.GpaGetEnabledIndex(impl_->session, ordinal, &index), "GpaGetEnabledIndex");
+        // GPA 4.4 defines only these two data types. Validate before any GPU
+        // replay so an incompatible future runtime cannot fail after rendering.
+        GpaDataType type{};
+        impl_->check(impl_->api.GpaGetCounterDataType(impl_->session, index, &type), "GpaGetCounterDataType");
+        if (type != kGpaDataTypeUint64 && type != kGpaDataTypeFloat64) {
+            throw std::runtime_error("Unsupported GPUPerfAPI discrete result type");
+        }
         impl_->selected.push_back(index);
     }
     impl_->check(impl_->api.GpaGetPassCount(impl_->session, &passes), "GpaGetPassCount");

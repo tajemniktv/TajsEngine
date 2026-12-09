@@ -79,7 +79,7 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
         keep_alive(resources);
         for (auto* resource : resources)
             if (resource)
-                record_resource_retirement(*resource, active_->lifecycle.snapshot().recording_id, 0);
+                record_resource_retirement(*resource, active_->lifecycle.snapshot().recording_id, 0, queue_id_);
         return;
     }
     if (state_ != State::Idle) {
@@ -89,7 +89,7 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
     auto const fence = fence_.latest();
     for (auto* resource : resources)
         if (resource)
-            record_resource_retirement(*resource, 0, fence);
+            record_resource_retirement(*resource, 0, fence, queue_id_);
     if (resources.empty() || fence_.completed() >= fence) {
         return;
     }
@@ -221,6 +221,11 @@ void CommandQueue::retire(bool const wait) {
     try {
         slots_[slot_].fence = fence_.signal(*queue_.Get());
         active_->lifecycle.fenced(slots_[slot_].fence);
+        auto const& submitted = active_->lifecycle.snapshot();
+        auto mapping = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Fenced");
+        mapping.related_id = submitted.submission_id;
+        mapping.payload = {queue_id_, fence_.diagnostics_id(), submitted.fence_value, submitted.recording_id};
+        static_cast<void>(diagnostics::record(mapping));
     } catch (...) {
         active_->lifecycle.fail(SubmissionError::FenceSignal, 0);
         throw;
@@ -316,10 +321,13 @@ void CommandQueue::publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) 
     auto const& snapshot = batch->lifecycle.snapshot();
     auto event = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Terminal");
     event.related_id = snapshot.submission_id ? snapshot.submission_id : snapshot.recording_id;
-    event.status = snapshot.complete()                           ? diagnostics::Status::Valid
-                   : snapshot.phase == SubmissionPhase::Canceled ? diagnostics::Status::Canceled
-                                                                 : diagnostics::Status::Error;
+    event.status = snapshot.complete() && snapshot.error == SubmissionError::None ? diagnostics::Status::Valid
+                   : snapshot.phase == SubmissionPhase::Canceled                  ? diagnostics::Status::Canceled
+                                                                                  : diagnostics::Status::Error;
     event.payload = {snapshot.queue_id, snapshot.recording_id, snapshot.fence_value, static_cast<std::uint64_t>(snapshot.error)};
+    diagnostics::set_detail(event, snapshot.complete() ? "phase=completed; GPU fence observed; API error is retained separately"
+                                   : snapshot.phase == SubmissionPhase::Canceled ? "phase=canceled; commands not executed"
+                                                                                 : "phase=lost; GPU completion unobserved");
     static_cast<void>(diagnostics::record(event));
     if (snapshot.complete() && batch->envelope) {
         try {

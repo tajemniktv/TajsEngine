@@ -5,6 +5,42 @@ option(TAJS_TRACY_FETCH "Fetch the pinned Tracy source when no local checkout is
 set(TAJS_TRACY_SOURCE_DIR "" CACHE PATH "Tracy 0.15.0 source directory (not the viewer binary directory)")
 set(TAJS_TRACY_REVISION "f2a4f2529e7e71844c9e434b877770a21ecf7587")
 
+function(tajs_configure_build_identity target)
+    find_package(Git QUIET)
+    set(identity_directory "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}-build-identity")
+    set(identity_header "${identity_directory}/tajs_build_identity.h")
+    set(identity_generator "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GenerateBuildIdentity.cmake")
+    set(identity_command "${CMAKE_COMMAND}"
+        "-DTAJS_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+        "-DTAJS_BUILD_IDENTITY_OUTPUT=${identity_header}"
+        "-DTAJS_GIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        -P "${identity_generator}")
+    # Keep compilation-database tooling usable immediately after configuration.
+    execute_process(COMMAND ${identity_command} COMMAND_ERROR_IS_FATAL ANY)
+    add_custom_target(${target}BuildIdentity
+        COMMAND ${identity_command}
+        BYPRODUCTS "${identity_header}"
+        COMMENT "Refreshing ${target} source identity"
+        VERBATIM)
+    add_dependencies(${target} ${target}BuildIdentity)
+    target_sources(${target} PRIVATE "${identity_header}")
+    target_include_directories(${target} PRIVATE "${identity_directory}")
+endfunction()
+
+function(tajs_verify_tracy_source source)
+    find_package(Git REQUIRED)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${source}" rev-parse HEAD
+        OUTPUT_VARIABLE tracy_head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE tracy_git_result)
+    if(NOT tracy_git_result EQUAL 0 OR NOT tracy_head STREQUAL TAJS_TRACY_REVISION)
+        message(FATAL_ERROR "Tracy source must be a verifiable checkout pinned to ${TAJS_TRACY_REVISION}; found ${tracy_head}.")
+    endif()
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${source}" status --porcelain --untracked-files=all
+        OUTPUT_VARIABLE tracy_changes OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE tracy_status_result)
+    if(NOT tracy_status_result EQUAL 0 OR NOT tracy_changes STREQUAL "")
+        message(FATAL_ERROR "Tracy source must be clean, including untracked files. Use an out-of-source build.")
+    endif()
+endfunction()
+
 function(tajs_configure_diagnostics target)
     if(NOT TAJS_TRACY)
         return()
@@ -33,15 +69,8 @@ function(tajs_configure_diagnostics target)
             if(NOT EXISTS "${TAJS_TRACY_SOURCE_DIR}/public/TracyClient.cpp" OR NOT EXISTS "${TAJS_TRACY_SOURCE_DIR}/LICENSE")
                 message(FATAL_ERROR "TAJS_TRACY_SOURCE_DIR must contain the pinned Tracy source and LICENSE.")
             endif()
-            find_package(Git QUIET)
-            if(Git_FOUND AND EXISTS "${TAJS_TRACY_SOURCE_DIR}/.git")
-                execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${TAJS_TRACY_SOURCE_DIR}" rev-parse HEAD
-                    OUTPUT_VARIABLE tracy_head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE tracy_git_result)
-                if(NOT tracy_git_result EQUAL 0 OR NOT tracy_head STREQUAL TAJS_TRACY_REVISION)
-                    message(FATAL_ERROR "Tracy source must be pinned to ${TAJS_TRACY_REVISION}; found ${tracy_head}.")
-                endif()
-            endif()
             set(tracy_source "${TAJS_TRACY_SOURCE_DIR}")
+            tajs_verify_tracy_source("${tracy_source}")
             add_subdirectory("${tracy_source}" "${CMAKE_BINARY_DIR}/thirdparty/tracy" EXCLUDE_FROM_ALL)
         elseif(TAJS_TRACY_FETCH)
             include(FetchContent)
@@ -49,6 +78,7 @@ function(tajs_configure_diagnostics target)
                 GIT_TAG "${TAJS_TRACY_REVISION}" GIT_SHALLOW FALSE)
             FetchContent_MakeAvailable(tajs_tracy)
             set(tracy_source "${tajs_tracy_SOURCE_DIR}")
+            tajs_verify_tracy_source("${tracy_source}")
         else()
             message(FATAL_ERROR "Set TAJS_TRACY_SOURCE_DIR to the pinned source, or explicitly enable TAJS_TRACY_FETCH.")
         endif()

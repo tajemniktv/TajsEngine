@@ -37,8 +37,8 @@ def workload_plan(config, executables, root, output, repetitions, background="un
         arguments = workload["arguments"]
         if not isinstance(arguments, list) or not all(isinstance(a, str) for a in arguments):
             raise ValueError("Workload arguments must be a string array")
-        if any(a in ("--diagnostics-session", "--capture-dir", "--capture-report") for a in arguments):
-            raise ValueError("The runner owns capture/session output paths")
+        if any(a in ("--diagnostics-session", "--capture-dir", "--capture-report", "--diagnostics-context") for a in arguments):
+            raise ValueError("The runner owns capture/session output paths and diagnostics context")
         cache = workload.get("cache_state", "fresh process; driver and disk cache state uncontrolled")
         phase = workload.get("phase", "offscreen_capture")
         if not isinstance(cache, str) or not cache or not isinstance(phase, str) or not phase:
@@ -70,16 +70,43 @@ def workload_plan(config, executables, root, output, repetitions, background="un
     return runs
 
 
+def require_clean_capture(session):
+    if not isinstance(session, dict) or session.get("format") != "tajs.diagnostics.session" or type(session.get("version")) is not int or session["version"] != 1:
+        raise ValueError("Unsupported native diagnostics session")
+    if session.get("complete") is not True or session.get("truncated") is not False:
+        raise ValueError("Native capture is incomplete or truncated")
+    for key in ("dropped_events", "dropped_frames"):
+        if type(session.get(key)) is not int or session[key] != 0:
+            raise ValueError(f"Native capture has missing/invalid coverage: {key}")
+    first, last = session.get("statistics_begin"), session.get("statistics_end")
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        raise ValueError("Native capture lacks recorder statistics")
+    for key in ("contention_drops", "event_queue_overflows", "frame_queue_overflows"):
+        if type(first.get(key)) is not int or type(last.get(key)) is not int or first[key] < 0 or last[key] != first[key]:
+            raise ValueError(f"Native capture lost records or has invalid statistics: {key}")
+    manifest = session.get("manifest")
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    if not isinstance(metadata, dict) or any(metadata.get(key) != "0" for key in ("pending_event_reservations", "pending_frame_reservations")):
+        raise ValueError("Native capture has pending or unknown final publication coverage")
+
+
 def summarize_session(path, warmup):
     session = read_json(path)
-    if session.get("format") != "tajs.diagnostics.session" or session.get("version") != 1:
-        raise ValueError("Unsupported native diagnostics session")
+    require_clean_capture(session)
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError("Warmup count must be a nonnegative integer")
+    if not isinstance(session.get("frames"), list):
+        raise ValueError("Native session lacks frame records")
+    if any(f["kind"] == 1 and (f["status"] in (5, 6, 7) or f["gpu_status"] in (5, 6, 7)) for f in session["frames"]):
+        raise ValueError("Native scene capture includes failed, canceled or dropped GPU/CPU work")
     # FrameKind::Scene=1; Status::Valid=0 in session schema one. Other signals
     # remain in the native artifact rather than being merged into this series.
     frames = [f for f in session["frames"] if f["kind"] == 1 and f["status"] == 0 and f["gpu_status"] == 0
               and not f["reused_image"] and not f["generated"]]
     frames.sort(key=lambda f: f["sequence"])
     population = frames[warmup:]
+    if not population:
+        raise ValueError("Native scene capture has no valid GPU samples after warmup exclusion")
     series = [f["gpu_elapsed_ms"] for f in population]
     if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 for value in series):
         raise ValueError("Invalid scene GPU series")

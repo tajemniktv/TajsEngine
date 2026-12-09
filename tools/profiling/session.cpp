@@ -63,10 +63,11 @@ int main(int argc, char** argv) {
         if ((command == "export" || command == "recover") && argc == 4) {
             auto const source =
                 command == "recover" ? std::filesystem::path(argv[2]) / "session.json.part" : std::filesystem::path(argv[2]);
-            auto session = read_session(source);
+            auto session = read_session(source, 128ULL * 1024 * 1024, command == "recover");
             if (command == "recover") {
                 session.manifest.metadata["recovered_from"] = source.generic_string();
-                session.manifest.metadata["recovery_scope"] = "Complete native JSON only; partial/truncated JSON is rejected";
+                session.manifest.metadata["recovery_scope"] =
+                    "Syntactically complete native JSON only; incomplete coverage is preserved; truncated JSON is rejected";
             }
             export_session(session, argv[3]);
             std::cout << "Exported " << std::filesystem::path(argv[3]).generic_string() << '\n';

@@ -6,6 +6,7 @@ import tempfile
 import sys
 import unittest
 import threading
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("diagnostics_tools", Path(__file__).resolve().parents[1] / "tools/profiling/diagnostics_tools.py")
 TOOLS = importlib.util.module_from_spec(SPEC)
@@ -42,6 +43,47 @@ class DiagnosticsToolsTest(unittest.TestCase):
         self.assertIsNone(result["records"][1]["host_id"])
         self.assertEqual(result["records"][1]["display_status"], "not_displayed")
 
+    def test_current_presentmon_display_schema_preserves_units_and_unknown_lineage(self):
+        start = 2 ** 54 + 1
+        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC,MsUntilDisplayed,MsBetweenDisplayChange,FrameType\n"
+                        f"42,0xABC,{start},49.8548,NA,Application\n"
+                        f"42,0xABC,{start + 1},NA,NA,Application\n"
+                        f"42,0xABC,{start + 2},0.0000,16.6667,Application\n"
+                        f"42,0xABC,{start + 3},,NA,Application\n"
+                        f"42,0xABC,{start + 4},N/A,NA,Application\n")
+        result = TOOLS.import_presentmon(path, process_id=42)
+        records = result["records"]
+        self.assertEqual([row["display_status"] for row in records],
+                         ["observed", "not_displayed", "observed", "unavailable", "unavailable"])
+        self.assertEqual([row["cpu_start_qpc"] for row in records], list(range(start, start + 5)))
+        self.assertEqual(records[0]["MsUntilDisplayed_ms"], 49.8548)
+        self.assertIsNone(records[0]["MsBetweenDisplayChange_ms"])
+        self.assertEqual(records[2]["MsUntilDisplayed_ms"], 0.0)
+        self.assertEqual(records[2]["MsBetweenDisplayChange_ms"], 16.6667)
+        self.assertNotIn("DisplayedTime_ms", records[2])
+        for row in records:
+            self.assertEqual(row["display_status_source"], "MsUntilDisplayed")
+            self.assertEqual(row["frame_type_observed"], "Application")
+            self.assertIsNone(row["host_id"])
+            self.assertIsNone(row["swapchain_generation"])
+            self.assertIsNone(row["scene_frame_id"])
+        self.assertEqual(result["unmatched_hosts"], 5)
+
+    def test_previous_display_interval_does_not_infer_current_display(self):
+        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC,MsBetweenDisplayChange\n42,0xa,100,16.6\n")
+        row = TOOLS.import_presentmon(path)["records"][0]
+        self.assertEqual(row["MsBetweenDisplayChange_ms"], 16.6)
+        self.assertEqual(row["display_status"], "unavailable")
+        self.assertIsNone(row["display_status_source"])
+
+    def test_v2_display_schema_distinguishes_numeric_zero_na_and_missing(self):
+        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC,DisplayedTime\n"
+                        "42,0xa,100,0.0000\n42,0xa,101,NA\n42,0xa,102,\n")
+        rows = TOOLS.import_presentmon(path)["records"]
+        self.assertEqual([row["display_status"] for row in rows], ["observed", "not_displayed", "unavailable"])
+        self.assertTrue(all(row["display_status_source"] == "DisplayedTime" for row in rows))
+        self.assertEqual(rows[0]["DisplayedTime_ms"], 0.0)
+
     def test_ambiguous_swapchain_lifetime_is_not_guessed(self):
         path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC\n42,0xa,100\n")
         anchor = {"process_id": 42, "swapchain_address": "0xa", "host_id": 9,
@@ -51,15 +93,30 @@ class DiagnosticsToolsTest(unittest.TestCase):
         self.assertIsNone(result["records"][0]["host_id"])
         self.assertEqual(result["records"][0]["display_status"], "unavailable")
 
+    def test_explicit_main_host_zero_is_distinct_from_unknown(self):
+        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC\n42,0xa,100\n42,0xa,200\n")
+        anchor = {"process_id": 42, "swapchain_address": "a", "host_id": 0,
+                  "swapchain_generation": 1, "begin_qpc": 100, "end_qpc": 200}
+        result = TOOLS.import_presentmon(path, anchors=[anchor])
+        self.assertEqual(result["records"][0]["host_id"], 0)
+        self.assertIsNone(result["records"][1]["host_id"])
+        self.assertEqual(result["unmatched_hosts"], 1)
+        self.assertIsNone(result["records"][0]["scene_frame_id"])
+        with self.assertRaisesRegex(ValueError, "Invalid host"):
+            TOOLS.import_presentmon(path, anchors=[{**anchor, "host_id": -1}])
+
     def test_relative_time_rejected(self):
         path = self.csv("ProcessID,SwapChainAddress,CPUStartTime\n42,0xa,1\n")
         with self.assertRaisesRegex(ValueError, "qpc_time"):
             TOOLS.import_presentmon(path)
 
-    def test_nonfinite_metric_rejected(self):
-        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC,DisplayedTime\n42,0xa,100,NaN\n")
-        with self.assertRaises(ValueError):
-            TOOLS.import_presentmon(path)
+    def test_invalid_display_metric_rejected(self):
+        for field in ("DisplayedTime", "MsUntilDisplayed", "MsBetweenDisplayChange"):
+            for value in ("NaN", "inf", "-1"):
+                with self.subTest(field=field, value=value):
+                    path = self.csv(f"ProcessID,SwapChainAddress,CPUStartQPC,{field}\n42,0xa,100,{value}\n")
+                    with self.assertRaises(ValueError):
+                        TOOLS.import_presentmon(path)
 
     def test_duplicate_columns_and_incomplete_rows_rejected(self):
         path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC,CPUStartQPC\n42,0xa,100,100\n")
@@ -105,6 +162,38 @@ class DiagnosticsToolsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             TOOLS.read_json(path, limit=4)
 
+    def test_malformed_tool_preferences_are_input_errors(self):
+        path = self.root / "preferences.json"
+        for value in ([], None, {"schema_version": 1, "tools": {"pix": []}},
+                      {"schema_version": 1, "tools": {"pix": ""}}):
+            path.write_text(json.dumps(value), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                TOOLS.load_config(path)
+
+    def test_malformed_presentmon_anchors_and_pid_are_input_errors(self):
+        path = self.csv("ProcessID,SwapChainAddress,CPUStartQPC\n42,0xa,100\n")
+        for anchors in ({}, [None], [{}], [{"process_id": 42}]):
+            with self.assertRaises(ValueError):
+                TOOLS.import_presentmon(path, anchors=anchors)
+        for pid in (0, -1):
+            with self.assertRaisesRegex(ValueError, "PID"):
+                TOOLS.import_presentmon(path, process_id=pid)
+
+    def test_presentmon_artifacts_never_alias_output(self):
+        config = self.root / "tools.json"
+        TOOLS.write_new(config, {"schema_version": 1, "tools": {"presentmon": sys.executable}})
+        for name in ("capture.log", "capture.capture.json"):
+            output = self.root / name
+            def captured(command, log, timeout):
+                self.assertNotEqual(log, output)
+                output.write_text("CSV capture", encoding="utf-8")
+                Path(log).write_text("collector log", encoding="utf-8")
+                return {"exit_code": 0}
+            with mock.patch.object(TOOLS, "run_external", side_effect=captured):
+                TOOLS.main(["--config", str(config), "presentmon", "--pid", "42", "--output", str(output)])
+            self.assertEqual(output.read_text(), "CSV capture")
+            self.assertTrue(Path(str(output) + ".capture.json").exists())
+
     def test_external_output_is_drained_but_log_is_capped(self):
         log = self.root / "child.log"
         result = TOOLS.run_external([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * (5 * 1024 * 1024))"], log, 10)
@@ -122,13 +211,54 @@ class DiagnosticsToolsTest(unittest.TestCase):
 
     def test_inherited_output_pipe_does_not_leave_a_writer_alive(self):
         before = {thread.ident for thread in threading.enumerate()}
-        code = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(6)']); print('parent ended')"
+        # A detached inheritor models a tool whose child keeps stdout open. The
+        # owned PID is always reaped/awaited, including after assertion failures.
+        import os
+        import signal
+        import time
+        pid_file = self.root / "descendant.pid"
+        code = ("import subprocess,sys,pathlib; child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); "
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); print('parent ended')")
         log = self.root / "inherited.log"
-        result = TOOLS.run_external([sys.executable, "-c", code], log, 10)
-        self.assertEqual(result["exit_code"], 0)
-        self.assertTrue(result["log_incomplete"])
-        self.assertEqual({thread.ident for thread in threading.enumerate()}, before)
-        log.rename(self.root / "closed.log")
+        try:
+            result = TOOLS.run_external([sys.executable, "-c", code], log, 10)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertTrue(result["log_incomplete"])
+            self.assertEqual({thread.ident for thread in threading.enumerate()}, before)
+            log.rename(self.root / "closed.log")
+        finally:
+            if pid_file.exists():
+                pid = int(pid_file.read_text())
+                if os.name == "nt":
+                    import ctypes
+                    from ctypes import wintypes
+                    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+                    kernel.OpenProcess.restype = wintypes.HANDLE
+                    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+                    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+                    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+                    handle = kernel.OpenProcess(0x00100001, False, pid)
+                    if handle:
+                        try:
+                            kernel.TerminateProcess(handle, 1)
+                            self.assertEqual(kernel.WaitForSingleObject(handle, 5000), 0)
+                        finally:
+                            kernel.CloseHandle(handle)
+                else:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    # The descendant is reparented to the system reaper; await
+                    # exit (a zombie has exited even if its parent has not reaped).
+                    for _ in range(100):
+                        status = Path(f"/proc/{pid}/stat")
+                        if not status.exists() or status.read_text().split(") ", 1)[1].startswith("Z"):
+                            break
+                        time.sleep(.01)
+                    else:
+                        self.fail("Owned detached descendant did not terminate")
 
     def test_planning_is_interleaved_and_does_not_execute(self):
         config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--open", "{repo}/Cornell.tlevel"]}]}
@@ -141,6 +271,11 @@ class DiagnosticsToolsTest(unittest.TestCase):
     def test_workload_output_override_rejected(self):
         config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--capture-dir", "shared"]}]}
         with self.assertRaisesRegex(ValueError, "owns capture"):
+            RUNNER.workload_plan(config, {"before": self.root / "absent.exe"}, self.root, self.root / "out", 1)
+
+    def test_workload_context_override_rejected_during_planning(self):
+        config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--diagnostics-context", "phase=other"]}]}
+        with self.assertRaisesRegex(ValueError, "diagnostics context"):
             RUNNER.workload_plan(config, {"before": self.root / "absent.exe"}, self.root, self.root / "out", 1)
 
     def test_workload_context_and_external_lab(self):
@@ -162,9 +297,11 @@ class DiagnosticsToolsTest(unittest.TestCase):
                    "sequence": i + 1, "id": i + 1, "gpu_elapsed_ms": value} for i, value in enumerate(values)]
         frames.append({**frames[0], "kind": 0, "gpu_elapsed_ms": 900})
         frames.append({**frames[0], "gpu_status": 3, "gpu_elapsed_ms": 0})
-        frames.append({**frames[0], "status": 7, "gpu_status": 0, "gpu_elapsed_ms": 800})
+        counters = {"contention_drops": 0, "event_queue_overflows": 0, "frame_queue_overflows": 0}
         TOOLS.write_new(path, {"format": "tajs.diagnostics.session", "version": 1, "frames": frames,
-                              "complete": True, "truncated": False, "dropped_events": 0, "dropped_frames": 0, "manifest": {}})
+                              "complete": True, "truncated": False, "dropped_events": 0, "dropped_frames": 0,
+                              "statistics_begin": counters, "statistics_end": counters,
+                              "manifest": {"metadata": {"pending_event_reservations": "0", "pending_frame_reservations": "0"}}})
         return path
 
     def test_scene_series_excludes_host_and_unavailable_values(self):
@@ -182,6 +319,28 @@ class DiagnosticsToolsTest(unittest.TestCase):
         path.write_text(path.read_text().replace('"gpu_elapsed_ms": 1', '"gpu_elapsed_ms": 1e999'))
         with self.assertRaisesRegex(ValueError, "Invalid scene GPU"):
             RUNNER.summarize_session(path, warmup=0)
+
+    def test_lossy_or_failed_native_sessions_are_not_completed_runs(self):
+        path = self.session_fixture([1, 2])
+        valid = TOOLS.read_json(path)
+        for field, value in (("complete", False), ("truncated", True), ("dropped_events", 1), ("dropped_frames", 1)):
+            changed = {**valid, field: value}
+            path.write_text(json.dumps(changed), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                RUNNER.summarize_session(path, warmup=0)
+        changed = json.loads(json.dumps(valid))
+        changed["statistics_end"]["event_queue_overflows"] = 1
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "lost records"):
+            RUNNER.summarize_session(path, warmup=0)
+        changed = json.loads(json.dumps(valid))
+        changed["frames"][0]["gpu_status"] = 7
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "failed"):
+            RUNNER.summarize_session(path, warmup=0)
+        path.write_text(json.dumps(valid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no valid GPU"):
+            RUNNER.summarize_session(path, warmup=2)
 
 
 if __name__ == "__main__":

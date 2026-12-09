@@ -172,9 +172,9 @@ inline Json encode(Event const& value) {
             {"boundary_truncated", value.boundary_truncated},
             {"value", value.value},
             {"payload", value.payload},
-            {"label", value.label.data()},
-            {"detail", value.detail.data()},
-            {"unit", value.unit.data()}};
+            {"label", text_view(value.label)},
+            {"detail", text_view(value.detail)},
+            {"unit", text_view(value.unit)}};
 }
 inline Event decode_event(Json const& value) {
     fields(value, {"sequence", "id", "parent_id", "related_id", "frame_id", "begin", "end", "thread", "clock_domain", "kind", "category",
@@ -239,7 +239,7 @@ inline Json encode(FrameSummary const& value) {
             {"height", value.height},
             {"sample_begin", value.sample_begin},
             {"sample_end", value.sample_end},
-            {"label", value.label.data()}};
+            {"label", text_view(value.label)}};
 }
 inline FrameSummary decode_frame(Json const& value) {
     fields(value, {"sequence",
@@ -309,7 +309,35 @@ inline FrameSummary decode_frame(Json const& value) {
     }
     return result;
 }
+inline void validate_manifest_size(CaptureManifest const& value) {
+    constexpr std::size_t limit = 4U * 1024U * 1024U;
+    std::size_t           total = 0;
+    auto                  add = [&](std::string const& text) {
+        if (text.size() > limit - total) {
+            throw std::invalid_argument("Capture manifest exceeds its 4 MiB aggregate text bound.");
+        }
+        total += text.size();
+    };
+    add(value.application);
+    add(value.session_name);
+    for (auto const* map : {&value.metadata, &value.workload, &value.instrumentation}) {
+        if (map->size() > 4096) {
+            throw std::invalid_argument("Invalid capture metadata map.");
+        }
+        for (auto const& [key, text] : *map) {
+            add(key);
+            add(text);
+        }
+    }
+    if (value.artifacts.size() > 4096) {
+        throw std::invalid_argument("Invalid artifact list.");
+    }
+    for (auto const& artifact : value.artifacts) {
+        add(artifact);
+    }
+}
 inline Json encode(CaptureManifest const& value) {
+    validate_manifest_size(value);
     return {{"application", value.application}, {"session_name", value.session_name},       {"metadata", value.metadata},
             {"workload", value.workload},       {"instrumentation", value.instrumentation}, {"artifacts", value.artifacts}};
 }
@@ -339,6 +367,7 @@ inline CaptureManifest decode_manifest(Json const& value) {
     for (auto const& artifact : artifacts) {
         result.artifacts.push_back(string(artifact, 4096));
     }
+    validate_manifest_size(result);
     return result;
 }
 } // namespace tajs::diagnostics::session_json

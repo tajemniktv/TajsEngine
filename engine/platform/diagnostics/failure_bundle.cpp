@@ -18,7 +18,7 @@ bool write_failure_bundle(std::filesystem::path const& directory, std::string_vi
         data.clock_domain = snapshot.clock.domain;
         data.clock_frequency = snapshot.clock.frequency;
         data.settings = snapshot.settings;
-        data.statistics_end = snapshot.statistics;
+        data.statistics_begin = data.statistics_end = snapshot.statistics;
         data.begin = snapshot.captured_at;
         data.end = snapshot.captured_at;
         data.trigger = data.end;

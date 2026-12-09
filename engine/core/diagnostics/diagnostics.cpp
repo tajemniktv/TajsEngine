@@ -301,6 +301,7 @@ bool Recorder::publish(Event event) noexcept {
     if (!std::isfinite(event.value) || event.end < event.begin) {
         event.status = Status::Error;
         event.value = 0.0;
+        event.end = std::max(event.end, event.begin);
     }
     event.label.back() = event.detail.back() = event.unit.back() = '\0';
     if (event.text_truncated) {
@@ -327,6 +328,7 @@ bool Recorder::publish(FrameSummary frame) noexcept {
     if (!std::isfinite(frame.cpu_elapsed_ms) || frame.cpu_elapsed_ms < 0.0 || frame.end < frame.begin) {
         frame.status = Status::Error;
         frame.cpu_elapsed_ms = 0.0;
+        frame.end = std::max(frame.end, frame.begin);
     }
     if (!std::isfinite(frame.gpu_elapsed_ms) || frame.gpu_elapsed_ms < 0.0) {
         frame.gpu_status = Status::Error;
