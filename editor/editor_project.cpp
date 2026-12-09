@@ -103,6 +103,10 @@ assets::AssetId EditorProject::save_as_project(fs::path const& destination, asse
 
 void EditorProject::refresh_levels() {
     auto next = session_.project() ? session_.project()->levels() : std::vector<scene::NativeLevelEntry>{};
+    std::erase_if(next, [&](auto const& entry) {
+        auto const* level = session_.find_level(entry.metadata.id);
+        return level && !level->document;
+    });
     for (auto const& [id, level] : session_.levels()) {
         if (level.document && !level.saved && !level.path.empty()) {
             next.push_back({.metadata = {.id = id, .name = level.name, .revision = 0}, .path = level.path});

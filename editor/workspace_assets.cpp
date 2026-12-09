@@ -631,31 +631,9 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
     if (!record || b.width <= 0.F || b.height <= 64.F) {
         return;
     }
-    auto&      document = region(root, "asset_document", Role::Panel, b, L"Asset editor");
-    auto const right_controls = b.width - 127.F;
-    auto const host_action = detached_document ? DocumentAction::Dock : DocumentAction::Detach;
-    style_button(button(document, "asset_document.host", {.x = right_controls, .y = 5.F, .width = 120.F, .height = 26.F},
-                        detached_document ? L"Dock in workspace" : L"Detach to window",
-                        [this, host_action, view = tab.view, document = tab.document] {
-                            send_document({.action = host_action, .view = view, .document = document});
-                        }),
-                 Icon::Layout, false, false, true);
-    style_button(button(document, "asset_document.save", {.x = 7.F, .y = 5.F, .width = 75.F, .height = 26.F}, L"Save",
-                        [this, view = tab.view, document = tab.document] {
-                            send_document({.action = DocumentAction::Save, .view = view, .document = document});
-                        }),
-                 Icon::Save);
-    style_button(button(
-                     document, "asset_document.undo", {.x = 85.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Undo",
-                     [this] { send({.action = Action::Undo}); }, command_available(Action::Undo)),
-                 Icon::Undo, false, true, true);
-    style_button(button(
-                     document, "asset_document.redo", {.x = 115.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Redo",
-                     [this] { send({.action = Action::Redo}); }, command_available(Action::Redo)),
-                 Icon::Redo, false, true, true);
+    auto&       document = region(root, "asset_document", Role::Panel, b, L"Asset editor");
     auto const  body_top = 37.F;
-    auto const  status_height = detached_document && !status.empty() ? 25.F : 0.F;
-    auto const  body_height = b.height - body_top - 7.F - status_height;
+    auto const  body_height = b.height - body_top - 7.F;
     bool const  composition = record->kind() == AssetKind::Composition;
     float const side_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
     float const top_height = side_width == 0.F ? std::max(0.F, body_height * .46F) : 0.F;
@@ -684,7 +662,8 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         preview.width = b.width - 14.F;
         preview.height = body_height;
     }
-    constexpr float tools_start = 149.F;
+    auto const      right_controls = b.width - 7.F;
+    constexpr float tools_start = 7.F;
     float           next_tool = tools_start;
     if (composition && detached_document && right_controls > tools_start + 30.F) {
         bool const  narrow = right_controls < tools_start + 128.F;
@@ -822,10 +801,6 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         return InputReply::Ignored;
     };
     document.add(std::move(item));
-    if (status_height > 0.F) {
-        label(document, "asset_document.status",
-              {.x = 8.F, .y = b.height - status_height, .width = b.width - 16.F, .height = status_height}, status, muted);
-    }
     if (!composition) {
         build_asset_inspector(
             document,

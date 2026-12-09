@@ -34,7 +34,7 @@ int main() {
                     "Pending edits must replay in order when a dialog resolves.");
         }
         queue.pause(detached);
-        queue.push(main_document_host, project, WorkspaceCommand{Event{.action = Action::SaveProject}});
+        queue.push(main_document_host, project, WorkspaceCommand{Event{.action = Action::Save}});
         require(!queue.next(project), "An old project command must wait until the leave dialog resolves.");
         queue.resume();
         queue.push(main_document_host, project + 1, WorkspaceCommand{Event{.action = Action::OpenFile}});

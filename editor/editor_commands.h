@@ -30,7 +30,6 @@ enum class Action : unsigned {
     ProjectLevels,
     ShowOutliner,
     ShowAssets,
-    SaveProject = 316,
     SelectObject = 400,
     SetOutput = 403,
     AddMenu = 600,
@@ -49,13 +48,9 @@ enum class Action : unsigned {
     ToggleTransformSnap,
     ProjectSettings = 646,
     CombinedTool,
-    TogglePreferencesHost,
-    ClosePreferences,
-    ResetWorkspaceLayout,
+    ResetWorkspaceLayout = 650,
     DuplicateObject = 651,
     RenameObject = 652,
-    OpenDiagnostics = 653,
-    CloseDiagnostics,
 };
 
 struct EditorCommand {

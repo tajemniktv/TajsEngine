@@ -67,7 +67,7 @@ def execute(phase, steps):
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run([args.exe, "--open", project, "--warp", "--ui-script", script],
+        result = subprocess.run([args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
                                 env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=180)
     text = output.read_text(encoding="utf-8", errors="replace")
     if result.returncode:
@@ -81,6 +81,7 @@ def execute(phase, steps):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--hardware", action="store_true", help="Run the same workflow on the default hardware adapter.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-model-import-ui-"))
@@ -155,7 +156,11 @@ events = execute("recover-and-save", [
     perform("modal.save"),
     wait_for("status.message", "label-prefix", "Imported Recovery.obj"),
     "assert-missing\tmodal",
-    *menu_command(316),
+    "assert\tstatus.save\tlabel\tSaved",
+    *menu_command(109),
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
+    *menu_command(110),
+    "assert\tstatus.save\tlabel\tSaved",
     "snapshot\tRecovered model saved as native assets",
 ])
 modal = next(event for event in events if event.get("label") == "Missing-image recovery choice")
@@ -181,7 +186,7 @@ assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values
 assert any(value.get("components", {}).get("static_mesh", {}).get("mesh") == mesh["id"]
            for value in composition["payload"]["graph"]["entities"]), composition
 assert all(not (value["kind"] == "texture_2d" and value["name"] == "Restored") for value in members.values()), members
-print("PASS recovery: geometry, both materials, available texture, persistent policy, provenance, destination, and Save All.", flush=True)
+print("PASS recovery: geometry, both materials, available texture, persistent policy, provenance, destination, and automatic save.", flush=True)
 
 write_tga(source.parent / "textures" / "Restored.tga", (25, 160, 225))
 execute("reimport-and-place", [
@@ -189,7 +194,6 @@ execute("reimport-and-place", [
     f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
     "assert-missing\tmodal",
-    *menu_command(316),
     f"click\tcontent.asset.{composition['id']}\tright", perform("asset.place"),
     "assert\tdetails.composition.source\tlabel\tSource: " + composition["name"],
     *menu_command(101),
@@ -214,7 +218,7 @@ execute("assign-material-texture", [
     f"assert\t{TEXTURE_FIELD}\tlabel\t{restored['name']}",
     *menu_command(109), f"assert\t{TEXTURE_FIELD}\tlabel\tChoose texture…",
     *menu_command(110), f"assert\t{TEXTURE_FIELD}\tlabel\t{restored['name']}",
-    perform("asset_document.save"),
+    *menu_command(101),
     "snapshot\tMissing native material binding explicitly repaired",
 ])
 assigned = records()
@@ -226,7 +230,6 @@ execute("reopen-and-preserve-repair", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
     f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
-    *menu_command(316),
     perform("content.asset_search", "set-value", missing["name"]), perform(f"content.asset.{missing['id']}"),
     f"assert\t{TEXTURE_FIELD}\tlabel\t{restored['name']}",
     "snapshot\tSaved material repair survived reopen and reimport",
@@ -234,7 +237,7 @@ execute("reopen-and-preserve-repair", [
 final = records()
 assert texture_binding(final[missing["id"]])["texture"] == restored["id"], final[missing["id"]]
 assert set(final) == set(refreshed), "Reopen or unchanged reimport created duplicate assets"
-print("PASS repair: material inspector assignment, Undo/Redo, targeted Save, reopen, and subsequent Reimport preserve the repair.", flush=True)
+print("PASS repair: material inspector assignment, Undo/Redo, Save All, reopen, and subsequent Reimport preserve the repair.", flush=True)
 
 direct_tga = source.parent / "DirectTga.TGA"
 direct_dds = source.parent / "DirectDds.dDs"
@@ -246,7 +249,6 @@ execute("direct-texture-drops", [
     wait_for("status.message", "label-prefix", "Imported " + direct_tga.name),
     f"drop-file\tcontent.entries\t{direct_dds}",
     wait_for("status.message", "label-prefix", "Imported " + direct_dds.name),
-    *menu_command(316),
     "snapshot\tDirect TGA and DDS drops saved as native textures",
 ])
 dropped = records()
@@ -266,7 +268,6 @@ steps = [perform("command.126")]
 for path in (direct_tga, direct_dds):
     steps += [f"drop-file\tcontent.entries\t{path}",
               wait_for("status.message", "label-prefix", "Imported " + path.name)]
-steps += menu_command(316)
 for texture in textures.values():
     steps += [perform("content.asset_search", "set-value", texture["name"]),
               perform(f"content.asset.{texture['id']}"),
@@ -274,4 +275,4 @@ for texture in textures.values():
 steps += ["snapshot\tSaved texture identities reused after reopen and repeated drops"]
 execute("reopen-direct-textures", steps)
 assert set(records()) == set(dropped), "Repeated source drops after reopen created duplicate texture assets"
-print("PASS direct texture drops: mixed-case TGA/DDS extensions, native image bytes and dimensions, Save All, reopen, and stable reuse.", flush=True)
+print("PASS direct texture drops: mixed-case TGA/DDS extensions, native image bytes and dimensions, automatic save, reopen, and stable reuse.", flush=True)

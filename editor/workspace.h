@@ -10,6 +10,7 @@
 #include "engine/ui/tajs_ui.h"
 
 #include <array>
+#include <bitset>
 #include <memory>
 #include <functional>
 #include <span>
@@ -104,11 +105,21 @@ public:
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value);
+    void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);
     void set_presentation_rate(double fps);
     void set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> frame);
-    void bind_diagnostics(std::shared_ptr<DiagnosticsView> view, bool detached = false);
+    void bind_diagnostics(std::shared_ptr<DiagnosticsView> view);
     void refresh_diagnostics();
+    void bind_panel(DockPanel panel);
+    void set_floating_panels(std::bitset<5> panels);
+    void finish_window_drag(core::Point screen);
+    void close_panel();
+    void hide_panel(DockPanel panel);
+    [[nodiscard]] bool dock_panel(DockPanel panel, core::Point screen);
+    [[nodiscard]] bool document_drop_target(core::Point screen) const;
+    void transfer_panel_state(DockPanel panel, Workspace const& source);
+    [[nodiscard]] bool diagnostics_visible() const;
 
     void show_inspector();
     void show_project_levels(bool from_tabs);
@@ -141,8 +152,8 @@ public:
                      std::wstring alternate = L"Discard");
     struct PreferencesView;
     static std::shared_ptr<PreferencesView> create_preferences_view(EditorPreferences value, std::function<void(EditorPreferences)> apply);
-    void bind_preferences(std::shared_ptr<PreferencesView> view, bool detached);
-    void close_preferences();
+    void bind_preferences(std::shared_ptr<PreferencesView> view);
+    void refresh_settings();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(scene::EntityWorld const& document, int selection);
 

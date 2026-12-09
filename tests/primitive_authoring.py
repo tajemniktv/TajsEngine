@@ -120,14 +120,14 @@ execute("edit-and-assign-materials", [
     perform(MASK_CUTOFF, "set-value", "0"), f"assert\t{OPACITY}\tenabled\tfalse",
     perform(ALPHA_BLEND), assert_value(OPACITY, "0.35"),
     perform(OPACITY, "set-value", "1"), perform(ALPHA_BLEND), f"assert\t{OPACITY}\tenabled\tfalse",
-    f"edit-activate\t{ROUGHNESS}\t0.64\tasset_document.save",
+    f"edit-activate\t{ROUGHNESS}\t0.64\tcommand.101",
     perform("document.tab.1"),
     perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.create_slot_instance"),
     "edit-activate\tmodal.asset_value\tSphere finish\tmodal.apply",
     f"assert\t{MATERIAL_SLOT}\tlabel\tSphere finish",
     perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
     assert_value(ROUGHNESS, "0.64"),
-    f"edit-activate\t{ROUGHNESS}\t0.18\tasset_document.save",
+    f"edit-activate\t{ROUGHNESS}\t0.18\tcommand.101",
     perform("document.tab.1"), *menu_command(101),
     "snapshot\tAssigned material instance returns to the Level",
 ])
@@ -157,7 +157,7 @@ execute("rename-and-reuse", [
     *add_primitive("sphere"), assert_value("details.field.0", "Sphere"),
     "assert\tdetails.mesh_component.open\tlabel\tRound Form",
     f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
-    *menu_command(316),
+    *menu_command(101),
     "snapshot\tRenamed built-ins reused by new entities",
 ])
 records = asset_records()

@@ -195,6 +195,52 @@ void specific_saves_and_identity(fs::path const& root) {
            "Save All publishes all remaining drafts in the project.");
 }
 
+void shared_save_history(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const first = session.open_level(session.project()->startup_level());
+    auto const path = session.project()->levels_directory() / L"New.tlevel";
+    auto const second = session.add_level(create_default_level(), "New", path);
+    expect(session.unsaved_actions() == 1, "Creating a Level is a single dirty action.");
+    session.restore(HistoryDirection::Undo);
+    expect(!session.find_level(second)->document && session.unsaved_actions() == 0, "Undo removes an unsaved Level draft.");
+    session.restore(HistoryDirection::Redo);
+    session.save_all();
+    expect(fs::exists(path) && session.unsaved_actions() == 0, "Saving all publishes the restored Level.");
+    session.restore(HistoryDirection::Undo);
+    expect(session.unsaved_actions() == 1 && session.dirty(level(second)), "Undo across a save marks the Level removal dirty.");
+    session.save_all();
+    expect(!fs::exists(path) && !session.dirty(), "Saving an undone Level creation removes its file.");
+    session.restore(HistoryDirection::Redo);
+    session.save_all();
+    expect(session.project()->read_level(path).level.id == second, "Redo after deletion restores the Level with its original identity.");
+
+    rename_camera(session, first, "Older level edit");
+    auto draft = *session.find_level(first)->document;
+    set_entity_name(draft, draft.active_camera, "Most recent level edit");
+    auto       catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto const imported = catalog->create("Imported material", assets::MaterialAsset{});
+    auto       settings = session.settings();
+    edit_render_setting(settings.values, "exposure_ev", "2");
+    session.commit({.settings = std::move(settings)});
+    session.commit({.level = first, .document = std::move(draft), .database = std::move(catalog)});
+    expect(session.unsaved_actions() == 3, "A transaction spanning a Level and an asset counts once.");
+    std::array const selected{asset(imported)};
+    session.save(selected);
+    expect(session.unsaved_actions() == 3 && session.dirty(level(first)),
+           "A partial save leaves the Level's part of the same action pending.");
+    session.save_all();
+    expect(session.unsaved_actions() == 0, "The project has one saved state.");
+    session.restore(HistoryDirection::Undo);
+    expect(session.unsaved_actions() == 1 && session.dirty(asset(imported)), "Undoing a saved action creates one pending change.");
+    session.restore(HistoryDirection::Undo);
+    expect(session.unsaved_actions() == 2 && session.settings_dirty(), "Undo traverses settings and assets in the same history.");
+    session.restore(HistoryDirection::Redo);
+    session.restore(HistoryDirection::Redo);
+    expect(session.unsaved_actions() == 0, "Redoing to the saved state clears the count.");
+}
+
 void dependency_and_discard(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
@@ -500,6 +546,7 @@ int main(int argc, char** argv) try {
     project_settings_lifecycle(argv[1]);
     diagnostics_settings_lifecycle(argv[1]);
     specific_saves_and_identity(argv[1]);
+    shared_save_history(argv[1]);
     dependency_and_discard(argv[1]);
     refresh_external_documents(argv[1]);
     concurrent_save(argv[1]);

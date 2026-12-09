@@ -33,7 +33,8 @@ class DockTabDrag {
 public:
     using Target = std::function<std::optional<Dock>(Point)>;
 
-    void bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop);
+    void bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop,
+              std::function<void(Point)> undock);
     [[nodiscard]] std::optional<Dock> preview() const { return preview_; }
 
 private:

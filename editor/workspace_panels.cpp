@@ -1349,49 +1349,6 @@ void Workspace::State::build_log(Item& root, Box b) {
     scrollbar(dock, "log.scroll", {.x = b.width - 12.0F, .y = bounds.y, .width = 10.0F, .height = bounds.height}, log_y, content);
 }
 
-void Workspace::State::build_diagnostics(Item& root, Box b) {
-    auto& dock = region(root, "dock.diagnostics", Role::Panel, b, L"Render diagnostics");
-    label(dock, "diagnostics.title", {.x = 12.0F, .y = 6.0F, .width = b.width - 200.0F, .height = 24.0F}, L"Completed scene GPU stages",
-          text, true);
-    button(dock, "diagnostics.open_workspace", {.x = b.width - 178.F, .y = 6.F, .width = 166.F, .height = 25.F}, L"Open Diagnostics",
-           [this] { send({.action = Action::OpenDiagnostics}); });
-    label(dock, "diagnostics.provider", {.x = 12.0F, .y = 33.0F, .width = b.width - 24.0F, .height = 24.0F}, L"Provider: " + provider,
-          muted);
-    std::vector<unsigned> measured;
-    for (unsigned i = 0U; i < timings.available.size(); ++i) {
-        if (timings.available[i]) {
-            measured.push_back(i);
-        }
-    }
-    if (measured.empty()) {
-        label(dock, "diagnostics.empty", {.x = 12.0F, .y = 61.0F, .width = b.width - 24.0F, .height = 25.0F},
-              L"Waiting for a completed render frame", muted);
-        return;
-    }
-    auto const rows = static_cast<unsigned>(std::max(1.0F, std::floor((b.height - 65.0F) / 23.0F)));
-    auto const columns = (measured.size() + rows - 1ULL) / rows;
-    auto const w = (b.width - 24.0F) / static_cast<float>(columns);
-    for (unsigned i = 0U; i < measured.size(); ++i) {
-        auto const stage = measured[i];
-        auto const column = i / rows;
-        auto const row = i % rows;
-        auto const x = 12.0F + static_cast<float>(column) * w;
-        auto const y = 60.0F + static_cast<float>(row) * 23.0F;
-        auto const ms = timings.milliseconds[stage];
-        label(dock, key("diagnostics.pass", stage), {.x = x, .y = y, .width = w - 75.0F, .height = 23.0F}, renderer::stages[stage].label);
-        label(dock, key("diagnostics.time", stage), {.x = x + w - 73.0F, .y = y, .width = 72.0F, .height = 23.0F},
-              std::format(L"{:.2f} ms", ms), live);
-        auto bar = node(key("diagnostics.bar", stage), Role::None, {.x = x, .y = y + 22.0F, .width = w - 8.0F, .height = 1.0F});
-        bar.on_paint = [this, stage](Item const& self, DrawList& out) {
-            auto const maximum = std::max(0.001, *std::ranges::max_element(timings.milliseconds));
-            auto       fill = self.bounds;
-            fill.width *= static_cast<float>(timings.milliseconds[stage] / maximum);
-            surface(out, fill, accent);
-        };
-        dock.add(std::move(bar));
-    }
-}
-
 void Workspace::State::render_setting_row(Item& list, std::string const& id, float y, float w, std::size_t index,
                                           scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit) {
     auto const& definition = scene::render_setting_schema()[index];
@@ -1491,28 +1448,15 @@ std::shared_ptr<Workspace::PreferencesView> Workspace::create_preferences_view(E
     return view;
 }
 
-void Workspace::bind_preferences(std::shared_ptr<PreferencesView> view, bool detached) {
+void Workspace::bind_preferences(std::shared_ptr<PreferencesView> view) {
     auto& s = *state_;
-    s.commit_edit(false);
-    s.close_menu();
-    s.tree.cancel();
-    s.tree.focus({});
-    s.preferences_view = std::move(view);
-    s.preferences_detached = detached;
-    s.request();
-}
-
-void Workspace::close_preferences() {
-    auto& s = *state_;
-    if (s.preferences_view) {
-        s.commit_edit(true);
-        s.close_menu();
-        s.tree.cancel();
-        s.tree.focus({});
-        s.preferences_view.reset();
+    if (s.preferences_view != view) {
+        s.preferences_view = std::move(view);
         s.request();
     }
 }
+
+void Workspace::refresh_settings() { state_->request(); }
 
 void Workspace::State::apply_preferences() {
     preferences_view->error.clear();
@@ -1678,23 +1622,6 @@ void Workspace::State::build_project_settings_document(Item& root, Box bounds, D
     bounds.height -= 40.F;
     auto&      panel = region(shell, "project.settings.document", Role::Panel,
                               {.x = 0.F, .y = 40.F, .width = bounds.width, .height = bounds.height}, L"Project Settings");
-    auto const command = [this, view = tab.view, document = tab.document](DocumentAction action) {
-        send_document({.action = action, .view = view, .document = document});
-    };
-    auto const host_action = detached_document ? DocumentAction::Dock : DocumentAction::Detach;
-    style_button(button(panel, "project.settings.save", {.x = 16.F, .y = 6.F, .width = 75.F, .height = 27.F}, L"Save",
-                        [command] { command(DocumentAction::Save); }),
-                 Icon::Save);
-    style_button(button(
-                     panel, "project.settings.undo", {.x = 95.F, .y = 6.F, .width = 29.F, .height = 27.F}, L"Undo",
-                     [this] { send({.action = Action::Undo}); }, can_undo),
-                 Icon::Undo, false, true, true);
-    style_button(button(
-                     panel, "project.settings.redo", {.x = 125.F, .y = 6.F, .width = 29.F, .height = 27.F}, L"Redo",
-                     [this] { send({.action = Action::Redo}); }, can_redo),
-                 Icon::Redo, false, true, true);
-    button(panel, "project.settings.host", {.x = bounds.width - 141.F, .y = 6.F, .width = 125.F, .height = 27.F},
-           detached_document ? L"Dock in workspace" : L"Detach to window", [command, host_action] { command(host_action); });
     auto const select_section = [this, state = tab.project_settings_state](bool diagnostics) {
         state->diagnostics = diagnostics;
         state->group.reset();
@@ -1703,13 +1630,12 @@ void Workspace::State::build_project_settings_document(Item& root, Box bounds, D
         request();
     };
     button(
-        panel, "project.settings.rendering", {.x = 171.F, .y = 6.F, .width = 95.F, .height = 27.F}, L"Rendering",
+        panel, "project.settings.rendering", {.x = 16.F, .y = 6.F, .width = 95.F, .height = 27.F}, L"Rendering",
         [select_section] { select_section(false); }, true, !tab.project_settings_state->diagnostics);
     button(
-        panel, "project.settings.diagnostics", {.x = 271.F, .y = 6.F, .width = 105.F, .height = 27.F}, L"Diagnostics",
+        panel, "project.settings.diagnostics", {.x = 116.F, .y = 6.F, .width = 105.F, .height = 27.F}, L"Diagnostics",
         [select_section] { select_section(true); }, true, tab.project_settings_state->diagnostics);
     build_project_settings(panel, bounds.width, bounds.height, tab);
-    label(panel, "status.message", {.x = 16.F, .y = bounds.height - 30.F, .width = bounds.width - 32.F, .height = 26.F}, status, muted);
 }
 
 void Workspace::State::build_project_settings(Item& dialog, float w, float h, DocumentTab const& tab) {
@@ -1957,8 +1883,6 @@ void Workspace::State::build_settings_tabs(Item& parent, bool project_selected) 
 void Workspace::State::build_preferences(Item& root, Box bounds) {
     auto& panel = region(root, "settings", Role::Panel, bounds, L"Settings");
     build_settings_tabs(panel, false);
-    button(panel, "settings.host", {.x = bounds.width - 141.0F, .y = 8.0F, .width = 125.0F, .height = 27.0F},
-           preferences_detached ? L"Dock in editor" : L"Detach window", [this] { send({.action = Action::TogglePreferencesHost}); });
     build_editor_preferences(panel, bounds.width, bounds.height);
     bool const error = !preferences_view->error.empty();
     label(panel, "settings.status", {.x = 16.0F, .y = bounds.height - 47.0F, .width = bounds.width - 187.0F, .height = 26.0F},
@@ -1967,7 +1891,11 @@ void Workspace::State::build_preferences(Item& root, Box bounds) {
         panel, "settings.apply", {.x = bounds.width - 166.0F, .y = bounds.height - 42.0F, .width = 72.0F, .height = 27.0F}, L"Apply",
         [this] { apply_preferences(); }, true, true);
     button(panel, "settings.close", {.x = bounds.width - 86.0F, .y = bounds.height - 42.0F, .width = 70.0F, .height = 27.0F}, L"Close",
-           [this] { send({.action = Action::ClosePreferences}); });
+           [this] {
+               if (auto const* tab = active_tab()) {
+                   send_document({DocumentAction::Close, tab->view, tab->document});
+               }
+           });
 }
 
 void Workspace::State::build_modal(Item& root) {

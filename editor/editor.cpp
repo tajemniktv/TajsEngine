@@ -177,7 +177,13 @@ public:
                 main_window().dirty = true;
             }
             if (tick >= next_load_update) {
-                main_window().workspace.set_system_load(utilization_.latest());
+                auto const load = utilization_.latest();
+                main_window().workspace.set_system_load(load);
+                for (auto const& tool : windows_.secondary()) {
+                    if (!tool->closing) {
+                        tool->workspace.set_system_load(load);
+                    }
+                }
                 next_load_update = tick + std::chrono::seconds(1);
             }
             raw_delta_seconds_ = std::chrono::duration<double>(tick - previous_tick).count();
@@ -325,7 +331,11 @@ private:
                 host_workspace(view->host).set_completed_frame(completed);
             }
         }
-        if (diagnostics_.poll(utilization_.latest(), windows_.secondary(diagnostics_host_) != nullptr)) {
+        bool const diagnostics_open =
+            main_window().workspace.diagnostics_visible() || std::ranges::any_of(windows_.secondary(), [](auto const& host) {
+                return !host->closing && host->workspace.diagnostics_visible();
+            });
+        if (diagnostics_.poll(utilization_.latest(), diagnostics_open)) {
             main_window().workspace.refresh_diagnostics();
             for (auto& host : windows_.secondary()) {
                 host->workspace.refresh_diagnostics();
@@ -428,18 +438,24 @@ private:
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
             if (refresh ||
-                (event && (event->action == Action::SaveProject || event->action == Action::Close || event->action == Action::OpenFile ||
+                (event && (event->action == Action::Save || event->action == Action::Close || event->action == Action::OpenFile ||
                            event->action == Action::Undo || event->action == Action::Redo))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
                 }
                 for (auto& tool : windows_.secondary()) {
-                    if ((tool->host != host || refresh) && tool->role == WindowRole::Document && !tool->closing) {
+                    if ((tool->host != host || refresh) && !tool->closing) {
                         tool->workspace.commit_pending_input();
                     }
                 }
             }
-            actions_.push(host, project_.generation(), std::move(command));
+            auto source = host;
+            if (event || asset) {
+                if (auto const* tool = windows_.secondary(host); tool && tool->panel && *tool->panel < DockPanel::Content) {
+                    source = panel_source(*tool);
+                }
+            }
+            actions_.push(source, project_.generation(), std::move(command));
         });
     }
 
@@ -524,6 +540,38 @@ private:
             dispatch_native_asset(event);
         }
     }
+
+    void dispatch_intent(PanelCommand const& command, HostId host) {
+        if (actions_.transition()) {
+            return;
+        }
+        auto* panel = panel_window(command.panel);
+        switch (command.action) {
+            case PanelAction::Detach:
+                if (!panel && command.screen_drop) {
+                    detach_panel(command.panel, host, *command.screen_drop);
+                }
+                break;
+            case PanelAction::Dock:
+                if (panel && panel->host == host && command.screen_drop) {
+                    dock_panel(*panel, *command.screen_drop);
+                }
+                break;
+            case PanelAction::Close:
+                if (panel && panel->host == host) {
+                    host_workspace(panel_source(*panel)).hide_panel(command.panel);
+                    windows_.retire(*panel);
+                    sync_floating_panels();
+                }
+                break;
+            case PanelAction::Activate:
+                if (panel) {
+                    panel->window.show(activate_tool_windows_);
+                }
+                break;
+        }
+    }
+
     void dispatch_intent(DocumentCommand const& command, HostId host) {
         if (actions_.transition()) {
             return;
@@ -545,14 +593,13 @@ private:
             case DocumentAction::Close:
                 request_close_document(command.view);
                 break;
-            case DocumentAction::Save:
-                save_document(command.document, host);
-                break;
             case DocumentAction::Detach:
-                detach_document(command.view);
+                detach_document(command.view, command.screen_drop);
                 break;
             case DocumentAction::Dock:
-                dock_document(command.view);
+                if (command.screen_drop && main_window().workspace.document_drop_target(*command.screen_drop)) {
+                    dock_document(command.view);
+                }
                 break;
         }
     }
@@ -632,10 +679,12 @@ private:
                 return &main_window();
             }
             if (name == "diagnostics") {
-                return windows_.secondary(diagnostics_host_);
+                return panel_window(DockPanel::Diagnostics);
             }
             if (name == "preferences") {
-                return preferences_window();
+                auto const  key = project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}});
+                auto const* view = views_.find(key);
+                return view ? windows_.secondary(view->host) : nullptr;
             }
             return nullptr;
         };
@@ -664,7 +713,7 @@ private:
         auto const& diagnostic = *diagnostics_.view();
         auto const  selected_render = diagnostic.selected_frame();
         auto const* selected_snapshot = diagnostic.snapshot();
-        state.diagnostics = {{"diagnostics_open", windows_.secondary(diagnostics_host_) != nullptr},
+        state.diagnostics = {{"diagnostics_open", panel_window(DockPanel::Diagnostics) != nullptr},
                              {"diagnostics_frozen", diagnostic.frozen},
                              {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
                              {"diagnostics_live_tick", diagnostic.live ? diagnostic.live->captured_at : 0},
@@ -877,12 +926,12 @@ private:
 
     void bind_host(EditorWindow& host) {
         bind_commands(host.workspace, host.host);
-        host.workspace.bind_diagnostics(diagnostics_.view(), host.role == WindowRole::Diagnostics);
+        host.workspace.bind_diagnostics(diagnostics_.view());
         host.workspace.set_asset_drag_router([this, &host](assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
             return windows_.route_asset_drag(host, asset, point, phase);
         });
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
-        if (host.role == WindowRole::Main || host.role == WindowRole::Document) {
+        if (host.role != WindowRole::Panel || host.panel == DockPanel::Content) {
             host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {
                 auto const destination = host.workspace.import_destination();
                 for (auto& path : paths) {
@@ -927,10 +976,6 @@ private:
             return;
         }
         auto const host = view->host;
-        if (host == main_document_host && preferences_host_ == main_document_host) {
-            main_window().workspace.commit_pending_input();
-            main_window().workspace.close_preferences();
-        }
         finish_move(false);
         views_.activate(id);
         if (auto* tool = windows_.secondary(host)) {
@@ -941,7 +986,7 @@ private:
         sync_active_document();
     }
 
-    void detach_document(ViewId id) {
+    void detach_document(ViewId id, std::optional<core::Point> screen_drop) {
         auto const* view = views_.find(id);
         if (!view || view->host != HostId{}) {
             return;
@@ -960,8 +1005,12 @@ private:
         views_.move(id, host);
         views_.activate(id);
         detached.workspace.set_project_levels(project_.levels());
+        sync_floating_panels();
         refresh_content_paths();
         sync_active_document();
+        if (screen_drop) {
+            detached.window.place_near(*screen_drop);
+        }
         detached.window.show(activate_tool_windows_);
     }
 
@@ -977,6 +1026,7 @@ private:
         if (auto* tool = windows_.secondary(host)) {
             windows_.retire(*tool);
         }
+        main_window().window.show(activate_tool_windows_);
         sync_active_document();
     }
 
@@ -986,6 +1036,9 @@ private:
             return;
         }
         auto const host = view->host;
+        if (view->document.kind == DocumentKind::ProjectSettings) {
+            preferences_view_.reset();
+        }
         views_.close(id);
         document_previews_.erase(id);
         level_runtimes_.erase(id);
@@ -999,7 +1052,7 @@ private:
 
     bool document_exists(DocumentKey key) const {
         if (key.kind == DocumentKind::ProjectSettings) {
-            return project_.session().settings_document() == key;
+            return project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}}) == key;
         }
         if (key.kind == DocumentKind::Level) {
             auto const* level = project_.session().find_level(key.id);
@@ -1010,7 +1063,7 @@ private:
 
     std::wstring document_name(DocumentKey key) const {
         if (key.kind == DocumentKind::ProjectSettings) {
-            return L"Project Settings";
+            return L"Settings";
         }
         if (key.kind == DocumentKind::Level) {
             auto const* level = project_.session().find_level(key.id);
@@ -1119,7 +1172,7 @@ private:
         for (auto& tool : windows_.secondary()) {
             if (reset_selection && tool->role == WindowRole::Document) {
                 windows_.retire(*tool);
-            } else if (!tool->closing && tool->role == WindowRole::Document) {
+            } else if (!tool->closing) {
                 tool->workspace.set_native_assets(project_.session().database());
             }
         }
@@ -1130,6 +1183,11 @@ private:
     void refresh_content_paths() {
         if (!native_project()) {
             main_window().workspace.set_project_content({}, {}, {});
+            for (auto& tool : windows_.secondary()) {
+                if (!tool->closing) {
+                    tool->workspace.set_project_content({}, {}, {});
+                }
+            }
             return;
         }
         auto const&                        descriptor = native_project()->descriptor();
@@ -1160,7 +1218,7 @@ private:
             }
         }
         for (auto& tool : windows_.secondary()) {
-            if (!tool->closing && tool->role == WindowRole::Document) {
+            if (!tool->closing) {
                 tool->workspace.set_project_content(roots, paths, descriptor.startup_level);
             }
         }
@@ -1216,7 +1274,7 @@ private:
         project_.refresh_levels();
         main_window().workspace.set_project_levels(project_.levels());
         for (auto& tool : windows_.secondary()) {
-            if (!tool->closing && tool->role == WindowRole::Document) {
+            if (!tool->closing) {
                 tool->workspace.set_project_levels(project_.levels());
             }
         }
@@ -1313,6 +1371,9 @@ private:
             return false;
         }
         auto const id = project_.save_as_project(destination, startup ? startup : active_level_id());
+        if (auto const* settings = views_.find(DocumentKey{DocumentKind::ProjectSettings, {}})) {
+            close_document(settings->id);
+        }
         content_imports_.clear();
         list_native_levels();
         set_asset_catalog();
@@ -1358,7 +1419,7 @@ private:
     void set_import_busy(bool busy) {
         main_window().workspace.set_assets_busy(busy);
         for (auto const& host : windows_.secondary()) {
-            if (!host->closing && host->role == WindowRole::Document) {
+            if (!host->closing) {
                 host->workspace.set_assets_busy(busy);
             }
         }
@@ -1375,7 +1436,18 @@ private:
     }
 
     void publish_native_import(ImportDraft& draft) {
-        change_native_assets(std::move(draft.catalog), draft.imported.asset);
+        auto&        session = project_.session();
+        auto const   edited = session.commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(draft.catalog))});
+        std::wstring save_error;
+        if (native_project() && !edited.documents.empty()) {
+            try {
+                session.save(edited.documents);
+            } catch (std::exception const& error) {
+                core::log_format(core::LogLevel::Warning, "editor", "Could not save imported assets: {}", error.what());
+                save_error = wide(error.what());
+            }
+        }
+        publish_asset_changes(edited, draft.imported.asset);
         for (auto const& note : draft.imported.diagnostics) {
             core::log(core::LogLevel::Warning, "assets", note);
         }
@@ -1383,6 +1455,9 @@ private:
         if (!draft.imported.diagnostics.empty()) {
             status +=
                 std::format(L" ({} warning{})", draft.imported.diagnostics.size(), draft.imported.diagnostics.size() == 1U ? L"" : L"s");
+        }
+        if (!save_error.empty()) {
+            status += L" · Save failed: " + save_error;
         }
         context_workspace().set_status(std::move(status));
     }
@@ -2221,7 +2296,8 @@ private:
                                 .asset_state = view.asset_state,
                                 .level_state = view.level_state,
                                 .project_settings_state = view.project_settings_state,
-                                .project_settings = view.project_settings_state ? project_.session().settings_snapshot() : nullptr});
+                                .project_settings =
+                                    view.project_settings_state && native_project() ? project_.session().settings_snapshot() : nullptr});
             }
         }
         auto const* view = views_.find(active);
@@ -2231,6 +2307,8 @@ private:
                            project_.session().can_redo(), level_runtime().viewport.frame(), preferences_,
                            static_cast<bool>(native_project()));
         workspace.set_document_tabs(std::move(tabs), active, detached);
+        workspace.set_unsaved_actions(project_.session().unsaved_actions());
+        workspace.bind_preferences(preferences_view_);
         try {
             if (auto const* composition = composition_document(view)) {
                 sync_composition_host(workspace, *view, composition->graph);
@@ -2245,10 +2323,15 @@ private:
     }
 
     void sync_view() {
-        sync_host(main_window().workspace, {}, false);
+        {
+            HostScope const scope(context_host_, main_document_host);
+            sync_host(main_window().workspace, {}, false);
+        }
         for (auto& tool : windows_.secondary()) {
             if (!tool->closing) {
-                sync_host(tool->workspace, tool->host, true);
+                auto const      source = tool->panel && *tool->panel < DockPanel::Content ? panel_source(*tool) : tool->host;
+                HostScope const scope(context_host_, source);
+                sync_host(tool->workspace, source, true);
             }
         }
     }
@@ -2269,6 +2352,7 @@ private:
     void sync_active_document() {
         TAJS_PROFILE_SCOPE_CATEGORY("Active document synchronization", diagnostics::Category::Editor);
         sync_view();
+        sync_graph_panels(main_document_host);
         sync_level_host(main_document_host);
         for (auto& tool : windows_.secondary()) {
             if (tool->role == WindowRole::Document && !tool->closing) {
@@ -2284,7 +2368,7 @@ private:
             if (view && !document_exists(key)) {
                 close_document(view->id);
             } else if (!view && reopen_dirty && document_exists(key) && project_.session().dirty(key)) {
-                open_document(key, false);
+                open_document(key, !views_.active(main_document_host));
             }
         }
     }
@@ -2378,14 +2462,16 @@ private:
     }
 
     void sync_outliner() {
+        auto& workspace = context_workspace();
         if (auto const* view = views_.find(views_.active(context_host_)); view && view->level_state) {
-            context_workspace().set_composition_context(*authored_graph(*view), graph_projection(*view).resolved);
+            workspace.set_composition_context(*authored_graph(*view), graph_projection(*view).resolved);
         }
         if (level_runtime().viewport.failed() || !level_runtime().viewport.available()) {
-            context_workspace().set_scene(level_document(), viewport_scene(level_document(), level_view().hidden).hidden);
+            workspace.set_scene(level_document(), viewport_scene(level_document(), level_view().hidden).hidden);
         } else {
-            context_workspace().set_scene(level_document(), level_runtime().viewport.visibility().hidden);
+            workspace.set_scene(level_document(), level_runtime().viewport.visibility().hidden);
         }
+        sync_graph_panels(context_host_);
     }
 
     void change_viewport_visibility(std::unordered_set<scene::EntityId> hidden) {
@@ -2406,6 +2492,7 @@ private:
         int const index = selection_index();
         sync_outline(index);
         context_workspace().set_inspector(level_document(), index);
+        sync_graph_panels(context_host_);
     }
 
     void sync_outline(int const index) {
@@ -2623,40 +2710,86 @@ private:
         context_window().focus_scene();
     }
 
-    void open_diagnostics() {
-        if (auto* host = windows_.secondary(diagnostics_host_)) {
-            host->window.show(activate_tool_windows_);
-            return;
-        }
-        auto host = create_window(WindowRole::Diagnostics);
-        host->window.title(L"Diagnostics");
-        diagnostics_host_ = host->host;
-        diagnostics_.action(DiagnosticsAction::RefreshCaptures);
-        host->window.show(activate_tool_windows_);
-        windows_.adopt(std::move(host));
+    EditorWindow* panel_window(DockPanel panel) const {
+        auto const hosts = windows_.secondary();
+        auto const found = std::ranges::find_if(hosts, [panel](auto const& host) { return !host->closing && host->panel == panel; });
+        return found == hosts.end() ? nullptr : found->get();
     }
 
-    void close_diagnostics() {
-        if (auto* host = windows_.secondary(diagnostics_host_)) {
-            windows_.retire(*host);
-        }
-        diagnostics_host_ = 0;
+    HostId panel_source(EditorWindow const& panel) const {
+        return windows_.secondary(panel.panel_source) ? panel.panel_source : main_document_host;
     }
 
-    EditorWindow* preferences_window() const { return windows_.secondary(preferences_host_); }
-
-    std::unique_ptr<EditorWindow> create_preferences_window() {
-        auto tool = create_window(WindowRole::Preferences);
-        tool->window.title(L"Settings");
-        sync_host(tool->workspace, tool->host, true);
-        return tool;
+    void sync_floating_panels() {
+        std::bitset<5> panels;
+        for (auto const& host : windows_.secondary()) {
+            if (!host->closing && host->panel) {
+                panels.set(static_cast<unsigned>(*host->panel));
+            }
+        }
+        main_window().workspace.set_floating_panels(panels);
+        for (auto const& host : windows_.secondary()) {
+            if (!host->closing && host->role == WindowRole::Document) {
+                host->workspace.set_floating_panels(panels);
+            }
+        }
     }
 
-    void open_preferences() {
-        if (auto* tool = preferences_window()) {
-            tool->window.show(activate_tool_windows_);
-            return;
+    void sync_graph_panels(HostId source) {
+        HostScope const scope(context_host_, source);
+        for (auto const& tool : windows_.secondary()) {
+            if (tool->closing || !tool->panel || *tool->panel >= DockPanel::Content || panel_source(*tool) != source) {
+                continue;
+            }
+            auto&       workspace = tool->workspace;
+            auto const* view = views_.find(views_.active(source));
+            if (view && view->level_state) {
+                workspace.set_composition_context(*authored_graph(*view), graph_projection(*view).resolved);
+            } else {
+                workspace.clear_composition_context();
+            }
+            auto const& document = level_document();
+            if (*tool->panel == DockPanel::Outliner) {
+                workspace.set_scene(document, viewport_scene(document, level_view().hidden).hidden);
+            } else {
+                workspace.set_inspector(document, selection_index());
+            }
         }
+    }
+
+    void detach_panel(DockPanel panel, HostId source, core::Point screen) {
+        auto tool = windows_.create(WindowRole::Panel);
+        tool->panel = panel;
+        tool->panel_source = source;
+        tool->workspace.bind_panel(panel);
+        bind_host(*tool);
+        tool->workspace.set_native_assets(project_.session().database());
+        tool->workspace.set_project_levels(project_.levels());
+        tool->workspace.set_assets_busy(import_pending());
+        tool->workspace.transfer_panel_state(panel, host_workspace(source));
+        auto& detached = windows_.adopt(std::move(tool));
+        if (panel == DockPanel::Diagnostics) {
+            diagnostics_.action(DiagnosticsAction::RefreshCaptures);
+        }
+        sync_floating_panels();
+        refresh_content_paths();
+        sync_active_document();
+        sync_graph_panels(source);
+        detached.window.place_near(screen);
+        detached.window.show(activate_tool_windows_);
+    }
+
+    void dock_panel(EditorWindow& panel, core::Point screen) {
+        auto& main = main_window();
+        if (main.workspace.dock_panel(*panel.panel, screen)) {
+            main.workspace.transfer_panel_state(*panel.panel, panel.workspace);
+            windows_.retire(panel);
+            sync_floating_panels();
+            main.window.show(activate_tool_windows_);
+        }
+    }
+
+    void open_settings(bool project_selected) {
         if (!preferences_view_) {
             preferences_view_ = Workspace::create_preferences_view(preferences_, [this](EditorPreferences preferences) {
                 enqueue_dialog_action([this, preferences] {
@@ -2668,41 +2801,13 @@ private:
                 });
             });
         }
-        preferences_host_ = main_document_host;
-        main_window().workspace.bind_preferences(preferences_view_, false);
-        if (context_host_ != main_document_host) {
-            main_window().window.show(activate_tool_windows_);
-        }
-    }
-
-    void toggle_preferences_host() {
-        if (auto* tool = preferences_window()) {
-            tool->workspace.commit_pending_input();
-            tool->workspace.close_preferences();
-            main_window().workspace.bind_preferences(preferences_view_, false);
-            preferences_host_ = main_document_host;
-            windows_.retire(*tool);
-            main_window().window.show(activate_tool_windows_);
-        } else if (preferences_view_) {
-            auto tool = create_preferences_window();
-            main_window().workspace.commit_pending_input();
-            main_window().workspace.close_preferences();
-            tool->workspace.bind_preferences(preferences_view_, true);
-            preferences_host_ = tool->host;
-            tool->window.show(activate_tool_windows_);
-            windows_.adopt(std::move(tool));
-        }
-    }
-
-    void close_preferences() {
-        if (auto* tool = preferences_window()) {
-            tool->workspace.close_preferences();
-            windows_.retire(*tool);
-        } else {
-            main_window().workspace.close_preferences();
-        }
-        preferences_host_ = main_document_host;
-        preferences_view_.reset();
+        auto const  key = project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}});
+        auto const  id = views_.open(key, false);
+        auto const* view = views_.find(id);
+        host_workspace(view->host).commit_pending_input();
+        view->project_settings_state->project_selected = project_selected;
+        activate_document(id);
+        host_workspace(view->host).refresh_settings();
     }
 
     void set_view_output(int index) {
@@ -2787,20 +2892,11 @@ private:
             case Action::ToggleDiagnostics:
                 context_workspace().toggle_diagnostics();
                 break;
-            case Action::OpenDiagnostics:
-                open_diagnostics();
-                break;
-            case Action::CloseDiagnostics:
-                close_diagnostics();
-                break;
             case Action::Save:
-                // Workspace turns Save into a targeted DocumentCommand.
+                save_project();
                 break;
             case Action::SaveAs:
                 save_as(event.view);
-                break;
-            case Action::SaveProject:
-                save_project();
                 break;
             case Action::Close:
                 if (!context_host_) {
@@ -2839,26 +2935,10 @@ private:
                 context_workspace().show_inspector();
                 break;
             case Action::Preferences:
-                open_preferences();
+                open_settings(false);
                 break;
             case Action::ProjectSettings:
-                if (auto const settings = project_.session().settings_document()) {
-                    if (auto* tool = preferences_window()) {
-                        tool->workspace.commit_pending_input();
-                        tool->workspace.close_preferences();
-                        windows_.retire(*tool);
-                        preferences_host_ = main_document_host;
-                    }
-                    main_window().workspace.commit_pending_input();
-                    main_window().workspace.close_preferences();
-                    open_document(*settings);
-                }
-                break;
-            case Action::TogglePreferencesHost:
-                toggle_preferences_host();
-                break;
-            case Action::ClosePreferences:
-                close_preferences();
+                open_settings(true);
                 break;
             case Action::ResetWorkspaceLayout:
                 context_workspace().restore_layout({});
@@ -3219,7 +3299,6 @@ private:
     ui::D3D12Compositor                                               compositor_;
     AssetThumbnails                                                   thumbnails_;
     EditorDiagnostics                                                 diagnostics_;
-    HostId                                                            diagnostics_host_ = 0;
     std::uint64_t                                                     completion_cursor_ = 0;
     std::uint64_t                                                     update_id_ = 0;
     double                                                            raw_delta_seconds_ = 0;
@@ -3230,7 +3309,6 @@ private:
     std::unordered_map<ViewId, Clock::time_point>                     inactive_views_;
     std::unordered_map<HostId, ViewId>                                composition_pointer_views_;
     std::shared_ptr<Workspace::PreferencesView>                       preferences_view_;
-    HostId                                                            preferences_host_ = main_document_host;
     HostId                                                            context_host_ = main_document_host;
     std::unordered_map<ViewId, LevelRuntime>                          level_runtimes_;
     mutable std::unordered_map<ViewId, GraphProjection>               graph_projections_;

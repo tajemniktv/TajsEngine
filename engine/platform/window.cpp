@@ -146,6 +146,44 @@ void Window::set_enabled(bool enabled) const { EnableWindow(window_, enabled ? T
 
 void Window::set_handler(Handler handler) { handler_ = std::move(handler); }
 
+void Window::set_move_completed(MoveCompleted callback) { move_completed_ = std::move(callback); }
+
+void Window::place_near(core::Point screen) const {
+    POINT const cursor{std::lround(screen.x), std::lround(screen.y)};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT bounds{};
+    if (!GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &monitor) || !GetWindowRect(window_, &bounds)) {
+        return;
+    }
+    auto const& work = monitor.rcWork;
+    auto const  width = std::min(bounds.right - bounds.left, work.right - work.left);
+    auto const  height = std::min(bounds.bottom - bounds.top, work.bottom - work.top);
+    auto const  left = std::clamp(cursor.x - 24, work.left, work.right - width);
+    auto const  top = std::clamp(cursor.y - 16, work.top, work.bottom - height);
+    SetWindowPos(window_, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+std::optional<core::Point> Window::screen_point(core::Point dip) const {
+    auto const dpi = dpi_scale();
+    POINT      point{std::lround(dip.x * dpi), std::lround(dip.y * dpi)};
+    if (!ClientToScreen(window_, &point)) {
+        return std::nullopt;
+    }
+    return core::Point{static_cast<float>(point.x), static_cast<float>(point.y)};
+}
+
+std::optional<core::Point> Window::client_point(core::Point screen) const {
+    POINT point{std::lround(screen.x), std::lround(screen.y)};
+    RECT  client{};
+    if (!IsWindowVisible(window_) || IsIconic(window_) || !ScreenToClient(window_, &point) || !GetClientRect(window_, &client) ||
+        !PtInRect(&client, point)) {
+        return std::nullopt;
+    }
+    auto const dpi = dpi_scale();
+    return core::Point{static_cast<float>(point.x) / dpi, static_cast<float>(point.y) / dpi};
+}
+
 void Window::use_client_caption(PointTest draggable, PointTest maximize_button) {
     auto const style = GetWindowLongPtrW(window_, GWL_STYLE);
     if (auto const error = set_window_long(window_, GWL_STYLE, style & ~WS_CAPTION); error != ERROR_SUCCESS) {
@@ -385,6 +423,24 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
         return *result;
     }
     switch (message) {
+        case WM_ENTERSIZEMOVE:
+            moving_window_ = false;
+            if (move_completed_) {
+                GetWindowRect(window_, &move_start_);
+            }
+            return 0;
+        case WM_MOVING:
+            moving_window_ = static_cast<bool>(move_completed_);
+            return DefWindowProcW(window_, message, wparam, lparam);
+        case WM_EXITSIZEMOVE:
+            if (std::exchange(moving_window_, false) && move_completed_) {
+                POINT screen{};
+                RECT  final{};
+                if (GetCursorPos(&screen) && GetWindowRect(window_, &final) && !EqualRect(&move_start_, &final)) {
+                    move_completed_({static_cast<float>(screen.x), static_cast<float>(screen.y)});
+                }
+            }
+            return 0;
         case WM_DROPFILES: {
             auto const drop = reinterpret_cast<HDROP>(wparam);
             struct ReleaseDrop {

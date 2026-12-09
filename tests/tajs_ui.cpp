@@ -479,20 +479,21 @@ void hit_test_uses_visible_drop_surface() {
 }
 
 void dock_tab_drag() {
-    Tree                tree;
-    DockTabDrag         drag;
-    unsigned            clicks = 0;
-    unsigned            redraws = 0;
-    std::optional<Dock> drop;
-    Rect const          frame{70.F, 0.F, 180.F, 120.F};
-    std::array const    zones{DockDropZone{Dock::Left, {0.F, 0.F, 70.F, 24.F}}, DockDropZone{Dock::Right, {250.F, 0.F, 70.F, 24.F}}};
-    auto const          build = [&] {
+    Tree                 tree;
+    DockTabDrag          drag;
+    unsigned             clicks = 0;
+    unsigned             redraws = 0;
+    std::optional<Dock>  drop;
+    std::optional<Point> undocked;
+    Rect const           frame{70.F, 0.F, 180.F, 120.F};
+    std::array const     zones{DockDropZone{Dock::Left, {0.F, 0.F, 70.F, 24.F}}, DockDropZone{Dock::Right, {250.F, 0.F, 70.F, 24.F}}};
+    auto const           build = [&] {
         auto root = node("root");
         auto tab = node("panel.tab", zones.front().tabs);
         bind_button(tab, [&] { ++clicks; });
         drag.bind(
             tab, [&](Point point) { return dock_drop_target(frame, 25.F, zones, point); }, [&] { ++redraws; },
-            [&](Dock side, Point) { drop = side; });
+            [&](Dock side, Point) { drop = side; }, [&](Point point) { undocked = point; });
         root.add(std::move(tab));
         tree.replace(std::move(root));
         tree.arrange({0.F, 0.F, 320.F, 120.F});
@@ -512,7 +513,11 @@ void dock_tab_drag() {
     tree.dispatch(mouse(InputType::PointerDown, 10.F, 10.F, PointerButton::Left));
     tree.dispatch(mouse(InputType::PointerMove, 230.F, 62.F));
     tree.cancel();
-    expect(!drop && !drag.preview() && redraws == 4, "cancel clears the dock preview without committing");
+    expect(!drop && !undocked && !drag.preview() && redraws == 4, "cancel clears the dock preview without committing");
+    tree.dispatch(mouse(InputType::PointerDown, 10.F, 10.F, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 150.F, 62.F));
+    tree.dispatch(mouse(InputType::PointerUp, 150.F, 62.F, PointerButton::Left));
+    expect(undocked == Point{150.F, 62.F} && !drop && clicks == 1, "dropping away from the dock delivers the floating position");
 }
 
 } // namespace

@@ -241,6 +241,9 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     levels_.clear();
     undo_.clear();
     redo_.clear();
+    action_cursors_ = {};
+    action_revisions_.clear();
+    unsaved_actions_.reset();
     next_version_ = 1;
 }
 
@@ -297,8 +300,20 @@ AssetId ProjectAuthoringSession::add_level(LevelDocument document, std::string n
     level.saved_version = pristine ? level.version : 0;
     level.next_entity_id = document.next_entity_id;
     level.document = std::make_shared<LevelDocument const>(std::move(document));
-    if (!levels_.try_emplace(id, std::move(level)).second) {
+    auto const [entry, inserted] = levels_.try_emplace(id, std::move(level));
+    if (!inserted) {
         throw std::invalid_argument("A Level already has that identity.");
+    }
+    if (!pristine) {
+        try {
+            auto&       added = entry->second;
+            Transaction transaction;
+            transaction.levels.push_back({id, {nullptr, 0}, {std::move(added.document), std::exchange(added.version, 0)}});
+            perform(std::move(transaction), {});
+        } catch (...) {
+            levels_.erase(id);
+            throw;
+        }
     }
     return id;
 }
@@ -424,12 +439,44 @@ bool ProjectAuthoringSession::dirty(DocumentKey key) const {
         return settings_document() == key && settings_dirty();
     }
     auto const* level = find_level(key.id);
-    return level != nullptr && level->document && level->version != level->saved_version;
+    return level != nullptr && level->version != level->saved_version;
 }
 
 bool ProjectAuthoringSession::dirty() const {
     return settings_dirty() || assets_dirty() ||
            std::ranges::any_of(levels_, [&](auto const& entry) { return dirty({DocumentKind::Level, entry.first}); });
+}
+
+std::size_t ProjectAuthoringSession::unsaved_actions() const {
+    if (unsaved_actions_) {
+        return *unsaved_actions_;
+    }
+    // Each document has a revision path to its saved state. Count a transaction
+    // only once even if it touched multiple documents.
+    std::unordered_set<std::uint64_t> actions;
+    for (unsigned kind = 0; kind < action_cursors_.size(); ++kind) {
+        for (auto const& [id, cursor] : action_cursors_[kind]) {
+            if (cursor.current == cursor.saved || !dirty({static_cast<DocumentKind>(kind), id})) {
+                continue;
+            }
+            auto current = cursor.current;
+            auto saved = cursor.saved;
+            while (current != saved) {
+                auto&       later = current > saved ? current : saved;
+                auto const& revision = action_revisions_[later - 1];
+                actions.insert(revision.action);
+                later = revision.parent;
+            }
+        }
+    }
+    unsaved_actions_ = actions.size();
+    return *unsaved_actions_;
+}
+
+void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey key, std::uint64_t action) {
+    auto& cursor = action_cursors_[static_cast<unsigned>(key.kind)][key.id];
+    action_revisions_.push_back({action, cursor.current});
+    transaction.actions.push_back({key, cursor.current, action_revisions_.size()});
 }
 
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
@@ -550,7 +597,23 @@ SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCat
     if (transaction.levels.empty() && transaction.assets.empty() && !transaction.settings_before) {
         return {};
     }
-    undo_.push_back(std::move(transaction));
+    auto const first_revision = action_revisions_.size();
+    try {
+        auto const action = allocate_version();
+        for (auto const& level : transaction.levels) {
+            track_action(transaction, {DocumentKind::Level, level.id}, action);
+        }
+        for (auto const& asset : transaction.assets) {
+            track_action(transaction, {DocumentKind::Asset, asset.id}, action);
+        }
+        if (transaction.settings_before && project_) {
+            track_action(transaction, {DocumentKind::ProjectSettings, project_->descriptor().id}, action);
+        }
+        undo_.push_back(std::move(transaction));
+    } catch (...) {
+        action_revisions_.resize(first_revision);
+        throw;
+    }
     try {
         auto change = apply(undo_.back(), true, std::move(database));
         if (constexpr std::size_t history_limit = 64; undo_.size() > history_limit) {
@@ -560,6 +623,7 @@ SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCat
         return change;
     } catch (...) {
         undo_.pop_back();
+        action_revisions_.resize(first_revision);
         throw;
     }
 }
@@ -665,6 +729,11 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         composition_entity_ids_.swap(*composition_ids);
     }
     settings_ = std::move(next_settings);
+    for (auto const& action : transaction.actions) {
+        auto& cursor = action_cursors_[static_cast<unsigned>(action.key.kind)].at(action.key.id);
+        cursor.current = forward ? (transaction.discard ? cursor.saved : action.after) : action.before;
+    }
+    unsaved_actions_.reset();
     return result;
 }
 
@@ -694,7 +763,7 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
     Transaction transaction;
     transaction.discard = true;
     if (key.kind == DocumentKind::Level) {
-        auto const& level = require_level(key.id);
+        auto const& level = levels_.at(key.id);
         transaction.levels.push_back({key.id, {level.document, level.version}, {}});
     } else if (key.kind == DocumentKind::ProjectSettings) {
         transaction.settings_before = settings_;
@@ -707,6 +776,8 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
 SessionChange ProjectAuthoringSession::save(DocumentKey key, fs::path const& destination) {
     return save_documents(std::span(&key, 1U), destination);
 }
+
+SessionChange ProjectAuthoringSession::save(std::span<DocumentKey const> documents) { return save_documents(documents); }
 
 SessionChange ProjectAuthoringSession::save_all() {
     std::vector<DocumentKey> requested;
@@ -728,10 +799,10 @@ SessionChange ProjectAuthoringSession::save_all() {
 SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey const> requested, fs::path const& destination) {
     auto& project = require_project();
     struct LevelWrite {
-        AssetId             id;
-        NativeLevelSnapshot snapshot;
-        fs::path            path;
-        std::string         name;
+        AssetId                            id;
+        std::optional<NativeLevelSnapshot> snapshot;
+        fs::path                           path;
+        std::string                        name;
     };
     std::vector<LevelWrite>                   level_writes;
     std::vector<project::NativeDocumentWrite> documents;
@@ -760,7 +831,23 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
             plan.include(key.id);
             continue;
         }
-        auto const& level = require_level(key.id);
+        auto const* opened = find_level(key.id);
+        if (!opened) {
+            throw std::invalid_argument("The Level draft is unavailable.");
+        }
+        auto const& level = *opened;
+        if (!level.document) {
+            if (level.saved && destination.empty() && project.descriptor().startup_level != key.id) {
+                documents.push_back({.path = {},
+                                     .expected_contents = level.saved->contents,
+                                     .contents = {},
+                                     .previous_path = project.checked_level_path(level.saved->path)});
+                level_writes.push_back({key.id, std::nullopt, level.path, level.name});
+                result.documents.push_back(key);
+                continue;
+            }
+            throw std::invalid_argument("The Level draft is unavailable.");
+        }
         if (level.saved && !dirty(key) && destination.empty()) {
             continue;
         }
@@ -804,6 +891,13 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     if (next_settings) {
         saved_settings_ = std::move(*next_settings);
     }
+    for (auto const key : result.documents) {
+        auto& cursors = action_cursors_[static_cast<unsigned>(key.kind)];
+        if (auto const found = cursors.find(key.id); found != cursors.end()) {
+            found->second.saved = found->second.current;
+        }
+    }
+    unsaved_actions_.reset();
     return result;
 }
 
@@ -814,7 +908,7 @@ AssetId ProjectAuthoringSession::save_level_as(AssetId id, fs::path const& desti
         save({DocumentKind::Level, id}, path);
         return id;
     }
-    auto const fork = add_level(*level.document, path_name(path), path);
+    auto const fork = add_level(*level.document, path_name(path), path, {}, true);
     try {
         save({DocumentKind::Level, fork});
     } catch (...) {
@@ -881,6 +975,8 @@ void ProjectAuthoringSession::delete_level(AssetId id, AssetId replacement) {
     }
     project.delete_level(saved_level(id), replacement);
     levels_.erase(id);
+    action_cursors_[static_cast<unsigned>(DocumentKind::Level)].erase(id);
+    unsaved_actions_.reset();
     auto const affected = [id](Transaction const& transaction) { return std::ranges::contains(transaction.levels, id, &LevelChange::id); };
     // Transactions touching the deleted Level cannot be replayed atomically; preserve independent object history.
     std::erase_if(undo_, affected);

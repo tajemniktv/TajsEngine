@@ -7,7 +7,7 @@
 namespace tajs::editor {
 enum class DockSide { Left, Right, Bottom };
 
-enum class DockPanel { Outliner, Details, Content };
+enum class DockPanel { Outliner, Details, Content, OutputLog, Diagnostics };
 
 struct WorkspacePreferences {
     int       left_dock_width = 224;

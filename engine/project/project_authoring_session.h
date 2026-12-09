@@ -56,6 +56,7 @@ public:
     [[nodiscard]] bool assets_dirty() const;
     [[nodiscard]] bool dirty(DocumentKey key) const;
     [[nodiscard]] bool dirty() const;
+    [[nodiscard]] std::size_t unsaved_actions() const;
 
     [[nodiscard]] Levels const& levels() const { return levels_; }
     [[nodiscard]] SessionLevel const* find_level(assets::AssetId id) const;
@@ -74,6 +75,7 @@ public:
     [[nodiscard]] bool can_redo() const { return !redo_.empty(); }
 
     SessionChange save(DocumentKey key, std::filesystem::path const& destination = {});
+    SessionChange save(std::span<DocumentKey const> documents);
     SessionChange save_all();
     assets::AssetId save_level_as(assets::AssetId id, std::filesystem::path const& destination);
     assets::AssetId relocate_level(assets::AssetId id, std::filesystem::path const& destination, std::optional<std::string> name = {},
@@ -95,11 +97,23 @@ private:
         assets::AssetId                    id;
         std::optional<assets::AssetRecord> before, after;
     };
+    struct ActionChange {
+        DocumentKey key;
+        std::size_t before, after;
+    };
     struct Transaction {
-        std::vector<LevelChange> levels;
-        std::vector<AssetChange> assets;
-        SettingsVersion          settings_before, settings_after;
-        bool                     discard = false;
+        std::vector<LevelChange>  levels;
+        std::vector<AssetChange>  assets;
+        SettingsVersion           settings_before, settings_after;
+        std::vector<ActionChange> actions;
+        bool                      discard = false;
+    };
+    struct ActionRevision {
+        std::uint64_t action;
+        std::size_t   parent;
+    };
+    struct ActionCursor {
+        std::size_t current = 0, saved = 0;
     };
 
     [[nodiscard]] SessionLevel& require_level(assets::AssetId id);
@@ -113,6 +127,7 @@ private:
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
+    void track_action(Transaction& transaction, DocumentKey key, std::uint64_t action);
 
     std::unique_ptr<NativeProject>                                         project_;
     AssetCatalog                                                           database_ = std::make_shared<assets::AssetDatabase const>();
@@ -124,6 +139,9 @@ private:
     mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;
     Levels                                                                 levels_;
     std::deque<Transaction>                                                undo_, redo_;
-    std::uint64_t                                                          next_version_ = 1;
+    std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3> action_cursors_;
+    std::vector<ActionRevision>                                                           action_revisions_;
+    mutable std::optional<std::size_t>                                                    unsaved_actions_;
+    std::uint64_t                                                                         next_version_ = 1;
 };
 } // namespace tajs::scene

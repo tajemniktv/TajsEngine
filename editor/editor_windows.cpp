@@ -34,11 +34,8 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
                 case WindowRole::Document:
                     workspace.close_active_document();
                     break;
-                case WindowRole::Preferences:
-                    workspace.command({.action = Action::ClosePreferences});
-                    break;
-                case WindowRole::Diagnostics:
-                    workspace.command({.action = Action::CloseDiagnostics});
+                case WindowRole::Panel:
+                    workspace.close_panel();
                     break;
             }
             return 0;
@@ -69,6 +66,8 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
         window.set_shortcuts(bindings);
         window.use_client_caption([this](POINT point) { return workspace.caption_interactive(dip_point(point)); },
                                   [this](POINT point) { return workspace.caption_maximize(dip_point(point)); });
+    } else {
+        window.set_move_completed([this](core::Point screen) { workspace.finish_window_drag(screen); });
     }
 }
 

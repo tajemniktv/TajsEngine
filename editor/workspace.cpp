@@ -18,9 +18,10 @@ namespace tajs::editor {
 using namespace ui;
 
 namespace {
-constexpr std::array pane_names{L"Outliner", L"Details", L"Content"};
+constexpr std::array pane_names{L"Outliner", L"Details", L"Content", L"Output Log", L"Diagnostics"};
 constexpr auto       viewport_overlay = ui::rgb(0x181829, .88F);
 constexpr float      full_toolbar_width = 1160.0F;
+constexpr float      save_toolbar_width = 650.0F;
 constexpr float      compact_title_width = 980.0F;
 constexpr float title_tools_start(float const width) { return width - (width < compact_title_width ? 206.0F : 265.0F); }
 
@@ -38,6 +39,9 @@ WorkspacePreferences& show_dock(WorkspacePreferences& layout, DockPanel panel, s
             case DockPanel::Content:
                 layout.assets_visible = true;
                 return &layout.content_dock;
+            case DockPanel::OutputLog:
+            case DockPanel::Diagnostics:
+                return nullptr;
         }
         return nullptr;
     }();
@@ -285,14 +289,12 @@ bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::Entit
 }
 
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
-    auto const* tab = preferences_view ? nullptr : active_tab();
+    auto const* tab = active_tab();
     bool const  level = tab && tab->document.kind == scene::DocumentKind::Level;
     bool const  graph = tab && tab->level_state;
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
-        case Action::Save:
-            return tab != nullptr;
         case Action::SaveAs:
         case Action::ViewModeMenu:
         case Action::SetOutput:
@@ -331,8 +333,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::ProjectSettings:
         case Action::ProjectLevels:
             return project_open;
-        case Action::SaveProject:
-            return project_open || !document_tabs.empty() || !native_assets().records().empty();
+        case Action::Save:
+            return project_open || active_document(scene::DocumentKind::Level) || unsaved_actions > 0;
         case Action::Undo:
             return can_undo;
         case Action::Redo:
@@ -348,19 +350,13 @@ void Workspace::State::send(Event event) {
     if (!history && !command_available(event.action, event.entity != 0)) {
         return;
     }
-    if (event.action == Action::Save) {
-        if (auto const* tab = active_tab()) {
-            send_document({.action = DocumentAction::Save, .view = tab->view, .document = tab->document});
-        }
-        return;
-    }
     if (event.action == Action::DeleteObject && !event.entity && object && !level_view().selected_component.empty()) {
         send_asset({.action = AssetAction::RemoveComponent, .property = level_view().selected_component, .entity = object->id});
         return;
     }
     switch (event.action) {
         case Action::SaveAs:
-        case Action::SaveProject:
+        case Action::Save:
         case Action::Close:
         case Action::NewLevel:
         case Action::OpenFile:
@@ -389,6 +385,13 @@ void Workspace::State::send_document(DocumentCommand command) {
     }
 }
 
+void Workspace::State::send_panel(PanelCommand command) {
+    flush_edit();
+    if (command_sink) {
+        command_sink(std::move(command));
+    }
+}
+
 void Workspace::State::open_document(scene::DocumentKind kind, assets::AssetId id) {
     send_document({.action = DocumentAction::Open, .document = {.kind = kind, .id = id}});
 }
@@ -409,8 +412,8 @@ LevelDocumentViewState& Workspace::State::level_view() {
 }
 
 void Workspace::State::update_title() const {
-    if (diagnostics_detached) {
-        window.title(L"Diagnostics");
+    if (detached_panel) {
+        window.title(pane_names[static_cast<unsigned>(*detached_panel)]);
         return;
     }
     auto const* tab = active_tab();
@@ -448,7 +451,7 @@ void Workspace::State::build_header(Item& root) {
         };
     style_button(command(title, {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, L"File", Action::Open), Icon::None, false, false,
                  false, true);
-    if (width >= full_toolbar_width) {
+    if (width >= save_toolbar_width) {
         style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
         auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
@@ -456,6 +459,8 @@ void Workspace::State::build_header(Item& root) {
         auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
         style_button(redo, Icon::Redo, false, true, true);
         tooltips[redo.id] = L"Redo (Ctrl+Y)";
+    }
+    if (width >= full_toolbar_width) {
         style_button(button(
                          title, "title.add", {.x = 410.0F, .y = 8.0F, .width = 88.0F, .height = 28.0F}, L"Add",
                          [this] { send({.action = Action::AddMenu}); }, command_available(Action::AddMenu)),
@@ -463,7 +468,10 @@ void Workspace::State::build_header(Item& root) {
     }
     float const controls = title_tools_start(width);
     auto const  name_width = TextLine(project_name, 27.0F).width() + 4.0F;
-    float const label_x = std::max(width >= full_toolbar_width ? 507.F : 254.F, (width - name_width) / 2.0F);
+    float const label_x = std::max(width >= full_toolbar_width   ? 507.F
+                                   : width >= save_toolbar_width ? 410.F
+                                                                 : 254.F,
+                                   (width - name_width) / 2.0F);
     if (controls > label_x + 70.0F) {
         label(title, "title.project", {.x = label_x, .y = 0.0F, .width = controls - label_x - 8.0F, .height = 44.0F}, project_name, muted);
     }
@@ -472,33 +480,31 @@ void Workspace::State::build_header(Item& root) {
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
     style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
-                        [this] {
-                            send({.action = active_document(scene::DocumentKind::ProjectSettings) && !preferences_view
-                                                ? Action::ProjectSettings
-                                                : Action::Preferences});
-                        }),
-                 Icon::Settings, preferences_view || active_document(scene::DocumentKind::ProjectSettings), true, true);
-    style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
-                        [this] {
-                            if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
-                                status = L"Could not minimize the window.";
-                                request();
-                            }
-                        }),
-                 Icon::Minimize, false, true, true);
-    bool const maximized = IsZoomed(window.handle());
-    style_button(button(title, "title.maximize", {.x = width - 80.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F},
-                        maximized ? L"Restore window" : L"Maximize window",
-                        [this] {
-                            bool const restore = IsZoomed(window.handle()) != FALSE;
-                            if (!PostMessageW(window.handle(), WM_SYSCOMMAND, restore ? SC_RESTORE : SC_MAXIMIZE, 0)) {
-                                status = restore ? L"Could not restore the window." : L"Could not maximize the window.";
-                                request();
-                            }
-                        }),
-                 maximized ? Icon::Restore : Icon::Maximize, false, true, true);
-    style_button(command(title, {.x = width - 42.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Close window", Action::Close),
-                 Icon::Close, false, true, true);
+                        [this] { send({.action = Action::Preferences}); }),
+                 Icon::Settings, active_tab() && active_tab()->document.kind == scene::DocumentKind::ProjectSettings, true, true);
+    if (!detached_document) {
+        style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
+                            [this] {
+                                if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
+                                    status = L"Could not minimize the window.";
+                                    request();
+                                }
+                            }),
+                     Icon::Minimize, false, true, true);
+        bool const maximized = IsZoomed(window.handle());
+        style_button(button(title, "title.maximize", {.x = width - 80.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F},
+                            maximized ? L"Restore window" : L"Maximize window",
+                            [this] {
+                                bool const restore = IsZoomed(window.handle()) != FALSE;
+                                if (!PostMessageW(window.handle(), WM_SYSCOMMAND, restore ? SC_RESTORE : SC_MAXIMIZE, 0)) {
+                                    status = restore ? L"Could not restore the window." : L"Could not maximize the window.";
+                                    request();
+                                }
+                            }),
+                     maximized ? Icon::Restore : Icon::Maximize, false, true, true);
+        style_button(command(title, {.x = width - 42.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Close window", Action::Close),
+                     Icon::Close, false, true, true);
+    }
 
     build_document_tabs(root);
 }
@@ -509,9 +515,7 @@ void Workspace::State::build_document_tabs(Item& root) {
     tabs.clip_children = true;
     constexpr float margin = 4.F, min_tab = 108.F, max_tab = 176.F, close_width = 24.F;
     constexpr float action_width = 32.F;
-    auto const*     current = active_tab();
-    bool const      has_level = current && current->document.kind == scene::DocumentKind::Level;
-    auto const      actions = action_width * (1.0F + (content.levels().empty() ? 0.0F : 1.0F) + (has_level ? 1.0F : 0.0F));
+    auto const      actions = action_width * (1.0F + (content.levels().empty() ? 0.0F : 1.0F));
     auto const      available = std::max(0.F, width - 14.F - actions - 2.F * margin);
     auto const      selected = std::ranges::find(document_tabs, active_view, &DocumentTab::view);
     auto const      index =
@@ -523,12 +527,20 @@ void Workspace::State::build_document_tabs(Item& root) {
         auto const& tab = document_tabs[i];
         auto const  active = tab.view == active_view;
         auto const  title = tab.title + (tab.dirty ? L" *" : L"");
-        style_button(button(
-                         tabs, key("document.tab", tab.view), {.x = x, .y = 2.F, .width = tab_width - close_width - margin, .height = 27.F},
-                         title,
-                         [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Activate, view, document}); },
-                         true, active, Role::Tab),
-                     Icon::None, active, false, true);
+        auto&       handle = button(
+            tabs, key("document.tab", tab.view), {.x = x, .y = 2.F, .width = tab_width - close_width - margin, .height = 27.F}, title,
+            [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Activate, view, document}); }, true, active,
+            Role::Tab);
+        style_button(handle, Icon::None, active, false, true);
+        if (!detached_document) {
+            ui::bind_drag(
+                handle, document_drag, [](std::optional<Point>) {},
+                [this, view = tab.view, document = tab.document](Point point) {
+                    if (point.y < 38.F || point.y > 89.F || point.x < 0.F || point.x >= width) {
+                        send_document({DocumentAction::Detach, view, document, window.screen_point(point)});
+                    }
+                });
+        }
         style_button(button(tabs, key("document.close", tab.view),
                             {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
                             L"Close " + tab.title,
@@ -560,16 +572,6 @@ void Workspace::State::build_document_tabs(Item& root) {
         style_button(button(tabs, "document.browse_levels", {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F},
                             L"Browse project levels", [this] { send({.action = Action::ProjectLevels, .index = 1}); }),
                      Icon::List, false, true, true);
-        x += action_width;
-    }
-    if (has_level) {
-        auto const action = detached_document ? DocumentAction::Dock : DocumentAction::Detach;
-        auto const label = detached_document ? L"Dock in workspace" : L"Detach to window";
-        style_button(button(tabs, "document.host", {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, label,
-                            [this, action, view = current->view, document = current->document] {
-                                send_document({.action = action, .view = view, .document = document});
-                            }),
-                     Icon::Layout, false, true, true);
         x += action_width;
     }
     style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Level", Action::NewLevel),
@@ -737,28 +739,54 @@ std::optional<ui::Dock> Workspace::State::dock_target(DockPanel panel, Point pos
     const std::array zones{ui::DockDropZone{ui::Dock::Left, box(regions_.left_dock.tabs)},
                            ui::DockDropZone{ui::Dock::Right, box(regions_.right_dock.tabs)},
                            ui::DockDropZone{ui::Dock::Bottom, box(regions_.drawer_tabs)}};
-    auto const       eligible = std::span{zones}.first(panel == DockPanel::Content ? zones.size() : zones.size() - 1U);
+    auto const       all = std::span{zones};
+    auto const       eligible = panel == DockPanel::Content ? all : panel >= DockPanel::OutputLog ? all.last(1) : all.first(2);
     return ui::dock_drop_target(box(regions_.viewport_frame), dock_drop_size, eligible, position);
 }
 
+void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side, std::optional<DockPanel> before) {
+    auto next = layout;
+    if (panel >= DockPanel::OutputLog) {
+        next.output_log_visible = panel == DockPanel::OutputLog;
+        diagnostics_visible = panel == DockPanel::Diagnostics;
+        if (next.content_dock == DockSide::Bottom) {
+            next.assets_visible = false;
+        }
+    } else {
+        if (before) {
+            move_dock_tab_before(next, panel, *before);
+        }
+        show_dock(next, panel, side);
+        if (panel == DockPanel::Content && next.content_dock == DockSide::Bottom) {
+            diagnostics_visible = false;
+        }
+    }
+    focus_viewport = false;
+    apply_layout(next);
+}
+
 void Workspace::State::dock_drag(Item& item, DockPanel panel) {
+    auto const id = item.id;
     docking_drag.bind(
         item, [this, panel](Point position) { return dock_target(panel, position); }, [this] { request(false); },
         [this, panel](ui::Dock target, Point position) {
             auto const side = target == ui::Dock::Left ? DockSide::Left : target == ui::Dock::Right ? DockSide::Right : DockSide::Bottom;
-            auto       next = layout;
-            for (auto const other : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
-                auto const id = key("dock.pane", static_cast<unsigned>(other));
-                if (auto const* tab = tree.find(id); tab && tab->bounds.contains(position) && other != panel) {
-                    move_dock_tab_before(next, panel, other);
-                    break;
+            std::optional<DockPanel> before;
+            if (panel < DockPanel::OutputLog) {
+                for (auto const other : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
+                    if (auto const* tab = tree.find(key("dock.pane", static_cast<unsigned>(other)));
+                        tab && tab->bounds.contains(position) && other != panel) {
+                        before = other;
+                        break;
+                    }
                 }
             }
-            show_dock(next, panel, side);
-            if (side == DockSide::Bottom) {
-                diagnostics_visible = false;
+            place_panel(panel, side, before);
+        },
+        [this, panel, id](Point position) {
+            if (auto const* source = tree.find(id); source && !source->bounds.contains(position)) {
+                send_panel({PanelAction::Detach, panel, window.screen_point(position)});
             }
-            apply_layout(next);
         });
 }
 
@@ -792,30 +820,51 @@ void Workspace::State::build_chrome(Item& root) {
     auto const tabs = box(regions_.drawer_tabs);
     if (tabs.width > 0.0F) {
         auto&      drawer = region(root, "drawer.tabs", Role::TabList, tabs, L"Drawer", header);
-        auto const add_tab = [&](unsigned position, std::wstring label, Action action, Icon icon, bool selected) {
+        auto const add_tab = [&](unsigned position, DockPanel panel, Action action, Icon icon, bool selected) {
+            bool const floating = floating_panels.test(static_cast<unsigned>(panel));
             auto const cell = std::min(118.0F, std::max(1.0F, tabs.width - 16.0F) / 3.0F);
             auto&      tab = button(
                 drawer, action_id(action),
-                {.x = 8.0F + static_cast<float>(position) * cell, .y = 4.0F, .width = cell - 3.0F, .height = 27.0F}, std::move(label),
-                [this, action] { send({.action = action}); }, true, selected, Role::Tab);
-            style_button(tab, icon, selected, cell < 72.0F, true);
-            if (action == Action::ShowAssets && layout.content_dock == DockSide::Bottom) {
-                dock_drag(tab, DockPanel::Content);
+                {.x = 8.0F + static_cast<float>(position) * cell, .y = 4.0F, .width = cell - 3.0F, .height = 27.0F},
+                pane_names[static_cast<unsigned>(panel)],
+                [this, action, panel, floating] {
+                    if (floating) {
+                        send_panel({PanelAction::Activate, panel});
+                    } else {
+                        send({.action = action});
+                    }
+                },
+                true, selected && !floating, Role::Tab);
+            style_button(tab, icon, selected && !floating, cell < 72.0F, true);
+            if (!floating) {
+                dock_drag(tab, panel);
             }
         };
-        add_tab(0U, L"Content", Action::ShowAssets, Icon::Folder, layout.assets_visible);
-        add_tab(1U, L"Output Log", Action::ToggleOutputLog, Icon::Log, layout.output_log_visible);
-        add_tab(2U, L"Diagnostics", Action::ToggleDiagnostics, Icon::Diagnostics, diagnostics_visible);
+        add_tab(0U, DockPanel::Content, Action::ShowAssets, Icon::Folder, layout.assets_visible);
+        add_tab(1U, DockPanel::OutputLog, Action::ToggleOutputLog, Icon::Log, layout.output_log_visible);
+        add_tab(2U, DockPanel::Diagnostics, Action::ToggleDiagnostics, Icon::Diagnostics, diagnostics_visible);
     }
+}
+
+void Workspace::State::build_status(Item& root) {
     auto& footer =
         region(root, "workspace.status", Role::Group, {.x = 0.0F, .y = height - 27.0F, .width = width, .height = 27.0F}, L"Status", header);
     footer.on_paint = [](Item const& self, DrawList& out) {
         out.rectangle(self.bounds, header);
         out.rectangle({.x = 0.0F, .y = self.bounds.y, .width = self.bounds.width, .height = 1.0F}, border);
     };
-    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = std::max(0.0F, width - 230.0F), .height = 27.0F}, status, muted);
+    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = std::max(0.0F, width - 310.0F), .height = 27.0F}, status, muted);
+    label(footer, "status.save", {.x = width - 293.F, .y = 0.F, .width = 106.F, .height = 27.F},
+          unsaved_actions ? std::format(L"Unsaved ({})", unsaved_actions) : L"Saved", unsaved_actions ? warning : muted);
     label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = 27.0F},
           std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load.gpu), percentage(system_load.cpu)), muted);
+}
+
+void Workspace::State::build_document_commands(Item& root) {
+    auto& toolbar = region(root, "workspace.document_commands", Role::Group, {0.F, 0.F, width, 36.F}, L"Project commands", header);
+    style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
+    style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
+    style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
 }
 
 void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable, bool viewport_owner) {
@@ -884,28 +933,55 @@ void Workspace::State::arrange_workspace() {
     tooltips.clear();
     asset_drop_targets.clear();
     RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
-    regions_ = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
+    auto       docks = layout;
+    docks.outliner_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Outliner));
+    docks.details_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Details));
+    docks.assets_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Content));
+    docks.output_log_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::OutputLog));
+    regions_ = workspace_layout(client, docks, focus_viewport,
+                                diagnostics_visible && !floating_panels.test(static_cast<unsigned>(DockPanel::Diagnostics)));
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
     auto const* tab = active_tab();
-    if (diagnostics_detached && diagnostics_view) {
-        regions_.viewport = {};
-        build_diagnostics_workspace(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F});
-    } else if (preferences_view) {
-        float const top = preferences_detached ? 3.F : 86.F;
-        if (!preferences_detached) {
-            build_header(root);
+    if (detached_panel) {
+        regions_ = {};
+        Box const area{3.F, 3.F, width - 6.F, height - 33.F};
+        switch (*detached_panel) {
+            case DockPanel::Outliner:
+                build_outliner(root, area);
+                break;
+            case DockPanel::Details:
+                build_details(root, area);
+                break;
+            case DockPanel::Content:
+                regions_.assets = {3, 3, client.right - 3, client.bottom - 30};
+                build_content(root, area);
+                build_reference_results(root);
+                break;
+            case DockPanel::OutputLog:
+                build_log(root, area);
+                break;
+            case DockPanel::Diagnostics:
+                build_diagnostics_workspace(root, area);
+                break;
         }
-        build_preferences(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F});
     } else if (tab && tab->document.kind == scene::DocumentKind::ProjectSettings) {
-        float const top = detached_document ? 3.F : 86.F;
-        if (!detached_document) {
+        float const top = detached_document ? 39.F : 86.F;
+        if (detached_document) {
+            build_document_commands(root);
+        } else {
             build_header(root);
         }
-        build_project_settings_document(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F}, *tab);
+        Box const bounds{3.F, top, width - 6.F, height - top - 30.F};
+        if (tab->project_settings && tab->project_settings_state->project_selected) {
+            build_project_settings_document(root, bounds, *tab);
+        } else if (preferences_view) {
+            build_preferences(root, bounds);
+        }
     } else if (detached_document && !active_document(scene::DocumentKind::Level)) {
         if (tab) {
-            build_asset_document(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F}, *tab);
+            build_document_commands(root);
+            build_asset_document(root, {3.F, 39.F, width - 6.F, height - 69.F}, *tab);
         }
     } else {
         build_header(root);
@@ -938,11 +1014,12 @@ void Workspace::State::arrange_workspace() {
             build_log(root, b);
         }
         if (auto const b = box(regions_.diagnostics); b.width > 0.0F) {
-            build_diagnostics(root, b);
+            build_diagnostics_workspace(root, b);
         }
         build_chrome(root);
         build_reference_results(root);
     }
+    build_status(root);
     build_modal(root);
     build_menu(root);
     tree.replace(std::move(root));
@@ -974,8 +1051,7 @@ void Workspace::resize(float const w, float const h) {
 
 Rect Workspace::viewport_rect() {
     state_->arrange_workspace();
-    return !state_->preferences_view && state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport)
-                                                                                            : Rect{};
+    return state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport) : Rect{};
 }
 
 bool Workspace::viewport_interactive(Point point) {
@@ -987,14 +1063,14 @@ bool Workspace::viewport_interactive(Point point) {
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
     s.arrange_workspace();
-    return !s.preferences_view && !s.active_document(scene::DocumentKind::ProjectSettings) && !s.modal && !s.popup_menu.open() &&
+    return (!s.active_tab() || s.active_tab()->document.kind != scene::DocumentKind::ProjectSettings) && !s.modal && !s.popup_menu.open() &&
            State::box(s.regions_.assets).contains(point);
 }
 
 bool Workspace::caption_interactive(Point p) const {
+    float const toolbar_end = state_->width >= full_toolbar_width ? 498.F : state_->width >= save_toolbar_width ? 400.F : 244.F;
     return !state_->modal && !state_->popup_menu.open() && p.y >= 0.0F && p.y < 44.0F &&
-           !(p.y >= 7.0F && p.y < 37.0F &&
-             ((p.x >= 170.0F && p.x < (state_->width >= full_toolbar_width ? 487.F : 244.F)) || p.x >= title_tools_start(state_->width)));
+           !(p.y >= 7.0F && p.y < 37.0F && ((p.x >= 170.0F && p.x < toolbar_end) || p.x >= title_tools_start(state_->width)));
 }
 
 bool Workspace::caption_maximize(Point p) const {
@@ -1234,6 +1310,13 @@ void Workspace::set_status(std::wstring value) {
     s.request(false);
 }
 
+void Workspace::set_unsaved_actions(std::size_t count) {
+    if (state_->unsaved_actions != count) {
+        state_->unsaved_actions = count;
+        state_->request();
+    }
+}
+
 void Workspace::set_system_load(platform::SystemLoad value) {
     auto& s = *state_;
     if (s.system_load == value) {
@@ -1269,15 +1352,9 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         return;
     }
     s.completed_frame = std::move(completed);
-    auto const& timings = s.completed_frame->timings;
-    auto const& plan = s.completed_frame->plan;
-    auto const  samples = s.completed_frame->path_samples_total;
-    auto const  provider = renderer::provider_label(plan.output_producer.effective);
-    bool const  diagnostics_layout = s.diagnostics_visible && s.timings.available != timings.available;
-    bool const  diagnostics_changed =
-        s.diagnostics_visible && (diagnostics_layout || s.timings.milliseconds != timings.milliseconds || s.provider != provider);
-    s.timings = timings;
-    s.provider = provider;
+    auto const&  timings = s.completed_frame->timings;
+    auto const&  plan = s.completed_frame->plan;
+    auto const   samples = s.completed_frame->path_samples_total;
     std::wstring gpu_timing = L"Scene GPU —";
     std::wstring sample_progress;
     if (plan.available() && plan.path_transport) {
@@ -1295,7 +1372,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
             break;
         }
     }
-    if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback || diagnostics_changed) {
+    if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {
         s.gpu_timing = std::move(gpu_timing);
         s.sample_progress = std::move(sample_progress);
         s.fallback = std::move(fallback);
@@ -1308,23 +1385,12 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         if (auto* readout = s.tree.find("viewport.fallback")) {
             readout->label = s.fallback;
         }
-        if (diagnostics_changed && !diagnostics_layout) {
-            if (auto* readout = s.tree.find("diagnostics.provider")) {
-                readout->label = L"Provider: " + s.provider;
-            }
-            for (unsigned stage = 0U; stage < timings.available.size(); ++stage) {
-                if (auto* readout = s.tree.find(State::key("diagnostics.time", stage))) {
-                    readout->label = std::format(L"{:.2f} ms", timings.milliseconds[stage]);
-                }
-            }
-        }
-        s.request(diagnostics_layout);
+        s.request(false);
     }
 }
 
-void Workspace::bind_diagnostics(std::shared_ptr<DiagnosticsView> view, bool detached) {
+void Workspace::bind_diagnostics(std::shared_ptr<DiagnosticsView> view) {
     state_->diagnostics_view = std::move(view);
-    state_->diagnostics_detached = detached;
     state_->request();
 }
 
@@ -1334,10 +1400,98 @@ void Workspace::refresh_diagnostics() {
         s.diagnostics_revision = s.diagnostics_view->revision;
         bool const hud_changed = s.diagnostics_hud != s.diagnostics_view->settings.show_hud;
         s.diagnostics_hud = s.diagnostics_view->settings.show_hud;
-        if (s.diagnostics_detached || s.diagnostics_visible || hud_changed) {
+        if (diagnostics_visible() || hud_changed) {
             s.request();
         }
     }
+}
+
+bool Workspace::diagnostics_visible() const {
+    auto const& s = *state_;
+    return s.detached_panel == DockPanel::Diagnostics ||
+           (!s.focus_viewport && s.diagnostics_visible && !s.floating_panels.test(static_cast<unsigned>(DockPanel::Diagnostics)) &&
+            (!s.active_tab() || s.active_tab()->document.kind != scene::DocumentKind::ProjectSettings));
+}
+
+void Workspace::bind_panel(DockPanel panel) {
+    state_->detached_panel = panel;
+    state_->update_title();
+    state_->request();
+}
+
+void Workspace::set_floating_panels(std::bitset<5> panels) {
+    if (state_->floating_panels != panels) {
+        state_->floating_panels = panels;
+        state_->request();
+    }
+}
+
+void Workspace::finish_window_drag(core::Point screen) {
+    auto& s = *state_;
+    if (s.detached_panel) {
+        s.send_panel({PanelAction::Dock, *s.detached_panel, screen});
+    } else if (auto const* tab = s.active_tab()) {
+        s.send_document({DocumentAction::Dock, tab->view, tab->document, screen});
+    }
+}
+
+void Workspace::close_panel() {
+    if (state_->detached_panel && !state_->modal) {
+        state_->send_panel({PanelAction::Close, *state_->detached_panel});
+    }
+}
+
+void Workspace::hide_panel(DockPanel panel) {
+    auto& s = *state_;
+    auto  next = s.layout;
+    switch (panel) {
+        case DockPanel::Outliner:
+            next.outliner_visible = false;
+            break;
+        case DockPanel::Details:
+            next.details_visible = false;
+            break;
+        case DockPanel::Content:
+            next.assets_visible = false;
+            break;
+        case DockPanel::OutputLog:
+            next.output_log_visible = false;
+            break;
+        case DockPanel::Diagnostics:
+            s.diagnostics_visible = false;
+            break;
+    }
+    s.apply_layout(next);
+}
+
+bool Workspace::dock_panel(DockPanel panel, core::Point screen) {
+    auto&      s = *state_;
+    auto const point = s.window.client_point(screen);
+    if (!point) {
+        return false;
+    }
+    s.arrange_workspace();
+    auto const dock = s.dock_target(panel, *point);
+    if (!dock) {
+        return false;
+    }
+    s.place_panel(panel, *dock == ui::Dock::Left ? DockSide::Left : *dock == ui::Dock::Right ? DockSide::Right : DockSide::Bottom);
+    return true;
+}
+
+bool Workspace::document_drop_target(core::Point screen) const {
+    auto const point = state_->window.client_point(screen);
+    return point && point->y >= WorkspaceLayout::toolbar_height && point->y < WorkspaceLayout::dock_top;
+}
+
+void Workspace::transfer_panel_state(DockPanel panel, Workspace const& source) {
+    if (panel == DockPanel::Content) {
+        state_->content = source.state_->content;
+    } else if (panel == DockPanel::OutputLog) {
+        state_->log_y = source.state_->log_y;
+        state_->log_selected = source.state_->log_selected;
+    }
+    state_->request();
 }
 
 void Workspace::show_inspector() {
@@ -1444,9 +1598,9 @@ void Workspace::show_open_menu() {
                                .enabled = s.command_available(action)};
     };
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
-                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::SaveProject),
-                 entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                 entry(Action::ProjectLevels, L"Project levels\u2026"), entry(Action::ProjectSettings)});
+                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
+                 entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
+                 entry(Action::ProjectSettings)});
 }
 
 void Workspace::show_add_menu() {

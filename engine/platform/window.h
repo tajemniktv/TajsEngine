@@ -36,7 +36,12 @@ public:
     using PointTest = std::function<bool(POINT)>;
     using UiHandler = std::function<bool(core::InputEvent const&)>;
     using CaretQuery = std::function<std::optional<core::Rect>()>;
+    using MoveCompleted = std::function<void(core::Point screen)>;
     void use_client_caption(PointTest draggable, PointTest maximize_button);
+    void set_move_completed(MoveCompleted callback);
+    void place_near(core::Point screen) const;
+    [[nodiscard]] std::optional<core::Point> screen_point(core::Point dip) const;
+    [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
     using FileDrop = std::function<void(POINT, std::vector<std::filesystem::path>)>;
@@ -83,6 +88,9 @@ private:
     UiHandler                 ui_input_;
     PointTest                 scene_hit_;
     CaretQuery                caret_;
+    MoveCompleted             move_completed_;
+    RECT                      move_start_{};
+    bool                      moving_window_ = false;
     FileDrop                  file_drop_;
     RECT                      scene_region_{};
     HACCEL                    shortcuts_ = nullptr;

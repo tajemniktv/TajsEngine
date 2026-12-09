@@ -9,6 +9,7 @@
 #include <variant>
 
 namespace tajs::editor {
+enum class DockPanel;
 struct Event {
     Action          action;
     int             index = 0;
@@ -90,12 +91,21 @@ struct AssetEvent {
     std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
 };
 
-enum class DocumentAction { Open, Activate, Close, Save, Detach, Dock };
+enum class DocumentAction { Open, Activate, Close, Detach, Dock };
 
 struct DocumentCommand {
-    DocumentAction     action;
-    ViewId             view = 0;
-    scene::DocumentKey document{};
+    DocumentAction             action;
+    ViewId                     view = 0;
+    scene::DocumentKey         document{};
+    std::optional<core::Point> screen_drop{};
+};
+
+enum class PanelAction { Detach, Dock, Close, Activate };
+
+struct PanelCommand {
+    PanelAction                action;
+    DockPanel                  panel;
+    std::optional<core::Point> screen_drop{};
 };
 
 struct ProjectSettingsCommand {
@@ -106,7 +116,7 @@ struct ProjectSettingsCommand {
     bool                        diagnostics = false;
 };
 
-using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand, ProjectSettingsCommand>;
+using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand, ProjectSettingsCommand, PanelCommand>;
 using WorkspaceCommandSink = std::function<void(WorkspaceCommand)>;
 
 } // namespace tajs::editor

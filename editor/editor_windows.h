@@ -19,7 +19,7 @@ struct ImageBinding;
 namespace tajs::editor {
 class AssetThumbnails;
 
-enum class WindowRole { Main, Document, Preferences, Diagnostics };
+enum class WindowRole { Main, Document, Panel };
 
 struct WindowExtent {
     SIZE  client{};
@@ -60,6 +60,8 @@ public:
     bool                                 viewport_waits_for_ui = false;
     bool                                 dirty = true;
     bool                                 closing = false;
+    std::optional<DockPanel>             panel;
+    HostId                               panel_source = main_document_host;
     renderer::RenderDiagnosticContext    diagnostic_context;
     std::uint64_t                        scene_renderer_id = 0;
     std::uint64_t                        scene_image_id = 0;

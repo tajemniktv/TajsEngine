@@ -333,7 +333,8 @@ void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
     unsigned count = 0;
     if (auto const* snapshot = state.snapshot()) {
         for (auto event = snapshot->events.rbegin(); event != snapshot->events.rend() && count < 150; ++event) {
-            bool const relevant = shaders ? event->category == Category::Shader || event->category == Category::Pipeline
+            bool const pending_span = event->kind == EventKind::CpuSpan && event->status == Status::Pending;
+            bool const relevant = shaders ? !pending_span && (event->category == Category::Shader || event->category == Category::Pipeline)
                                           : event->kind == EventKind::Diagnostic || event->status == Status::Error ||
                                                 event->status == Status::Canceled || event->status == Status::Dropped;
             if (relevant) {
@@ -502,16 +503,28 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
 
     static constexpr std::array names{L"Overview", L"Timeline",         L"CPU",         L"GPU",      L"Presentation",    L"Startup",
                                       L"Memory",   L"Shaders and rays", L"Diagnostics", L"Captures", L"Device and tools"};
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        button(
-            shell, key("diagnostics.page", i), {.x = 14.F, .y = 113.F + 29.F * static_cast<float>(i), .width = 150.F, .height = 26.F},
-            names[i],
-            [this, state, i] {
-                state->page = static_cast<DiagnosticsPage>(i);
-                state->scroll_y = 0;
-                request();
-            },
-            true, static_cast<std::size_t>(state->page) == i);
+    auto const                  select_page = [this, state](std::size_t page) {
+        state->page = static_cast<DiagnosticsPage>(page);
+        state->scroll_y = 0;
+        request();
+    };
+    bool const compact = b.height < 437.F;
+    if (compact) {
+        button(shell, "diagnostics.pages", {14.F, 113.F, 150.F, 26.F}, names[static_cast<std::size_t>(state->page)], [this, select_page] {
+            if (auto const* anchor = tree.find("diagnostics.pages")) {
+                std::vector<MenuItem> items;
+                for (std::size_t i = 0; i < names.size(); ++i) {
+                    items.push_back({.id = key("diagnostics.page", i), .label = names[i], .choose = [select_page, i] { select_page(i); }});
+                }
+                open_menu("diagnostics.page_menu", anchor->bounds, std::move(items));
+            }
+        });
+    } else {
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            button(
+                shell, key("diagnostics.page", i), {.x = 14.F, .y = 113.F + 29.F * static_cast<float>(i), .width = 150.F, .height = 26.F},
+                names[i], [select_page, i] { select_page(i); }, true, static_cast<std::size_t>(state->page) == i);
+        }
     }
     Readouts rows;
     switch (state->page) {

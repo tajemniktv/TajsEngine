@@ -166,6 +166,8 @@ struct Workspace::State {
     void scrollbar(Item& parent, std::string id, Box b, float& offset, float content_height);
     void splitter(Item& parent, Box b, Splitter kind);
     void dock_drag(Item& item, DockPanel panel);
+    void place_panel(DockPanel panel, std::optional<DockSide> side = {}, std::optional<DockPanel> before = {});
+    void send_panel(PanelCommand command);
     static constexpr float dock_drop_size = 52.F;
     [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
 
@@ -208,6 +210,8 @@ struct Workspace::State {
     void build_document_tabs(Item& root);
     void build_viewport(Item& root);
     void build_chrome(Item& root);
+    void build_status(Item& root);
+    void build_document_commands(Item& root);
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
     void build_content(Item& root, Box b);
@@ -237,7 +241,6 @@ struct Workspace::State {
     [[nodiscard]] AssetPreviewStatus asset_preview(assets::AssetId id) const;
     void paint_asset_preview(ui::DrawList& out, Box bounds, assets::AssetId asset, Icon icon, float icon_size) const;
     void build_log(Item& root, Box b);
-    void build_diagnostics(Item& root, Box b);
     void build_diagnostics_workspace(Item& root, Box b);
     void refresh_outliner();
     void refresh_log();
@@ -259,9 +262,11 @@ struct Workspace::State {
     float                                                         width = 0, height = 0;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
     bool                                                          focus_viewport = false, diagnostics_visible = false;
+    std::optional<DockPanel>                                      detached_panel;
+    std::bitset<5>                                                floating_panels;
+    ui::PointerDrag                                               document_drag;
     std::shared_ptr<DiagnosticsView>                              diagnostics_view;
     std::shared_ptr<renderer::CompletedRenderFrame const>         completed_frame;
-    bool                                                          diagnostics_detached = false;
     bool                                                          diagnostics_hud = true;
     std::uint64_t                                                 diagnostics_revision = 0;
     ui::DockTabDrag                                               docking_drag;
@@ -280,8 +285,6 @@ struct Workspace::State {
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;
-    renderer::PassTimings              timings;
-    std::wstring                       provider;
     scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
     std::vector<DocumentTab>           document_tabs;
     ViewId                             active_view = 0;
@@ -343,7 +346,7 @@ struct Workspace::State {
     bool                                                            pending_viewport_focus = false;
     std::optional<Modal>                                            modal;
     std::shared_ptr<PreferencesView>                                preferences_view;
-    bool                                                            preferences_detached = false;
+    std::size_t                                                     unsaved_actions = 0;
     std::optional<ui::Point>                                        splitter_start;
     WorkspacePreferences                                            before_split;
 };

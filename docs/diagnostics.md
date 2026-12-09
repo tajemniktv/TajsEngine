@@ -51,7 +51,7 @@ Use your actual `.tproject` path. Setting commands persist project changes; `--d
 
 ## Native investigation workflow
 
-Choose **Open Diagnostics** in the existing Render diagnostics dock to open the dedicated tool window. It has Overview, Timeline, CPU, GPU, Presentation, Startup, Memory, Shaders and rays, Diagnostics, Captures and Device and tools pages. It is an editor tool, not an authored scene document.
+Open the **Diagnostics** drawer tab. Drag the tab away from the drawer to float it, or drag its floating title bar back onto the drawer to dock it. The panel includes Overview, Timeline, CPU, GPU, Presentation, Startup, Memory, Shaders and rays, Diagnostics, Captures, and Device and tools.
 
 1. Select a completed render and inspect its host/view, scene/settings revisions, submission/fence, extent and path sample batch. Completion collection does not depend on recording another scene frame, so a settled finite PT view can publish its last result.
 2. Freeze the analysis selection to inspect stable history while the editor and collection continue.

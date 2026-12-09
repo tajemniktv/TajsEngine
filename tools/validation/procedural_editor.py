@@ -92,10 +92,10 @@ def main():
                        ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
         cli("--project", project, "--set-render-setting", key, value)
     execute("create-native-assets", [
-        perform("command.600"), perform("create.entity.terrain"), *menu(316),
+        perform("command.600"), perform("create.entity.terrain"), *menu(101),
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
-        perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(316),
+        perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(101),
         "snapshot\tNative terrain and sky created",
     ])
     records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
@@ -120,7 +120,7 @@ def main():
         label("asset_inspector.terrain.chunks", "12"),
         perform("asset_inspector.terrain.brush.radius", "set-value", "3 m"),
         perform("asset_inspector.terrain.brush.strength", "set-value", "0.2 m"),
-        perform("asset_document.save"), label(terrain_tab, terrain["name"]),
+        perform("command.101"), label(terrain_tab, terrain["name"]),
         # The editor's inspector uses its explicit scrollbar rather than the
         # generic Tree ScrollView layout, so keyboard focus alone does not scroll.
         perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
@@ -130,15 +130,15 @@ def main():
         # A target outside the map must still route to its captured handler.
         pointer("move", 1.05, .4), pointer("move", .6, .44), pointer("up", .61, .43),
         label(terrain_tab, terrain["name"] + " *"), "snapshot\tReleased whole stroke",
-        perform("asset_document.undo"), label(terrain_tab, terrain["name"]),
+        perform("command.109"), label(terrain_tab, terrain["name"]),
         "snapshot\tOne undo restores clean terrain",
-        perform("asset_document.redo"), label(terrain_tab, terrain["name"] + " *"),
-        perform("asset_document.save"), label(terrain_tab, terrain["name"]),
+        perform("command.110"), label(terrain_tab, terrain["name"] + " *"),
+        perform("command.101"), label(terrain_tab, terrain["name"]),
         perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
         pointer("down", .5, .5), pointer("move", .55, .55), "key\tEscape\t\thandled",
         label(terrain_tab, terrain["name"]),
         pointer("down", .5, .5), pointer("move", .45, .55), pointer("cancel"),
-        label(terrain_tab, terrain["name"]), perform("asset_document.save"),
+        label(terrain_tab, terrain["name"]), perform("command.101"),
         "snapshot\tEscape and pointer cancel preserve saved terrain",
         *open_asset(sky),
         value("asset_inspector.procedural.ozone_density", "1"), value("asset_inspector.sky.multiple_scattering", "On"),
@@ -146,10 +146,10 @@ def main():
         perform("asset_inspector.procedural.height", "set-value", 16),
         perform("asset_inspector.procedural.ozone_density", "set-value", 2.25),
         perform("asset_inspector.sky.multiple_scattering"), value("asset_inspector.sky.multiple_scattering", "Off"),
-        perform("asset_document.undo"), value("asset_inspector.sky.multiple_scattering", "On"),
+        perform("command.109"), value("asset_inspector.sky.multiple_scattering", "On"),
         value("asset_inspector.procedural.ozone_density", "2.25"),
-        perform("asset_document.redo"), value("asset_inspector.sky.multiple_scattering", "Off"),
-        perform("asset_document.save"), "snapshot\tSky recipe edited and saved",
+        perform("command.110"), value("asset_inspector.sky.multiple_scattering", "Off"),
+        perform("command.101"), "snapshot\tSky recipe edited and saved",
     ])
     terrain_saved = read(terrain_path)
     source = terrain_saved["payload"]["terrain"]

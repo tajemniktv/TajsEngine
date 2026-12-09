@@ -100,17 +100,21 @@ std::optional<Dock> dock_drop_target(Rect frame, float thickness, std::span<Dock
     return std::nullopt;
 }
 
-void DockTabDrag::bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop) {
+void DockTabDrag::bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop,
+                       std::function<void(Point)> undock) {
     auto hover = [this, target, redraw = std::move(redraw)](std::optional<Point> position) {
         auto const next = position ? target(*position) : std::nullopt;
         if (std::exchange(preview_, next) != next) {
             redraw();
         }
     };
-    bind_drag(tab, pointer_, std::move(hover), [target = std::move(target), drop = std::move(drop)](Point position) {
-        if (auto const side = target(position)) {
-            drop(*side, position);
-        }
-    });
+    bind_drag(tab, pointer_, std::move(hover),
+              [target = std::move(target), drop = std::move(drop), undock = std::move(undock)](Point position) {
+                  if (auto const side = target(position)) {
+                      drop(*side, position);
+                  } else {
+                      undock(position);
+                  }
+              });
 }
 } // namespace tajs::ui
