@@ -17,19 +17,24 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 
 ## Using the board
 
-- Use native Type, Priority and Status. New tickets describe finite work: Feature, Bug, Task, Research,
-  Refactor, Validation, Audit or Decision. Priority: Parked means unscheduled.
+- Use native Priority and Status. Type is optional: assign Feature, Bug, Refactor, Research, Decision or
+  Verification (tests, measurement or audit) when one fits the expected outcome; otherwise leave Type unset.
+  Tickets describe finite work. Priority: Parked means unscheduled.
 - Area is a project-specific field in Project #8, not an account-wide issue field. Add the ticket to the project
   when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
-- Native dependencies and sub-issues are optional. Status sync can close or reopen issues; change state intentionally.
-  Mark a duplicate using the native Duplicate action and its canonical issue. Archived items are existing records.
+- Consolidate overlapping scopes into one ticket and preserve their evidence. Use sub-issues for substantial
+  independently trackable pieces of a finite outcome, and dependencies only for genuine blockers. Split distant
+  work when its implementation needs it, not in advance. Use native Duplicate with its canonical issue.
+  Status sync can close or reopen issues; change state intentionally. Archived items are existing records.
 - Milestones describe achievable development outcomes. Keep wanted but unscheduled work open with Priority: Parked.
   Close delivered scopes as Done and scopes no longer planned (including superseded work) as Not planned, or use
   Duplicate where appropriate. Historical evidence in closed tickets is scoped to its recorded revision, not proof
   of current functionality. Do not maintain a separate permanent capability inventory in Issues.
-- Labels are optional and are not synchronized with Area or Type. The temporary project Work type field mirrors
-  native Type for reliable filters; keep it consistent until native filtering is reliable.
+- Use project Area for subsystem ownership and native Type for classification when assigned; do not duplicate
+  either as labels. Optional labels identify cross-cutting concerns. For issues, the temporary project Work type
+  field mirrors native Type for reliable filters, including clearing it when Type is unset. PRs may use Work type
+  independently because they have no native issue Type.
 
 Use the GitHub UI, native tools or authenticated CLI. For bulk operations, include archived items and follow pagination;
 for issue-field GraphQL requests, use the issue_fields feature header where required. Do not expose credentials.
