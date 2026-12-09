@@ -22,8 +22,12 @@ class Window;
 namespace tajs::scene {
 struct ResolvedCompositionGraph;
 }
+namespace tajs::renderer {
+struct CompletedRenderFrame;
+}
 
 namespace tajs::editor {
+struct DiagnosticsView;
 constexpr int no_selection = -1;
 
 enum class AssetPreviewState { Loading, Ready, Unavailable };
@@ -102,7 +106,9 @@ public:
     void set_status(std::wstring value);
     void set_system_load(platform::SystemLoad value);
     void set_presentation_rate(double fps);
-    void set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned path_samples);
+    void set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> frame);
+    void bind_diagnostics(std::shared_ptr<DiagnosticsView> view, bool detached = false);
+    void refresh_diagnostics();
 
     void show_inspector();
     void show_project_levels(bool from_tabs);

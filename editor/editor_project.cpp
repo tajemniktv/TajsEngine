@@ -1,3 +1,5 @@
+#include "engine/core/diagnostics/diagnostics.h"
+
 #include "editor/editor_project.h"
 
 #include "editor/scene_tools.h"
@@ -33,6 +35,7 @@ void EditorProject::replace(scene::ProjectAuthoringSession next) {
 }
 
 EditorProject::Opened EditorProject::open(fs::path const& source) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project open", diagnostics::Category::Startup);
     auto const descriptor = project_for(source);
     if (!descriptor) {
         throw std::runtime_error("The Level must be inside its native project.");
@@ -51,6 +54,7 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
 }
 
 assets::AssetId EditorProject::load_level(assets::AssetId id) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Level open", diagnostics::Category::Startup);
     if (auto const* opened = session_.find_level(id); opened && opened->document) {
         return id;
     }
@@ -85,6 +89,7 @@ assets::AssetId EditorProject::create_level() {
 }
 
 assets::AssetId EditorProject::save_as_project(fs::path const& destination, assets::AssetId startup) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Save project", diagnostics::Category::Editor);
     if (!startup) {
         auto const available = std::ranges::find_if(session_.levels(), [](auto const& entry) { return entry.second.document != nullptr; });
         startup = available == session_.levels().end() ? assets::new_asset_id() : available->first;
@@ -108,6 +113,7 @@ void EditorProject::refresh_levels() {
 }
 
 scene::SessionChange EditorProject::refresh() {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project refresh", diagnostics::Category::Editor);
     auto edited = session_.refresh();
     if (!edited.documents.empty()) {
         ++generation_;

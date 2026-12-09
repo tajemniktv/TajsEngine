@@ -66,6 +66,12 @@ public:
         return renderer_ ? renderer_->frame_generation_inputs() : std::nullopt;
     }
     [[nodiscard]] renderer::PassTimings const& timings() const { return renderer_->timings(); }
+    void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
+        if (renderer_)
+            renderer_->set_diagnostic_context(context);
+    }
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->diagnostics_id() : 0; }
+    [[nodiscard]] std::uint64_t scene_image_id() const { return renderer_ ? renderer_->last_recorded_frame_id() : 0; }
     [[nodiscard]] renderer::FramePlan const& frame_plan() const { return renderer_->frame_plan(); }
     void submitted(std::uint64_t submission) { submission_ = submission; }
     void invalidate_overlay() { overlay_dirty_ = true; }

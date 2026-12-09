@@ -1,5 +1,6 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/resources/resource.h"
 
@@ -102,10 +103,13 @@ void check(HRESULT const result, char const* operation) {
 Device::Device(bool const warp, bool const validation) : Device(warp, validation ? ValidationMode::Gpu : ValidationMode::Default) {}
 
 Device::Device(bool const warp, ValidationMode const validation) {
-    bool const validate_api = validation != ValidationMode::Default;
-    bool const validate_gpu = validation == ValidationMode::Gpu;
-    bool       debug_layer = false;
-    bool       request_debug_layer = validate_api;
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.Create", diagnostics::Category::Startup);
+    diagnostics_status_.requested = graphics_diagnostics_options();
+    bool const validate_gpu = validation == ValidationMode::Gpu || diagnostics_status_.requested.gpu_validation;
+    bool const validate_api = validation != ValidationMode::Default || diagnostics_status_.requested.api_validation || validate_gpu;
+    enable_device_removed_diagnostics(diagnostics_status_);
+    bool debug_layer = false;
+    bool request_debug_layer = validate_api;
 #ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
     request_debug_layer = true;
 #endif
@@ -118,11 +122,10 @@ Device::Device(bool const warp, ValidationMode const validation) {
         if (SUCCEEDED(result)) {
             debug->EnableDebugLayer();
             debug_layer = true;
+            diagnostics_status_.api_validation = true;
+            diagnostics_status_.gpu_validation = validate_gpu;
             if (validate_api) {
                 debug->SetEnableGPUBasedValidation(validate_gpu ? TRUE : FALSE);
-            }
-            if (validate_gpu) {
-                enable_device_removed_diagnostics();
             }
         } else {
             core::log(core::LogLevel::Warning, "d3d12", "Debug layer unavailable. Install Windows Graphics Tools to enable it.");
@@ -208,6 +211,7 @@ void Device::submit(bool const wait) { submit_to(nullptr, false, wait); }
 void Device::submit(SwapChain& surface, bool const vsync, bool const wait) { submit_to(&surface, vsync, wait); }
 
 void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.Submit", diagnostics::Category::Submit);
     if (back_buffer_recording_) {
         throw std::logic_error("End back-buffer composition before submitting graphics commands.");
     }
@@ -217,25 +221,63 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
         check_device_removed(native(), "Submit graphics commands");
         throw;
     }
-    HRESULT const present_result = surface ? surface->present(vsync) : S_OK;
-    commands_->retire(wait);
+    HRESULT present_result = S_OK;
+    try {
+        if (surface)
+            present_result = surface->present(vsync, commands_->last_submission_snapshot());
+    } catch (...) {
+        commands_->note_submission_error(SubmissionError::Presentation);
+        // Execute already happened. Publish a fence if possible, but never turn
+        // a thrown Present into cancellation or discard its in-flight resources.
+        try {
+            commands_->retire(false);
+            if (surface)
+                surface->last_submission_ = commands_->last_submission();
+        } catch (...) {
+        }
+        throw;
+    }
+    if (FAILED(present_result))
+        commands_->note_submission_error(SubmissionError::Presentation, present_result);
+    try {
+        commands_->retire(wait);
+    } catch (...) {
+        check_device_removed(native(), "Retire graphics commands");
+        throw;
+    }
     if (surface) {
         surface->last_submission_ = commands_->last_submission();
     }
     if (FAILED(present_result)) {
+        commands_->collect_diagnostics();
         check_device_removed(native(), "Present window frame");
         check(present_result, "Present window frame");
     }
-    validate(wait);
+    try {
+        validate(wait);
+    } catch (...) {
+        commands_->note_submission_error(SubmissionError::Validation);
+        commands_->collect_diagnostics();
+        throw;
+    }
+    commands_->collect_diagnostics();
 }
 
 void Device::wait_idle() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.WaitIdle", diagnostics::Category::Wait);
     commands_->wait_idle();
     validate(true);
 }
 
 void Device::enqueue_wait(ID3D12Fence& fence, std::uint64_t const value) {
-    check(commands_->native().Wait(&fence, value), "Queue graphics dependency");
+    HRESULT const result = commands_->native().Wait(&fence, value);
+    auto event = diagnostics::make_event(diagnostics::EventKind::GpuDependency, diagnostics::Category::Submit, "GPU.Queue.Dependency");
+    event.related_id = diagnostics_queue_id();
+    event.payload[0] = value;
+    event.payload[1] = static_cast<std::uint32_t>(result);
+    event.status = SUCCEEDED(result) ? diagnostics::Status::Valid : diagnostics::Status::Error;
+    static_cast<void>(diagnostics::record(event));
+    check(result, "Queue graphics dependency");
 }
 
 void Device::validate(bool const clear) {

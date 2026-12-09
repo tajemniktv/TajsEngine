@@ -1,6 +1,8 @@
 #include "editor/editor.h"
 
 #include "editor/editor_windows.h"
+#include "editor/diagnostics/diagnostics.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "editor/editor_action_queue.h"
 #include "editor/editor_project.h"
 #include "editor/asset_thumbnails.h"
@@ -66,6 +68,44 @@ struct Selection {
     scene::EntityId id = 0;
 };
 
+class UpdateMeasurement {
+public:
+    UpdateMeasurement(std::uint64_t id, std::uint64_t generation) {
+        frame_.id = id;
+        frame_.update_id = id;
+        frame_.project_generation = generation;
+        frame_.kind = diagnostics::FrameKind::Editor;
+        frame_.begin = diagnostics::now();
+    }
+    ~UpdateMeasurement() { finish(); }
+    UpdateMeasurement(UpdateMeasurement const&) = delete;
+    UpdateMeasurement& operator=(UpdateMeasurement const&) = delete;
+    UpdateMeasurement(UpdateMeasurement&&) = delete;
+    UpdateMeasurement& operator=(UpdateMeasurement&&) = delete;
+    void finish() noexcept {
+        if (finished_)
+            return;
+        frame_.end = diagnostics::now();
+        frame_.cpu_elapsed_ms = diagnostics::milliseconds(frame_.begin, frame_.end);
+        static_cast<void>(diagnostics::record(frame_));
+        diagnostics::frame_mark("Editor update");
+        finished_ = true;
+    }
+
+private:
+    diagnostics::FrameSummary frame_;
+    bool                      finished_ = false;
+};
+
+std::filesystem::path diagnostics_capture_root() {
+    try {
+        return editor_preferences_path().parent_path() / L"captures";
+    } catch (std::exception const& error) {
+        core::log_format(core::LogLevel::Warning, "diagnostics", "Capture storage is unavailable: {}", error.what());
+        return {};
+    }
+}
+
 class Editor {
 public:
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
@@ -73,7 +113,9 @@ public:
         : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           render_resources_(std::make_shared<RenderResources>(graphics_)), compositor_(graphics_, assets),
-          thumbnails_(assets, render_resources_), no_ao_override_(!ambient_occlusion) {
+          thumbnails_(assets, render_resources_), diagnostics_(graphics_, diagnostics_capture_root(), assets),
+          no_ao_override_(!ambient_occlusion) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
         bind_host(main_window());
         std::wstring preference_issue;
         try {
@@ -95,6 +137,8 @@ public:
         if (!preference_issue.empty()) {
             main_window().workspace.set_status(std::move(preference_issue));
         }
+        configure_diagnostics();
+        diagnostics::instant("Editor initialized", diagnostics::Category::Startup);
     }
 
     ~Editor() {
@@ -119,6 +163,10 @@ public:
         Clock::time_point      next_load_update{};
         while (!closed_ && main_window().window.poll()) {
             auto const tick = Clock::now();
+            update_id_ = diagnostics::next_id();
+            UpdateMeasurement update_measurement(update_id_, project_.generation());
+            configure_diagnostics();
+            collect_diagnostics();
             main_window().workspace.poll();
             if (thumbnails_.prepare(graphics_, native_project() ? project_.session().settings().values.descriptor_binding
                                                                 : scene::DescriptorBinding::Automatic)) {
@@ -132,9 +180,11 @@ public:
                 main_window().workspace.set_system_load(utilization_.latest());
                 next_load_update = tick + std::chrono::seconds(1);
             }
-            float const elapsed = std::min(0.05F, std::chrono::duration<float>(tick - previous_tick).count());
+            raw_delta_seconds_ = std::chrono::duration<double>(tick - previous_tick).count();
+            float const elapsed = std::min(0.05F, static_cast<float>(raw_delta_seconds_));
             previous_tick = tick;
             process_editor_actions();
+            configure_diagnostics();
             if (closed_ || (script && script->done())) {
                 break;
             }
@@ -156,6 +206,7 @@ public:
             bool const prioritize_ui = preferences_.frame_limit == 0U && main_window().dirty;
             auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
                                                             main_window().viewport_waits_for_ui);
+            update_measurement.finish();
             auto const frame_start = Clock::now();
             if (auto* commands = try_begin_main_frame(input, work, timer, tick, frame_start, script_delay)) {
                 record_host_frame(main_window(), *commands, input.extent, work, preview, frame_start);
@@ -164,6 +215,7 @@ public:
             }
         }
         graphics_.wait_idle();
+        collect_diagnostics();
     }
 
 private:
@@ -258,7 +310,46 @@ private:
         return found == level_runtimes_.end() ? empty_level_runtime_ : found->second;
     }
 
+    void configure_diagnostics() {
+        auto const path = native_project() ? native_project()->path() : std::filesystem::path{};
+        diagnostics_.configure(project_.session().settings(), path, project_.generation(), project_.session().dirty());
+    }
+
+    void collect_diagnostics() {
+        graphics_.collect_diagnostics();
+        for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
+            completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
+            diagnostics_.consume(completed);
+            auto const* view = views_.find(completed->context.view_id);
+            if (view && views_.active(view->host) == view->id) {
+                host_workspace(view->host).set_completed_frame(completed);
+            }
+        }
+        if (diagnostics_.poll(utilization_.latest(), windows_.secondary(diagnostics_host_) != nullptr)) {
+            main_window().workspace.refresh_diagnostics();
+            for (auto& host : windows_.secondary()) {
+                host->workspace.refresh_diagnostics();
+            }
+        }
+    }
+
+    void record_animation(std::span<scene::AnimationPlayback const> playback, float applied) {
+        for (auto const& player : playback) {
+            auto event =
+                diagnostics::make_event(diagnostics::EventKind::Lifecycle, diagnostics::Category::Scene, "Animation advance",
+                                        std::format("raw_delta_s={};applied_delta_s={};player={};time_s={};playing={}", raw_delta_seconds_,
+                                                    applied, player.entity, player.time_seconds, player.playing));
+            event.frame_id = update_id_;
+            event.related_id = views_.active(context_host_);
+            event.payload = {context_host_, project_.generation(), player.entity, player.clip};
+            event.value = player.time_seconds;
+            diagnostics::set_unit(event, "s");
+            static_cast<void>(diagnostics::record(event));
+        }
+    }
+
     void reclaim_inactive_render_views(Clock::time_point now) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Retire inactive views", diagnostics::Category::Editor);
         constexpr auto grace = std::chrono::seconds(5);
         for (auto const& view : views_.ordered()) {
             if (views_.active(view.host) == view.id) {
@@ -283,6 +374,7 @@ private:
     platform::Window& context_window() { return host_window(context_host_).window; }
 
     AssetDocumentPreview* prepare_asset_document(Workspace& workspace, HostId host, float scale) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Prepare asset document", diagnostics::Category::Asset);
         HostScope const scope(context_host_, host);
         auto const*     view = views_.find(views_.active(host));
         if (!view || view->document.kind != DocumentKind::Asset) {
@@ -359,6 +451,7 @@ private:
     Workspace& host_workspace(HostId host) { return host_window(host).workspace; }
 
     void process_editor_actions() {
+        TAJS_PROFILE_SCOPE_CATEGORY("Editor commands", diagnostics::Category::Editor);
         while (!closed_) {
             auto entry = actions_.next(project_.generation());
             if (!entry) {
@@ -534,6 +627,18 @@ private:
     }
 
     bool step_script(UiScript& script, UiScriptState& state, Clock::time_point tick, std::chrono::milliseconds& delay) {
+        auto const script_window = [this](std::string_view name) -> EditorWindow* {
+            if (name == "main") {
+                return &main_window();
+            }
+            if (name == "diagnostics") {
+                return windows_.secondary(diagnostics_host_);
+            }
+            if (name == "preferences") {
+                return preferences_window();
+            }
+            return nullptr;
+        };
         auto const& viewport = level_runtime().viewport;
         state.path_samples = viewport.path_samples();
         state.probes_pending = viewport.probes_pending();
@@ -551,9 +656,27 @@ private:
             std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
         state.resident_render_views += static_cast<std::uint64_t>(
             std::ranges::count_if(document_previews_, [](auto const& entry) { return entry.second->has_render_resources(); }));
-        state.workspace = main_window().workspace.profile();
+        auto* const selected_host = script_window(script.host());
+        state.window_handle = selected_host ? reinterpret_cast<std::uintptr_t>(selected_host->window.handle()) : 0;
+        state.workspace = selected_host ? selected_host->workspace.profile() : main_window().workspace.profile();
         state.text = ui::text_layout_stats();
         state.composition = compositor_.stats();
+        auto const& diagnostic = *diagnostics_.view();
+        auto const  selected_render = diagnostic.selected_frame();
+        auto const* selected_snapshot = diagnostic.snapshot();
+        state.diagnostics = {{"diagnostics_open", windows_.secondary(diagnostics_host_) != nullptr},
+                             {"diagnostics_frozen", diagnostic.frozen},
+                             {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
+                             {"diagnostics_live_tick", diagnostic.live ? diagnostic.live->captured_at : 0},
+                             {"diagnostics_selected_frame", selected_render ? selected_render->frame_id : 0},
+                             {"diagnostics_selected_view", selected_render ? selected_render->context.view_id : 0},
+                             {"diagnostics_completion_sequence", completion_cursor_},
+                             {"diagnostics_capture_state", static_cast<std::uint64_t>(diagnostic.session.state)},
+                             {"diagnostics_capture_id", diagnostic.session.session_id},
+                             {"diagnostics_capture_frames", diagnostic.session.frame_count},
+                             {"diagnostics_capture_truncated", diagnostic.session.truncated},
+                             {"diagnostics_worker_busy", diagnostic.worker_busy},
+                             {"active_view", views_.active(main_document_host)}};
         auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
             auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
@@ -577,8 +700,20 @@ private:
             set_viewport_camera(camera, false);
             return true;
         };
-        auto const input_dispatch = [this](ui::InputEvent const& event) { return main_window().workspace.input(event); };
-        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch)) {
+        auto const input_dispatch = [script_window, name = std::string(script.host())](ui::InputEvent const& event) {
+            auto* host = script_window(name);
+            return host && host->workspace.input(event);
+        };
+        auto const host_tree = [script_window](std::string_view name) -> ui::Tree* {
+            auto* host = script_window(name);
+            return host ? &host->workspace.semantic_tree() : nullptr;
+        };
+        auto const close_host = [script_window](std::string_view name) {
+            auto* host = script_window(name);
+            return host && host->role != WindowRole::Main && PostMessageW(host->window.handle(), WM_CLOSE, 0, 0) != FALSE;
+        };
+        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch,
+                        host_tree, close_host)) {
             return true;
         }
 
@@ -607,8 +742,12 @@ private:
                 host.last_present = {};
                 host.present_seconds = 0.0;
             }
-            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 4ms : background_work ? 32ms : 1000ms;
+            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 4ms
+                                    : background_work                                        ? 32ms
+                                    : project_.session().settings().diagnostics.enabled      ? 200ms
+                                                                                             : 1000ms;
             auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
+            TAJS_PROFILE_WAIT("Editor idle event wait");
             platform::Window::wait_for_events(static_cast<DWORD>(delay.count()));
             return nullptr;
         }
@@ -622,11 +761,15 @@ private:
             if (script_delay > 0ms) {
                 deadline = std::min(deadline, tick + script_delay);
             }
+            TAJS_PROFILE_WAIT("Editor frame-limit pacing");
             timer.wait_until(deadline);
             return nullptr;
         }
         if (auto const event = host.surface->frame_ready_event(); event && event != host.ready_event) {
-            auto const result = platform::wait_for_messages_or_event(event, input.moving_camera || background_work ? 16U : INFINITE);
+            TAJS_PROFILE_WAIT("Swap-chain readiness wait");
+            auto const result = platform::wait_for_messages_or_event(event, input.moving_camera || background_work              ? 16U
+                                                                            : project_.session().settings().diagnostics.enabled ? 200U
+                                                                                                                                : INFINITE);
             if (result != WAIT_FAILED) {
                 if (result == WAIT_OBJECT_0) {
                     host.ready_event = event;
@@ -680,10 +823,8 @@ private:
                 draw_transform_gizmo(*gizmo, extent, level_view().transform_tool, runtime.gesture.active_axis(), overlay);
             }
             auto const* selection = runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
+            viewport.set_diagnostic_context(diagnostics_.context(context_host_, views_.active(context_host_), update_id_));
             viewport.record(size, work, level_view().camera, selection, overlay);
-            if (work.render) {
-                context_workspace().set_timings(viewport.timings(), viewport.frame_plan(), viewport.path_samples());
-            }
         }
         if (auto const preview = viewport.preview(); preview.resource != nullptr) {
             images.push_back({.id = Workspace::viewport_texture, .resource = preview.resource, .format = PreviewTexture::format});
@@ -692,37 +833,56 @@ private:
 
     void record_host_frame(EditorWindow& host, ID3D12GraphicsCommandList& commands, WindowExtent const& extent, ViewportWork const& work,
                            AssetDocumentPreview* preview, Clock::time_point start) {
-        std::vector<ui::ImageBinding> images;
-        record_level_frame(extent.viewport, work, images);
-        if (preview) {
-            preview->record(images);
-            host.workspace.set_live_asset_preview(preview->state());
-        }
-        std::optional<FrameGenerationPresentation> generation;
-        if (work.render) {
-            auto const& viewport = level_runtime().viewport;
-            if (auto input = viewport.frame_generation_inputs()) {
-                generation = FrameGenerationPresentation{
-                    .input = *input, .scene = viewport.hudless_preview().resource, .overlay = viewport.overlay_preview().resource};
+        try {
+            TAJS_PROFILE_SCOPE_CATEGORY("Host frame recording", diagnostics::Category::Editor);
+            std::vector<ui::ImageBinding> images;
+            host.diagnostic_context = diagnostics_.context(host.host, views_.active(host.host), update_id_);
+            if (auto const* view = views_.find(views_.active(host.host))) {
+                diagnostics_.register_view(
+                    view->id, std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
+                                          static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
             }
-        }
-        host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start,
-                     generation ? &*generation : nullptr);
-        if (work.render || work.refresh_overlay) {
-            level_runtime().viewport.submitted(host.submission);
-        }
-        if (preview) {
-            preview->submitted(host.submission);
+            host.scene_renderer_id = level_runtime().viewport.diagnostics_id();
+            record_level_frame(extent.viewport, work, images);
+            host.scene_image_id = level_runtime().viewport.scene_image_id();
+            if (preview) {
+                preview->set_diagnostic_context(host.diagnostic_context);
+                preview->record(images);
+                host.scene_renderer_id = preview->diagnostics_id();
+                host.scene_image_id = preview->scene_image_id();
+                host.workspace.set_live_asset_preview(preview->state());
+            }
+            std::optional<FrameGenerationPresentation> generation;
+            if (work.render) {
+                auto const& viewport = level_runtime().viewport;
+                if (auto input = viewport.frame_generation_inputs()) {
+                    generation = FrameGenerationPresentation{
+                        .input = *input, .scene = viewport.hudless_preview().resource, .overlay = viewport.overlay_preview().resource};
+                }
+            }
+            host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start,
+                         generation ? &*generation : nullptr);
+            if (work.render || work.refresh_overlay) {
+                level_runtime().viewport.submitted(host.submission);
+            }
+            if (preview) {
+                preview->submitted(host.submission);
+            }
+        } catch (...) {
+            if (graphics_.is_recording())
+                graphics_.cancel_recording();
+            throw;
         }
     }
 
     void bind_host(EditorWindow& host) {
         bind_commands(host.workspace, host.host);
+        host.workspace.bind_diagnostics(diagnostics_.view(), host.role == WindowRole::Diagnostics);
         host.workspace.set_asset_drag_router([this, &host](assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
             return windows_.route_asset_drag(host, asset, point, phase);
         });
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
-        if (host.role != WindowRole::Preferences) {
+        if (host.role == WindowRole::Main || host.role == WindowRole::Document) {
             host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {
                 auto const destination = host.workspace.import_destination();
                 for (auto& path : paths) {
@@ -946,6 +1106,7 @@ private:
         auto& viewport = level_runtime().viewport;
         try {
             viewport.tick_animation(graphics_, level_document(), *project_.session().database(), level_view(), elapsed);
+            record_animation(viewport.animation_playback(), elapsed);
         } catch (std::exception const& error) {
             viewport.publication_failed();
             context_workspace().set_status(L"Animation: " + wide(error.what()));
@@ -1087,6 +1248,7 @@ private:
     }
 
     void open(std::filesystem::path const& source) {
+        TAJS_PROFILE_SCOPE_CATEGORY("Open document transition", diagnostics::Category::Startup);
         auto const path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
         if (scene::is_native_project(path) || scene::is_native_level(path)) {
             open_native(path);
@@ -2105,6 +2267,7 @@ private:
     }
 
     void sync_active_document() {
+        TAJS_PROFILE_SCOPE_CATEGORY("Active document synchronization", diagnostics::Category::Editor);
         sync_view();
         sync_level_host(main_document_host);
         for (auto& tool : windows_.secondary()) {
@@ -2352,7 +2515,12 @@ private:
         }
         auto       settings = project_.session().settings();
         auto const value = command.value ? std::optional(utf8(*command.value)) : std::nullopt;
-        scene::edit_render_setting(settings.values, command.property, value ? std::optional<std::string_view>(*value) : std::nullopt);
+        auto const text = value ? std::optional<std::string_view>(*value) : std::nullopt;
+        if (command.diagnostics) {
+            scene::edit_diagnostics_setting(settings.diagnostics, command.property, text);
+        } else {
+            scene::edit_render_setting(settings.values, command.property, text);
+        }
         auto const edited = project_.session().commit({.settings = std::move(settings)});
         context_workspace().set_status({});
         invalidate_level_views(edited);
@@ -2453,6 +2621,26 @@ private:
         context_workspace().set_status({});
         level_runtime().viewport.invalidate_overlay();
         context_window().focus_scene();
+    }
+
+    void open_diagnostics() {
+        if (auto* host = windows_.secondary(diagnostics_host_)) {
+            host->window.show(activate_tool_windows_);
+            return;
+        }
+        auto host = create_window(WindowRole::Diagnostics);
+        host->window.title(L"Diagnostics");
+        diagnostics_host_ = host->host;
+        diagnostics_.action(DiagnosticsAction::RefreshCaptures);
+        host->window.show(activate_tool_windows_);
+        windows_.adopt(std::move(host));
+    }
+
+    void close_diagnostics() {
+        if (auto* host = windows_.secondary(diagnostics_host_)) {
+            windows_.retire(*host);
+        }
+        diagnostics_host_ = 0;
     }
 
     EditorWindow* preferences_window() const { return windows_.secondary(preferences_host_); }
@@ -2598,6 +2786,12 @@ private:
                 break;
             case Action::ToggleDiagnostics:
                 context_workspace().toggle_diagnostics();
+                break;
+            case Action::OpenDiagnostics:
+                open_diagnostics();
+                break;
+            case Action::CloseDiagnostics:
+                close_diagnostics();
                 break;
             case Action::Save:
                 // Workspace turns Save into a targeted DocumentCommand.
@@ -3024,6 +3218,11 @@ private:
     std::shared_ptr<RenderResources>                                  render_resources_;
     ui::D3D12Compositor                                               compositor_;
     AssetThumbnails                                                   thumbnails_;
+    EditorDiagnostics                                                 diagnostics_;
+    HostId                                                            diagnostics_host_ = 0;
+    std::uint64_t                                                     completion_cursor_ = 0;
+    std::uint64_t                                                     update_id_ = 0;
+    double                                                            raw_delta_seconds_ = 0;
     bool                                                              activate_tool_windows_ = true;
     EditorActionQueue                                                 actions_;
     EditorProject                                                     project_;

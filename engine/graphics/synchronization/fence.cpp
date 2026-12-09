@@ -2,11 +2,13 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/core/diagnostics/diagnostics.h"
 
 #include <stdexcept>
+#include <string>
 
 namespace tajs::graphics {
-Fence::Fence(ID3D12Device& device) : device_(device) {
+Fence::Fence(ID3D12Device& device) : device_(device), diagnostics_id_(diagnostics::next_id()) {
     check(device_.CreateFence(0U, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "Create graphics fence");
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (event_ == nullptr) {
@@ -38,6 +40,8 @@ void Fence::wait(std::uint64_t const value) {
     if (completed() >= value) {
         return;
     }
+    diagnostics::Scope wait("GPU.Fence.CpuWait", diagnostics::Category::Wait, diagnostics_id_, diagnostics::EventKind::CpuWait);
+    wait.detail("Target fence value " + std::to_string(value));
     if (HRESULT const set_event = fence_->SetEventOnCompletion(value, event_); FAILED(set_event)) {
         check_device_removed(device_, "Set fence completion event");
         check(set_event, "Set fence completion event");

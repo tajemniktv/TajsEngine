@@ -1,6 +1,8 @@
 #include "engine/graphics/resources/resource.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 
 #include <stdexcept>
 
@@ -9,6 +11,7 @@ namespace {
 Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
                                                         D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
                                                         wchar_t const* name, char const* operation) {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.CreateCommitted", diagnostics::Category::Memory);
     D3D12_HEAP_PROPERTIES const            properties{.Type = heap,
                                                       .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                                                       .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
@@ -19,6 +22,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device& device, D3
     if (name != nullptr) {
         check(resource->SetName(name), "Name GPU resource");
     }
+    track_resource(device, *resource.Get(), desc, heap, name);
     return resource;
 }
 } // namespace

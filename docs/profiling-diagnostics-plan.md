@@ -1,6 +1,6 @@
 # Profiling and diagnostics suite
 
-Status: architecture proposal and implementation plan. No profiler integration is implemented by this document.
+Status: retained architecture contract, original source audit and qualification plan. Implementation has proceeded with **Tracy selected** as the detailed CPU backend. See the [implemented workflows](diagnostics.md) and [validation record](diagnostics-validation.md) for the current delivery; the original audit below describes the pre-integration source, not the present feature inventory.
 
 Prepared: December 9, 2026. Audited engine revision: [`36d0bb1`](https://github.com/tajemniktv/TajsEngine/commit/36d0bb147817a6d4f74258d9b40999e8cdb2bef1). Its engine/editor source is unchanged from the settings and path specialization delivery, `17431e8`; the intervening merge changes workflow guidance only. The target development machine is Windows 11, Ryzen 7 5800X and Radeon RX 5700 XT. Actual tool, driver and metric availability must be discovered on that machine.
 

@@ -2,6 +2,7 @@ module ray_query;
 
 import materials.material_sampling;
 import materials.material_layers;
+import diagnostics.ray_counters;
 
 struct RayBvhNode
 {
@@ -118,6 +119,7 @@ uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
 
 bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
 {
+    ray_counter_add(2u);
     entry = ray.minimum;
     [unroll] for (uint axis = 0; axis < 3; ++axis)
     {
@@ -212,6 +214,7 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
         out float distance, out float2 barycentrics, out bool front_face,
         float2 visible_range = float2(0.0, 3.402823466e38))
 {
+    ray_counter_add(3u);
     distance = 0.0;
     barycentrics = 0.0;
     front_face = false;
@@ -260,10 +263,12 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
         const float opacity = saturate(material.color_opacity.w * ray_vertex_color(triangle, barycentrics).w * sample_alpha(binding, uv));
         if (opacity < cutoff || (blended && opacity <= coverage_sample(ray.coverage_seed ^ coverage_hash(triangle.source_triangle))))
         {
+            ray_counter_add(4u);
             return false;
         }
     }
     distance = t;
+    ray_counter_add(7u);
     return true;
 }
 
@@ -314,10 +319,12 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     [loop] while (pending != 0u)
     {
         const RayWork work = stack[--pending];
+        ray_counter_max(14u, pending + 1u);
         if (work.entry > candidate.distance)
         {
             continue;
         }
+        ray_counter_add(6u);
         const RayBvhNode node = blas_nodes[work.node];
         if ((node.right_or_count & ray_leaf_flag) == 0u)
         {
@@ -375,10 +382,12 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
     [loop] while (pending != 0u)
     {
         const RayWork work = stack[--pending];
+        ray_counter_max(13u, pending + 1u);
         if (work.entry > candidate.distance)
         {
             continue;
         }
+        ray_counter_add(5u);
         const RayBvhNode node = tlas_nodes[work.node];
         if ((node.right_or_count & ray_leaf_flag) == 0u)
         {
@@ -397,6 +406,7 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
 bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed)
 {
+    ray_counter_add(1u);
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
     if (count == 0u || !(minimum <= maximum))
@@ -420,6 +430,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
     {
         if (blas_pending != 0u)
         {
+            ray_counter_add(6u);
+            ray_counter_max(14u, blas_pending);
             const RayBvhNode node = blas_nodes[blas_stack[--blas_pending]];
             float entry;
             if (!ray_intersects_bounds(local, node, maximum, entry))
@@ -447,6 +459,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         }
         else
         {
+            ray_counter_add(5u);
+            ray_counter_max(13u, tlas_pending);
             const RayBvhNode node = tlas_nodes[tlas_stack[--tlas_pending]];
             float entry;
             if (!ray_intersects_bounds(world, node, maximum, entry))
@@ -518,6 +532,7 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
         bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false, bool skip_null = false, bool shadow_query = false,
         float2 visible_range = float2(0.0, 3.402823466e38), bool ignore_occluders = false)
 {
+    ray_counter_add(0u);
     hit =
     {};
     RayCandidate candidate;

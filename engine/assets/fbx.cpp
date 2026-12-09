@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/fbx.h"
 #include "engine/assets/fbx_animation.h"
 #include "engine/platform/image.h"
@@ -1083,6 +1084,7 @@ private:
 
 ModelSource load_fbx(std::filesystem::path const& path, ModelSourceFile const& observe, bool include_unused_images,
                      ModelImportOptions options) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.FBX", tajs::diagnostics::Category::Asset);
     return Reader(path, observe, options).read(include_unused_images);
 }
 } // namespace tajs::assets

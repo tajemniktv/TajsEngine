@@ -8,18 +8,23 @@
 
 namespace tajs::graphics {
 GpuTimestamps::GpuTimestamps(Device& graphics, unsigned const interval_count)
-    : frequency_(graphics.timestamp_frequency()), count_(interval_count) {
+    : GpuTimestamps(graphics.native(), graphics.timestamp_frequency(), interval_count) {}
+
+GpuTimestamps::GpuTimestamps(ID3D12Device& device, std::uint64_t frequency, unsigned interval_count)
+    : frequency_(frequency), count_(interval_count) {
     if (count_ == std::numeric_limits<unsigned>::max()) {
         throw std::invalid_argument("The GPU timestamp interval count exceeds the query heap limit.");
     }
     ++count_;
     D3D12_QUERY_HEAP_DESC const desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0U};
-    check(graphics.native().CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
-    readback_ = create_buffer(graphics.native(), count_ * sizeof(std::uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+    check(device.CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
+    readback_ = create_buffer(device, count_ * sizeof(std::uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                               L"GPU pass timestamps");
 }
 
 void GpuTimestamps::stamp(ID3D12GraphicsCommandList& list, unsigned const slot) const {
+    if (!enabled_)
+        return;
     if (slot >= count_) {
         throw std::out_of_range("GPU timestamp index is out of range.");
     }
@@ -27,6 +32,8 @@ void GpuTimestamps::stamp(ID3D12GraphicsCommandList& list, unsigned const slot) 
 }
 
 void GpuTimestamps::resolve(ID3D12GraphicsCommandList& list) const {
+    if (!enabled_)
+        return;
     list.ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0U, count_, readback_.Get(), 0U);
 }
 
@@ -34,16 +41,31 @@ void GpuTimestamps::read(std::span<double> milliseconds, std::span<bool> availab
     if (milliseconds.size() != count_ - 1U || available.size() != milliseconds.size()) {
         throw std::invalid_argument("GPU timestamp output does not match the interval count.");
     }
+    auto const result = read_result();
+    for (unsigned index = 0; index < milliseconds.size(); ++index) {
+        available[index] = result.intervals[index] == diagnostics::Status::Valid;
+        milliseconds[index] = result.milliseconds[index];
+    }
+}
+
+GpuTimestampResult GpuTimestamps::read_result(GpuClockCalibration calibration) const {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Diagnostics.ReadTimestamps", diagnostics::Category::Capture);
+    GpuTimestampResult result;
+    result.frequency = frequency_;
+    result.calibration = calibration;
+    result.milliseconds.resize(count_ - 1U);
+    result.intervals.resize(count_ - 1U, diagnostics::Status::NotRecorded);
+    if (!enabled_)
+        return result;
+    result.ticks.resize(count_);
     D3D12_RANGE const read_range{.Begin = 0U, .End = count_ * sizeof(std::uint64_t)};
     void*             data = nullptr;
     check(readback_->Map(0U, &read_range, &data), "Map completed GPU timestamps");
     auto const* ticks = static_cast<std::uint64_t const*>(data);
-    for (unsigned index = 0U; index < milliseconds.size(); ++index) {
-        available[index] = frequency_ != 0U && ticks[index + 1U] >= ticks[index];
-        milliseconds[index] =
-            available[index] ? static_cast<double>(ticks[index + 1U] - ticks[index]) * 1000.0 / static_cast<double>(frequency_) : 0.0;
-    }
+    for (unsigned index = 0; index < count_; ++index)
+        result.ticks[index] = ticks[index];
     constexpr D3D12_RANGE no_writes{.Begin = 0U, .End = 0U};
     readback_->Unmap(0U, &no_writes);
+    return decode_gpu_timestamps(result.ticks, frequency_, calibration);
 }
 } // namespace tajs::graphics

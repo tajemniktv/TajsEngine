@@ -131,4 +131,6 @@ there is no separate asset editing mode in Level Details.
 
 The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 
+For externally collected screenshot evidence, follow `snapshot LABEL` with `wait-file PATH`. The script continues the normal event loop while waiting for a regular acknowledgment file, polling at 16 ms intervals with a 30-second timeout. The external collector must use a fresh path for each checkpoint and create the acknowledgment only after the verified image has been saved. This prevents subsequent scripted actions or shutdown from racing the screenshot.
+
 Native cross-window dragging and mixed-DPI hosting still require desktop input checks. The script runner exercises application behavior but does not simulate OS capture or focus transfer.

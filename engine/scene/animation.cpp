@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/animation.h"
 
 #include "engine/assets/material_animation.h"
@@ -394,9 +395,13 @@ AnimationSystem::~AnimationSystem() = default;
 AnimationSystem::AnimationSystem(AnimationSystem&&) noexcept = default;
 AnimationSystem& AnimationSystem::operator=(AnimationSystem&&) noexcept = default;
 
-void AnimationSystem::evaluate(EntityWorld& graph, assets::AssetDatabase const& database) { impl_->evaluate(graph, database); }
+void AnimationSystem::evaluate(EntityWorld& graph, assets::AssetDatabase const& database) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Animation.Evaluate", tajs::diagnostics::Category::Scene);
+    impl_->evaluate(graph, database);
+}
 
 bool AnimationSystem::advance(float seconds) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Animation.Advance", tajs::diagnostics::Category::Scene);
     if (!std::isfinite(seconds) || seconds < 0) {
         throw std::invalid_argument("Animation elapsed time must be finite and nonnegative.");
     }

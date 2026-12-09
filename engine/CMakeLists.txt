@@ -36,6 +36,11 @@ add_library(tajs_engine STATIC
         core/asset_id.cpp
         core/log.cpp
         core/settings.cpp
+        core/diagnostics/diagnostics.cpp
+        core/diagnostics/session.cpp
+        core/diagnostics/session_export.cpp
+        core/diagnostics/session_compare.cpp
+        core/diagnostics/session_perfetto.cpp
         entity_graph/entity_graph.cpp
         entity_graph/native_graph.cpp
         entity_graph/transforms.cpp
@@ -44,6 +49,11 @@ add_library(tajs_engine STATIC
         graphics/descriptors/descriptor_heap.cpp
         graphics/diagnostics/device_removed.cpp
         graphics/diagnostics/gpu_timestamps.cpp
+        graphics/diagnostics/gpu_markers.cpp
+        graphics/diagnostics/options.cpp
+        graphics/diagnostics/resource_events.cpp
+        graphics/diagnostics/vendor_telemetry.cpp
+        graphics/diagnostics/gpu_counters.cpp
         graphics/memory/hdr_texture.cpp
         graphics/memory/static_upload.cpp
         graphics/memory/texture_upload.cpp
@@ -66,6 +76,11 @@ add_library(tajs_engine STATIC
         platform/texture_container.cpp
         platform/png.cpp
         platform/system_utilization.cpp
+        platform/diagnostics/clock.cpp
+        platform/diagnostics/process_metrics.cpp
+        platform/diagnostics/artifact_identity.cpp
+        platform/diagnostics/failure_bundle.cpp
+        platform/diagnostics/process_dump.cpp
         ui/windows_automation.cpp
         platform/window.cpp
         platform/native_file_transaction.cpp
@@ -75,6 +90,7 @@ add_library(tajs_engine STATIC
         renderer/frame/frame_plan.cpp
         renderer/frame/frame_pipelines.cpp
         renderer/frame/frame_targets.cpp
+        renderer/diagnostics/ray_counters.cpp
         renderer/indirect/diffuse_probes.cpp
         renderer/indirect/probe_updates.cpp
         renderer/geometry/indexed_mesh.cpp
@@ -110,6 +126,7 @@ add_library(tajs_engine STATIC
         project/project_authoring_session.cpp
         scene/render_settings.cpp
         scene/render_settings_codec.cpp
+        scene/diagnostics_settings.cpp
         ui/tajs_ui.cpp
         ui/controls/containers.cpp
         ui/controls/controls.cpp
@@ -129,6 +146,9 @@ target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thi
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_definitions(tajs_engine PRIVATE "$<$<CONFIG:Debug>:TAJS_D3D12_DEBUG_LAYER_DEFAULT>")
 target_link_libraries(tajs_engine PRIVATE bcrypt d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
+target_link_libraries(tajs_engine PRIVATE psapi dbghelp)
+tajs_configure_diagnostics(tajs_engine)
+tajs_configure_profiler_adapters(tajs_engine)
 if (MSVC)
     target_compile_options(tajs_engine PRIVATE /W4 /permissive-)
 endif ()

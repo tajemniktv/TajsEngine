@@ -197,7 +197,10 @@ void validate_render_settings(RenderSettings const& settings) {
     }
 }
 
-void validate_project_render_settings(ProjectRenderSettings const& settings) { validate_render_settings(settings.values); }
+void validate_project_render_settings(ProjectRenderSettings const& settings) {
+    validate_render_settings(settings.values);
+    validate_diagnostics_settings(settings.diagnostics);
+}
 
 bool edit_render_setting(RenderSettings& settings, std::string_view key, std::optional<std::string_view> value) {
     auto const definition = std::ranges::find(schema, key, &RenderSettingDefinition::key);

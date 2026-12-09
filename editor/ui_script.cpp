@@ -11,6 +11,7 @@
 #include <format>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace tajs::editor {
@@ -161,6 +162,9 @@ std::optional<std::uint64_t> counter(UiScriptState const& state, std::string_vie
     if (name == "resident_render_views") {
         return state.resident_render_views;
     }
+    if (auto const found = state.diagnostics.find(name); found != state.diagnostics.end()) {
+        return found->second;
+    }
     return std::nullopt;
 }
 
@@ -233,6 +237,8 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
     };
     constexpr std::array syntax{
         Syntax{.name = "snapshot", .operation = Operation::Snapshot, .min_fields = 1ULL, .max_fields = 2ULL},
+        Syntax{.name = "host", .operation = Operation::Host, .min_fields = 2ULL, .max_fields = 2ULL},
+        Syntax{.name = "close-host", .operation = Operation::CloseHost, .min_fields = 1ULL, .max_fields = 1ULL},
         Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
         Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
@@ -246,6 +252,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "assert-state", .operation = Operation::AssertState, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "wait", .operation = Operation::Wait, .min_fields = 2ULL, .max_fields = 2ULL},
+        Syntax{.name = "wait-file", .operation = Operation::WaitFile, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "wait-for", .operation = Operation::WaitFor, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "wait-state", .operation = Operation::WaitState, .min_fields = 4ULL, .max_fields = 4ULL}};
     std::ifstream input(path, std::ios::binary);
@@ -311,12 +318,46 @@ UiScript::StateCondition UiScript::state_condition(Command const& command, UiScr
     return {*actual, *expected, *matched};
 }
 
-bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now,
-                    FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch) {
+bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now,
+                    FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch,
+                    HostTree const& host_tree, CloseHost const& close_host) {
     if (done() || waiting_for_frame(state.presented) || now < resume_at_) {
         return false;
     }
     auto const& command = commands_[position_];
+    auto*       target = &main_tree;
+    if (command.operation != Operation::Host && host_ != "main") {
+        target = host_tree ? host_tree(host_) : nullptr;
+        if (!target) {
+            fail(command.line, "The selected tool window is not open; select host main before continuing.");
+        }
+    }
+    auto& tree = *target;
+    if (command.operation == Operation::WaitFile) {
+        auto const& name = command.fields[1ULL];
+        if (name.empty()) {
+            fail(command.line, "Wait-file requires an acknowledgment path.");
+        }
+        std::error_code error;
+        auto const      status = std::filesystem::status(std::filesystem::path(wide_text(name)), error);
+        if (error && error != std::errc::no_such_file_or_directory) {
+            fail(command.line, std::format("Could not inspect acknowledgment {}: {}.", json_quote(name), error.message()));
+        }
+        if (std::filesystem::exists(status) && !std::filesystem::is_regular_file(status)) {
+            fail(command.line, std::format("Acknowledgment {} is not a regular file.", json_quote(name)));
+        }
+        if (!std::filesystem::is_regular_file(status)) {
+            if (!condition_deadline_) {
+                condition_deadline_ = now + std::chrono::seconds(30);
+            }
+            if (now >= *condition_deadline_) {
+                fail(command.line, std::format("Timed out waiting for acknowledgment {}.", json_quote(name)));
+            }
+            resume_at_ = now + std::chrono::milliseconds(16);
+            return false;
+        }
+        condition_deadline_.reset();
+    }
     if (command.operation == Operation::WaitFor) {
         auto const&                fields = command.fields;
         auto const                 nodes = tree.semantics();
@@ -362,7 +403,7 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTre
         }
         condition_deadline_.reset();
     }
-    execute(command, tree, state, detached_asset, file_drop, camera_step, input_dispatch, now);
+    execute(command, tree, state, detached_asset, file_drop, camera_step, input_dispatch, host_tree, close_host, now);
     last_presented_ = state.presented;
     ++position_;
     if (done()) {
@@ -373,9 +414,27 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTre
 
 void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
                        FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch,
-                       Clock::time_point now) {
+                       HostTree const& host_tree, CloseHost const& close_host, Clock::time_point now) {
     auto const& fields = command.fields;
     switch (command.operation) {
+        case Operation::Host:
+            if (fields[1ULL] != "main" && (!host_tree || !host_tree(fields[1ULL]))) {
+                fail(command.line, "The requested tool window is not open.");
+            }
+            host_ = fields[1ULL];
+            report("host", command, state);
+            break;
+        case Operation::CloseHost: {
+            auto const previous = host_;
+            if (host_ == "main" || !close_host || !close_host(host_)) {
+                fail(command.line, "Close-host requires an open tool window.");
+            }
+            // The normal close message may retire the tool on the next update.
+            // Subsequent commands must not keep borrowing its semantic tree.
+            host_ = "main";
+            report("close-host", command, state, std::format(R"(,"closed_host":{})", json_quote(previous)));
+            break;
+        }
         case Operation::CameraStep: {
             std::array<float, 5> values{};
             for (std::size_t index = 0; index < values.size(); ++index) {
@@ -410,6 +469,9 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
                                json_quote(fields[3ULL])));
             break;
         }
+        case Operation::WaitFile:
+            report("wait-file", command, state, std::format(R"(,"path":{})", json_quote(fields[1ULL])));
+            break;
         case Operation::Snapshot: {
             auto       details = std::format(R"(,"label":{},"nodes":[)", json_quote(fields.size() == 2ULL ? fields[1ULL] : ""));
             auto const nodes = tree.semantics();
@@ -439,17 +501,17 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             break;
         }
         case Operation::EditActivate: {
-            auto const host_tree = [&](std::string_view host) -> ui::Tree* {
+            auto const edit_tree = [&](std::string_view host) -> ui::Tree* {
                 if (host == "main") {
-                    return &tree;
+                    return host_tree ? host_tree(host) : &tree;
                 }
                 auto const id = assets::parse_asset_id(host);
                 return id ? detached_asset(id) : nullptr;
             };
             auto const  edit_host = fields.size() >= 5ULL ? std::string_view{fields[4ULL]} : std::string_view{"main"};
             auto const  activation_host = fields.size() == 6ULL ? std::string_view{fields[5ULL]} : edit_host;
-            auto* const source = host_tree(edit_host);
-            auto* const target = host_tree(activation_host);
+            auto* const source = edit_tree(edit_host);
+            auto* const target = edit_tree(activation_host);
             if (!source || !target) {
                 fail(command.line, "The requested detached asset document is not open.");
             }
@@ -659,6 +721,16 @@ void UiScript::report(std::string_view const operation, Command const& command, 
     auto const& workspace = state.workspace;
     auto const& text = state.text;
     auto const& composition = state.composition;
+    auto        evidence = std::format(R"(,"script_host":{},"window_handle":{},"diagnostics":{{)", json_quote(host_), state.window_handle);
+    bool        first = true;
+    for (auto const& [name, value] : state.diagnostics) {
+        if (!std::exchange(first, false)) {
+            evidence += ',';
+        }
+        evidence += std::format("{}:{}", json_quote(name), value);
+    }
+    evidence += '}';
+    evidence += extra;
     output_
         << std::format(
                R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"generated_frames":{},"frame_generation_active":{},"animation_players":{},"animations_playing":{},"animation_time_ms":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
@@ -666,7 +738,7 @@ void UiScript::report(std::string_view const operation, Command const& command, 
                state.temporal_pending, state.generated_frames, state.frame_generation_active, state.animation_players,
                state.animations_playing, state.animation_time_ms, state.resident_render_views, workspace.rebuilds, workspace.rebuild_ms,
                workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
-               composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, extra)
+               composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, evidence)
         << '\n'
         << std::flush;
 }

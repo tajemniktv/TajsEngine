@@ -17,9 +17,11 @@ public:
     void wait(std::uint64_t value);
     [[nodiscard]] std::uint64_t latest() const { return value_; }
     [[nodiscard]] std::uint64_t completed() const;
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return diagnostics_id_; }
 
 private:
     ID3D12Device&                       device_;
+    std::uint64_t                       diagnostics_id_;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     HANDLE                              event_ = nullptr;
     std::uint64_t                       value_ = 0;

@@ -1,16 +1,21 @@
 #pragma once
 
 #include "engine/graphics/synchronization/fence.h"
+#include "engine/graphics/diagnostics/submission.h"
 
 #include <array>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
 namespace tajs::graphics {
+class GpuTimestamps;
 class CommandQueue {
 public:
     explicit CommandQueue(ID3D12Device& device);
+    ~CommandQueue();
 
     [[nodiscard]] ID3D12CommandQueue& native() const { return *queue_.Get(); }
     [[nodiscard]] std::uint64_t timestamp_frequency() const;
@@ -18,6 +23,17 @@ public:
     ID3D12GraphicsCommandList* try_begin();
     [[nodiscard]] ID3D12GraphicsCommandList& recording_list() const;
     void execute();
+    using CompletionObserver = std::function<void(SubmissionSnapshot const&)>;
+    void observe_recording(CompletionObserver observer);
+    [[nodiscard]] SubmissionSnapshot recording_snapshot() const;
+    [[nodiscard]] SubmissionSnapshot last_submission_snapshot() const {
+        return last_batch_ ? last_batch_->lifecycle.snapshot() : SubmissionSnapshot{};
+    }
+    [[nodiscard]] bool is_recording() const { return state_ == State::Recording; }
+    void collect_diagnostics();
+    void note_submission_error(SubmissionError error, std::int64_t code = 0) noexcept;
+    void cancel_recording();
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return queue_id_; }
     static constexpr unsigned slot_count = 3;
     [[nodiscard]] unsigned slot() const { return slot_; }
     void prepare_slot();
@@ -31,16 +47,21 @@ public:
 
 private:
     enum class State { Idle, Recording, Submitted, Failed };
+    struct DiagnosticBatch;
 
     void collect_retired();
+    void publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) noexcept;
 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
+    ID3D12Device&                              device_;
+    std::uint64_t                              queue_id_;
 
     struct SubmissionSlot {
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>      allocator;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>   list;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
         std::uint64_t                                       fence = 0;
+        std::shared_ptr<GpuTimestamps>                      envelope;
     };
 
     struct RetiredBatch {
@@ -50,9 +71,19 @@ private:
 
     std::array<SubmissionSlot, slot_count> slots_;
     std::deque<RetiredBatch>               retired_;
-    unsigned                               slot_ = 0;
-    bool                                   prepared_ = false;
-    Fence                                  fence_;
-    State                                  state_ = State::Idle;
+    struct DiagnosticBatch {
+        explicit DiagnosticBatch(std::uint64_t queue, std::uint64_t recording, std::uint64_t begin) : lifecycle(queue, recording, begin) {}
+        SubmissionLifecycle             lifecycle;
+        std::vector<CompletionObserver> observers;
+        std::shared_ptr<GpuTimestamps>  envelope;
+        bool                            marker = false;
+    };
+    std::deque<std::shared_ptr<DiagnosticBatch>> pending_;
+    std::shared_ptr<DiagnosticBatch>             active_;
+    std::shared_ptr<DiagnosticBatch>             last_batch_;
+    unsigned                                     slot_ = 0;
+    bool                                         prepared_ = false;
+    Fence                                        fence_;
+    State                                        state_ = State::Idle;
 };
 } // namespace tajs::graphics

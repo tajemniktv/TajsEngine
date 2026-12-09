@@ -19,20 +19,22 @@
 
 namespace tajs::editor {
 struct UiScriptState {
-    std::uint64_t        presented = 0;
-    std::uint64_t        scene_frames = 0;
-    unsigned             path_samples = 0;
-    unsigned             probes_pending = 0;
-    bool                 temporal_pending = false;
-    std::uint64_t        generated_frames = 0;
-    bool                 frame_generation_active = false;
-    std::uint64_t        animation_players = 0;
-    std::uint64_t        animations_playing = 0;
-    std::uint64_t        animation_time_ms = 0;
-    std::uint64_t        resident_render_views = 0;
-    Workspace::Profile   workspace;
-    ui::TextLayoutStats  text;
-    ui::CompositionStats composition;
+    std::uint64_t                                     presented = 0;
+    std::uint64_t                                     scene_frames = 0;
+    unsigned                                          path_samples = 0;
+    unsigned                                          probes_pending = 0;
+    bool                                              temporal_pending = false;
+    std::uint64_t                                     generated_frames = 0;
+    bool                                              frame_generation_active = false;
+    std::uint64_t                                     animation_players = 0;
+    std::uint64_t                                     animations_playing = 0;
+    std::uint64_t                                     animation_time_ms = 0;
+    std::uint64_t                                     resident_render_views = 0;
+    std::uintptr_t                                    window_handle = 0;
+    std::map<std::string, std::uint64_t, std::less<>> diagnostics;
+    Workspace::Profile                                workspace;
+    ui::TextLayoutStats                               text;
+    ui::CompositionStats                              composition;
 };
 
 // A synchronous local test harness. The host owns event dispatch and only
@@ -43,18 +45,24 @@ public:
 
     explicit UiScript(std::filesystem::path const& path, std::ostream& output = std::cout);
     [[nodiscard]] bool done() const { return position_ == commands_.size(); }
+    [[nodiscard]] std::string_view host() const { return host_; }
     [[nodiscard]] bool waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
     [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
     using DetachedAssetTree = std::function<ui::Tree*(assets::AssetId)>;
     using FileDrop = std::function<bool(std::filesystem::path const&, ui::Point)>;
     using CameraStep = std::function<bool(float forward, float right, float up, float yaw, float pitch)>;
     using InputDispatch = std::function<bool(ui::InputEvent const&)>;
+    using HostTree = std::function<ui::Tree*(std::string_view)>;
+    using CloseHost = std::function<bool(std::string_view)>;
     bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now(),
-              FileDrop const& file_drop = {}, CameraStep const& camera_step = {}, InputDispatch const& input_dispatch = {});
+              FileDrop const& file_drop = {}, CameraStep const& camera_step = {}, InputDispatch const& input_dispatch = {},
+              HostTree const& host_tree = {}, CloseHost const& close_host = {});
 
 private:
     enum class Operation {
         Snapshot,
+        Host,
+        CloseHost,
         Perform,
         EditActivate,
         Click,
@@ -68,6 +76,7 @@ private:
         Remember,
         AssertState,
         Wait,
+        WaitFile,
         WaitFor,
         WaitState
     };
@@ -87,11 +96,13 @@ private:
     [[noreturn]] void fail(std::size_t line, std::string_view message) const;
     StateCondition state_condition(Command const& command, UiScriptState const& state) const;
     void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
-                 FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch, Clock::time_point now);
+                 FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch, HostTree const& host_tree,
+                 CloseHost const& close_host, Clock::time_point now);
     void report(std::string_view operation, Command const& command, UiScriptState const& state, std::string_view extra = {}) const;
 
     std::ostream&                                     output_;
     std::string                                       source_;
+    std::string                                       host_ = "main";
     std::vector<Command>                              commands_;
     std::map<std::string, std::uint64_t, std::less<>> variables_;
     std::size_t                                       position_ = 0;

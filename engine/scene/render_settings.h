@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/settings.h"
+#include "engine/scene/diagnostics_settings.h"
 
 #include <optional>
 #include <span>
@@ -107,7 +108,8 @@ struct RenderSettingDefinition : core::SettingDefinition {
 };
 
 struct ProjectRenderSettings {
-    RenderSettings values;
+    RenderSettings      values;
+    DiagnosticsSettings diagnostics;
     bool operator==(ProjectRenderSettings const&) const = default;
 };
 

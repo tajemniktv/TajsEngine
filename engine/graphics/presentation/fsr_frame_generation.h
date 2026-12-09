@@ -16,6 +16,10 @@ namespace tajs::graphics {
 // Resources remain owned by the renderer and are read on the application's
 // direct queue. The SDK restores the declared resource states after prepare.
 struct FrameGenerationInput {
+    std::uint64_t         scene_image_id = 0;
+    std::uint64_t         renderer_id = 0;
+    std::uint64_t         view_id = 0;
+    std::uint64_t         host_id = 0;
     ID3D12Resource*       depth = nullptr;
     ID3D12Resource*       motion = nullptr;
     D3D12_RESOURCE_STATES depth_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -43,7 +47,7 @@ struct FrameGenerationInput {
 struct FrameGenerationStatus {
     bool          available = false;
     bool          active = false;
-    std::uint64_t generated_frames = 0;
+    std::uint64_t generated_frames = 0; // Successful SDK callback outputs; not observed displayed frames.
     std::string   provider;
     std::string   message;
 };

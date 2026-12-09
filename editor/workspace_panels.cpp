@@ -1351,7 +1351,10 @@ void Workspace::State::build_log(Item& root, Box b) {
 
 void Workspace::State::build_diagnostics(Item& root, Box b) {
     auto& dock = region(root, "dock.diagnostics", Role::Panel, b, L"Render diagnostics");
-    label(dock, "diagnostics.title", {.x = 12.0F, .y = 6.0F, .width = b.width - 24.0F, .height = 24.0F}, L"GPU pass timings", text, true);
+    label(dock, "diagnostics.title", {.x = 12.0F, .y = 6.0F, .width = b.width - 200.0F, .height = 24.0F}, L"Completed scene GPU stages",
+          text, true);
+    button(dock, "diagnostics.open_workspace", {.x = b.width - 178.F, .y = 6.F, .width = 166.F, .height = 25.F}, L"Open Diagnostics",
+           [this] { send({.action = Action::OpenDiagnostics}); });
     label(dock, "diagnostics.provider", {.x = 12.0F, .y = 33.0F, .width = b.width - 24.0F, .height = 24.0F}, L"Provider: " + provider,
           muted);
     std::vector<unsigned> measured;
@@ -1389,15 +1392,20 @@ void Workspace::State::build_diagnostics(Item& root, Box b) {
     }
 }
 
-void Workspace::State::render_setting_row(Item& list, std::string const& id, float const y, float const w, std::size_t const index,
+void Workspace::State::render_setting_row(Item& list, std::string const& id, float y, float w, std::size_t index,
                                           scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit) {
     auto const& definition = scene::render_setting_schema()[index];
-    auto const  scalar = scene::render_setting_value(settings, index);
-    auto const  title = wide(definition.label) + (definition.unit.empty() ? L"" : L" (" + wide(definition.unit) + L")");
-    auto const  value = wide(core::format_setting_value(scalar));
-    auto const  choices = std::get_if<core::SettingChoices>(&definition.constraint);
-    auto const  choice_label = [&definition](std::size_t choice, std::string_view key) {
-        return wide(choice < definition.choice_labels.size() ? definition.choice_labels[choice] : key);
+    setting_row(list, id, y, w, definition, definition.get(settings), definition.choice_labels, std::move(commit));
+}
+
+void Workspace::State::setting_row(Item& list, std::string const& id, float const y, float const w,
+                                   core::SettingDefinition const& definition, core::SettingValue const& scalar,
+                                   core::SettingChoices choice_labels, std::function<void(std::optional<std::wstring>)> commit) {
+    auto const title = wide(definition.label) + (definition.unit.empty() ? L"" : L" (" + wide(definition.unit) + L")");
+    auto const value = wide(core::format_setting_value(scalar));
+    auto const choices = std::get_if<core::SettingChoices>(&definition.constraint);
+    auto const choice_label = [choice_labels](std::size_t choice, std::string_view key) {
+        return wide(choice < choice_labels.size() ? choice_labels[choice] : key);
     };
     auto const      value_width = std::clamp(w * .38F, 132.F, 220.F);
     Box const       control{.x = w - value_width, .y = y, .width = value_width, .height = 26.F};
@@ -1416,7 +1424,7 @@ void Workspace::State::render_setting_row(Item& list, std::string const& id, flo
         auto const  found = std::ranges::find(*choices, selected);
         auto const  selected_index = static_cast<std::size_t>(found - choices->begin());
         auto&       picker = button(list, id + ".value", control, choice_label(selected_index, selected),
-                                    [this, id, commit, options = *choices, labels = definition.choice_labels, selected] {
+                                    [this, id, commit, options = *choices, labels = choice_labels, selected] {
                                   auto const* widget = tree.find(id + ".value");
                                   if (!widget) {
                                       return;
@@ -1436,7 +1444,7 @@ void Workspace::State::render_setting_row(Item& list, std::string const& id, flo
         auto const display = definition.unit == "m" ? scene::format_distance_meters(std::get<float>(scalar), meters) : value;
         edit_field(list, id + ".value", control, title, display, [commit](std::wstring input) { commit(std::move(input)); });
     }
-    if (!scene::render_setting_is_default(settings, index)) {
+    if (scalar != definition.default_value) {
         auto default_label = wide(core::format_setting_value(definition.default_value));
         if (auto const* toggle = std::get_if<bool>(&definition.default_value)) {
             default_label = *toggle ? L"On" : L"Off";
@@ -1687,6 +1695,19 @@ void Workspace::State::build_project_settings_document(Item& root, Box bounds, D
                  Icon::Redo, false, true, true);
     button(panel, "project.settings.host", {.x = bounds.width - 141.F, .y = 6.F, .width = 125.F, .height = 27.F},
            detached_document ? L"Dock in workspace" : L"Detach to window", [command, host_action] { command(host_action); });
+    auto const select_section = [this, state = tab.project_settings_state](bool diagnostics) {
+        state->diagnostics = diagnostics;
+        state->group.reset();
+        state->scroll_y = 0.F;
+        state->search.clear();
+        request();
+    };
+    button(
+        panel, "project.settings.rendering", {.x = 171.F, .y = 6.F, .width = 95.F, .height = 27.F}, L"Rendering",
+        [select_section] { select_section(false); }, true, !tab.project_settings_state->diagnostics);
+    button(
+        panel, "project.settings.diagnostics", {.x = 271.F, .y = 6.F, .width = 105.F, .height = 27.F}, L"Diagnostics",
+        [select_section] { select_section(true); }, true, tab.project_settings_state->diagnostics);
     build_project_settings(panel, bounds.width, bounds.height, tab);
     label(panel, "status.message", {.x = 16.F, .y = bounds.height - 30.F, .width = bounds.width - 32.F, .height = 26.F}, status, muted);
 }
@@ -1712,6 +1733,11 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             request();
         },
         true, true);
+
+    if (form.diagnostics) {
+        build_diagnostics_settings(dialog, w, h, tab, edit);
+        return;
+    }
 
     constexpr float category_top = 81.0F;
     constexpr float category_width = 147.0F;
@@ -1779,6 +1805,71 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
         }
     }
     scrollbar(dialog, "project.settings.scroll", {.x = w - 24.0F, .y = bounds.y, .width = 9.0F, .height = bounds.height}, form.scroll_y,
+              extent);
+}
+
+void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h, DocumentTab const& tab,
+                                                  std::function<void(ProjectSettingsCommand)> const& edit) {
+    static constexpr std::array names{L"Collection", L"History",        L"Device telemetry",
+                                      L"Validation", L"External tools", L"Display and budgets"};
+    auto const                  state = tab.project_settings_state;
+    auto&                       form = *state;
+    auto const&                 settings = tab.project_settings->diagnostics;
+    auto const                  select = [this, state](std::optional<std::size_t> group) {
+        state->group = group;
+        state->scroll_y = 0.F;
+        request();
+    };
+    button(
+        dialog, "project.diagnostics.group.all", {.x = 16.F, .y = 81.F, .width = 147.F, .height = 26.F}, L"All diagnostics",
+        [select] { select({}); }, true, !form.group);
+    for (std::size_t group = 0; group < names.size(); ++group) {
+        button(
+            dialog, key("project.diagnostics.group", group),
+            {.x = 16.F, .y = 81.F + 29.F * static_cast<float>(group + 1U), .width = 147.F, .height = 26.F}, names[group],
+            [select, group] { select(group); }, true, form.group == group);
+    }
+    auto const                                         schema = scene::diagnostics_setting_schema();
+    std::array<std::vector<std::size_t>, names.size()> groups;
+    for (std::size_t index = 0; index < schema.size(); ++index) {
+        auto const& setting = schema[index];
+        auto const  group = static_cast<std::size_t>(setting.group);
+        if ((!form.group || *form.group == group) &&
+            (matches(wide(setting.label), form.search) || matches(wide(setting.description), form.search) ||
+             matches(wide(setting.key), form.search) || matches(names[group], form.search))) {
+            groups[group].push_back(index);
+        }
+    }
+    float extent = 0.F;
+    for (auto const& group : groups) {
+        if (!group.empty()) {
+            extent += 28.F + 32.F * static_cast<float>(group.size());
+        }
+    }
+    Box const bounds{.x = 175.F, .y = 81.F, .width = w - 203.F, .height = std::max(0.F, h - 116.F)};
+    auto&     list = scroll(dialog, "project.settings.diagnostics.list", bounds, L"Project diagnostics settings", form.scroll_y, extent);
+    float     y = -form.scroll_y;
+    for (std::size_t group = 0; group < groups.size(); ++group) {
+        if (groups[group].empty()) {
+            continue;
+        }
+        label(list, key("project.diagnostics.heading", group), {.x = 4.F, .y = y, .width = bounds.width - 8.F, .height = 28.F},
+              names[group], accent, true);
+        y += 28.F;
+        for (auto const index : groups[group]) {
+            auto const& definition = schema[index];
+            setting_row(list, "project.diagnostics." + std::string(definition.key), y, bounds.width, definition, definition.get(settings),
+                        {}, [edit, setting = std::string(definition.key)](std::optional<std::wstring> value) {
+                            edit({.property = setting, .value = std::move(value), .diagnostics = true});
+                        });
+            y += 32.F;
+        }
+    }
+    if (extent == 0.F) {
+        label(list, "project.diagnostics.empty", {.x = 4.F, .y = 0.F, .width = bounds.width - 8.F, .height = 28.F}, L"No settings found",
+              muted);
+    }
+    scrollbar(dialog, "project.settings.scroll", {.x = w - 24.F, .y = bounds.y, .width = 9.F, .height = bounds.height}, form.scroll_y,
               extent);
 }
 

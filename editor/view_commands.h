@@ -103,6 +103,7 @@ struct ProjectSettingsCommand {
     scene::DocumentKey          document{};
     std::string                 property{};
     std::optional<std::wstring> value{};
+    bool                        diagnostics = false;
 };
 
 using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand, ProjectSettingsCommand>;

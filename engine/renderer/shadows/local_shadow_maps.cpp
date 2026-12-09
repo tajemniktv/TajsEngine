@@ -1,6 +1,7 @@
 #include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 
 #include <algorithm>
 #include <array>
@@ -169,6 +170,7 @@ void LocalShadowMaps::resize(unsigned const layers) {
     check(native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),
           "Create local shadow depth array");
     check(depth->SetName(L"Local light shadow maps"), "Name local shadow depth array");
+    graphics::track_resource(native, *depth.Get(), description, heap.Type, L"Local light shadow maps");
     graphics::DescriptorHeap slices(native, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, layers, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                                     L"Local shadow slices");
     for (unsigned slice = 0U; slice < layers; ++slice) {

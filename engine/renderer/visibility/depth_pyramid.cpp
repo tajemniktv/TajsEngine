@@ -2,6 +2,7 @@
 
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
 
@@ -108,6 +109,7 @@ void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
     check(device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, sampled, nullptr, IID_PPV_ARGS(&next)),
           "Create conservative depth pyramid");
     check(next->SetName(L"Current camera conservative maximum depth"), "Name depth pyramid");
+    graphics::track_resource(device, *next.Get(), desc, heap.Type, L"Current camera conservative maximum depth");
     ID3D12Resource* retired[]{pyramid_.Get(), depth_.Get()};
     graphics_.defer_release(retired);
     D3D12_SHADER_RESOURCE_VIEW_DESC view{

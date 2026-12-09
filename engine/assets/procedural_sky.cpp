@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/procedural_sky.h"
 
 #include "engine/platform/hdr_image.h"
@@ -287,6 +288,7 @@ void validate_procedural_sky(ProceduralSkyParameters const& parameters) {
 }
 
 core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Sky.Bake", tajs::diagnostics::Category::Asset);
     validate_procedural_sky(parameters);
     if (!std::isfinite(sun.illuminance) || sun.illuminance < 0.0F || sun.illuminance > 1e9F ||
         !std::ranges::all_of(sun.color, [](float value) { return std::isfinite(value) && value >= 0.0F; })) {

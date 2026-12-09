@@ -4,6 +4,7 @@
 #include "engine/platform/image.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/render_settings.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/ui/d3d12_compositor.h"
 
 #include <filesystem>
@@ -34,6 +35,7 @@ public:
     bool prepare(graphics::Device& device, scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
     [[nodiscard]] bool pending() const;
     void clear();
+    void set_diagnostic_context(renderer::RenderDiagnosticContext context) { diagnostic_context_ = context; }
     void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, Workspace const& workspace,
                 std::vector<ui::ImageBinding>& images);
 
@@ -81,5 +83,6 @@ private:
     std::uint64_t                                                   frame_ = 0;
     std::uint64_t                                                   next_ticket_ = 1;
     bool                                                            changed_ = false;
+    renderer::RenderDiagnosticContext                               diagnostic_context_;
 };
 } // namespace tajs::editor

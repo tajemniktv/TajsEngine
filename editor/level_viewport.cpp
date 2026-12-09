@@ -1,3 +1,5 @@
+#include "engine/core/diagnostics/diagnostics.h"
+
 #include "editor/level_viewport.h"
 
 #include <algorithm>
@@ -31,6 +33,7 @@ scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
 void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                             renderer::FrameOptions frame, std::filesystem::path const& shaders,
                             std::shared_ptr<renderer::RenderResources> const& resources) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
     publication_pending_ = false;
     frame.output = view.render_output();
     auto staged = viewport_scene(document, view.hidden);
@@ -54,6 +57,7 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
 
 void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
                             std::unique_ptr<renderer::Renderer> replacement) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     auto& renderer = replacement ? *replacement : *renderer_;
     renderer.set_world(world, ray_queries);
     if (replacement) {
@@ -69,6 +73,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
 
 void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                           bool ray_queries) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
     auto staged = viewport_scene(document, view.hidden);
     auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     world.camera = view.camera;
@@ -101,6 +106,7 @@ void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next,
 
 void LevelViewport::tick_animation(graphics::Device const& device, scene::LevelDocument const& document,
                                    assets::AssetDatabase const& database, LevelDocumentViewState const& view, float elapsed) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
     if (!renderer_ || failed_ || publication_pending_) {
         return;
     }
@@ -176,12 +182,14 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
 }
 
 void LevelViewport::resize(SIZE viewport) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Viewport resize", diagnostics::Category::Render);
     renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy));
     renderer_->prepare(world_.camera, frame_);
 }
 
 void LevelViewport::record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
                            std::span<renderer::OverlayTriangle const> overlay) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Viewport record", diagnostics::Category::Render);
     if (work.render) {
         renderer_->record(camera, frame_, selection, overlay);
         extent_ = viewport;

@@ -6,6 +6,7 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/frame/frame_pipelines.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_targets.h"
 #include "engine/renderer/frame/viewport_overlay.h"
@@ -79,10 +80,16 @@ public:
     FramePlan const& frame_plan() const { return last_plan_; }
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
+    void set_diagnostic_context(RenderDiagnosticContext value) noexcept { diagnostic_context_ = value; }
+    void collect_diagnostics();
+    [[nodiscard]] std::shared_ptr<CompletedRenderFrame const> latest_completed_frame() const;
+    [[nodiscard]] std::vector<std::shared_ptr<CompletedRenderFrame const>> diagnostics_history(std::uint64_t after_frame = 0) const;
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return diagnostics_id_; }
+    [[nodiscard]] std::uint64_t last_recorded_frame_id() const { return last_recorded_frame_id_; }
 
 private:
     SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries);
-    void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants) const;
+    void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
@@ -107,13 +114,20 @@ private:
     void draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& plan, PreviewInputs const& inputs, scene::Bounds const* selection,
                       std::span<OverlayTriangle const> overlay, PreviewLayer layer = PreviewLayer::Complete) const;
 
-    graphics::Device&                graphics_;
-    std::shared_ptr<RenderResources> resources_;
-    PassTimings                      timings_;
-    FramePlan                        last_plan_;
-    LightingDrawCounts               lighting_draws_;
-    PreviewInputs                    last_preview_inputs_{};
-    scene::Camera                    last_camera_{};
+    graphics::Device&                        graphics_;
+    std::uint64_t                            diagnostics_id_ = diagnostics::next_id();
+    std::uint64_t                            last_recorded_frame_id_ = 0;
+    std::uint64_t                            scene_revision_ = 0;
+    RenderDiagnosticContext                  diagnostic_context_;
+    RenderDiagnosticContext                  last_recorded_context_;
+    SceneUploadStats                         scene_upload_stats_;
+    std::shared_ptr<RendererDiagnosticState> diagnostic_state_;
+    std::shared_ptr<RenderResources>         resources_;
+    PassTimings                              timings_;
+    FramePlan                                last_plan_;
+    LightingDrawCounts                       lighting_draws_;
+    PreviewInputs                            last_preview_inputs_{};
+    scene::Camera                            last_camera_{};
     // Authoring/collision snapshots stay full resolution. Only the renderer's
     // transactional publication substitutes a camera-selected terrain mesh.
     std::optional<scene::RenderWorldSnapshot> terrain_source_;
@@ -122,13 +136,11 @@ private:
     bool                                      terrain_ray_queries_ = false;
 
     struct FrameSlot {
-        graphics::GpuTimestamps                               timestamps;
-        Microsoft::WRL::ComPtr<ID3D12Resource>                constants, preview_constants;
-        std::array<bool, static_cast<unsigned>(Stage::Count)> stages{};
-        bool                                                  submitted = false;
+        std::shared_ptr<graphics::GpuTimestamps> timestamps;
+        std::shared_ptr<RayCounters>             ray_counters;
+        Microsoft::WRL::ComPtr<ID3D12Resource>   constants, preview_constants;
 
         explicit FrameSlot(graphics::Device& device);
-        void read_timings(PassTimings& timings) const;
     };
 
     std::vector<FrameSlot>         frame_slots_;

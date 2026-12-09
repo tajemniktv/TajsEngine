@@ -1,3 +1,5 @@
+#include "engine/core/diagnostics/diagnostics.h"
+
 #include "editor/asset_document_preview.h"
 
 #include "editor/scene_tools.h"
@@ -45,6 +47,7 @@ void AssetDocumentPreview::release_image() noexcept {
 }
 
 void AssetDocumentPreview::release_inactive_resources() {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset preview retirement", diagnostics::Category::Startup);
     if (pending_.valid()) {
         if (pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             return;
@@ -70,6 +73,7 @@ void AssetDocumentPreview::release_inactive_resources() {
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
                                    unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected,
                                    scene::DescriptorBinding const descriptor_binding) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset preview preparation", diagnostics::Category::Asset);
     if (selected_ != selected) {
         selected_ = selected;
         overlay_dirty_ = interactive_;
@@ -145,6 +149,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
 }
 
 void AssetDocumentPreview::publish(AssetPreviewSource source) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset preview publication", diagnostics::Category::Asset);
     auto& device = resources_->device();
     if (auto* pixels = std::get_if<platform::RgbaImage>(&source)) {
         auto const      product = assets::build_texture_product(*pixels, {.generate_mips = false});
@@ -366,6 +371,7 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 }
 
 void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
         if ((dirty_ || overlay_dirty_) && renderer_->descriptor_binding() == descriptor_binding_) {
             std::optional<scene::Bounds> selection;
