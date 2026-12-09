@@ -427,10 +427,10 @@ The Python authoring test takes the built editor executable and an optional new
 workflow.
 
 The focused camera gate passed on hardware with the D3D12 API debug layer on
-2026-12-08:
+2026-12-08. Run the current gate through the embedded test host.
 
 ```powershell
-.\cmake-build-clang-development\tests\tajs_camera_projection_test.exe .\cmake-build-clang-development\assets --hardware --debug-layer
+.\cmake-build-clang-development\TajsEngine.exe --test --gtest_filter="RendererCameraProjectionGpu.*" --test-hardware --test-validation=api
 ```
 
 `gpu-camera-correctness.log` and its JSON command/result record under

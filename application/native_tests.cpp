@@ -2,6 +2,7 @@
 
 #include "tests/support/environment.h"
 
+#include <cstdlib>
 #include <iostream>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,15 @@ int tajs::application::run_native_tests(int argc, wchar_t** argv) {
     }
     auto framework_argc = static_cast<int>(framework_args.size());
     framework_args.push_back(nullptr);
+    if (options.isolated) {
+        // CTest or the parent batch already selected this exact case.
+        for (auto const* name : {"GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE"}) {
+            if (_putenv_s(name, "") != 0) {
+                std::cerr << "Could not reset GoogleTest shard state for an isolated case.\n";
+                return 2;
+            }
+        }
+    }
     testing::InitGoogleTest(&framework_argc, framework_args.data());
     for (int i = 1; i < framework_argc; ++i) {
         std::wstring_view const flag(framework_args[i]);

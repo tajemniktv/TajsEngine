@@ -203,10 +203,11 @@ VisBuffer lighting, one fullscreen lighting resolve, and retained native line/po
 commands in the mixed fixture. These counters establish removed command recording,
 not a GPU timing improvement or a count of executed visible primitives.
 
-The 2026-12-08 hardware run passed with the D3D12 API debug layer enabled:
+The 2026-12-08 hardware run passed with the D3D12 API debug layer enabled. Run
+the current gate through the embedded test host.
 
 ```powershell
-.\cmake-build-clang-development\tests\tajs_visibility_pipeline_test.exe .\cmake-build-clang-development\assets --hardware --debug-layer
+.\cmake-build-clang-development\TajsEngine.exe --test --gtest_filter="RendererVisibilityPipelineGpu.*" --test-hardware --test-validation=api
 ```
 
 The recorded lighting commands were:

@@ -54,7 +54,8 @@ bool execute_in_fresh_process() {
         return false;
     auto const*               info = testing::UnitTest::GetInstance()->current_test_info();
     std::string const         name = std::format("{}.{}", info->test_suite_name(), info->name());
-    std::vector<std::wstring> args{L"--test", L"--test-in-process", L"--gtest_filter=" + std::wstring(name.begin(), name.end())};
+    std::vector<std::wstring> args{L"--test", L"--test-in-process", L"--gtest_repeat=1", L"--gtest_output=",
+                                   L"--gtest_filter=" + std::wstring(name.begin(), name.end())};
     if (options.hardware)
         args.emplace_back(L"--test-hardware");
     if (options.validation == RuntimeOptions::Validation::Api)
