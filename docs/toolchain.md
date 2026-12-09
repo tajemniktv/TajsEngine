@@ -108,3 +108,7 @@ Run the Lab benchmark against each staged executable to reproduce the workloads.
 ```powershell
 python tools/benchmarks/lab.py --exe .\cmake-build-clang-release\TajsEngine.exe --cornell-size 320x180 --reference-samples 16 --scale-scene 'E:\path\to\Sponza.gltf' --scale-size 640x360 --trials 6
 ```
+
+## Local build lifetime
+
+Keep Development as the persistent editor build. Debug and Release remain available on demand; the development CLI manages disposable ASan/coverage trees and retains evidence outside them. See [build lifetime and storage](development-validation.md#build-lifetime-and-storage) for cleanup previews and qualification commands. Direct CMake and IDE builds are not automatically deleted.

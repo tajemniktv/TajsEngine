@@ -14,8 +14,10 @@ python tools/tajs.py test --environment cpu --type native --batch
 python tools/tajs.py validate --profile cpu
 python tools/tajs.py validate --profile warp
 python tools/tajs.py validate --profile desktop
+python tools/tajs.py validate --profile cpu --instrumentation address
+python tools/tajs.py validate --profile cpu --instrumentation coverage
 python tools/tajs.py sanitizers
-python tools/tajs.py coverage
+python tools/tajs.py coverage --keep-build
 python tools/tajs.py benchmark ecs 100000 20
 python tools/tajs.py format --files engine/ecs/world.h
 python tools/tajs.py check-format --base origin/main
@@ -50,10 +52,66 @@ paths and successful fixtures are cleaned up. The visibility pipeline can emit
 extra render diagnostics with `--test-diagnostics DIRECTORY`.
 
 Validation writes per-run JSON, subprocess logs, and a single JUnit report under
-`.codex/temp/validation`. Build and test phases distinguish passed, failed,
+`.codex/artifacts/validation`. Build and test phases distinguish passed, failed,
 skipped, unavailable, interrupted, and not requested. An empty selection is
 unavailable. A D3D12 capability skip remains visible in GoogleTest, CTest, and
 JUnit. A missing required fixture or a fence timeout is a failure.
+
+## Build lifetime and storage
+
+Development is the canonical persistent editor and development build. Keep Debug
+available for difficult debugging, and Release for occasional test-free
+qualification. A preset is not a requirement to keep its build directory.
+Instrumentation and test selection are separate: coverage and AddressSanitizer
+use Development-like x64 builds, while the validation profile selects which
+tests execute. They never reconfigure the normal Development build.
+
+- Normal build and test commands retain their trees.
+- The coverage and sanitizers commands, including the equivalent validate
+  instrumentation options, automatically discard a successful build that the
+  CLI created for disposable validation. Failed/interrupted builds remain
+  available for investigation. A subsequent successful retry can discard them.
+- Use --keep-build to keep a validation tree for subsequent tests/debugging.
+  Existing IDE/direct-CMake trees are not adopted or automatically deleted.
+- Use build --preset release --temporary for on-demand build-only Release
+  qualification with a retained log and JSON result. Debug/other non-default
+  builds also support --temporary. Development is never disposable.
+- Normal CMake, IDE and native test entry points remain available.
+
+The following commands preview generated-data cleanup; add --apply to execute it
+after ensuring that the relevant IDE, engine, debugger, CMake, and Ninja jobs
+are idle.
+
+```powershell
+python tools/tajs.py clean --stale --preset development --preset release
+python tools/tajs.py clean --reports
+python tools/tajs.py clean --temporary
+python tools/tajs.py clean --temporary --preset release
+python tools/tajs.py clean --temporary --older-than-days 7
+```
+
+Stale cleanup checks the existing Ninja output graph, removes obsolete CMake
+object/dependency files, and recognizes byte-identical copies of the old
+standalone-test runtime DLLs. It does not remove current objects, debug symbols
+or arbitrary fixture outputs. Reconfigure after source changes so the graph is
+current before cleaning. Temporary cleanup defaults to ASan and coverage;
+select Debug, Release or an MSVC variant explicitly if desired. Build ownership
+is checked against the source tree. No unrestricted path or development-tree
+deletion is accepted. An age filter is optional and is evaluated only when
+explicit cleanup is requested; there is no background deletion.
+
+The CLI uses per-preset locks outside the build trees. Direct IDE/CMake/native
+operations do not participate in those locks. Do not run cleanup concurrently
+with them. If a CLI process was killed, verify it and its children are no longer
+running before removing its stale lock.
+
+Artifacts are stored independently at .codex/artifacts/validation and
+.codex/artifacts/coverage. Existing legacy coverage results are moved to
+coverage/legacy-* before explicitly deleting an old coverage build. Their
+original paths and recorded revisions are historical provenance, not live paths.
+The exact legacy executable is retained only when its hash matches the recorded
+identity. Neither cleanup nor disposal removes the shared downloaded graphics
+toolchain or project data.
 
 ## Tool responsibilities and merge policy
 
@@ -124,9 +182,24 @@ GoogleTest. Shader execution, desktop paths and GPU cases fall outside this scop
 python tools/tajs.py coverage --jobs 4 --cmake-arg=-DTAJS_GRAPHICS_DOWNLOADS=OFF
 ```
 
-The coverage directory contains `latest.json`, `coverage.lcov` on success,
-`tests.xml` when CTest writes a complete valid result, and per-run profiles and
-logs. Failing cases remain in JUnit even when the collector rejects the coverage
+The independent .codex/artifacts/coverage directory contains latest.json,
+coverage.lcov on success, tests.xml when CTest writes a complete valid result,
+and run-specific JSON, logs, indexed profiles and LCOV. The matching instrumented
+executable is archived by SHA-256 so the indexed profile remains useful after
+the build tree is removed. Re-export against matching source and LLVM tools;
+the archived executable is coverage evidence, not a standalone runtime package.
+
+After successful merge, export, binary/source identity checks and report
+publication to the local artifact store, redundant .profraw files (including
+discovery profiles) are discarded. Use --keep-raw-profiles for an explicit
+exception. Completed failed/interrupted raw history has a default 1 GiB budget;
+the newest runs are retained if they fit. Incomplete runs and explicitly pinned
+raw data are not pruned. Logs, JUnit, JSON, LCOV, indexed profiles and archived
+binaries are not subject to that raw-data budget. Historical successful raw
+profiles can also be pruned with clean --reports --apply. CI opts into
+--keep-build because its later Python diagnostics tests reuse that tree.
+
+Failing cases remain in JUnit even when the collector rejects the coverage
 export. Keep the checkout and ignored toolchain inputs stable during the run.
 Start/end fingerprints can miss a change that is subsequently reverted.
 

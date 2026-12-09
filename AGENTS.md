@@ -9,7 +9,10 @@
 - Put native tests under `tests/native/<subsystem>/`. Use the embedded GoogleTest registry and CTest labels, timeouts,
   graphics locks and skips. Use fixture-owned GPU setup and keep Release presets test-free.
 - Reuse the matching CMake preset build directories. Use `development` for normal editor dogfooding and separate
-  coverage presets for instrumentation. See the [toolchain guide](docs/toolchain.md).
+  disposable coverage/ASan instrumentation for qualification. Keep Development persistent, use --keep-build only
+  when a validation tree needs reuse, and keep evidence in .codex/artifacts independently of build trees.
+  Preview cleanup and never remove active IDE/build trees. See the [validation guide](docs/development-validation.md)
+  and [toolchain guide](docs/toolchain.md).
 - Use `docs/` for project documentation.
 - Follow [the coding standard](docs/coding-standard.md). Let the pinned clang-format handle presentation; do not spend
   time manually aligning code or reformat unrelated files.
