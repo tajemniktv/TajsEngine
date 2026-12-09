@@ -54,7 +54,7 @@ jobs:
       - name: Install CMake and Ninja
         run: |
           python -m pip install --only-binary=:all: cmake==4.4.2 ninja==1.13.0
-      - name: Test coverage collector
+      - name: Test development tooling
         run: python -m unittest discover -s tools/development -t tools -p "test_*.py"
       - name: Build, test and export coverage
         shell: pwsh
@@ -66,7 +66,7 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm 'clang-cl.exe'))) { throw 'Visual Studio clang-cl unavailable' }
           $env:PATH = "$llvm;$env:PATH"
           $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
-          cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --jobs 4')
+          cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --jobs 4 --keep-build')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test Python diagnostics workflows
         if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/CTestTestfile.cmake') != ''
@@ -78,11 +78,12 @@ jobs:
         with:
           name: coverage-windows-native-cpu
           path: |
-            cmake-build-clang-coverage/coverage/latest.json
-            cmake-build-clang-coverage/coverage/coverage.lcov
-            cmake-build-clang-coverage/coverage/tests.xml
-            cmake-build-clang-coverage/coverage/run-*/*.log
-            cmake-build-clang-coverage/coverage/run-*/result.json
+            .codex/artifacts/coverage/latest.json
+            .codex/artifacts/coverage/coverage.lcov
+            .codex/artifacts/coverage/tests.xml
+            .codex/artifacts/coverage/run-*/*.log
+            .codex/artifacts/coverage/run-*/result.json
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn
     outputs:

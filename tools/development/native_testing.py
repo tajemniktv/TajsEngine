@@ -12,12 +12,13 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX_JUNIT_BYTES = 16 * 1024 * 1024
 
 
-def build_directory(preset: str) -> Path:
-    config = json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
+def build_directory(preset: str, *, root: Path | None = None) -> Path:
+    root = ROOT if root is None else root
+    config = json.loads((root / "CMakePresets.json").read_text(encoding="utf-8"))
     entry = next((entry for entry in config["configurePresets"] if entry["name"] == preset), None)
     if not entry or "binaryDir" not in entry:
         raise ValueError(f"No build directory in configure preset {preset}")
-    return Path(entry["binaryDir"].replace("$" + "{sourceDir}", str(ROOT)))
+    return Path(entry["binaryDir"].replace("$" + "{sourceDir}", str(root)))
 
 
 def ctest_command(build: Path, labels: list[str], pattern: str | None = None) -> list[str]:

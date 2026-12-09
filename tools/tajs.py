@@ -14,9 +14,10 @@ import time
 from collections import Counter
 
 from development.coverage import SCOPE, collect
+from development.artifact_store import artifact_root
+from development.build_lifecycle import PRESETS, clean, run_managed
 from development.native_testing import ROOT, build_directory, ctest_command, discover, test_result, write_report
 
-PRESETS = ("debug", "development", "release", "msvc-debug", "msvc-development", "msvc-release", "coverage", "asan")
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
 
 
@@ -76,7 +77,7 @@ def tests(args: argparse.Namespace) -> int:
             print(f"{len(inventory)} registered tests")
         return 0 if inventory else 1
 
-    report_root = ROOT / ".codex/temp/validation"
+    report_root = artifact_root(ROOT) / "validation"
     report_root.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"{args.command}-{args.preset}-", dir=report_root))
     started = time.monotonic()
@@ -127,6 +128,98 @@ def add_test_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
+def build_qualification(args: argparse.Namespace) -> int:
+    report_root = artifact_root(ROOT) / "validation"
+    report_root.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=f"build-{args.preset}-", dir=report_root))
+    log_path = run_dir / "build.log"
+    started = time.monotonic()
+    report = {"schema_version": 1, "preset": args.preset, "log": str(log_path)}
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            code = build(args, log)
+        report.update(status="passed" if code == 0 else "failed", exit_code=code)
+    except KeyboardInterrupt:
+        code = 130
+        report.update(status="interrupted", exit_code=code)
+    except (OSError, ValueError, RuntimeError) as error:
+        code = 1
+        report.update(status="unavailable", reason=str(error), exit_code=code)
+    report["duration_seconds"] = round(time.monotonic() - started, 3)
+    write_report(run_dir / "result.json", report)
+    print(f"Build qualification {report['status']}: {run_dir / 'result.json'}")
+    return code
+
+
+def print_cleanup(report: dict, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for item in report.get("builds", report.get("runs", [])):
+            print(f"{item['path']}: {item['files']} files, {item['bytes'] / 1048576:.1f} MiB")
+        verb = "Removed" if report["applied"] else "Would remove"
+        size = report["removed_bytes"] if report["applied"] else report["candidate_bytes"]
+        print(f"{verb} {size / 1048576:.1f} MiB of generated data.")
+        if not report["applied"]:
+            print("Preview only; pass --apply to execute cleanup while the selected builds are idle.")
+    return 0
+
+
+def add_lifetime_options(parser: argparse.ArgumentParser) -> None:
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--keep-build", action="store_true", help="Retain the selected build tree for reuse.")
+    options.add_argument("--temporary", action="store_true",
+                         help="Discard a CLI-owned non-Development build after success.")
+
+
+def add_clean_options(parser: argparse.ArgumentParser) -> None:
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--stale", dest="mode", action="store_const", const="stale",
+                       help="Find obsolete Ninja objects and duplicate old test runtime DLLs.")
+    modes.add_argument("--temporary", dest="mode", action="store_const", const="temporary",
+                       help="Remove explicitly selected non-Development trees; defaults to ASan and coverage.")
+    modes.add_argument("--reports", dest="mode", action="store_const", const="reports",
+                       help="Prune redundant successful raw coverage and bound failed raw history.")
+    parser.add_argument("--preset", choices=PRESETS, action="append", default=[])
+    parser.add_argument("--older-than-days", type=float)
+    parser.add_argument("--apply", action="store_true", help="Execute the previewed cleanup.")
+    parser.add_argument("--json", action="store_true")
+
+
+def run_selected(args: argparse.Namespace) -> int:
+    if args.command == "coverage":
+        return collect(args.scope, args.jobs, args.cmake_arg, keep_build=args.keep_build,
+                       keep_raw_profiles=args.keep_raw_profiles)
+    if args.command == "clean":
+        return print_cleanup(clean(ROOT, args.mode, args.preset, apply=args.apply,
+                                   older_than_days=args.older_than_days), args.json)
+    if args.command == "validate" and args.instrumentation == "coverage":
+        if (args.profile != "cpu" or args.preset not in {"development", "coverage"} or args.list or
+                args.batch or args.filter or selections(args)):
+            raise ValueError("Coverage uses its complete Windows-native CPU scope; do not combine it with test selectors.")
+        return collect(SCOPE, args.jobs, args.cmake_arg, keep_build=args.keep_build,
+                       keep_raw_profiles=args.keep_raw_profiles)
+    if args.command == "validate" and args.instrumentation == "address":
+        if args.profile != "cpu" or args.preset not in {"development", "asan"}:
+            raise ValueError("AddressSanitizer validation currently supports the native CPU profile.")
+        args.command = "sanitizers"
+        args.preset = "asan"
+    if getattr(args, "keep_raw_profiles", False):
+        raise ValueError("--keep-raw-profiles is only meaningful with coverage.")
+    if args.command == "sanitizers":
+        args.preset = "asan"
+    if args.command == "build":
+        operation = lambda: build_qualification(args) if args.temporary else build(args)
+    else:
+        operation = lambda: tests(args)
+    temporary = not getattr(args, "list", False) and (
+        getattr(args, "temporary", False) or args.command == "sanitizers")
+    if temporary and any(not item.startswith("-D") or "=" not in item for item in args.cmake_arg):
+        raise ValueError("Temporary builds require CMake cache -D arguments; use the preset directory.")
+    return run_managed(ROOT, args.preset, operation, temporary=temporary,
+                       keep=getattr(args, "keep_build", False) or (args.command == "build" and not temporary))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -136,6 +229,7 @@ def main() -> int:
     build_parser = commands.add_parser("build", help="Configure and build a preset.")
     add_build_options(build_parser)
     build_parser.add_argument("--target", action="append")
+    add_lifetime_options(build_parser)
     test = commands.add_parser("test", help="Discover or run registered native, Python and workflow tests.")
     add_build_options(test)
     add_test_options(test)
@@ -143,13 +237,20 @@ def main() -> int:
     add_build_options(validate)
     add_test_options(validate)
     validate.add_argument("--profile", choices=("cpu", "warp", "desktop", "full"), default="cpu")
+    validate.add_argument("--instrumentation", choices=("none", "address", "coverage"), default="none")
+    validate.add_argument("--keep-raw-profiles", action="store_true")
+    add_lifetime_options(validate)
     sanitize = commands.add_parser("sanitizers", help="Build the AddressSanitizer preset and run its CPU-native suite.")
     add_build_options(sanitize, "asan")
     add_test_options(sanitize)
+    add_lifetime_options(sanitize)
     coverage = commands.add_parser("coverage", help="Build and measure the Windows-native CPU scope.")
     coverage.add_argument("--scope", choices=(SCOPE,), default=SCOPE)
     coverage.add_argument("--jobs", type=int, default=DEFAULT_JOBS)
     coverage.add_argument("--cmake-arg", action="append", default=[])
+    coverage.add_argument("--keep-build", action="store_true")
+    coverage.add_argument("--keep-raw-profiles", action="store_true")
+    add_clean_options(commands.add_parser("clean", help="Preview or remove generated build and coverage artifacts."))
     bench = commands.add_parser("benchmark", help="Run the native ECS benchmark or the external Lab orchestrator.", add_help=False)
     bench.add_argument("suite", choices=("ecs", "lab"))
     bench.add_argument("--preset", choices=PRESETS, default="development")
@@ -162,10 +263,11 @@ def main() -> int:
         try:
             if args.suite == "ecs":
                 command = [str(build_directory(args.preset) / "TajsEngine.exe"), "--benchmark-ecs", *remainder]
+                return run_managed(ROOT, args.preset, lambda: subprocess.call(command, cwd=ROOT))
             else:
                 command = [sys.executable, str(ROOT / "tools/benchmarks/lab.py"), *remainder]
             return subprocess.call(command, cwd=ROOT)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             print(error, file=sys.stderr)
             return 1
     if remainder:
@@ -175,11 +277,7 @@ def main() -> int:
     try:
         if args.command == "doctor":
             return doctor(args.json)
-        if args.command == "coverage":
-            return collect(args.scope, args.jobs, args.cmake_arg)
-        if args.command == "build":
-            return build(args)
-        return tests(args)
+        return run_selected(args)
     except (OSError, ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr)
         return 1

@@ -14,6 +14,8 @@ import time
 import xml.etree.ElementTree as ET
 
 from .source_state import capture_source_state
+from .artifact_store import artifact_root, checked_directory, retain_binary, raw_retention_plan, apply_raw_plan
+from .build_lifecycle import run_managed
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -125,22 +127,19 @@ def filter_line_coverage(raw: Path, destination: Path) -> dict[str, int]:
     return {"files": len(records), "lines_found": lines_found, "lines_hit": lines_hit}
 
 
-def collect(scope: str, jobs: int, configure_args: list[str]) -> int:
+def collect(scope: str, jobs: int, configure_args: list[str], *, keep_build: bool = False,
+            keep_raw_profiles: bool = False) -> int:
     if scope != SCOPE or os.name != "nt":
         raise ValueError(f"Unsupported coverage scope/platform: {scope} ({os.name})")
-    build = build_directory("coverage")
-    report_dir = build / "coverage"
-    report_dir.mkdir(parents=True, exist_ok=True)
-    lock = report_dir / "running.lock"
-    try:
-        with lock.open("x", encoding="utf-8") as f:
-            f.write(str(os.getpid()) + "\n")
-    except FileExistsError as error:
-        raise ValueError(f"Coverage already running or interrupted: {lock}. Remove after confirming the old process has stopped.") from error
-    try:
-        return collect_locked(scope, jobs, configure_args, "coverage", build, report_dir)
-    finally:
-        lock.unlink(missing_ok=True)
+    build = build_directory("coverage", root=ROOT)
+    report_dir = artifact_root(ROOT) / "coverage"
+    def operation() -> int:
+        report_dir.mkdir(exist_ok=True)
+        checked_directory(report_dir)
+        return collect_locked(scope, jobs, configure_args, "coverage", build, report_dir,
+                              keep_raw_profiles=keep_raw_profiles)
+
+    return run_managed(ROOT, "coverage", operation, temporary=True, keep=keep_build)
 
 
 def validate_configure_args(configure_args: list[str]) -> None:
@@ -252,7 +251,33 @@ def verify_source_state(report: dict, before: dict | None) -> None:
         record_failure(report, "source_identity_end", error)
 
 
-def collect_locked(scope: str, jobs: int, configure_args: list[str], preset: str, build: Path, report_dir: Path) -> int:
+def preserve_success(report: dict, run_dir: Path, report_dir: Path, final_lcov: Path) -> None:
+    binary = report["binary"]
+    archived = retain_binary(Path(binary["path"]), binary["sha256"], report_dir)
+    binary["retained_path"] = str(archived)
+    run_lcov = run_dir / "coverage.lcov"
+    shutil.copyfile(final_lcov, run_lcov)
+    report["run_lcov"] = str(run_lcov)
+
+
+def persist_and_prune(report: dict, run_dir: Path, latest: Path, report_dir: Path) -> None:
+    # Persist complete evidence first. A failed write must never remove raw profiles.
+    write_report(run_dir / "result.json", report)
+    write_report(latest, report)
+    try:
+        plan = raw_retention_plan([report_dir])
+        removed = apply_raw_plan(plan)
+        report["raw_retention"] = {"status": "passed", "removed_bytes": removed}
+    except (OSError, ValueError) as error:
+        # Cleanup failure must not turn a verified test result into a test failure.
+        report["raw_retention"] = {"status": "incomplete", "error": str(error)}
+        print(f"Coverage raw-profile cleanup incomplete: {error}", file=sys.stderr)
+    write_report(run_dir / "result.json", report)
+    write_report(latest, report)
+
+
+def collect_locked(scope: str, jobs: int, configure_args: list[str], preset: str, build: Path, report_dir: Path,
+                   *, keep_raw_profiles: bool = False) -> int:
     final_lcov = report_dir / "coverage.lcov"
     final_lcov.unlink(missing_ok=True)
     latest = report_dir / "latest.json"
@@ -264,7 +289,7 @@ def collect_locked(scope: str, jobs: int, configure_args: list[str], preset: str
                     "requested_tests": [], "passed_tests": [], "status": "unavailable",
                     "run_directory": str(run_dir), "coverage_kind": "cpu_source_lines",
                     "shader_coverage": "not_requested", "revision": None, "dirty": None,
-                    "stage": "source_identity_start"}
+                    "keep_raw_profiles": keep_raw_profiles, "stage": "source_identity_start"}
     started = time.monotonic()
     before = None
     try:
@@ -279,16 +304,22 @@ def collect_locked(scope: str, jobs: int, configure_args: list[str], preset: str
     except KeyboardInterrupt:
         report.update(status="interrupted", failed_stage=report["stage"], error="Coverage collection interrupted.")
     verify_source_state(report, before)
-    if report.get("test_run", {}).get("junit") and report["source_state_verified"]:
-        shutil.copyfile(report["test_run"]["junit"], published_junit)
+    try:
+        if report.get("test_run", {}).get("junit") and report["source_state_verified"]:
+            shutil.copyfile(report["test_run"]["junit"], published_junit)
+        if report["status"] == "passed":
+            preserve_success(report, run_dir, report_dir, final_lcov)
+    except (OSError, ValueError, KeyError) as error:
+        record_failure(report, "preserve_evidence", error)
+        # Keep raw data if we could not preserve the matching binary and reports.
+        report["keep_raw_profiles"] = True
     if report["status"] != "passed":
         final_lcov.unlink(missing_ok=True)
-        for key in ("lcov", "metrics", "profile_count"):
+        for key in ("lcov", "metrics", "profile_count", "run_lcov"):
             report.pop(key, None)
     report.pop("stage")
     report["duration_seconds"] = round(time.monotonic() - started, 3)
-    write_report(run_dir / "result.json", report)
-    write_report(latest, report)
+    persist_and_prune(report, run_dir, latest, report_dir)
     if report["status"] == "passed":
         metrics = report["metrics"]
         print(f"Coverage {scope}: {len(report['passed_tests'])}/{len(report['requested_tests'])} tests passed; "
