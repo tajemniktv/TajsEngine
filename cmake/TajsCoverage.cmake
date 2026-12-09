@@ -12,6 +12,21 @@ if(TAJS_COVERAGE)
         if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
             message(FATAL_ERROR "Windows coverage requires clang-cl and the x64 MSVC ABI.")
         endif()
+        # Portable ECS bypasses the full engine's platform check. Reject ARM64
+        # and ARM64EC before selecting the x86-64 profiling runtime.
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles([=[
+            #if defined(_M_ARM64EC) || defined(__arm64ec__) || defined(_M_ARM64) || defined(__aarch64__)
+            #error Coverage does not support Windows ARM64 or ARM64EC
+            #endif
+            #if !defined(_M_X64) && !defined(__x86_64__)
+            #error Coverage requires an x64 compiler target
+            #endif
+            int main() { return 0; }
+        ]=] tajs_coverage_x64)
+        if(NOT tajs_coverage_x64)
+            message(FATAL_ERROR "Windows coverage requires an x64 (not ARM64/ARM64EC) compiler target.")
+        endif()
         execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--print-resource-dir
             OUTPUT_VARIABLE tajs_coverage_resource_dir OUTPUT_STRIP_TRAILING_WHITESPACE
             COMMAND_ERROR_IS_FATAL ANY)

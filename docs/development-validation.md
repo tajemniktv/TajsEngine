@@ -19,7 +19,7 @@ See [quality gate documentation](https://codescene.io/docs/guides/pr-integration
 
 ### SonarQube Cloud
 
-Automatic analysis uses `.sonarcloud.properties`; the future CI scanner uses `sonar-project.properties`. Both restrict source scope to first-party code and classify tests separately. Do not activate both analysis modes at once. These properties do not set quality profiles or quality gates.
+Automatic analysis uses `.sonarcloud.properties`; the future CI scanner uses `sonar-project.properties`. Both restrict source scope to first-party code. CFamily does not support sonar.tests, so C++ tests are included as main sources (and count toward analyzed LOC) but excluded from coverage metrics. Python test files are classified separately using sonar.test.inclusions. The source and test inclusions/exclusions are disjoint. Do not activate both analysis modes at once. These properties do not set quality profiles or quality gates.
 
 In the SonarQube Cloud organization, if the plan permits, copy the built-in C++ profile to a TajsEngine profile and assign it to the project. Qualify rules against real findings before adjusting them; retain correctness/security rules with demonstrated signal. For the gate, use new-code conditions; no duplication/coverage threshold yet. Keep the GitHub check advisory until the results have been triaged.
 
@@ -50,7 +50,7 @@ The workflow uploads only the explicit LCOV report with a scope flag. Codecov st
 
 ## Development CLI foundation
 
-Run from the repository root in an environment with the CMake preset toolchain available. On Windows, use an x64 Visual Studio developer shell with clang-cl and its matching LLVM coverage tools.
+Use Python 3.11 or newer. Run from the repository root in an environment with the CMake preset toolchain available. On Windows, use an x64 Visual Studio developer shell with clang-cl and its matching LLVM coverage tools.
 
 ```powershell
 python tools/tajs.py doctor
@@ -61,14 +61,14 @@ python tools/tajs.py coverage --scope ecs-portable
 python tools/tajs.py coverage --scope windows-cpu --jobs 4
 ```
 
-The first scope uses the portable ECS core test and no graphics toolchain. The second uses a small explicit Windows CPU test suite, not a full editor or renderer test suite. No golden fixtures, hardware GPU or interactive desktop are required. Separate presets/build directories keep instrumentation out of normal builds and performance benchmarks. The portable preset works on Linux and Windows; the native preset uses baseline x64 clang-cl and LLD. CMake's opt-in TAJS_COVERAGE targets instrument first-party C++ and the test harnesses; vendored libraries are not instrumented. First-party wrappers compiled into vendor codec targets are not yet included.
+The first scope uses the portable ECS core test and no graphics toolchain. The second uses a small explicit Windows CPU test suite, not a full editor or renderer test suite. No golden fixtures, hardware GPU or interactive desktop are required. Separate presets/build directories keep instrumentation out of normal builds and performance benchmarks. The portable presets use separate platform-specific build directories (cmake-build-ecs-coverage-linux and cmake-build-ecs-coverage-windows); the native preset uses baseline x64 clang-cl and LLD. CMake's opt-in TAJS_COVERAGE targets instrument first-party C++ and the test harnesses; vendored libraries are not instrumented. First-party wrappers compiled into vendor codec targets are not yet included.
 
 To use an existing verified graphics cache from another worktree, pass:
 ```powershell
 python tools/tajs.py coverage --scope windows-cpu --cmake-arg=-DTAJS_GRAPHICS_TOOLCHAIN_DIR=E:/dev/TajsEngine/.codex/tools/graphics --cmake-arg=-DTAJS_GRAPHICS_DOWNLOADS=OFF
 ```
 
-Every run uses fresh LLVM raw profiles (binary/process-specific filenames), merges each test profile separately with matching llvm-profdata, exports LCOV using that test executable, and merges only line records by source path and line number. Function/branch mappings remain in the per-binary raw reports; combining LLVM profiles from distinct binaries can produce function-hash mismatches. Output paths are normalized to repository-relative first-party paths. Reports live under the preset build directory's coverage folder: latest.json, coverage.lcov on success, and run-specific raw profiles, logs, per-test merged profiles, raw LCOV and CTest JUnit XML. The JSON records scope, revision, dirty state, duration, coverage metrics and failure stage. The denominator is instrumented/mapped code linked into those selected binaries, not all repository source. Results from different scopes are not comparable as a global score.
+Every run uses fresh LLVM raw profiles (binary/process-specific filenames), merges each test profile separately with matching llvm-profdata, exports LCOV using that test executable, and merges only line records by source path and line number. Function/branch mappings remain in the per-binary raw reports; combining LLVM profiles from distinct binaries can produce function-hash mismatches. Output paths are normalized to repository-relative first-party paths. Reports live under the preset build directory's coverage folder: latest.json, coverage.lcov on success, and run-specific raw profiles, logs, per-test merged profiles, raw LCOV and CTest JUnit XML. The JSON records scope, start revision and dirty state, source fingerprints, duration, coverage metrics and failure stage. Before and after collection, Git metadata and visible tracked/untracked changes are fingerprinted. If the source state differs or metadata cannot be verified, the collector preserves the failure report and does not publish LCOV. Keep the checkout and ignored build inputs stable during collection: endpoint snapshots cannot detect a change that is made and reverted between them, or changes to ignored external inputs. JUnit parsing is limited to 16 MiB UTF-8 reports without DTD/entity declarations. The denominator is instrumented/mapped code linked into those selected binaries, not all repository source. Results from different scopes are not comparable as a global score.
 
 The GitHub workflow runs portable ECS coverage on relevant PR/main changes and broader native CPU coverage on main/manual runs. Hosted Windows compatibility must be qualified; no self-hosted public PR execution. Build and coverage collection fail on actual execution failures; Codecov transport is advisory. The hosted runner must provide the appropriate LLVM, CMake and Windows compiler/SDK; the workflow deliberately fails rather than claiming unsupported execution passed.
 
@@ -92,12 +92,23 @@ On 2026-12-09 the repository Actions permission API returned `enabled: true, all
 
 - `actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803`
 - `actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53`
+- `actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd` (nested dependency of the pinned Codecov composite action)
 - `actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1`
 - `actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f`
 - `codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5`
 
-Repository permissions were not changed by this PR. Check whether the project accepts Codecov OIDC uploads once the workflow starts. Do not require the coverage status before hosted qualification succeeds.
+Repository permissions were not changed by this PR. On the follow-up review, the repository reported allowed_actions: all, so the previous local_only blocker was removed by the maintainer. A fresh workflow run is needed to qualify hosted execution. Check whether the project accepts Codecov OIDC uploads once the workflow starts. Do not require the coverage status before hosted qualification succeeds.
 
 ## Requalification after merging current main
 
 At revision 1c70178 (merged main 3d217af, including diagnostics PR #187), both local coverage scopes passed again: portable 423/463 unique mapped lines, 1/1 test; Windows CPU 2,200/7,589 unique mapped lines (28.99%), 39 source files, 6/6 tests. The native run took 54.36 seconds including recompilation after the merge. All root first-party executables now receive coverage instrumentation/runtime linkage so the newly added diagnostics executables are covered when built. Full editor/diagnostics executable builds are not part of this smoke qualification.
+
+## Review follow-up
+
+- Use separate portable Windows/Linux CMake trees and explicitly reject ARM64/ARM64EC before linking the Windows x64 coverage runtime.
+- Keep CFamily tests visible in SonarQube, restore ordinary dependency/output exclusions in Semgrep, and include the Codecov nested action in the exact-pin allowlist.
+- Refactor LCOV parsing and CLI dispatch into narrower helpers without relaxing CodeScene's configured critical rules. Use explicit raw profile paths for cross-version LLVM compatibility (directory input previously worked with LLVM 22.1.3).
+- Preserve failure evidence if Git metadata collection fails; reject stale coverage on detectable source changes. The test runner accepts trusted local toolchain overrides and invokes argument arrays without a shell. Logging does not execute commands; don't shell-quote argv values. No additional privileges are exposed to imported assets or network callers. JUnit is a local CTest output; reject oversized input and DTD/entity declarations without introducing a runtime dependency.
+- Keep the collector tests package-based; use `python -m unittest discover -s tools/development -t tools -p "test_*.py"`.
+
+Local review requalification (on the PR branch, Windows LLVM 22.1.3/CMake 4.5.1): eight collector unit tests passed; the new isolated Windows portable build passed 1/1 test and exported 423/463 unique mapped lines. The native CPU build passed 6/6 tests and exported 2,200/7,589 lines across 39 files. Both runs verified identical start/end source-state fingerprints and exported without mismatch diagnostics. Native GPU/interactive and full editor tests are outside this review scope.

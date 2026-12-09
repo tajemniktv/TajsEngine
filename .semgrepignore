@@ -8,3 +8,10 @@ thirdparty/
 cmake-build-*/
 **/__pycache__/
 **/generated/
+# Restore common dependency and build-output exclusions without excluding tests.
+build/
+dist/
+node_modules/
+.venv/
+venv/
+vendor/

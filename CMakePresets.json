@@ -96,7 +96,7 @@
       "name": "ecs-coverage-windows",
       "displayName": "Portable ECS coverage (Windows)",
       "inherits": "development",
-      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage",
+      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage-windows",
       "cacheVariables": {
         "TAJS_COVERAGE": "ON",
         "TAJS_ECS_ONLY": "ON",
@@ -109,7 +109,7 @@
       "name": "ecs-coverage-linux",
       "displayName": "Portable ECS coverage (Linux)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage",
+      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage-linux",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
