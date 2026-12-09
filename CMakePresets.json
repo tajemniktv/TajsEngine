@@ -80,6 +80,45 @@
         "release"
       ],
       "binaryDir": "${sourceDir}/cmake-build-release"
+    },
+    {
+      "name": "coverage",
+      "displayName": "CPU coverage (clang-cl, x64)",
+      "inherits": "development",
+      "binaryDir": "${sourceDir}/cmake-build-clang-coverage",
+      "cacheVariables": {
+        "TAJS_COVERAGE": "ON",
+        "TAJS_CPU_TARGET": "x64",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "ecs-coverage-windows",
+      "displayName": "Portable ECS coverage (Windows)",
+      "inherits": "development",
+      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage",
+      "cacheVariables": {
+        "TAJS_COVERAGE": "ON",
+        "TAJS_ECS_ONLY": "ON",
+        "TAJS_CPU_TARGET": "x64",
+        "BUILD_TESTING": "ON",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "ecs-coverage-linux",
+      "displayName": "Portable ECS coverage (Linux)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "TAJS_ECS_ONLY": "ON",
+        "TAJS_COVERAGE": "ON",
+        "BUILD_TESTING": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -106,6 +145,18 @@
     {
       "name": "msvc-release",
       "configurePreset": "msvc-release"
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage"
+    },
+    {
+      "name": "ecs-coverage-windows",
+      "configurePreset": "ecs-coverage-windows"
+    },
+    {
+      "name": "ecs-coverage-linux",
+      "configurePreset": "ecs-coverage-linux"
     }
   ]
 }

@@ -138,6 +138,17 @@ add_library(tajs_webp_decoder STATIC
     "${tajs_codec_root}/libwebp/src/utils/rescaler_utils.c"
     "${tajs_codec_root}/libwebp/src/utils/thread_utils.c"
     "${tajs_codec_root}/libwebp/src/utils/utils.c")
+# libwebp's MSVC-compatible headers enable SSE4.1 and AVX2 implementations
+# regardless of clang-cl's baseline ISA. Match those requirements on the
+# specialized translation units only; the upstream CPU dispatch remains baseline.
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND TAJS_CPU_TARGET STREQUAL "x64")
+    foreach(source IN ITEMS alpha_processing dec lossless upsampling yuv)
+        set_source_files_properties("${tajs_codec_root}/libwebp/src/dsp/${source}_sse41.c"
+            PROPERTIES COMPILE_OPTIONS "/clang:-msse4.1")
+    endforeach()
+    set_source_files_properties("${tajs_codec_root}/libwebp/src/dsp/lossless_avx2.c"
+        PROPERTIES COMPILE_OPTIONS "/clang:-mavx2")
+endif()
 target_include_directories(tajs_webp_decoder SYSTEM PUBLIC "${tajs_codec_root}/libwebp" "${tajs_codec_root}/libwebp/src")
 add_library(tajs_exr_decoder STATIC
     "${tajs_codec_root}/tinyexr/src/exr_attr.c"

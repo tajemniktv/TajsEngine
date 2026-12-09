@@ -1,0 +1,40 @@
+# Distinguish partial test scopes; never compare a portable ECS run to the full Windows scope.
+coverage:
+  status:
+    default_rules:
+      flag_coverage_not_uploaded_behavior: exclude
+    project:
+      default: false
+      ecs-portable:
+        flags: [ecs-portable]
+        informational: true
+      windows-cpu:
+        flags: [windows-cpu]
+        informational: true
+    patch:
+      default: false
+      ecs-portable:
+        flags: [ecs-portable]
+        informational: true
+      windows-cpu:
+        flags: [windows-cpu]
+        informational: true
+comment: false
+github_checks:
+  annotations: false
+flags:
+  ecs-portable:
+    paths:
+      - engine/ecs/
+    carryforward: false
+  windows-cpu:
+    paths:
+      - engine/
+      - editor/
+      - tools/
+    carryforward: false
+ignore:
+  - thirdparty/**
+  - tests/**
+  - '**/generated/**'
+  - '**/cmake-build-*/**'
