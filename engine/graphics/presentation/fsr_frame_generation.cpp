@@ -163,7 +163,10 @@ struct FsrFrameGeneration::Impl {
     }
 
     void stop() {
-        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.Disable", diagnostics::Category::Pipeline);
+        if (!active && !ui_registered && prepared_id == 0 && previous_prepared_id == 0) {
+            return;
+        }
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.Disable", diagnostics::Category::Present);
         // Disabling generation flushes previous interpolation/composition work
         // before the effect context or its inputs can be released.
         if (effect_context && active && SUCCEEDED(device.GetDeviceRemovedReason())) {
@@ -182,7 +185,7 @@ struct FsrFrameGeneration::Impl {
     }
 
     void release_effect() {
-        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.ReleaseContext", diagnostics::Category::Pipeline);
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.ReleaseContext", diagnostics::Category::Present);
         stop();
         wait();
         if (effect_context) {
@@ -196,7 +199,6 @@ struct FsrFrameGeneration::Impl {
     }
 
     bool ensure_effect(FrameGenerationInput const& input, unsigned width, unsigned height) {
-        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.EnsureContext", diagnostics::Category::Pipeline);
         std::uint32_t flags = 0;
         if (input.depth_inverted) {
             flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
@@ -215,6 +217,7 @@ struct FsrFrameGeneration::Impl {
         if (rejected_configuration == next) {
             return false;
         }
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.CreateContext", diagnostics::Category::Present);
         release_effect();
         ffxCreateBackendDX12Desc backend{};
         backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
