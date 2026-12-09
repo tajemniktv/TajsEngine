@@ -16,7 +16,9 @@ function(tajs_sanitize target)
     if(NOT TAJS_ADDRESS_SANITIZER)
         return()
     endif()
-    target_compile_options("${target}" PRIVATE /fsanitize=address)
+    # Clang 22's Windows fake-stack instrumentation can break C++ rethrows.
+    # Keep heap, stack and use-after-scope checking enabled.
+    target_compile_options("${target}" PRIVATE /fsanitize=address /clang:-fsanitize-address-use-after-return=never)
     # Keep MSVC container annotations ABI-compatible with the uninstrumented
     # codec libraries and GoogleTest. Clang still instruments memory access.
     target_compile_definitions("${target}" PRIVATE _DISABLE_STL_ANNOTATION)

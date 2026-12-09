@@ -103,7 +103,10 @@ The `coverage` preset instruments Windows x64 first-party code in an independent
 build directory. The AddressSanitizer preset uses its own build directory and
 runs the CPU-native scope by default. It checks first-party memory accesses.
 MSVC STL container annotations are disabled for ABI compatibility with
-unmodified dependency libraries. Keep both presets out of timing comparisons.
+unmodified dependency libraries. The preset also disables Clang's Windows
+use-after-return instrumentation after a rethrow crashed in the Windows C++
+unwinder. Heap, stack and use-after-scope instrumentation remain enabled. Keep
+both presets out of timing comparisons.
 
 The coverage collector selects the intersection of CTest's `native` and `cpu`
 labels. It reuses the host, stages discovery profiles separately, and expects
