@@ -85,3 +85,19 @@ Windows 11 x64, clang-cl/LLVM 22.1.3, CMake 4.5.1, base revision 4737ed3 plus th
 - Both reports exported using matched per-binary profiles with no LLVM export warnings. Incremental configure/build/test/export took approximately 0.7 seconds (portable) and 2.9 seconds (native); clean native builds are substantially more expensive.
 - A clean baseline x64 native build initially exposed missing SSE4.1/AVX2 flags in libwebp's MSVC-compatible SIMD source files. The fix is scoped to those specialized translation units; upstream CPU dispatch is retained. The native codec test passed.
 - Three collector unit tests passed; Codecov's YAML validator accepted the configuration. The authenticated scanner settings, CodeScene cloud parser, hosted runner and actual Codecov upload remain to be verified.
+
+## Hosted workflow activation
+
+On 2026-12-09 the repository Actions permission API returned `enabled: true, allowed_actions: local_only`. Coverage runs 48311877063 and 48312343624 ended in startup_failure with zero jobs. This policy excludes the external actions used by the workflow. Do not switch to unrestricted Actions. Under Settings > Actions > General > Actions permissions, select the option allowing repository/organization actions and specified external actions, if permitted by the organization policy. Allow only the following exact pinned references (or allow GitHub-authored actions and only the pinned Codecov action):
+
+- `actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803`
+- `actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53`
+- `actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1`
+- `actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f`
+- `codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5`
+
+Repository permissions were not changed by this PR. Check whether the project accepts Codecov OIDC uploads once the workflow starts. Do not require the coverage status before hosted qualification succeeds.
+
+## Requalification after merging current main
+
+At revision 1c70178 (merged main 3d217af, including diagnostics PR #187), both local coverage scopes passed again: portable 423/463 unique mapped lines, 1/1 test; Windows CPU 2,200/7,589 unique mapped lines (28.99%), 39 source files, 6/6 tests. The native run took 54.36 seconds including recompilation after the merge. All root first-party executables now receive coverage instrumentation/runtime linkage so the newly added diagnostics executables are covered when built. Full editor/diagnostics executable builds are not part of this smoke qualification.
