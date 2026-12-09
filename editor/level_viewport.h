@@ -25,6 +25,7 @@ public:
                  std::shared_ptr<renderer::RenderResources> const& resources);
     void stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                bool ray_queries);
+    void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
     void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                         std::unordered_set<scene::EntityId> hidden);
     void set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut = true);
@@ -91,6 +92,7 @@ private:
     bool                                dirty_ = true;
     SIZE                                extent_{};
     std::uint64_t                       submission_ = 0;
+    std::uint64_t                       drag_revision_ = 0;
     bool                                overlay_dirty_ = true;
     bool                                failed_ = false;
     bool                                publication_pending_ = true;

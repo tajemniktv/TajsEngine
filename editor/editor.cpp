@@ -190,6 +190,7 @@ public:
             float const elapsed = std::min(0.05F, static_cast<float>(raw_delta_seconds_));
             previous_tick = tick;
             process_editor_actions();
+            update_asset_drag_preview();
             configure_diagnostics();
             if (closed_ || (script && script->done())) {
                 break;
@@ -261,6 +262,14 @@ private:
         scene::EntityWorld const*            source = nullptr;
         scene::ResolvedCompositionGraph      resolved;
         LevelDocument                        document;
+    };
+
+    struct AssetDragScene {
+        AssetEvent                                edit;
+        scene::AssetCatalog                       catalog;
+        std::shared_ptr<LevelDocument const>      level;
+        std::optional<scene::RenderWorldSnapshot> world{};
+        std::uint64_t                             revision = 0;
     };
 
     scene::EntityWorld const* authored_graph(DocumentView const& view) const {
@@ -403,6 +412,13 @@ private:
                          view->level_state ? &view->level_state->hidden : nullptr,
                          view->level_state ? view->level_state->selected_entity : scene::EntityId{},
                          project_.session().settings().values.descriptor_binding);
+        if (asset_drag_scene_ && asset_drag_scene_->edit.view == view->id && asset_drag_scene_->world) {
+            try {
+                preview->set_drag_world(&*asset_drag_scene_->world, asset_drag_scene_->revision);
+            } catch (std::exception const& error) {
+                reject_asset_drag_preview(error);
+            }
+        }
         if (view->level_state) {
             view->level_state->camera = preview->camera();
             sync_outline(selection_index());
@@ -867,6 +883,11 @@ private:
             if (viewport.frame().output != Output::ShadowMap) {
                 draw_view_orientation(level_view().camera, extent, overlay);
                 draw_component_guides(level_document(), level_view().selected_entity, level_view().camera, extent, overlay);
+                if (asset_drag_scene_ && asset_drag_scene_->edit.view == views_.active(context_host_) &&
+                    asset_drag_scene_->edit.action == AssetAction::Place && asset_drag_scene_->world) {
+                    draw_placement_outline(*asset_drag_scene_->world, placement_position(3.F, asset_drag_scene_->edit.viewport_drop),
+                                           level_view().camera, extent, overlay);
+                }
             }
             if (auto const gizmo = viewport_gizmo(extent)) {
                 draw_transform_gizmo(*gizmo, extent, level_view().transform_tool, runtime.gesture.active_axis(), overlay);
@@ -926,10 +947,26 @@ private:
 
     void bind_host(EditorWindow& host) {
         bind_commands(host.workspace, host.host);
+        host.workspace.set_floating_preview(
+            [this](std::optional<core::Point> screen, std::wstring_view title) { windows_.preview_floating_tab(screen, title); });
+        if (host.role != WindowRole::Main) {
+            host.window.set_move_preview([this, &host](std::optional<core::Point> screen) { windows_.preview_window_drag(host, screen); });
+        }
         host.workspace.bind_diagnostics(diagnostics_.view());
         host.workspace.set_asset_drag_router([this, &host](assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
             return windows_.route_asset_drag(host, asset, point, phase);
         });
+        host.workspace.set_asset_drop_preview(
+            [this, &host](assets::AssetId asset, ui::Point point, ui::Rect viewport) -> std::optional<AssetDropIntent> {
+                HostScope const scope(context_host_, host.host);
+                try {
+                    return viewport_asset_target(asset, point, viewport);
+                } catch (std::exception const& error) {
+                    core::log_format(core::LogLevel::Debug, "editor", "Could not locate the asset drop target: {}", error.what());
+                    return std::nullopt;
+                }
+            },
+            [this](std::optional<AssetEvent> edit) { asset_drag_hover_ = std::move(edit); });
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
         if (host.role != WindowRole::Panel || host.panel == DockPanel::Content) {
             host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {
@@ -1573,6 +1610,161 @@ private:
             }
         }
         return position;
+    }
+
+    std::optional<AssetDropIntent> viewport_asset_target(assets::AssetId asset, ui::Point point, ui::Rect bounds) {
+        auto const* view = views_.find(views_.active(context_host_));
+        auto const& database = *project_.session().database();
+        auto const* record = database.find(asset);
+        if (!view || !record || bounds.empty()) {
+            return std::nullopt;
+        }
+        bool const  level = view->document.kind == DocumentKind::Level;
+        auto const  kind = record->kind();
+        auto const& viewport = level_runtime().viewport;
+        if (level && viewport.frame().output == Output::ShadowMap) {
+            return std::nullopt;
+        }
+        if (level && (kind == assets::AssetKind::StaticMesh || kind == assets::AssetKind::Composition)) {
+            return AssetDropIntent{{.action = AssetAction::Place, .asset = asset, .viewport_drop = point},
+                                   kind == assets::AssetKind::Composition ? L"Place linked Composition" : L"Place mesh"};
+        }
+        if (level && kind == assets::AssetKind::EnvironmentTexture) {
+            return AssetDropIntent{{.action = AssetAction::SetEnvironment, .asset = asset}, L"Preview Level environment"};
+        }
+        if (kind != assets::AssetKind::Material && kind != assets::AssetKind::MaterialInstance) {
+            return std::nullopt;
+        }
+        auto const document = document_previews_.find(view->id);
+        if (!level && document == document_previews_.end()) {
+            return std::nullopt;
+        }
+        auto const&             world = level ? viewport.world() : document->second->world();
+        auto const              camera = level ? view->level_state->camera : document->second->camera();
+        std::optional<unsigned> primitive;
+        auto const entity = pick_object(world, camera, point.x - bounds.x, point.y - bounds.y, bounds.width, bounds.height, &primitive);
+        if (!primitive) {
+            return std::nullopt;
+        }
+        auto const* component = view->level_state ? level_document().try_get<scene::StaticMeshComponent>(entity) : nullptr;
+        auto const* mesh_record = component            ? database.find(component->mesh)
+                                  : !view->level_state ? database.find(view->document.id)
+                                                       : nullptr;
+        auto const* mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
+        if (!mesh || *primitive >= mesh->primitives.size()) {
+            return std::nullopt;
+        }
+        auto const& slot = mesh->slots.at(mesh->primitives[*primitive].slot);
+        if (!view->level_state) {
+            return AssetDropIntent{
+                {.action = AssetAction::SetMeshSlotMaterial, .asset = view->document.id, .reference = asset, .property = slot.identifier()},
+                L"Preview default material · " + wide(slot.name)};
+        }
+        return AssetDropIntent{
+            {.action = AssetAction::AssignMaterial, .asset = asset, .reference = asset, .property = slot.identifier(), .entity = entity},
+            L"Preview material · " + wide(slot.name)};
+    }
+
+    scene::RenderWorldSnapshot build_drag_world(DocumentView const& view, AssetEvent const& edit, assets::AssetDatabase const& database) {
+        if (edit.action == AssetAction::Place) {
+            return std::get<scene::RenderWorldSnapshot>(build_asset_preview(database, edit.asset, 0, false));
+        }
+        if (edit.action == AssetAction::SetMaterialTexture || edit.action == AssetAction::SetMeshSlotMaterial) {
+            auto candidate = database;
+            scene::apply_asset_edit(candidate, {.operation = edit.action == AssetAction::SetMaterialTexture
+                                                                 ? scene::AssetOperation::SetMaterialTexture
+                                                                 : scene::AssetOperation::SetMeshSlotMaterial,
+                                                .asset = edit.asset,
+                                                .reference = edit.reference,
+                                                .property = edit.property,
+                                                .texture = edit.texture_binding});
+            return std::get<scene::RenderWorldSnapshot>(build_asset_preview(candidate, view.document.id, 0, false));
+        }
+        auto graph = graph_projection(view).document;
+        if (edit.action == AssetAction::AssignMaterial) {
+            scene::set_material_slot(graph, edit.entity, edit.property, edit.asset);
+        } else if (edit.entity) {
+            scene::assign_entity_environment_texture(graph, database, edit.entity, edit.asset);
+        } else {
+            auto const* current = scene::authored_environment(graph);
+            auto        environment = current ? *current : scene::Environment{};
+            environment.texture = edit.asset;
+            scene::set_level_environment(graph, database, environment);
+        }
+        if (view.document.kind == DocumentKind::Level) {
+            auto const visible = viewport_scene(graph, view.level_state->hidden);
+            return scene::extract_render_world(visible.document(graph), database);
+        }
+        return build_composition_preview(graph, database, view.level_state->hidden);
+    }
+
+    void clear_drag_world(ViewId view) {
+        if (auto const level = level_runtimes_.find(view); level != level_runtimes_.end()) {
+            level->second.viewport.set_drag_world(nullptr, 0);
+            level->second.viewport.invalidate_overlay();
+        }
+        if (auto const asset = document_previews_.find(view); asset != document_previews_.end()) {
+            asset->second->set_drag_world(nullptr, 0);
+        }
+    }
+
+    void reject_asset_drag_preview(std::exception const& error) {
+        core::log_format(core::LogLevel::Debug, "editor", "Asset drag preview unavailable: {}", error.what());
+        if (!asset_drag_scene_) {
+            return;
+        }
+        auto const id = asset_drag_scene_->edit.view;
+        asset_drag_scene_->world.reset();
+        try {
+            clear_drag_world(id);
+        } catch (std::exception const& restore_error) {
+            core::log_format(core::LogLevel::Warning, "editor", "Could not restore the asset drag preview: {}", restore_error.what());
+            if (auto const level = level_runtimes_.find(id); level != level_runtimes_.end()) {
+                level->second.viewport.invalidate_publication();
+            }
+        }
+    }
+
+    void update_asset_drag_preview() {
+        auto const* hover = asset_drag_hover_ ? &*asset_drag_hover_ : nullptr;
+        auto const* view = hover ? views_.find(hover->view) : nullptr;
+        bool const  active = view && views_.active(view->host) == view->id && !actions_.transition();
+        auto const* level =
+            active && view->document.kind == DocumentKind::Level ? project_.session().find_level(view->document.id) : nullptr;
+        auto const& database = project_.session().database();
+        auto const  key = [](AssetEvent const& edit) {
+            return std::tie(edit.view, edit.action, edit.asset, edit.reference, edit.entity, edit.property, edit.texture_binding);
+        };
+        auto const document = level ? level->document : nullptr;
+        bool const same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
+                          asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
+        try {
+            if (!same) {
+                if (auto previous = std::exchange(asset_drag_scene_, std::nullopt)) {
+                    clear_drag_world(previous->edit.view);
+                }
+                if (!active || !hover) {
+                    return;
+                }
+                asset_drag_scene_.emplace(
+                    AssetDragScene{.edit = *hover, .catalog = database, .level = document, .revision = ++asset_drag_revision_});
+                asset_drag_scene_->world = build_drag_world(*view, asset_drag_scene_->edit, *database);
+            }
+            if (level && hover && asset_drag_scene_ && asset_drag_scene_->world) {
+                auto& preview = *asset_drag_scene_;
+                auto& viewport = level_runtimes_.at(view->id).viewport;
+                if (preview.edit.action == AssetAction::Place) {
+                    if (!same || preview.edit.viewport_drop != hover->viewport_drop) {
+                        preview.edit.viewport_drop = hover->viewport_drop;
+                        viewport.invalidate_overlay();
+                    }
+                } else {
+                    viewport.set_drag_world(&*preview.world, preview.revision);
+                }
+            }
+        } catch (std::exception const& error) {
+            reject_asset_drag_preview(error);
+        }
     }
 
     assets::CompositionAsset const* composition_document(DocumentView const* view) const {
@@ -3323,6 +3515,9 @@ private:
     bool                                                              local_transform_ = false;
     bool                                                              snap_transform_ = false;
     bool                                                              finishing_gestures_ = false;
+    std::optional<AssetEvent>                                         asset_drag_hover_;
+    std::optional<AssetDragScene>                                     asset_drag_scene_;
+    std::uint64_t                                                     asset_drag_revision_ = 0;
     bool                                                              closed_ = false;
     bool                                                              no_ao_override_ = false;
 };

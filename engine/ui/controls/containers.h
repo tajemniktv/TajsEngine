@@ -34,7 +34,7 @@ public:
     using Target = std::function<std::optional<Dock>(Point)>;
 
     void bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop,
-              std::function<void(Point)> undock);
+              std::function<void(Point)> undock, std::function<void(std::optional<Point>)> hover = {});
     [[nodiscard]] std::optional<Dock> preview() const { return preview_; }
 
 private:

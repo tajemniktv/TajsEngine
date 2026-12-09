@@ -37,8 +37,10 @@ public:
     using UiHandler = std::function<bool(core::InputEvent const&)>;
     using CaretQuery = std::function<std::optional<core::Rect>()>;
     using MoveCompleted = std::function<void(core::Point screen)>;
+    using MovePreview = std::function<void(std::optional<core::Point> screen)>;
     void use_client_caption(PointTest draggable, PointTest maximize_button);
     void set_move_completed(MoveCompleted callback);
+    void set_move_preview(MovePreview callback);
     void place_near(core::Point screen) const;
     [[nodiscard]] std::optional<core::Point> screen_point(core::Point dip) const;
     [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
@@ -89,6 +91,7 @@ private:
     PointTest                 scene_hit_;
     CaretQuery                caret_;
     MoveCompleted             move_completed_;
+    MovePreview               move_preview_;
     RECT                      move_start_{};
     bool                      moving_window_ = false;
     FileDrop                  file_drop_;

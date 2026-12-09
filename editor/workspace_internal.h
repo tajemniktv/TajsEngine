@@ -170,6 +170,10 @@ struct Workspace::State {
     void send_panel(PanelCommand command);
     static constexpr float dock_drop_size = 52.F;
     [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
+    [[nodiscard]] Box dock_preview_bounds(DockPanel panel, ui::Dock side) const;
+    void preview_tab_drag(std::optional<ui::Point> point, std::wstring const& title, std::optional<DockPanel> panel = {});
+    [[nodiscard]] bool document_drag_out(ui::Point point) const;
+    void paint_drag_preview(ui::DrawList& out) const;
 
     void send(Event event);
     [[nodiscard]] bool command_available(Action action, bool explicit_entity = false) const;
@@ -223,9 +227,10 @@ struct Workspace::State {
     void open_content_options(Box anchor, bool grid);
     void open_content_create(Box anchor);
     struct AssetDropTarget {
-        std::string                            widget;
-        std::function<bool(assets::AssetKind)> accepts;
-        std::function<void(assets::AssetId)>   assign;
+        std::string                                widget;
+        std::wstring                               label;
+        std::function<bool(assets::AssetKind)>     accepts;
+        std::function<AssetEvent(assets::AssetId)> edit;
     };
     void build_asset_inspector(Item& root, Box b, DocumentTab const& tab);
     void build_asset_document(Item& root, Box b, DocumentTab const& tab);
@@ -324,31 +329,39 @@ struct Workspace::State {
     ContentBrowser                                           content;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;
-    struct AssetDropFeedback {
-        std::string widget;
-        bool        accepted;
-        bool operator==(AssetDropFeedback const&) const = default;
+
+    std::vector<std::size_t>                visible_objects, visible_logs;
+    float                                   log_y = 0;
+    std::wstring                            log_search, log_subsystem;
+    std::vector<core::LogRecord>            logs;
+    std::uint64_t                           log_sequence = 0;
+    std::uint64_t                           log_clear_through = 0;
+    std::uint64_t                           log_selected = 0;
+    LogLevel                                severity = All;
+    std::optional<assets::MaterialProperty> reset_property;
+    std::string                             pending_focus;
+    ui::PopupMenu                           popup_menu;
+    bool                                    pending_viewport_focus = false;
+    std::optional<Modal>                    modal;
+    std::shared_ptr<PreferencesView>        preferences_view;
+    std::size_t                             unsaved_actions = 0;
+    std::optional<ui::Point>                splitter_start;
+    WorkspacePreferences                    before_split;
+
+    struct DragCard {
+        ui::Point       point;
+        std::wstring    title, action;
+        Box             destination{};
+        assets::AssetId asset{};
+        Color           color = accent;
+        bool            floating = false;
     };
-    std::optional<AssetDropFeedback>                                asset_drop_feedback;
-    std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)> asset_drag_router;
-    std::vector<AssetDropTarget>                                    asset_drop_targets;
-    std::vector<std::size_t>                                        visible_objects, visible_logs;
-    float                                                           log_y = 0;
-    std::wstring                                                    log_search, log_subsystem;
-    std::vector<core::LogRecord>                                    logs;
-    std::uint64_t                                                   log_sequence = 0;
-    std::uint64_t                                                   log_clear_through = 0;
-    std::uint64_t                                                   log_selected = 0;
-    LogLevel                                                        severity = All;
-    std::optional<assets::MaterialProperty>                         reset_property;
-    std::string                                                     pending_focus;
-    ui::PopupMenu                                                   popup_menu;
-    bool                                                            pending_viewport_focus = false;
-    std::optional<Modal>                                            modal;
-    std::shared_ptr<PreferencesView>                                preferences_view;
-    std::size_t                                                     unsaved_actions = 0;
-    std::optional<ui::Point>                                        splitter_start;
-    WorkspacePreferences                                            before_split;
+    std::optional<DragCard>                                                        drag_card;
+    std::function<void(std::optional<core::Point>, std::wstring_view)>             floating_preview;
+    std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)>                asset_drag_router;
+    std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)> viewport_asset_target;
+    std::function<void(std::optional<AssetEvent>)>                                 asset_hover;
+    std::vector<AssetDropTarget>                                                   asset_drop_targets;
 };
 
 // Define these after State is complete so clang-cl can check optional::emplace constraints.

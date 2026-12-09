@@ -365,6 +365,70 @@ void draw_view_orientation(scene::Camera const& camera, XMFLOAT2 viewport, std::
     }
 }
 
+void draw_placement_outline(scene::RenderWorldSnapshot const& world, XMFLOAT3 position, scene::Camera const& view, XMFLOAT2 viewport,
+                            std::vector<renderer::OverlayTriangle>& triangles) {
+    if (viewport.x <= 0.F || viewport.y <= 0.F) {
+        return;
+    }
+    auto const   projection = view.view() * view.projection(viewport.x / viewport.y);
+    auto const   translation = XMLoadFloat3(&position);
+    GizmoDrawing outline(viewport, triangles);
+    if (auto const anchor = project(translation, projection, viewport)) {
+        outline.diamond(*anchor, 4.F, 0xffe69ecaU);
+    }
+    auto const line = [&](FXMVECTOR a, FXMVECTOR b) {
+        auto const first = project(a + translation, projection, viewport);
+        auto const last = project(b + translation, projection, viewport);
+        if (first && last) {
+            outline.stroke(*first, *last, .8F, 0xbbe69ecaU);
+        }
+    };
+    auto const box = [&](scene::Bounds const& bounds) {
+        auto const corner = [&](unsigned i) {
+            return XMVectorSet(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y,
+                               i & 4 ? bounds.max.z : bounds.min.z, 1.F);
+        };
+        for (unsigned i = 0; i < 8; ++i) {
+            for (auto const axis : {1U, 2U, 4U}) {
+                if (!(i & axis)) {
+                    line(corner(i), corner(i | axis));
+                }
+            }
+        }
+    };
+    std::size_t indices = 0;
+    for (auto const& section : world.sections) {
+        indices += section.mesh->indices.size();
+        if (indices > 720) {
+            box(world.bounds);
+            return;
+        }
+    }
+    if (world.sections.empty()) {
+        box(world.bounds);
+        return;
+    }
+    for (auto const& section : world.sections) {
+        auto const& mesh = *section.mesh;
+        auto const  transform = XMLoadFloat4x4(&section.transform);
+        auto const  point = [&](std::size_t index) {
+            return XMVector3TransformCoord(XMLoadFloat3(&mesh.vertices[mesh.indices[index]].position), transform);
+        };
+        auto const stride = assets::vertices_per_primitive(mesh.topology);
+        if (stride < 2) {
+            box(section.bounds);
+            continue;
+        }
+        for (std::size_t base = 0; base < mesh.indices.size(); base += stride) {
+            line(point(base), point(base + 1));
+            if (stride == 3) {
+                line(point(base + 1), point(base + 2));
+                line(point(base + 2), point(base));
+            }
+        }
+    }
+}
+
 void draw_component_guides(scene::LevelDocument const& document, scene::EntityId entity, scene::Camera const& view, XMFLOAT2 viewport,
                            std::vector<renderer::OverlayTriangle>& triangles) {
     if (!entity || viewport.x <= 0.0F || viewport.y <= 0.0F) {

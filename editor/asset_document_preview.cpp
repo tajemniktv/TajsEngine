@@ -60,6 +60,7 @@ void AssetDocumentPreview::release_inactive_resources() {
     graph_ = {};
     animation_.reset();
     animation_pending_ = false;
+    drag_revision_ = 0;
     staged_graph_.reset();
     overlay_.clear();
     database_.reset();
@@ -151,6 +152,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
 void AssetDocumentPreview::publish(AssetPreviewSource source) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview publication", diagnostics::Category::Asset);
     auto& device = resources_->device();
+    drag_revision_ = 0;
     if (auto* pixels = std::get_if<platform::RgbaImage>(&source)) {
         auto const      product = assets::build_texture_product(*pixels, {.generate_mips = false});
         auto const      upload = renderer::texture_product_upload(product, L"Asset document image");
@@ -184,7 +186,8 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     } else {
         animation_.reset();
         animation_pending_ = false;
-        static_cast<void>(target->set_world(std::move(world), false));
+        static_cast<void>(target->set_world(world, false));
+        world_ = std::move(world);
     }
     if (replacement) {
         renderer_ = std::move(replacement);
@@ -279,6 +282,7 @@ void AssetDocumentPreview::stage_composition(scene::LevelDocument const& resolve
     auto world = build_composition_preview(resolved, *database_, hidden_, &animation_);
     auto graph = static_cast<scene::EntityWorld const&>(resolved);
     static_cast<void>(renderer_->set_world(world, false));
+    drag_revision_ = 0;
     world_ = std::move(world);
     graph_ = graph;
     staged_graph_ = std::move(graph);
@@ -306,6 +310,15 @@ void AssetDocumentPreview::clear_stage(bool committed) {
     dirty_ = true;
 }
 
+void AssetDocumentPreview::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
+    if (!renderer_ || !interactive_ || staged_graph_ || drag_revision_ == revision) {
+        return;
+    }
+    renderer_->set_world(preview ? *preview : world_, false);
+    drag_revision_ = revision;
+    dirty_ = true;
+}
+
 bool AssetDocumentPreview::input(ui::InputEvent const& event) {
     if (event.type == ui::InputType::KeyDown && event.key == 'F') {
         return frame();
@@ -327,7 +340,7 @@ bool AssetDocumentPreview::input(ui::InputEvent const& event) {
 }
 
 void AssetDocumentPreview::tick_animation(float elapsed) {
-    if (!renderer_ || !database_ || graph_.empty() || staged_graph_ || !diagnostic_.empty() || pending_.valid()) {
+    if (!renderer_ || !database_ || graph_.empty() || staged_graph_ || drag_revision_ || !diagnostic_.empty() || pending_.valid()) {
         return;
     }
     try {

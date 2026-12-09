@@ -35,6 +35,11 @@ enum class AssetPreviewState { Loading, Ready, Unavailable };
 enum class AssetDragPhase { Hover, Drop, Cancel };
 enum class AssetDropResult { None, Rejected, Accepted };
 
+struct AssetDropIntent {
+    AssetEvent   edit;
+    std::wstring label;
+};
+
 struct AssetPreviewStatus {
     AssetPreviewState state;
     std::string       diagnostic;
@@ -87,6 +92,8 @@ public:
 
     void set_command_sink(WorkspaceCommandSink sink);
     void set_asset_drag_router(std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)> route);
+    void set_asset_drop_preview(std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, ui::Rect)> viewport_target,
+                                std::function<void(std::optional<AssetEvent>)>                                      preview);
     AssetDropResult asset_drop(assets::AssetId asset, ui::Point point, AssetDragPhase phase);
     void command(Event event);
     [[nodiscard]] bool command_available(Action action, bool explicit_entity = false) const;
@@ -114,6 +121,9 @@ public:
     void bind_panel(DockPanel panel);
     void set_floating_panels(std::bitset<5> panels);
     void finish_window_drag(core::Point screen);
+    [[nodiscard]] std::optional<core::Rect> window_dock_preview(core::Point screen, std::optional<DockPanel> panel);
+    void set_floating_preview(std::function<void(std::optional<core::Point>, std::wstring_view)> preview);
+    [[nodiscard]] std::wstring drag_title() const;
     void close_panel();
     void hide_panel(DockPanel panel);
     [[nodiscard]] bool dock_panel(DockPanel panel, core::Point screen);

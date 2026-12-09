@@ -541,11 +541,12 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
         auto const  material = inherited ? slot.material : current->material;
         float const y = 29.0F + static_cast<float>(i) * 28.0F;
         auto const  field_id = key("details.mesh_component.material", i);
-        auto const  assign = [this, entity, slot_id = slot.identifier()](AssetId reference) {
-            send_asset(
-                {.action = AssetAction::AssignMaterial, .asset = reference, .reference = reference, .property = slot_id, .entity = entity});
+        auto const  edit = [entity, slot_id = slot.identifier()](AssetId reference) {
+            return AssetEvent{
+                .action = AssetAction::AssignMaterial, .asset = reference, .reference = reference, .property = slot_id, .entity = entity};
         };
-        asset_drop_targets.push_back({field_id, material_kind, assign});
+        auto const assign = [this, edit](AssetId reference) { send_asset(edit(reference)); };
+        asset_drop_targets.push_back({field_id, L"Preview material · " + wide(slot.name), material_kind, edit});
         label(slots, field_id + ".label", {.x = 6.0F, .y = y, .width = area.width * .42F - 10.0F, .height = 24.0F}, wide(slot.name));
         auto& choose = button(
             slots, field_id, {.x = area.width * .42f, .y = y, .width = area.width * .58f - 6.0F, .height = 24.0F},
@@ -1213,20 +1214,21 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         for (unsigned i = 0U; i < mesh->slots.size(); ++i) {
             auto const& slot = mesh->slots[i];
             auto const  widget_id = key("asset_inspector.slot", i);
+            auto const  edit = [id, slot_id = slot.identifier()](AssetId reference) {
+                return AssetEvent{.action = AssetAction::SetMeshSlotMaterial, .asset = id, .reference = reference, .property = slot_id};
+            };
+            asset_drop_targets.push_back({widget_id, L"Preview material · " + wide(slot.name), material_kind, edit});
             label(list, widget_id + ".label", {.x = 3.0F, .y = y, .width = w * .40f - 7.0F, .height = 25.0F}, wide(slot.name));
-            style_button(
-                button(list, widget_id, {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
-                       asset_name(native_assets(), slot.material, L"None"),
-                       [this, id, slot_id = slot.identifier(), widget_id] {
-                           auto const choose = [this, id, slot_id](AssetId reference) {
-                               send_asset(
-                                   {.action = AssetAction::SetMeshSlotMaterial, .asset = id, .reference = reference, .property = slot_id});
-                           };
-                           open_asset_choices("menu.asset.mesh_slot", widget_id,
-                                              [](AssetRecord const& candidate) { return material_kind(candidate.kind()); }, choose,
-                                              {{.id = "asset.choice.clear", .label = L"None", .choose = [choose] { choose({}); }}});
-                       }),
-                Icon::None, false, false, false, true);
+            style_button(button(list, widget_id, {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
+                                asset_name(native_assets(), slot.material, L"None"),
+                                [this, edit, widget_id] {
+                                    auto const choose = [this, edit](AssetId reference) { send_asset(edit(reference)); };
+                                    open_asset_choices(
+                                        "menu.asset.mesh_slot", widget_id,
+                                        [](AssetRecord const& candidate) { return material_kind(candidate.kind()); }, choose,
+                                        {{.id = "asset.choice.clear", .label = L"None", .choose = [choose] { choose({}); }}});
+                                }),
+                         Icon::None, false, false, false, true);
             y += row;
         }
     }
@@ -1285,21 +1287,23 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                                                                                                    : L"");
                 if (is_binding) {
                     auto const binding = authored.textures.at(i - first_binding);
-                    auto const apply = [this, id, property](assets::AssetTextureBinding value) {
-                        send_asset({.action = AssetAction::SetMaterialTexture,
-                                    .asset = id,
-                                    .reference = value.texture,
-                                    .property = property,
-                                    .value = std::wstring{},
-                                    .texture_binding = value});
+                    auto const edit = [id, property](assets::AssetTextureBinding value) {
+                        return AssetEvent{.action = AssetAction::SetMaterialTexture,
+                                          .asset = id,
+                                          .reference = value.texture,
+                                          .property = property,
+                                          .value = std::wstring{},
+                                          .texture_binding = value};
                     };
-                    auto const assign = [apply, binding](AssetId reference) {
+                    auto const apply = [this, edit](assets::AssetTextureBinding value) { send_asset(edit(value)); };
+                    auto const drop = [edit, binding](AssetId reference) {
                         auto value = binding;
                         value.texture = reference;
-                        apply(value);
+                        return edit(value);
                     };
+                    auto const assign = [this, drop](AssetId reference) { send_asset(drop(reference)); };
                     auto const texture_kind = [](AssetKind kind) { return kind == AssetKind::Texture2D; };
-                    asset_drop_targets.push_back({widget_id, texture_kind, assign});
+                    asset_drop_targets.push_back({widget_id, L"Preview texture · " + title, texture_kind, drop});
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = w - 4.0F, .height = 15.0F}, title, value_color);
                     auto& select =
                         button(list, widget_id, {.x = 0.0F, .y = y + 16.0F, .width = w - 66.0F, .height = 22.0F},

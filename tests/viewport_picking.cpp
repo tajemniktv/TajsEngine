@@ -37,26 +37,28 @@ scene::EvaluatedStaticMeshSection section(scene::EntityId const id, float const 
     return result;
 }
 
-scene::EntityId pick(scene::RenderWorldSnapshot const& world) {
+scene::EntityId pick(scene::RenderWorldSnapshot const& world, std::optional<unsigned>* primitive = nullptr) {
     scene::Camera camera;
     camera.position = {0, 0, -6};
-    return editor::pick_object(world, camera, 32, 24, 65, 49);
+    return editor::pick_object(world, camera, 32, 24, 65, 49, primitive);
 }
 
 void coverage() {
     scene::RenderWorldSnapshot world;
     world.sections = {section(10, 0), section(20, -1)};
     auto& front = world.sections.back();
+    front.primitive = 2;
     front.material.alpha_blend = true;
     front.material.opacity = 0;
     require(pick(world) == 10, "A fully transparent placement must not intercept viewport selection.");
     front.material.opacity = 0.1F;
-    require(pick(world) == 20, "A visible blended surface must remain selectable.");
+    std::optional<unsigned> primitive;
+    require(pick(world, &primitive) == 20 && primitive == 2, "A material drop must identify the visible surface's primitive.");
     front.material.opacity = 0;
     front.material.alpha_blend = false;
     require(pick(world) == 20, "Opacity is inactive for opaque materials without an alpha cutoff.");
     front.material.alpha_cutoff = 0.5F;
-    require(pick(world) == 10, "A scalar alpha mask must expose the object behind it.");
+    require(pick(world, &primitive) == 10 && primitive == 0, "A material drop through an alpha mask must target the surface behind it.");
 
     auto image = std::make_shared<assets::ImageAsset>();
     image->encoded = platform::encode_texture_png({.width = 2, .height = 1, .pixels = {255, 255, 255, 0, 255, 255, 255, 255}});

@@ -101,11 +101,14 @@ std::optional<Dock> dock_drop_target(Rect frame, float thickness, std::span<Dock
 }
 
 void DockTabDrag::bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop,
-                       std::function<void(Point)> undock) {
-    auto hover = [this, target, redraw = std::move(redraw)](std::optional<Point> position) {
+                       std::function<void(Point)> undock, std::function<void(std::optional<Point>)> update_hover) {
+    auto hover = [this, target, redraw = std::move(redraw), update_hover = std::move(update_hover)](std::optional<Point> position) {
         auto const next = position ? target(*position) : std::nullopt;
         if (std::exchange(preview_, next) != next) {
             redraw();
+        }
+        if (update_hover) {
+            update_hover(position);
         }
     };
     bind_drag(tab, pointer_, std::move(hover),

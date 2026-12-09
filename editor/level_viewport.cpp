@@ -66,6 +66,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
         submission_ = 0;
     }
     world_ = std::move(world);
+    drag_revision_ = 0;
     visibility_ = std::move(staged);
     dirty_ = true;
     animation_pending_ = false;
@@ -78,6 +79,15 @@ void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDat
     auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     world.camera = view.camera;
     publish(std::move(staged), std::move(world), ray_queries);
+}
+
+void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
+    if (!renderer_ || failed_ || drag_revision_ == revision) {
+        return;
+    }
+    renderer_->set_world(preview ? *preview : world_, renderer::frame_needs_ray_scene(frame_));
+    drag_revision_ = revision;
+    dirty_ = true;
 }
 
 void LevelViewport::set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database,
@@ -95,6 +105,7 @@ void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next,
         auto world = world_;
         world.camera = next;
         renderer_->set_world(std::move(world), renderer::frame_needs_ray_scene(frame_));
+        drag_revision_ = 0;
     }
     view.camera = next;
     world_.camera = next;
@@ -107,7 +118,7 @@ void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next,
 void LevelViewport::tick_animation(graphics::Device const& device, scene::LevelDocument const& document,
                                    assets::AssetDatabase const& database, LevelDocumentViewState const& view, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
-    if (!renderer_ || failed_ || publication_pending_) {
+    if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
         return;
     }
     animation_pending_ |= animation_.advance(elapsed);

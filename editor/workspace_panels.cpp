@@ -1055,11 +1055,12 @@ void Workspace::State::build_details(Item& root, Box b) {
     if (parts.environment && section(4U, L"Environment", "environment")) {
         auto const  map = parts.environment->texture;
         auto const* asset = native_assets().find(map);
-        auto const  assign = [this, entity](assets::AssetId id) {
-            send_asset({.action = AssetAction::SetEnvironment, .asset = id, .entity = entity});
+        auto const  edit = [entity](assets::AssetId id) {
+            return AssetEvent{.action = AssetAction::SetEnvironment, .asset = id, .entity = entity};
         };
-        asset_drop_targets.push_back(
-            {"details.environment.texture", [](assets::AssetKind kind) { return kind == assets::AssetKind::EnvironmentTexture; }, assign});
+        auto const assign = [this, edit](assets::AssetId id) { send_asset(edit(id)); };
+        asset_drop_targets.push_back({"details.environment.texture", L"Preview environment",
+                                      [](assets::AssetKind kind) { return kind == assets::AssetKind::EnvironmentTexture; }, edit});
         component_button("details.environment.texture", asset ? wide(asset->name) : L"Choose environment texture…", [this, assign] {
             open_asset_choices(
                 "menu.details.environment", "details.environment.texture",

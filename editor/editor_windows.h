@@ -3,6 +3,7 @@
 #include "editor/workspace.h"
 #include "engine/graphics/presentation/swap_chain.h"
 #include "engine/platform/window.h"
+#include "engine/platform/drag_preview.h"
 #include "engine/ui/windows_automation.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
@@ -86,6 +87,8 @@ public:
     [[nodiscard]] std::unique_ptr<EditorWindow> create(WindowRole role);
     EditorWindow& adopt(std::unique_ptr<EditorWindow> window);
     bool route_asset_drag(EditorWindow& source, assets::AssetId asset, ui::Point point, AssetDragPhase phase);
+    void preview_window_drag(EditorWindow const& source, std::optional<core::Point> screen);
+    void preview_floating_tab(std::optional<core::Point> screen, std::wstring_view title);
     void retire(EditorWindow& window);
     void collect();
 
@@ -97,5 +100,6 @@ private:
     std::vector<std::unique_ptr<EditorWindow>> secondary_;
     HostId                                     next_host_ = 1;
     std::optional<HostId>                      asset_drag_host_;
+    platform::DragPreview                      drag_preview_;
 };
 } // namespace tajs::editor

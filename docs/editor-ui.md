@@ -19,7 +19,7 @@ Use the shared TajsUI button, numeric field, slider, and disclosure widgets. The
 
 ## Documents and windows
 
-Open a Level or asset from Content, or use the cog to open Settings. Each opens as a document tab and reuses its existing view. Drag a tab away from its strip to open a floating window. Drag the floating title bar back onto the document strip to dock it. Use the same gesture for Outliner, Details, Content, Output Log, and Diagnostics, returning each to a compatible side or drawer.
+Open a Level or asset from Content, or use the cog to open Settings. Each opens as a document tab and reuses its existing view. Drag a tab away from its strip to open a floating window. The preview follows the pointer and highlights the destination. Drag the floating title bar back onto the document strip to dock it. Use the same gesture for Outliner, Details, Content, Output Log, and Diagnostics, returning each to a compatible side or drawer.
 
 **Save** (Ctrl+S) saves all pending project changes, including Levels, assets, and project settings. The status bar shows **Saved** or **Unsaved (N)**, counting an action once even when it affects several documents. An asterisk marks each dirty document. Imports and reimports save their native assets and required dependencies on completion when a project is open.
 
@@ -102,7 +102,7 @@ Choose **Refresh content** in the **…** menu to pick up changes written by ano
 
 Save drafts before renaming or moving a folder that contains native documents. Open Levels and native asset references follow the move. Use the individual asset and Level commands to duplicate or delete native documents. A source file moved with its folder may need **Relink source** before reimport.
 
-Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB, OBJ, static FBX, and supported images.
+Drag an asset from Content to see its thumbnail and the drop action. A mesh or Composition shows a placement outline in the Level viewport. Materials preview on the hovered mesh surface or material slot. Textures preview on compatible bindings, and environment textures preview in the Level viewport or an environment slot. Drop to apply the edit, or press Escape to cancel. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB, OBJ, static FBX, and supported images.
 
 Composition assets offer **Place linked instance**. Selecting a linked instance or member exposes its **Source**, **Edit source**, **Revert overrides**, and **Detach instance** actions in Details and the Outliner context menu. **Edit source** opens the dedicated source Composition editor. **Revert overrides** clears a selected member's local property overrides; on the authored instance root it clears all of that instance's overrides. Root name and placement stay local. **Detach instance** bakes the outer authored instance containing the selection into ordinary local entities, preserving shared mesh and material references.
 

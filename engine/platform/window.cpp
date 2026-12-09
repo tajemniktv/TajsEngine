@@ -148,6 +148,8 @@ void Window::set_handler(Handler handler) { handler_ = std::move(handler); }
 
 void Window::set_move_completed(MoveCompleted callback) { move_completed_ = std::move(callback); }
 
+void Window::set_move_preview(MovePreview callback) { move_preview_ = std::move(callback); }
+
 void Window::place_near(core::Point screen) const {
     POINT const cursor{std::lround(screen.x), std::lround(screen.y)};
     MONITORINFO monitor{};
@@ -429,10 +431,18 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
                 GetWindowRect(window_, &move_start_);
             }
             return 0;
-        case WM_MOVING:
+        case WM_MOVING: {
             moving_window_ = static_cast<bool>(move_completed_);
+            POINT screen{};
+            if (move_preview_ && GetCursorPos(&screen)) {
+                move_preview_(core::Point{static_cast<float>(screen.x), static_cast<float>(screen.y)});
+            }
             return DefWindowProcW(window_, message, wparam, lparam);
+        }
         case WM_EXITSIZEMOVE:
+            if (move_preview_) {
+                move_preview_(std::nullopt);
+            }
             if (std::exchange(moving_window_, false) && move_completed_) {
                 POINT screen{};
                 RECT  final{};

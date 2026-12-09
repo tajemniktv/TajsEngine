@@ -48,7 +48,7 @@ def execute(phase, steps):
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run([args.exe, "--open", project, "--warp", "--ui-script", script],
+        result = subprocess.run([args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
                                 env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=130)
     text = output.read_text(encoding="utf-8", errors="replace")
     if result.returncode:
@@ -60,6 +60,7 @@ def execute(phase, steps):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--hardware", action="store_true", help="Run the same workflow on the default hardware adapter.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-primitive-ui-"))
@@ -180,3 +181,23 @@ execute("reopen", [
     "snapshot\tSaved primitive materials after reopening",
 ])
 print("PASS reopen: renamed geometry, the shared default, and the entity material instance remain editable with saved values.", flush=True)
+
+instance_tile = f"content.asset.{instance['id']}"
+execute("drag-material", [
+    perform(f"outliner.entity.{second_sphere}"),
+    perform("command.126"), perform("content.asset_search", "set-value", "Sphere finish"),
+    f"pointer\tdown\t{instance_tile}\t0.5\t0.5",
+    f"pointer\tmove\t{MATERIAL_SLOT}\t0.5\t0.5",
+    "assert\tstatus.save\tlabel\tSaved",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
+    "key\tEscape",
+    "assert\tstatus.save\tlabel\tSaved",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
+    f"drag\t{instance_tile}\t{MATERIAL_SLOT}",
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tSphere finish",
+    *menu_command(109),
+    "assert\tstatus.save\tlabel\tSaved",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
+])
+print("PASS material drag: hovering and canceling leave the Level saved, and a drop commits one undoable edit.", flush=True)

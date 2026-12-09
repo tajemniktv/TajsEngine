@@ -317,7 +317,10 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 }
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                            float const width, float const height) {
+                            float const width, float const height, std::optional<unsigned>* primitive) {
+    if (primitive) {
+        primitive->reset();
+    }
     if (width <= 0.0F || height <= 0.0F) {
         return 0ULL;
     }
@@ -326,22 +329,27 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
     scene::EntityId selected = 0ULL;
     float           nearest = ray.limit;
     PickCoverage    coverage;
-    auto const      consider = [&](scene::EntityId entity, float const distance) {
+    auto const      consider = [&](scene::EntityId entity, float const distance, std::optional<unsigned> section) {
         if (distance < nearest) {
             nearest = distance;
             selected = entity;
+            if (primitive) {
+                *primitive = section;
+            }
         }
     };
     for (auto const& section : world.sections) {
-        consider(section.id, section.mesh->topology == assets::MeshTopology::Triangles
-                                 ? section_hit(ray, section, coverage)
-                                 : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height));
+        consider(section.id,
+                 section.mesh->topology == assets::MeshTopology::Triangles
+                     ? section_hit(ray, section, coverage)
+                     : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height),
+                 section.primitive);
     }
     for (auto const& light : world.local_lights) {
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};
         float                distance = 0.0F;
         if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
-            consider(light.entity, std::max(distance, 0.0F));
+            consider(light.entity, std::max(distance, 0.0F), std::nullopt);
         }
     }
     return selected;

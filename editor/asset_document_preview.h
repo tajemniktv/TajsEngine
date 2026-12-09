@@ -25,6 +25,7 @@ public:
     void set_overlay(std::span<renderer::OverlayTriangle const> overlay);
     void stage_composition(scene::LevelDocument const& resolved);
     void clear_stage(bool committed = false);
+    void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
     bool input(ui::InputEvent const& event);
     bool frame(scene::EntityId entity = 0);
     [[nodiscard]] LiveAssetPreview state() const;
@@ -62,6 +63,7 @@ private:
     scene::EntityWorld                           graph_;
     scene::AnimationSystem                       animation_;
     std::uint64_t                                submission_ = 0;
+    std::uint64_t                                drag_revision_ = 0;
     bool                                         animation_pending_ = false;
     std::optional<scene::EntityWorld>            staged_graph_;
     std::vector<renderer::OverlayTriangle>       overlay_;

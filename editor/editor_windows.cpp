@@ -307,6 +307,26 @@ EditorWindow& EditorWindows::adopt(std::unique_ptr<EditorWindow> window) {
     return *secondary_.back();
 }
 
+void EditorWindows::preview_window_drag(EditorWindow const& source, std::optional<core::Point> screen) {
+    if (screen) {
+        if (auto const bounds = main_.workspace.window_dock_preview(*screen, source.panel)) {
+            drag_preview_.show(main_.window.handle(), *bounds, L"Dock " + source.workspace.drag_title(), true);
+            return;
+        }
+    }
+    drag_preview_.hide();
+}
+
+void EditorWindows::preview_floating_tab(std::optional<core::Point> screen, std::wstring_view title) {
+    if (!screen) {
+        drag_preview_.hide();
+        return;
+    }
+    auto const dpi = main_.window.dpi_scale();
+    drag_preview_.show(main_.window.handle(), {screen->x - 90.F * dpi, screen->y - 58.F * dpi, 226.F * dpi, 40.F * dpi},
+                       std::wstring(title) + L" · Float as a window", false);
+}
+
 void EditorWindows::clear_asset_drag() {
     if (auto const host = std::exchange(asset_drag_host_, std::nullopt)) {
         auto* const previous = *host == main_document_host ? &main_ : secondary(*host);
@@ -360,7 +380,7 @@ bool EditorWindows::route_asset_drag(EditorWindow& source, assets::AssetId asset
             static_cast<void>(destination->workspace.semantic_tree());
         }
         result = destination->workspace.asset_drop(asset, point, phase);
-        if (phase == AssetDragPhase::Hover && result != AssetDropResult::None) {
+        if (phase == AssetDragPhase::Hover) {
             asset_drag_host_ = destination->host;
         } else {
             asset_drag_host_.reset();
@@ -375,6 +395,7 @@ bool EditorWindows::route_asset_drag(EditorWindow& source, assets::AssetId asset
 }
 
 void EditorWindows::retire(EditorWindow& window) {
+    drag_preview_.hide();
     if (asset_drag_host_ == window.host) {
         clear_asset_drag();
     }

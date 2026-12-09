@@ -83,6 +83,7 @@ add_library(tajs_engine STATIC
         platform/diagnostics/process_dump.cpp
         ui/windows_automation.cpp
         platform/window.cpp
+        platform/drag_preview.cpp
         platform/native_file_transaction.cpp
         renderer/emitters/lights.cpp
         renderer/emitters/light_tree.cpp

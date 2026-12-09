@@ -64,6 +64,33 @@ WorkspacePreferences& show_dock(WorkspacePreferences& layout, DockPanel panel, s
 }
 
 std::string action_id(Action action) { return std::format("command.{}", static_cast<unsigned>(action)); }
+
+DockSide dock_side(ui::Dock side) {
+    return side == ui::Dock::Left ? DockSide::Left : side == ui::Dock::Right ? DockSide::Right : DockSide::Bottom;
+}
+
+void assign_panel(WorkspacePreferences& layout, bool& diagnostics, DockPanel panel, std::optional<DockSide> side) {
+    if (panel >= DockPanel::OutputLog) {
+        layout.output_log_visible = panel == DockPanel::OutputLog;
+        diagnostics = panel == DockPanel::Diagnostics;
+        if (layout.content_dock == DockSide::Bottom) {
+            layout.assets_visible = false;
+        }
+    } else {
+        show_dock(layout, panel, side);
+        if (panel == DockPanel::Content && layout.content_dock == DockSide::Bottom) {
+            diagnostics = false;
+        }
+    }
+}
+
+WorkspaceLayout visible_layout(RECT client, WorkspacePreferences layout, bool focus, bool diagnostics, std::bitset<5> floating) {
+    layout.outliner_visible &= !floating.test(static_cast<unsigned>(DockPanel::Outliner));
+    layout.details_visible &= !floating.test(static_cast<unsigned>(DockPanel::Details));
+    layout.assets_visible &= !floating.test(static_cast<unsigned>(DockPanel::Content));
+    layout.output_log_visible &= !floating.test(static_cast<unsigned>(DockPanel::OutputLog));
+    return workspace_layout(client, layout, focus, diagnostics && !floating.test(static_cast<unsigned>(DockPanel::Diagnostics)));
+}
 } // namespace
 
 std::wstring Workspace::State::number(float value) { return std::format(L"{:.6g}", value); }
@@ -534,9 +561,9 @@ void Workspace::State::build_document_tabs(Item& root) {
         style_button(handle, Icon::None, active, false, true);
         if (!detached_document) {
             ui::bind_drag(
-                handle, document_drag, [](std::optional<Point>) {},
+                handle, document_drag, [this, title = tab.title](std::optional<Point> point) { preview_tab_drag(point, title); },
                 [this, view = tab.view, document = tab.document](Point point) {
-                    if (point.y < 38.F || point.y > 89.F || point.x < 0.F || point.x >= width) {
+                    if (document_drag_out(point)) {
                         send_document({DocumentAction::Detach, view, document, window.screen_point(point)});
                     }
                 });
@@ -744,23 +771,98 @@ std::optional<ui::Dock> Workspace::State::dock_target(DockPanel panel, Point pos
     return ui::dock_drop_target(box(regions_.viewport_frame), dock_drop_size, eligible, position);
 }
 
-void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side, std::optional<DockPanel> before) {
-    auto next = layout;
-    if (panel >= DockPanel::OutputLog) {
-        next.output_log_visible = panel == DockPanel::OutputLog;
-        diagnostics_visible = panel == DockPanel::Diagnostics;
-        if (next.content_dock == DockSide::Bottom) {
-            next.assets_visible = false;
+Workspace::State::Box Workspace::State::dock_preview_bounds(DockPanel panel, ui::Dock side) const {
+    auto docks = layout;
+    bool diagnostics = diagnostics_visible;
+    assign_panel(docks, diagnostics, panel, dock_side(side));
+    auto floating = floating_panels;
+    floating.reset(static_cast<unsigned>(panel));
+    RECT const           client{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    auto const           predicted = visible_layout(client, docks, false, diagnostics, floating);
+    constexpr std::array areas{&WorkspaceLayout::outliner, &WorkspaceLayout::details, &WorkspaceLayout::assets,
+                               &WorkspaceLayout::output_log, &WorkspaceLayout::diagnostics};
+    auto                 area = predicted.*areas[static_cast<unsigned>(panel)];
+    if (IsRectEmpty(&area)) {
+        return {};
+    }
+    auto const strip = side == ui::Dock::Bottom              ? predicted.drawer_tabs
+                       : area.left < predicted.viewport.left ? predicted.left_dock.tabs
+                                                             : predicted.right_dock.tabs;
+    area.top = strip.top;
+    return box(area);
+}
+
+bool Workspace::State::document_drag_out(Point point) const {
+    return point.y < 38.F || point.y > 89.F || point.x < 0.F || point.x >= width;
+}
+
+void Workspace::State::preview_tab_drag(std::optional<Point> point, std::wstring const& title, std::optional<DockPanel> panel) {
+    drag_card.reset();
+    bool outside = false;
+    if (point) {
+        outside = !Box{0.F, 0.F, width, height}.contains(*point);
+        DragCard preview{.point = *point, .title = title, .action = L"Float as a window"};
+        if (panel) {
+            if (auto const side = dock_target(*panel, *point)) {
+                preview.destination = dock_preview_bounds(*panel, *side);
+                preview.action = *side == ui::Dock::Bottom ? L"Dock in drawer" : *side == ui::Dock::Left ? L"Dock left" : L"Dock right";
+            }
+        } else if (!document_drag_out(*point)) {
+            if (auto const* tabs = tree.find("workspace.documents")) {
+                preview.destination = tabs->bounds;
+                preview.action = L"Keep in tab strip";
+            }
         }
-    } else {
-        if (before) {
-            move_dock_tab_before(next, panel, *before);
-        }
-        show_dock(next, panel, side);
-        if (panel == DockPanel::Content && next.content_dock == DockSide::Bottom) {
-            diagnostics_visible = false;
+        if (!outside || !floating_preview) {
+            preview.floating = preview.destination.empty();
+            drag_card = std::move(preview);
         }
     }
+    if (floating_preview) {
+        floating_preview(outside ? window.screen_point(*point) : std::nullopt, title);
+    }
+    request(false);
+}
+
+void Workspace::State::paint_drag_preview(DrawList& out) const {
+    if (!drag_card) {
+        return;
+    }
+    auto const& preview = *drag_card;
+    if (!preview.destination.empty()) {
+        auto fill = preview.color;
+        fill.a = .21F;
+        out.rectangle(preview.destination, fill, 6.F, preview.color);
+    }
+    auto const      card_width = std::min(width, 244.F);
+    constexpr float card_height = 54.F;
+    float const     preview_height = preview.floating ? 142.F : card_height;
+    Box const       card{.x = std::clamp(preview.point.x + 18.F, 0.F, std::max(0.F, width - card_width - 6.F)),
+                         .y = std::clamp(preview.point.y + 18.F, 0.F, std::max(0.F, height - preview_height - 6.F)),
+                         .width = card_width,
+                         .height = card_height};
+    if (preview.floating) {
+        auto body = card;
+        body.height = preview_height;
+        auto fill = canvas;
+        fill.a = .7F;
+        out.rectangle(body, fill, 8.F, preview.color);
+    }
+    out.rectangle(card, header, 8.F, preview.color);
+    float const inset = preview.asset ? 52.F : 12.F;
+    if (preview.asset) {
+        paint_asset_preview(out, {card.x + 5.F, card.y + 5.F, 42.F, 42.F}, preview.asset, Icon::Box, 21.F);
+    }
+    caption(out, {card.x + inset, card.y + 4.F, card.width - inset - 8.F, 23.F}, preview.title, text, true);
+    caption(out, {card.x + inset, card.y + 27.F, card.width - inset - 8.F, 22.F}, preview.action, preview.color);
+}
+
+void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side, std::optional<DockPanel> before) {
+    auto next = layout;
+    if (before) {
+        move_dock_tab_before(next, panel, *before);
+    }
+    assign_panel(next, diagnostics_visible, panel, side);
     focus_viewport = false;
     apply_layout(next);
 }
@@ -770,7 +872,6 @@ void Workspace::State::dock_drag(Item& item, DockPanel panel) {
     docking_drag.bind(
         item, [this, panel](Point position) { return dock_target(panel, position); }, [this] { request(false); },
         [this, panel](ui::Dock target, Point position) {
-            auto const side = target == ui::Dock::Left ? DockSide::Left : target == ui::Dock::Right ? DockSide::Right : DockSide::Bottom;
             std::optional<DockPanel> before;
             if (panel < DockPanel::OutputLog) {
                 for (auto const other : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
@@ -781,13 +882,14 @@ void Workspace::State::dock_drag(Item& item, DockPanel panel) {
                     }
                 }
             }
-            place_panel(panel, side, before);
+            place_panel(panel, dock_side(target), before);
         },
         [this, panel, id](Point position) {
             if (auto const* source = tree.find(id); source && !source->bounds.contains(position)) {
                 send_panel({PanelAction::Detach, panel, window.screen_point(position)});
             }
-        });
+        },
+        [this, panel](std::optional<Point> point) { preview_tab_drag(point, pane_names[static_cast<unsigned>(panel)], panel); });
 }
 
 void Workspace::State::build_chrome(Item& root) {
@@ -933,13 +1035,7 @@ void Workspace::State::arrange_workspace() {
     tooltips.clear();
     asset_drop_targets.clear();
     RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
-    auto       docks = layout;
-    docks.outliner_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Outliner));
-    docks.details_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Details));
-    docks.assets_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::Content));
-    docks.output_log_visible &= !floating_panels.test(static_cast<unsigned>(DockPanel::OutputLog));
-    regions_ = workspace_layout(client, docks, focus_viewport,
-                                diagnostics_visible && !floating_panels.test(static_cast<unsigned>(DockPanel::Diagnostics)));
+    regions_ = visible_layout(client, layout, focus_viewport, diagnostics_visible, floating_panels);
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
     auto const* tab = active_tab();
@@ -1088,21 +1184,8 @@ DrawList const& Workspace::draw_list() {
         auto const begin = std::chrono::steady_clock::now();
         s.draws.clear();
         s.tree.draw(s.draws);
-        if (auto const& feedback = s.asset_drop_feedback; feedback) {
-            if (auto const* target = s.tree.find(feedback->widget)) {
-                auto const color = feedback->accepted ? State::live : ui::rgb(0xe78284U);
-                auto       fill = color;
-                fill.a = .25F;
-                s.draws.rectangle(target->bounds, fill, 6.0F, color);
-            }
-        }
-        if (auto const preview = s.docking_drag.preview()) {
-            auto const marker = ui::dock_drop_edge(State::box(s.regions_.viewport_frame), *preview, State::dock_drop_size);
-            auto       fill = State::accent;
-            fill.a = .25F;
-            s.draws.rectangle(marker, fill, 6.0F, State::accent);
-        }
-        if (auto const* hover = s.tree.hovered(); hover && s.tooltip_visible && hover->id == s.hovered_tooltip) {
+        s.paint_drag_preview(s.draws);
+        if (auto const* hover = s.tree.hovered(); !s.drag_card && hover && s.tooltip_visible && hover->id == s.hovered_tooltip) {
             if (auto const tip = s.tooltips.find(hover->id); tip != s.tooltips.end()) {
                 float const width =
                     std::max(18.0F, std::min(s.width - 8.0F, std::clamp(TextLine(tip->second, 27.0F).width() + 14.0F, 80.0F, 450.0F)));
@@ -1467,7 +1550,7 @@ void Workspace::hide_panel(DockPanel panel) {
 bool Workspace::dock_panel(DockPanel panel, core::Point screen) {
     auto&      s = *state_;
     auto const point = s.window.client_point(screen);
-    if (!point) {
+    if (!point || s.modal || s.popup_menu.open()) {
         return false;
     }
     s.arrange_workspace();
@@ -1475,13 +1558,53 @@ bool Workspace::dock_panel(DockPanel panel, core::Point screen) {
     if (!dock) {
         return false;
     }
-    s.place_panel(panel, *dock == ui::Dock::Left ? DockSide::Left : *dock == ui::Dock::Right ? DockSide::Right : DockSide::Bottom);
+    s.place_panel(panel, dock_side(*dock));
     return true;
 }
 
 bool Workspace::document_drop_target(core::Point screen) const {
-    auto const point = state_->window.client_point(screen);
-    return point && point->y >= WorkspaceLayout::toolbar_height && point->y < WorkspaceLayout::dock_top;
+    auto const& s = *state_;
+    auto const  point = s.window.client_point(screen);
+    return point && !s.modal && !s.popup_menu.open() && point->y >= WorkspaceLayout::toolbar_height && point->y < WorkspaceLayout::dock_top;
+}
+
+std::optional<core::Rect> Workspace::window_dock_preview(core::Point screen, std::optional<DockPanel> panel) {
+    auto&      s = *state_;
+    auto const point = s.window.client_point(screen);
+    if (!point || s.modal || s.popup_menu.open()) {
+        return std::nullopt;
+    }
+    s.arrange_workspace();
+    Rect bounds{};
+    if (panel) {
+        if (auto const side = s.dock_target(*panel, *point)) {
+            bounds = s.dock_preview_bounds(*panel, *side);
+        }
+    } else if (document_drop_target(screen)) {
+        if (auto const* tabs = s.tree.find("workspace.documents")) {
+            bounds = tabs->bounds;
+        }
+    }
+    if (!bounds.empty()) {
+        auto const first = s.window.screen_point({bounds.x, bounds.y});
+        auto const last = s.window.screen_point({bounds.right(), bounds.bottom()});
+        if (first && last) {
+            return Rect{first->x, first->y, last->x - first->x, last->y - first->y};
+        }
+    }
+    return std::nullopt;
+}
+
+void Workspace::set_floating_preview(std::function<void(std::optional<core::Point>, std::wstring_view)> preview) {
+    state_->floating_preview = std::move(preview);
+}
+
+std::wstring Workspace::drag_title() const {
+    if (auto const panel = state_->detached_panel) {
+        return pane_names[static_cast<unsigned>(*panel)];
+    }
+    auto const* tab = state_->active_tab();
+    return tab ? tab->title : L"";
 }
 
 void Workspace::transfer_panel_state(DockPanel panel, Workspace const& source) {
