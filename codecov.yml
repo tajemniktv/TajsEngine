@@ -1,34 +1,25 @@
-# Distinguish partial test scopes; never compare a portable ECS run to the full Windows scope.
+# Windows-native CPU coverage uses the embedded host and CTest's native CPU label.
 coverage:
   status:
     default_rules:
       flag_coverage_not_uploaded_behavior: exclude
     project:
       default: false
-      ecs-portable:
-        flags: [ecs-portable]
-        informational: true
-      windows-cpu:
-        flags: [windows-cpu]
+      windows-native-cpu:
+        flags: [windows-native-cpu]
         informational: true
     patch:
       default: false
-      ecs-portable:
-        flags: [ecs-portable]
-        informational: true
-      windows-cpu:
-        flags: [windows-cpu]
+      windows-native-cpu:
+        flags: [windows-native-cpu]
         informational: true
 comment: false
 github_checks:
   annotations: false
 flags:
-  ecs-portable:
+  windows-native-cpu:
     paths:
-      - engine/ecs/
-    carryforward: false
-  windows-cpu:
-    paths:
+      - application/
       - engine/
       - editor/
       - tools/
@@ -36,5 +27,6 @@ flags:
 ignore:
   - thirdparty/**
   - tests/**
+  - application/native_tests.cpp
   - '**/generated/**'
   - '**/cmake-build-*/**'

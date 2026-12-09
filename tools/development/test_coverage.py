@@ -6,25 +6,25 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import coverage
-from .coverage import ROOT, merge_line_coverage, verify_test_result
+from . import coverage, native_testing
+from .coverage import ROOT, filter_line_coverage
+from .native_testing import junit_results
 from .source_state import capture_source_state
 
 
 class CoverageTests(unittest.TestCase):
-    def test_merge_line_union(self):
+    def test_coverage_includes_engine_lines_and_excludes_test_implementations(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
-            one, two, output = (tmp / name for name in ("one.lcov", "two.lcov", "merged.lcov"))
+            raw, output = (tmp / name for name in ("raw.lcov", "filtered.lcov"))
             source = ROOT / "engine/ecs/world.h"
-            ignored = ROOT / "tests/ecs_core.cpp"
-            one.write_text(f"SF:{source}\nDA:10,1\nDA:11,0\nend_of_record\n"
-                           f"SF:{ignored}\nDA:10,50\nend_of_record\n", encoding="utf-8")
-            two.write_text(f"SF:{source}\nDA:10,2\nDA:11,3\nDA:12,0\nend_of_record\n", encoding="utf-8")
-            metrics = merge_line_coverage([one, two], output, True)
-            self.assertEqual(metrics, {"files": 1, "lines_found": 3, "lines_hit": 2})
+            ignored = [ROOT / "tests/native/ecs/ecs_core.cpp", ROOT / "application/native_tests.cpp",
+                       ROOT / "thirdparty/nlohmann/json.hpp"]
+            raw.write_text(f"SF:{source}\nDA:10,1\nDA:11,0\nend_of_record\n"
+                           + "".join(f"SF:{path}\nDA:10,50\nend_of_record\n" for path in ignored), encoding="utf-8")
+            self.assertEqual(filter_line_coverage(raw, output), {"files": 1, "lines_found": 2, "lines_hit": 1})
             self.assertEqual(output.read_text(encoding="utf-8"),
-                             "TN:\nSF:engine/ecs/world.h\nDA:10,3\nDA:11,3\nDA:12,0\nLF:3\nLH:2\nend_of_record\n")
+                             "TN:\nSF:engine/ecs/world.h\nDA:10,1\nDA:11,0\nLF:2\nLH:1\nend_of_record\n")
 
     def test_empty_coverage_fails(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -32,31 +32,33 @@ class CoverageTests(unittest.TestCase):
             report = tmp / "empty.lcov"
             report.write_text("", encoding="utf-8")
             with self.assertRaises(ValueError):
-                merge_line_coverage([report], tmp / "output.lcov", True)
+                filter_line_coverage(report, tmp / "output.lcov")
 
-    def test_skipped_test_fails(self):
+    def test_junit_records_distinct_statuses(self):
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "tests.xml"
-            junit.write_text('<testsuite><testcase name="ecs.core" status="notrun"><skipped/></testcase></testsuite>',
-                             encoding="utf-8")
+            junit.write_text(
+                '<testsuite><testcase name="Core.Skip" status="notrun"><skipped/></testcase>'
+                '<testcase name="Pass" classname="Core" status="run"/>'
+                '<testcase name="Core.Fail" status="fail"><failure/></testcase>'
+                '<testcase name="Core.Disabled" status="disabled"/></testsuite>', encoding="utf-8")
+            names = ["Core.Skip", "Core.Pass", "Core.Fail", "Core.Disabled"]
+            cases = junit_results(junit, names)
+            self.assertEqual([cases[name]["status"] for name in names], ["skipped", "passed", "failed", "unavailable"])
             with self.assertRaises(ValueError):
-                verify_test_result(junit, "ecs.core")
-            junit.write_text('<testsuite><testcase name="ecs.core" status="run"/></testsuite>', encoding="utf-8")
-            verify_test_result(junit, "ecs.core")
+                junit_results(junit, names + ["Core.Missing"])
 
     def test_junit_rejects_dtd_and_oversized_input(self):
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "tests.xml"
             junit.write_text(
-                '<!DOCTYPE testsuite [<!ENTITY example "test">]>'
-                '<testsuite><testcase name="ecs.core" status="run">&example;</testcase></testsuite>',
-                encoding="utf-8",
-            )
+                '<!DOCTYPE testsuite [<!ENTITY example "test">]><testsuite><testcase name="Core.Case"/></testsuite>',
+                encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "DTD/entity"):
-                verify_test_result(junit, "ecs.core")
-            with patch.object(coverage, "MAX_JUNIT_BYTES", 10):
+                junit_results(junit, ["Core.Case"])
+            with patch.object(native_testing, "MAX_JUNIT_BYTES", 10):
                 with self.assertRaisesRegex(ValueError, "exceeds"):
-                    verify_test_result(junit, "ecs.core")
+                    junit_results(junit, ["Core.Case"])
 
     def test_source_state_detects_edits_with_same_git_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -99,7 +101,7 @@ class CoverageTests(unittest.TestCase):
                 patch.object(coverage, "capture_source_state", side_effect=[before, OSError("git unavailable")]),
                 patch.object(coverage, "run_coverage_steps", side_effect=fail_test),
             ):
-                rc = coverage.collect_locked("ecs-portable", 1, [], "fixture", coverage.PORTABLE_TESTS, root, root)
+                rc = coverage.collect_locked(coverage.SCOPE, 1, [], "fixture", root, root)
             report = json.loads((root / "latest.json").read_text(encoding="utf-8"))
             self.assertEqual(rc, 1)
             self.assertEqual(report["error"], "test failed")
@@ -115,7 +117,7 @@ class CoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def fake_run(report, jobs, args, build, run_dir, tests, final_lcov):
+            def fake_run(report, jobs, args, build, run_dir, final_lcov):
                 final_lcov.write_text("stale coverage", encoding="utf-8")
                 report.update(metrics={"lines_hit": 1, "lines_found": 1}, lcov=str(final_lcov))
 
@@ -123,7 +125,7 @@ class CoverageTests(unittest.TestCase):
                 patch.object(coverage, "capture_source_state", side_effect=[before, after]),
                 patch.object(coverage, "run_coverage_steps", side_effect=fake_run),
             ):
-                rc = coverage.collect_locked("ecs-portable", 1, [], "fixture", coverage.PORTABLE_TESTS, root, root)
+                rc = coverage.collect_locked(coverage.SCOPE, 1, [], "fixture", root, root)
             report = json.loads((root / "latest.json").read_text(encoding="utf-8"))
             self.assertEqual(rc, 1)
             self.assertEqual(report["failed_stage"], "source_identity_end")
@@ -136,7 +138,7 @@ class CoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch.object(coverage, "capture_source_state", side_effect=OSError("git unavailable")):
-                rc = coverage.collect_locked("ecs-portable", 1, [], "fixture", coverage.PORTABLE_TESTS, root, root)
+                rc = coverage.collect_locked(coverage.SCOPE, 1, [], "fixture", root, root)
             report = json.loads((root / "latest.json").read_text(encoding="utf-8"))
             self.assertEqual(rc, 1)
             self.assertEqual(report["failed_stage"], "source_identity_start")

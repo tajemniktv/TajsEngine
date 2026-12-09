@@ -1,0 +1,60 @@
+{
+  "id": "43d4f3d7-c0b3-4123-b1f5-c621a200447b",
+  "kind": "material",
+  "name": "Cool side panel Surface",
+  "payload": {
+    "parameters": {
+      "alpha_cutoff": 0.0,
+      "attenuation_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "attenuation_distance_m": 0.0,
+      "coat": 0.0,
+      "coat_normal_scale": 1.0,
+      "coat_roughness": 0.0,
+      "color": [
+        0.8999999761581421,
+        0.949999988079071,
+        1.0
+      ],
+      "diffuse_transmission": 0.0,
+      "diffuse_transmission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "dispersion": 0.0,
+      "double_sided": true,
+      "emission": [
+        5.0,
+        7.0,
+        11.0
+      ],
+      "ior": 1.5,
+      "metallic": 0.0,
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "opacity": 1.0,
+      "roughness": 0.6200000047683716,
+      "sheen_color": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheen_roughness": 0.0,
+      "specular": 1.0,
+      "specular_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "thickness_m": 0.0,
+      "transmission": 0.0,
+      "unlit": false
+    }
+  },
+  "revision": 1,
+  "schema_version": 2
+}

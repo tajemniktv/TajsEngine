@@ -690,7 +690,7 @@ void EditorDiagnostics::action(DiagnosticsAction requested) {
                 }
                 if (view_->captures.at(*view_->compare_before).incomplete || view_->captures.at(*view_->compare_after).incomplete) {
                     view_->message =
-                        "Incomplete captures are inspection evidence, not a completed A/B comparison. Use TajsDiagnostics inspect --allow-incomplete.";
+                        "Incomplete captures are inspection evidence, not a completed A/B comparison. Use TajsEngine --diagnostics inspect SESSION --allow-incomplete.";
                     break;
                 }
                 auto before = view_->captures.at(*view_->compare_before).directory;

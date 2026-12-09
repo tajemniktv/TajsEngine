@@ -1,9 +1,10 @@
-name: CPU coverage
+name: Windows native validation
 
 on:
   pull_request:
     branches: [main]
     paths:
+      - 'application/**'
       - 'engine/**'
       - 'editor/**'
       - 'tests/**'
@@ -17,6 +18,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'application/**'
       - 'engine/**'
       - 'editor/**'
       - 'tests/**'
@@ -33,14 +35,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: coverage-${{ github.workflow }}-${{ github.ref }}
+  group: native-validation-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  ecs-portable:
-    name: Portable ECS coverage
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  windows-native-cpu:
+    name: Windows native CPU tests and coverage
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,51 +51,12 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - name: Install coverage toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm libclang-rt-dev
-          python -m pip install --only-binary=:all: cmake==4.4.2 ninja==1.13.0
-          clang++ --version
-          llvm-profdata --version
-          llvm-cov --version
-          cmake --version
-      - name: Test coverage collector
-        run: python -m unittest discover -s tools/development -t tools -p "test_*.py"
-      - name: Build, test and export portable ECS coverage
-        run: |
-          export PATH="$(dirname "$(command -v python)"):/usr/bin:$PATH"
-          python tools/tajs.py coverage --scope ecs-portable --jobs 4
-      - name: Preserve coverage and diagnostics
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: coverage-ecs-portable
-          path: |
-            cmake-build-ecs-coverage-linux/coverage/latest.json
-            cmake-build-ecs-coverage-linux/coverage/coverage.lcov
-            cmake-build-ecs-coverage-linux/coverage/run-*/**/*.log
-            cmake-build-ecs-coverage-linux/coverage/run-*/**/tests.xml
-          retention-days: 7
-          if-no-files-found: warn
-
-  windows-cpu:
-    name: Windows CPU smoke coverage
-    # Wider native builds are initially main/manual only, not an iteration tax on PRs.
-    if: github.event_name != 'pull_request'
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
       - name: Install CMake and Ninja
         run: |
           python -m pip install --only-binary=:all: cmake==4.4.2 ninja==1.13.0
-      - name: Build, test and export native CPU coverage
+      - name: Test coverage collector
+        run: python -m unittest discover -s tools/development -t tools -p "test_*.py"
+      - name: Build, test and export coverage
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -103,26 +66,33 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm 'clang-cl.exe'))) { throw 'Visual Studio clang-cl unavailable' }
           $env:PATH = "$llvm;$env:PATH"
           $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
-          cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --scope windows-cpu --jobs 4')
+          cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --jobs 4')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Python diagnostics workflows
+        if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/CTestTestfile.cmake') != ''
+        run: python tools/tajs.py test --preset coverage --type python --filter '^python\.diagnostics_'
       - name: Preserve coverage and diagnostics
-        if: always()
+        id: evidence
+        if: always() && !cancelled()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: coverage-windows-cpu
+          name: coverage-windows-native-cpu
           path: |
             cmake-build-clang-coverage/coverage/latest.json
             cmake-build-clang-coverage/coverage/coverage.lcov
-            cmake-build-clang-coverage/coverage/run-*/**/*.log
-            cmake-build-clang-coverage/coverage/run-*/**/tests.xml
+            cmake-build-clang-coverage/coverage/tests.xml
+            cmake-build-clang-coverage/coverage/run-*/*.log
+            cmake-build-clang-coverage/coverage/run-*/result.json
           retention-days: 7
           if-no-files-found: warn
+    outputs:
+      evidence: ${{ steps.evidence.outputs.artifact-id }}
+
   publish-coverage:
-    name: Publish coverage (informational)
-    needs: [ecs-portable, windows-cpu]
+    name: Publish coverage and test results
+    needs: windows-native-cpu
     if: >-
-      always() && !cancelled() &&
-      (needs['ecs-portable'].result == 'success' || needs['windows-cpu'].result == 'success') &&
+      always() && !cancelled() && needs.windows-native-cpu.outputs.evidence != '' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -134,35 +104,28 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Download portable report
-        if: needs['ecs-portable'].result == 'success'
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: coverage-ecs-portable
-          path: reports/ecs-portable
-      - name: Upload portable coverage
-        if: needs['ecs-portable'].result == 'success'
+          name: coverage-windows-native-cpu
+          path: reports
+      - name: Upload source coverage
+        if: hashFiles('reports/coverage.lcov') != ''
         continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           use_oidc: true
-          files: reports/ecs-portable/coverage.lcov
-          flags: ecs-portable
+          files: reports/coverage.lcov
+          flags: windows-native-cpu
           disable_search: true
           fail_ci_if_error: true
-      - name: Download Windows report
-        if: needs['windows-cpu'].result == 'success'
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          name: coverage-windows-cpu
-          path: reports/windows-cpu
-      - name: Upload Windows coverage
-        if: needs['windows-cpu'].result == 'success'
+      - name: Upload CTest results
+        if: hashFiles('reports/tests.xml') != ''
         continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           use_oidc: true
-          files: reports/windows-cpu/coverage.lcov
-          flags: windows-cpu
+          report_type: test_results
+          files: reports/tests.xml
+          flags: windows-native-cpu
           disable_search: true
           fail_ci_if_error: true

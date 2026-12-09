@@ -402,7 +402,7 @@ The relevant tests specify these contracts:
 | `graphics.descriptor_publication`, `graphics.descriptor_tier4` | Descriptor publication, queued snapshot lifetime and Tier 4 GPU-copy execution |
 | `renderer.material_extensions`, `renderer.bump_mapping` | Source material behavior, physical height derivatives and shared raster/visibility/ray normals |
 | `renderer.fsr_upscaling`, `graphics.frame_generation` | Real SDK dispatch, reconstruction history and proxy presentation lifecycle |
-| `tests/renderer_authoring.py` | Actual editor sampling progression, controls and save/reopen, overlay-only selection, settled Output popups, and probe/TAA completion |
+| `tests/workflows/renderer_authoring.py` | Actual editor sampling progression, controls and save/reopen, overlay-only selection, settled Output popups, and probe/TAA completion |
 
 Use the repository's development preset and staged shader assets. GPU test programs
 default to WARP and accept `--hardware` and `--validate` after their asset-directory

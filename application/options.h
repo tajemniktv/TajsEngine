@@ -1,0 +1,67 @@
+#pragma once
+
+#include "engine/scene/authoring.h"
+#include "tools/capture/capture.h"
+
+#include <map>
+#include <variant>
+
+namespace tajs::application {
+struct Options {
+    struct CompositionEdit {
+        enum class Kind { Revert, Detach };
+        Kind                  operation;
+        tajs::scene::EntityId entity;
+    };
+    using EntityEdit = std::variant<tajs::scene::PropertyEdit, CompositionEdit>;
+
+    tajs::capture::CaptureOptions                                          capture;
+    std::vector<EntityEdit>                                                edits;
+    std::filesystem::path                                                  save_level;
+    std::filesystem::path                                                  ui_script;
+    bool                                                                   help = false;
+    bool                                                                   editor = false;
+    bool                                                                   list_properties = false;
+    bool                                                                   list_entities = false;
+    bool                                                                   validate_project = false;
+    bool                                                                   list_render_settings = false;
+    bool                                                                   list_diagnostics_settings = false;
+    bool                                                                   diagnostics_info = false;
+    std::filesystem::path                                                  diagnostics_session;
+    std::filesystem::path                                                  diagnostics_ags_library;
+    std::optional<std::pair<std::filesystem::path, std::filesystem::path>> diagnostics_compare;
+    unsigned                                                               diagnostics_duration_ms = 0;
+    std::map<std::string, std::string, std::less<>>                        diagnostics_context;
+    bool                                                                   list_setting_schema = false;
+    bool                                                                   graphics_info = false;
+    std::filesystem::path                                                  import_asset;
+    std::filesystem::path                                                  import_destination;
+    std::optional<assets::AssetId>                                         import_target;
+    bool                                                                   relink_source = false;
+    bool                                                                   managed_source = false;
+    bool                                                                   allow_index_matches = false;
+    bool                                                                   allow_missing_textures = false;
+    bool                                                                   replace_imported_hierarchy = false;
+    std::filesystem::path                                                  native_project;
+    std::optional<std::string>                                             initialize_project;
+    std::vector<std::filesystem::path>                                     content_roots;
+    std::filesystem::path                                                  levels_root;
+    std::optional<assets::AssetId>                                         place_asset;
+    std::optional<assets::AssetId>                                         find_references;
+
+    std::vector<tajs::scene::AssetEdit> asset_edits;
+
+    struct RenderEdit {
+        std::string                property;
+        std::optional<std::string> value;
+        bool                       diagnostics = false;
+    };
+
+    std::vector<RenderEdit> render_edits;
+    bool                    list_assets = false;
+};
+
+Options parse_options(int argc, wchar_t** argv);
+bool has_capture_options(capture::CaptureOptions const& capture);
+void write_usage();
+} // namespace tajs::application

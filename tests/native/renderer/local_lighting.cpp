@@ -1,0 +1,324 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+#include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/indirect/diffuse_probes.h"
+#include "engine/renderer/shadows/local_shadow_maps.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
+
+namespace {
+using namespace tajs;
+
+using tajs::test::require;
+
+double linear_sum(const platform::LinearImage& image) {
+    double sum = 0;
+    for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            const auto value = image.pixels[i + channel];
+            require(std::isfinite(value) && value >= 0, "Lighting should stay finite and nonnegative.");
+            sum += value;
+        }
+    }
+    return sum;
+}
+
+void check_probe_grid_validation(graphics::Device& device) {
+    using namespace renderer::frame_layout;
+    graphics::DescriptorHeap rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, probe_rtv + 1);
+    graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, probe_updates_srv + 1);
+    renderer::DiffuseProbes  probes(device, rtvs, srvs);
+    DirectX::XMFLOAT3 const  camera{};
+    require(probes.prepare(camera, 1.0F, 10.0F, 512U) && probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} &&
+                probes.pending_count() == 512U && probes.origin_spacing().x == -3.5F,
+            "The camera neighborhood must retain the requested spacing and schedule its cells.");
+    probes.finish_update();
+
+    auto const require_invalid = [&](DirectX::XMFLOAT3 const position, float const spacing, float const radius) {
+        require(!probes.prepare(position, spacing, radius), "Invalid probe grids must be rejected before GPU allocation.");
+    };
+    constexpr auto huge = std::numeric_limits<float>::max();
+    require_invalid(camera, 0.0F, 10.0F);
+    require_invalid(camera, std::numeric_limits<float>::quiet_NaN(), 10.0F);
+    require_invalid(camera, 1.0F, std::numeric_limits<float>::infinity());
+    require_invalid({huge, 0, 0}, 1.0F, 10.0F);
+    require_invalid({-huge, 0, 0}, huge, 10.0F);
+    require_invalid({huge, 0, 0}, huge, 10.0F);
+    require(!probes.needs_update() && probes.pending_count() == 0U && probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} &&
+                probes.origin_spacing().w == 1.0F && probes.radius() == 10.0F,
+            "Rejected updates must leave the cached probe grid usable.");
+}
+
+void check_probe_grid_fallback(renderer::Renderer& viewer, const scene::RenderWorldSnapshot& world, const scene::RenderSettings& settings) {
+    using namespace renderer;
+    auto frame = frame_options(settings);
+    frame.diffuse_probes = true;
+    frame.technique = Technique::RayTraced;
+    frame.probe_spacing = std::numeric_limits<float>::quiet_NaN();
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, frame);
+    const auto& lighting = viewer.frame_plan();
+    require(lighting.available() && lighting.executes(Stage::Lighting) && !lighting.executes(Stage::Probes) &&
+                lighting.visibility.effective == FrameProvider::RayTracedShadows &&
+                lighting.diffuse ==
+                    ProviderChoice{FrameProvider::DiffuseProbes, FrameProvider::EnvironmentDiffuse, FrameFallback::InvalidProbeGrid},
+            "Invalid probe settings must fall back to environment diffuse without disabling ray shadows.");
+
+    frame.output = Output::ProbeDiffuse;
+    viewer.draw(world.camera, frame);
+    const auto& diagnostic = viewer.frame_plan();
+    require(!diagnostic.available() && diagnostic.executes(Stage::Preview) && !diagnostic.executes(Stage::Probes) &&
+                diagnostic.output_producer.fallback == FrameFallback::InvalidProbeGrid,
+            "The standalone probe view must present an unavailable preview for invalid grids.");
+
+    frame.probe_spacing = 1.25f;
+    viewer.draw(world.camera, frame);
+    const auto& recovered = viewer.frame_plan();
+    require(recovered.available() && recovered.executes(Stage::Probes),
+            "A valid probe frame must succeed on the same device after an invalid one.");
+}
+
+void check_local_shadow_budget(graphics::Device& device) {
+    std::vector<renderer::AnalyticLight> lights(7);
+    for (auto& light : lights) {
+        light.range = 10;
+        light.kind = 1;
+        light.shadows = 1;
+    }
+    auto& spot = lights.back();
+    spot.kind = 2;
+    spot.direction = {0, 0, 1};
+    spot.outer_cosine = 0.8f;
+
+    const auto reduced_plan = renderer::plan_local_shadow_matrices(lights, 32);
+    require(reduced_plan.size() == 31 && lights[5].shadow_slice == renderer::no_local_shadow_slice && spot.shadow_slice == 30,
+            "A full point cube must fit contiguously, and a later spot may fit in the remaining budget.");
+
+    auto grown = renderer::plan_local_shadow_matrices(lights, 37);
+    require(grown.size() == 37 && lights[5].shadow_slice == 30 && spot.shadow_slice == 36,
+            "Larger budgets should admit local shadow views past the old layer 32 ceiling.");
+    renderer::LocalShadowMaps atlas(device, std::move(grown));
+    require(atlas.layers() == 37 && atlas.resource().GetDesc().DepthOrArraySize == atlas.layers(),
+            "The shadow resource must be sized to the published layers.");
+    auto& list = device.begin();
+    atlas.begin_depth(list);
+    list.ClearDepthStencilView(atlas.dsv(36), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    atlas.end_depth(list);
+    device.submit();
+
+    atlas.publish({});
+    require(atlas.layers() == 1 && atlas.matrices().empty(),
+            "Removing all shadow lights must release the large atlas and leave a valid empty view.");
+    spot.range = 0;
+    spot.outer_cosine = -4.37114e-8F; // Float cosine of the valid 90-degree half cone.
+    std::span wide_spot(&spot, 1);
+    require(renderer::plan_local_shadow_matrices(wide_spot, 5).empty(),
+            "A hemispherical spot must reserve a complete cube instead of an invalid near-180-degree frustum.");
+    auto const hemisphere = renderer::plan_local_shadow_matrices(wide_spot, 6);
+    require(hemisphere.size() == 6 && spot.shadow_slice == 0,
+            "The full six-face shadow projection must support an unbounded hemispherical spotlight.");
+}
+
+void check_nonblocking_submissions(graphics::Device& device) {
+    graphics::CommandQueue              queue(device.native());
+    Microsoft::WRL::ComPtr<ID3D12Fence> gate;
+    graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "Create test fence");
+    graphics::check(queue.native().Wait(gate.Get(), 1), "Hold test GPU submissions");
+    std::promise<void> queued;
+    auto               completion = queued.get_future();
+    std::jthread       submitter([&] {
+        try {
+            for (unsigned i = 0; i < graphics::CommandQueue::slot_count; ++i) {
+                queue.begin();
+                queue.execute();
+                queue.retire(false);
+            }
+            queued.set_value();
+        } catch (...) {
+            queued.set_exception(std::current_exception());
+        }
+    });
+    const auto         status = completion.wait_for(std::chrono::seconds(3));
+    graphics::check(gate->Signal(1), "Release test GPU submissions");
+    submitter.join();
+    queue.wait_idle();
+    device.wait_idle();
+    completion.get();
+    require(status == std::future_status::ready, "All free ring slots should submit while the GPU is gated.");
+}
+
+void check_submission_ring(renderer::Renderer& viewer, scene::RenderWorldSnapshot document, const scene::RenderSettings& settings) {
+    constexpr unsigned width = 64;
+    constexpr unsigned height = 48;
+    auto               frame = renderer::frame_options(settings);
+    frame.output = renderer::Output::PathReference;
+    frame.reference_bounces = 2;
+    frame.reference_samples = graphics::CommandQueue::slot_count + 2;
+    const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
+    const auto sequence = [&](renderer::FrameExecution execution) {
+        for (unsigned index = 0; index < frame.reference_samples; ++index) {
+            viewer.draw(document.camera, frame, execution);
+        }
+        require(viewer.path_samples() == frame.reference_samples, "Each submitted reference frame must add one sample.");
+        return capture();
+    };
+
+    test::publish(viewer, document, true);
+    viewer.resize(width, height);
+    const auto serial = sequence(renderer::FrameExecution::Wait);
+    viewer.resize(width + 1, height);
+    viewer.resize(width, height);
+    const auto queued = sequence(renderer::FrameExecution::Queued);
+    require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
+
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
+    for (auto& light : document.local_lights) {
+        light.properties.intensity = 0;
+    }
+    test::publish(viewer, document, true);
+    require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
+    viewer.resize(width / 2, height / 2);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
+    const auto republished = capture();
+    require(republished.width == width / 2 && republished.height == height / 2 && viewer.path_samples() == 1 &&
+                linear_sum(republished) < linear_sum(queued) / 4,
+            "Scene publication and resize must safely retire queued work and capture the new frame.");
+}
+
+void check_placement_shadows(renderer::Renderer& viewer, const scene::RenderWorldSnapshot& document,
+                             const scene::RenderSettings& settings) {
+    const auto& casting = document;
+    auto        noncasting = casting;
+    for (auto& section : noncasting.sections) {
+        section.casts_shadows = false;
+    }
+
+    auto frame = renderer::frame_options(settings);
+    frame.ambient_occlusion = false;
+    for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
+        frame.technique = technique;
+        viewer.set_world(casting, true);
+        viewer.draw(casting.camera, frame);
+        const auto shadowed = linear_sum(viewer.capture_linear());
+        const auto update = viewer.set_world(noncasting, true);
+        require(!update.mesh_uploads && !update.ray_blas_uploaded && !update.ray_tlas_rebuilt && !update.ray_tlas_refitted &&
+                    !update.instance_bytes,
+                "Changing caster flags should not republish mesh geometry or refit the TLAS.");
+        viewer.draw(noncasting.camera, frame);
+        require(linear_sum(viewer.capture_linear()) > shadowed * 1.005,
+                "Noncasting placements should allow local light through raster and ray shadow queries.");
+    }
+
+    frame.technique = renderer::Technique::Hard;
+    frame.output = renderer::Output::ShadowMap;
+    viewer.set_world(casting, false);
+    viewer.draw(casting.camera, frame);
+    const auto shadow_map = viewer.capture();
+    viewer.set_world(noncasting, false);
+    viewer.draw(noncasting.camera, frame);
+    require(viewer.capture() != shadow_map, "A flag-only edit should invalidate the directional shadow map.");
+
+    frame.output = renderer::Output::SurfaceId;
+    viewer.draw(noncasting.camera, frame);
+    const auto noncasting_ids = viewer.capture_surface_ids().pixels;
+    viewer.set_world(casting, true);
+    viewer.draw(casting.camera, frame);
+    require(std::ranges::any_of(noncasting_ids, [](scene::EntityId id) { return id != 0; }) &&
+                viewer.capture_surface_ids().pixels == noncasting_ids,
+            "Noncasting placements should still appear in camera surface passes.");
+
+    frame.output = renderer::Output::Occlusion;
+    frame.ambient_occlusion = true;
+    frame.ray_ambient_occlusion = true;
+    viewer.draw(casting.camera, frame);
+    const auto occlusion = viewer.capture();
+    viewer.set_world(noncasting, true);
+    viewer.draw(noncasting.camera, frame);
+    require(std::ranges::any_of(occlusion, [](std::uint8_t value) { return value < 220; }) && viewer.capture() == occlusion,
+            "Ray ambient occlusion should still intersect noncasting placements.");
+
+    frame.output = renderer::Output::PathReference;
+    frame.reference_samples = 1;
+    viewer.set_world(casting, true);
+    viewer.draw(casting.camera, frame);
+    const auto reference = linear_sum(viewer.capture_linear(renderer::Output::PathReference));
+    viewer.set_world(noncasting, true);
+    require(viewer.path_samples() == 0, "A caster flag edit should reset Path Reference accumulation.");
+    viewer.draw(noncasting.camera, frame);
+    require(linear_sum(viewer.capture_linear(renderer::Output::PathReference)) > reference,
+            "Path Reference direct lighting should skip noncasting placements for shadow queries.");
+}
+
+void run(const std::filesystem::path& assets, bool warp, bool validate) {
+    const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto  doc = scene::extract_render_world(level.document, level.assets);
+    const auto& settings = level.render_settings;
+    require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0, "Cornell fixture must exercise both local light kinds.");
+
+    graphics::Device device(warp, validate);
+    check_probe_grid_validation(device);
+    check_local_shadow_budget(device);
+    check_nonblocking_submissions(device);
+    renderer::Renderer renderer(device, assets);
+    renderer.resize(160, 120);
+    auto frame = renderer::frame_options(settings);
+    frame.ambient_occlusion = false;
+    const auto capture = [&](const scene::RenderWorldSnapshot& scene, renderer::Technique technique) {
+        frame.technique = technique;
+        test::publish(renderer, scene, technique == renderer::Technique::RayTraced);
+        renderer.draw(scene.camera, frame);
+        return linear_sum(renderer.capture_linear());
+    };
+
+    auto unlit = doc;
+    for (auto& light : unlit.local_lights) {
+        light.properties.intensity = 0;
+    }
+    auto no_shadows = doc;
+    for (auto& light : no_shadows.local_lights) {
+        light.properties.shadows = false;
+    }
+
+    for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
+        const auto dark = capture(unlit, technique);
+        const auto shadowed = capture(doc, technique);
+        const auto unshadowed = capture(no_shadows, technique);
+        require(shadowed > dark * 1.08, "Point and spot lights must contribute HDR radiance.");
+        require(unshadowed > shadowed * 1.005, "Disabling local-light shadows should reveal blocked radiance.");
+    }
+
+    test::publish(renderer, doc, true);
+    frame.output = renderer::Output::Occlusion;
+    frame.ray_ambient_occlusion = true;
+    frame.ao_radius = 0.9f;
+    frame.ao_intensity = 1;
+    renderer.draw(doc.camera, frame);
+    const auto contact = renderer.capture();
+    frame.ao_intensity = 0;
+    renderer.draw(doc.camera, frame);
+    const auto open = renderer.capture();
+    require(std::ranges::all_of(open, [](std::uint8_t value) { return value == 255; }),
+            "Zero-strength ray AO should return full ambient visibility.");
+    require(std::ranges::count_if(contact, [](std::uint8_t value) { return value < 220; }) > 200,
+            "Ray AO should detect near-field blockers in the Cornell room.");
+
+    check_probe_grid_fallback(renderer, doc, settings);
+    check_placement_shadows(renderer, doc, settings);
+    check_submission_ring(renderer, doc, settings);
+}
+} // namespace
+
+TEST(RendererLocalLightingGpu, Contracts) {
+    bool warp = tajs::test::use_warp();
+    bool validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
+    run(tajs::test::shader_assets(), warp, validate);
+}

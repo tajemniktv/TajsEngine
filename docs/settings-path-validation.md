@@ -78,7 +78,7 @@ directories:
 
 ```text
 python tools/validation/project_settings_editor.py --exe <build>/TajsEngine.exe --output <new-output> --hardware --timeout 300
-python tests/renderer_authoring.py <build>/TajsEngine.exe --hardware --artifacts <new-output>
+python tests/workflows/renderer_authoring.py <build>/TajsEngine.exe --hardware --artifacts <new-output>
 python tools/validation/frame_generation_editor.py --exe <build>/TajsEngine.exe --project <fixture>/Lab.tproject --level <fixture>/Content/Levels/Cornell.tlevel --output <new-output> --timeout 300
 ctest --test-dir cmake-build-clang-development -R ^assets.native_storage$ --output-on-failure --timeout 300
 ```

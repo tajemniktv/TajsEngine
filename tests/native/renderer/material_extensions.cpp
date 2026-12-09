@@ -1,0 +1,268 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <numbers>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+using Rgb = std::array<double, 3U>;
+constexpr unsigned width = 33U, height = 25U;
+constexpr double   pi = std::numbers::pi;
+
+void progress(std::string_view stage) {
+    static auto const start = std::chrono::steady_clock::now();
+    auto const        elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::cout << std::format("[{:.3f}s] {}\n", elapsed, stage) << std::flush;
+}
+
+char const* provider(renderer::FrameOptions const& frame) {
+    if (frame.output == renderer::Output::PathReference) {
+        return "independent path";
+    }
+    if (frame.path_transport) {
+        return "visibility path";
+    }
+    return frame.software_primary ? "software primary" : frame.visibility_buffer ? "visibility buffer" : "raster";
+}
+
+using tajs::test::require;
+
+Rgb center(platform::LinearImage const& image) {
+    auto const offset = (static_cast<std::size_t>(height / 2U) * width + width / 2U) * 4U;
+    return {image.pixels.at(offset), image.pixels.at(offset + 1U), image.pixels.at(offset + 2U)};
+}
+
+void expect(Rgb actual, Rgb wanted, double tolerance, char const* context) {
+    for (unsigned c = 0U; c < 3U; ++c) {
+        if (!std::isfinite(actual[c]) || std::abs(actual[c] - wanted[c]) > tolerance * std::max(1.0, std::abs(wanted[c]))) {
+            throw std::runtime_error(std::format("{} channel {}: got {}, expected {}.", context, c, actual[c], wanted[c]));
+        }
+    }
+}
+
+void expect_interval(Rgb actual, Rgb first, Rgb second, double tolerance, char const* context) {
+    for (unsigned c = 0U; c < 3U; ++c) {
+        auto const low = std::min(first[c], second[c]), high = std::max(first[c], second[c]);
+        auto const margin = tolerance * std::max({1.0, std::abs(low), std::abs(high)});
+        if (!std::isfinite(actual[c]) || actual[c] < low - margin || actual[c] > high + margin) {
+            throw std::runtime_error(std::format("{} channel {}: got {}, expected [{}, {}].", context, c, actual[c], low, high));
+        }
+    }
+}
+
+std::shared_ptr<assets::ImageAsset const> texel(std::array<std::uint8_t, 4U> rgba) {
+    auto result = std::make_shared<assets::ImageAsset>();
+    result->encoded.resize(22U, 0U);
+    result->encoded[2U] = 2U;
+    result->encoded[12U] = result->encoded[14U] = 1U;
+    result->encoded[16U] = 32U;
+    result->encoded[17U] = 0x28U;
+    result->encoded[18U] = rgba[2U];
+    result->encoded[19U] = rgba[1U];
+    result->encoded[20U] = rgba[0U];
+    result->encoded[21U] = rgba[3U];
+    return result;
+}
+
+std::shared_ptr<assets::MeshAsset const> sheet(DirectX::XMFLOAT4 tangent = {1, 0, 0, 1}) {
+    auto result = std::make_shared<assets::MeshAsset>();
+    result->vertices = {{.position = {-2, -2, 0}, .normal = {0, 0, -1}, .uv = {0, 0}, .tangent = tangent},
+                        {.position = {2, -2, 0}, .normal = {0, 0, -1}, .uv = {1, 0}, .tangent = tangent},
+                        {.position = {2, 2, 0}, .normal = {0, 0, -1}, .uv = {1, 1}, .tangent = tangent},
+                        {.position = {-2, 2, 0}, .normal = {0, 0, -1}, .uv = {0, 1}, .tangent = tangent}};
+    result->indices = {0, 2, 1, 0, 3, 2};
+    result->min = {-2, -2, 0};
+    result->max = {2, 2, 0};
+    result->texcoord_mask = 1U;
+    return result;
+}
+
+std::array<renderer::FrameOptions, 5U> modes() {
+    std::array<renderer::FrameOptions, 5U> result{};
+    for (auto& frame : result) {
+        frame.ambient_occlusion = false;
+        frame.reference_bounces = 1U;
+        frame.reference_samples = 1U;
+    }
+    result[1U].visibility_buffer = true;
+    result[2U].software_primary = true;
+    result[3U].visibility_buffer = true;
+    result[3U].path_transport = true;
+    result[4U].output = renderer::Output::PathReference;
+    return result;
+}
+
+Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, renderer::FrameOptions frame) {
+    auto const capture = [&](float lux) {
+        progress(std::format("{} {} lux: publish", provider(frame), lux));
+        world.sun.illuminance = lux;
+        static_cast<void>(test::publish(viewer, world, true));
+        progress("draw");
+        viewer.draw(world.camera, frame);
+        progress("readback");
+        auto const result = center(viewer.capture_linear(frame.path_transport || frame.output == renderer::Output::PathReference
+                                                             ? renderer::Output::PathReference
+                                                             : renderer::Output::Lighting));
+        progress("capture complete");
+        return result;
+    };
+    auto const off = capture(0.F);
+    auto       on = capture(10.F);
+    for (unsigned c = 0U; c < 3U; ++c) {
+        on[c] -= off[c];
+    }
+    return on;
+}
+
+void verify_materials(renderer::Renderer& viewer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 4;
+    world.camera.orthographic_height_m = 4;
+    world.sun.direction_to_light = {0, 0, -1};
+    world.sun.color = {1, 1, 1};
+    world.sun.shadows = false;
+    auto distractor = test::section(11U);
+    test::set_translation(distractor, {10, 0, 0});
+    distractor.material.specular_glossiness = true;
+    distractor.material.glossiness = .95F;
+    distractor.material.iridescence = 1;
+    auto target = test::section(0x1234'5678'ABCD'0002ULL);
+    target.mesh = sheet();
+    world.sections = {distractor, target};
+    auto&      material = world.sections[1U].material;
+    auto const provider_modes = modes();
+
+    material.base_color = {.65F, .25F, .1F};
+    material.metallic = 1;
+    material.roughness = 1;
+    Rgb const f0{.65, .25, .1};
+    progress("zero-film metallic baseline");
+    for (auto const mode : provider_modes) {
+        Rgb wanted{};
+        for (unsigned c = 0; c < 3; ++c) {
+            wanted[c] = 10 * f0[c] / (4 * pi);
+        }
+        expect(direct(viewer, world, mode), wanted, .001, "Zero-film metallic baseline");
+    }
+    material.iridescence = 1;
+    material.iridescence_ior = 1.3F;
+    material.iridescence_thickness_min_nm = 100;
+    material.iridescence_thickness_max_nm = 800;
+    material.iridescence_texture.image = texel({128, 255, 0, 255});
+    material.iridescence_thickness_texture.image = texel({255, 0, 255, 255});
+    // Independently evaluated double-precision Khronos two-harmonic fit at
+    // normal incidence: F0=(.65,.25,.1), eta=1.3, thickness=100nm.
+    // README: KHR_materials_iridescence, Analytic Spectral Integration.
+    Rgb const film100{.4829327006774034, .08270493244194561, .01522633728069662};
+    progress("thin film and texture channels");
+    for (auto const mode : provider_modes) {
+        Rgb wanted{};
+        for (unsigned c = 0; c < 3; ++c) {
+            wanted[c] = 10 * std::lerp(f0[c], film100[c], 128.0 / 255.0) / (4 * pi);
+        }
+        expect(direct(viewer, world, mode), wanted, .0015, "Thin-film factor R and thickness G in every provider");
+    }
+
+    material = {};
+    material.specular_glossiness = true;
+    material.base_color = {.6F, .3F, .1F};
+    material.specular_color = {.2F, .4F, .6F};
+    material.glossiness = .8F;
+    material.specular_glossiness_texture.image = texel({128, 64, 192, 128});
+    auto const srgb = [](double value) {
+        value /= 255;
+        return value <= .04045 ? value / 12.92 : std::pow((value + .055) / 1.055, 2.4);
+    };
+    Rgb const    specular{.2 * srgb(128), .4 * srgb(64), .6 * srgb(192)};
+    Rgb const    diffuse{.6, .3, .1};
+    double const roughness = 1 - .8 * (128.0 / 255);
+    double const diffuse_weight = 1 - *std::ranges::max_element(specular);
+    auto const   response = [&](double perceptual_roughness) {
+        Rgb          expected{};
+        double const alpha = perceptual_roughness * perceptual_roughness;
+        for (unsigned c = 0; c < 3; ++c) {
+            expected[c] = 10 * (diffuse[c] * diffuse_weight / pi + specular[c] / (4 * pi * alpha * alpha));
+        }
+        return expected;
+    };
+    // Shared primary surfaces retain roughness in R16_FLOAT. Evaluate the
+    // analytic BSDF at its neighboring representable values, rather than
+    // expecting an unquantized roughness or broadening every provider's bound.
+    // Direct3D format conversion can truncate; arithmetic round-to-nearest
+    // alone is not a portable model for this render-target store.
+    // https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm#3.2.2
+    double const half_step = std::ldexp(1.0, std::ilogb(roughness) - 10);
+    auto const   lower_roughness = response(std::floor(roughness / half_step) * half_step);
+    auto const   upper_roughness = response(std::ceil(roughness / half_step) * half_step);
+    for (auto const mode : provider_modes) {
+        progress("specular/glossiness");
+        auto const measured = direct(viewer, world, mode);
+        if (mode.software_primary || mode.path_transport) {
+            expect_interval(measured, lower_roughness, upper_roughness, .002, "Measured specular RGB F0 with retained FP16 roughness");
+        } else {
+            expect(measured, response(roughness), .002, "Measured specular RGB F0 and linear gloss alpha");
+        }
+    }
+
+    material = {};
+    material.base_color = {1, 1, 1};
+    material.metallic = 1;
+    material.roughness = .35F;
+    material.anisotropy = .8F;
+    double const angle = 35 * pi / 180, nl = std::cos(angle), hx = std::sin(angle / 2), nh = std::cos(angle / 2);
+    world.sun.direction_to_light = {static_cast<float>(std::sin(angle)), 0, static_cast<float>(-nl)};
+    double const a = .35 * .35, at = std::lerp(a, 1.0, .8 * .8), ab = a;
+    for (bool rotated : {false, true}) {
+        progress(rotated ? "anisotropy rotated" : "anisotropy along tangent");
+        material.anisotropy_rotation = rotated ? static_cast<float>(pi / 2) : 0.F;
+        double const along = rotated ? ab : at;
+        double const denominator = hx * hx / (along * along) + nh * nh;
+        double const d = 1 / (pi * at * ab * denominator * denominator);
+        double const visibility = .5 / (nl + std::sqrt(along * along * std::sin(angle) * std::sin(angle) + nl * nl));
+        double const response = 10 * d * visibility * nl;
+        for (auto const mode : provider_modes) {
+            expect(direct(viewer, world, mode), {response, response, response}, .004, "Rotated anisotropic GGX distribution and masking");
+        }
+    }
+
+    world.sections[1U].mesh = sheet({0, 1, 0, -1});
+    material = {};
+    material.normal_texture.image = texel({255, 128, 255, 255});
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        progress("authored normal tangent: publish");
+        auto options = provider_modes[mode];
+        options.output = renderer::Output::Normals;
+        static_cast<void>(test::publish(viewer, world, true));
+        progress("draw normal diagnostic");
+        viewer.draw(world.camera, options);
+        progress("readback normal diagnostic");
+        auto const normal = center(viewer.capture_linear(renderer::Output::Normals));
+        require(std::abs(normal[0]) < .01 && normal[1] > .7 && normal[2] < -.7,
+                "Normal maps must use the authored tangent and handedness in raster, VisBuffer and software primary.");
+    }
+}
+} // namespace
+
+TEST(RendererMaterialExtensionsGpu, Contracts) {
+    bool warp = tajs::test::use_warp();
+    auto validation = tajs::test::validation();
+    progress("device creation");
+    graphics::Device device(warp, validation);
+    progress("renderer construction");
+    renderer::Renderer viewer(device, tajs::test::shader_assets());
+    progress("resize");
+    viewer.resize(width, height);
+    progress("material comparisons");
+    verify_materials(viewer);
+    device.wait_idle();
+    std::cout << "Iridescence, native specular/glossiness, anisotropic GGX and authored tangent provider parity passed.\n";
+}

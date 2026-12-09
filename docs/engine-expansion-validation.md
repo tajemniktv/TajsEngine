@@ -159,7 +159,7 @@ project files remained byte-identical after the run.
 | Imported material variants | Native selection, Undo, save and reopen while retaining source assets | 2.92 s |
 | Frame generation | Camera movement, overlapping popup UI, maximize/restore, disable and re-enable; 26 generated dispatches | 2.62 s |
 
-These use `tests/renderer_authoring.py --hardware` and the three corresponding
+These use `tests/workflows/renderer_authoring.py --hardware` and the three corresponding
 scripts under `tools/validation/`. The renderer workflow still defaults to WARP
 when its explicit hardware option is omitted. The aggregate editor runner
 completed with exit zero in 41.30 seconds.

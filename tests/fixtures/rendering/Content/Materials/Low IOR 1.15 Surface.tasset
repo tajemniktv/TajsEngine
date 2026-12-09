@@ -1,0 +1,13 @@
+{
+  "id": "4834a944-fdf6-4ece-abdb-8805675d9209",
+  "kind": "material_instance",
+  "name": "Low IOR 1.15 Surface",
+  "payload": {
+    "parent": "bf908811-2774-495a-9cbf-71cd27525005",
+    "overrides": {
+      "ior": 1.149999976158142
+    }
+  },
+  "revision": 2,
+  "schema_version": 2
+}

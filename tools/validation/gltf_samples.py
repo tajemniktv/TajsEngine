@@ -367,7 +367,8 @@ def run_sample(record, index, args, report):
         probe_selected = args.probe_exe and (not args.probe_model or any(fnmatch.fnmatchcase(record["model"], pattern) for pattern in args.probe_model))
         if probe_selected:
             probe_report = folder / "runtime.json"
-            execution = execute([args.probe_exe, project, identifiers[0], probe_report], folder, "runtime", args.timeout, environment)
+            probe = [args.probe_exe] if not args.runtime_probe else [args.exe, "--gltf-runtime-probe"]
+            execution = execute([*probe, project, identifiers[0], probe_report], folder, "runtime", args.timeout, environment)
             record["runtime_verification"] = execution
             if probe_report.is_file():
                 details = json.loads(probe_report.read_text(encoding="utf-8"))
@@ -403,7 +404,9 @@ def main(argv=None):
     parser.add_argument("--allow-dirty", action="store_true")
     parser.add_argument("--unversioned-fixture", action="store_true", help="Synthetic test fixtures only; marks the result unpinned")
     parser.add_argument("--exe", type=Path, help="Native TajsEngine executable; omitted for inventory only")
-    parser.add_argument("--probe-exe", type=Path, help="Built tajs_gltf_runtime_probe executable for native CPU pose/semantic checks")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--runtime-probe", action="store_true", help="Run native CPU pose and semantic checks through TajsEngine")
+    probe.add_argument("--probe-exe", type=Path, help="Standalone probe for validating historical builds")
     parser.add_argument("--probe-model", action="append", default=[], help="Model glob to limit CPU probes; defaults to every selected model")
     parser.add_argument("--phase", choices=("import", "roundtrip"), default="roundtrip")
     parser.add_argument("--model", action="append", default=[], help="Case-sensitive model glob; may repeat")
@@ -420,9 +423,11 @@ def main(argv=None):
         parser.error("Validation output must be outside the source corpus")
     if args.exe:
         args.exe = args.exe.resolve(strict=True)
-    if args.probe_exe:
-        if not args.exe:
-            parser.error("--probe-exe requires --exe to create native projects")
+    if (args.probe_exe or args.runtime_probe) and not args.exe:
+        parser.error("Runtime probes require --exe to create native projects")
+    if args.runtime_probe:
+        args.probe_exe = args.exe
+    elif args.probe_exe:
         args.probe_exe = args.probe_exe.resolve(strict=True)
     report = inventory(args.corpus, args.revision, args.allow_dirty, args.unversioned_fixture)
     selected = [record for record in report["results"] if "inventory_error" not in record

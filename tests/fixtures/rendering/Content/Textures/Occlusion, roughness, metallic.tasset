@@ -1,0 +1,20 @@
+{
+  "id": "583693c0-f61b-4019-9d1b-23245e77783f",
+  "kind": "texture_2d",
+  "name": "Occlusion, roughness, metallic",
+  "payload": {
+    "color_space": "automatic",
+    "compression": "none",
+    "generate_mips": true,
+    "image": {
+      "bytes": 92,
+      "sha256": "6441bf5e792538af222a92c9e6064db902836cde5e7e8c62056ec8433d6b0143"
+    }
+  },
+  "revision": 1,
+  "schema_version": 1,
+  "source": {
+    "object": "texture:name:Occlusion, roughness, metallic",
+    "path": "Sources/Textured.gltf"
+  }
+}

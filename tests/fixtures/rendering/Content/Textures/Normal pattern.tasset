@@ -1,0 +1,20 @@
+{
+  "id": "d33b74e7-01d0-46ce-ade9-a0e673f731fe",
+  "kind": "texture_2d",
+  "name": "Normal pattern",
+  "payload": {
+    "color_space": "automatic",
+    "compression": "none",
+    "generate_mips": true,
+    "image": {
+      "bytes": 90,
+      "sha256": "e6c21ae8adac75c937d02fd13d8c62c37769fb449d13ee14bc34e2d028e977e9"
+    }
+  },
+  "revision": 1,
+  "schema_version": 1,
+  "source": {
+    "object": "texture:name:Normal pattern",
+    "path": "Sources/Textured.gltf"
+  }
+}

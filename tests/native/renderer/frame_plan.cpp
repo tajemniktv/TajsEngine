@@ -1,0 +1,480 @@
+#include "tests/support/environment.h"
+#include "engine/renderer/frame/frame_plan.h"
+
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace tajs::renderer;
+using Product = FrameProduct;
+using Provider = FrameProvider;
+
+using tajs::test::require;
+
+void verify_dependencies(const FramePlan& plan) {
+    auto produced = plan.published;
+    for (unsigned index = 0; index < static_cast<unsigned>(Stage::Count); ++index) {
+        const auto& pass = plan.pass(static_cast<Stage>(index));
+        if (pass.execute) {
+            require(pass.required, "Every recorded pass must be required by the frame.");
+            require(includes(produced, pass.reads), "A recorded pass requires a product without a producer.");
+            produced = produced | pass.writes;
+        }
+    }
+    require(includes(produced, Product::DisplayImage), "Every frame must produce a presentable display image.");
+    if (plan.available()) {
+        require(includes(produced, plan.output_product), "The available selected output must be produced.");
+    }
+}
+
+void verify_unknown_shadow_technique() {
+    FrameOptions options;
+    options.technique = static_cast<Technique>(-1);
+    for (auto output : {Output::Lighting, Output::Visibility, Output::Reflections}) {
+        options.output = output;
+        const auto plan = make_frame_plan(options, {});
+        verify_dependencies(plan);
+        require(!plan.available() && !plan.executes(Stage::Visibility) && !plan.executes(Stage::Lighting),
+                "A visibility-dependent output with an unknown technique must report unavailable and produce a preview.");
+    }
+    options.output = Output::Depth;
+    require(make_frame_plan(options, {}).available(), "A depth preview should ignore the shadow technique.");
+}
+
+void verify_minimal_views() {
+    FrameOptions            options;
+    const FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true};
+    options.output = Output::ShadowMap;
+    auto plan = make_frame_plan(options, world);
+    require(plan.executes(Stage::Shadow) && plan.update_directional_shadow && !plan.update_local_shadows,
+            "Shadow depth should update only the selected directional map.");
+    require(!plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) && !plan.executes(Stage::Visibility),
+            "A shadow depth preview should not run any camera passes.");
+    auto cached = world;
+    cached.directional_shadow_cached = true;
+    plan = make_frame_plan(options, cached);
+    require(plan.pass(Stage::Shadow).required && !plan.executes(Stage::Shadow) && includes(plan.published, Product::DirectionalShadow),
+            "A cached directional shadow must satisfy the preview without an update.");
+
+    options.output = Output::BaseColor;
+    plan = make_frame_plan(options, world);
+    require(plan.executes(Stage::Culling) && plan.executes(Stage::Surface) && plan.executes(Stage::Materials) &&
+                !plan.executes(Stage::Lighting) && !plan.pass(Stage::Shadow).required,
+            "A material preview needs camera depth and geometry, with no lighting dependencies.");
+
+    options.output = Output::ProbeDiffuse;
+    plan = make_frame_plan(options, world);
+    require(plan.uses_probes && plan.executes(Stage::Probes) && plan.executes(Stage::Lighting) && !plan.executes(Stage::Occlusion) &&
+                !plan.executes(Stage::Shadow) && !plan.executes(Stage::Visibility),
+            "The diffuse-probe diagnostic should be an isolated lighting product.");
+    plan.set_probes_cached(true);
+    require(!plan.executes(Stage::Probes) && includes(plan.published, Product::ProbeAtlas),
+            "Probe preparation must expose a valid cached atlas.");
+    plan.set_probes_cached(false);
+    require(plan.executes(Stage::Probes) && !includes(plan.published, Product::ProbeAtlas), "A stale probe atlas must be produced again.");
+
+    options.output = Output::Reflections;
+    options.screen_reflections = false;
+    plan = make_frame_plan(options, world);
+    require(plan.executes(Stage::Lighting) && plan.executes(Stage::Reflections) &&
+                includes(plan.pass(Stage::Reflections).reads, Product::Lighting) && !plan.composite_reflections,
+            "Reflections-only preview needs scene lighting but should not composite reflections twice.");
+    options.output = Output::Lighting;
+    options.screen_reflections = true;
+    options.temporal_antialiasing = true;
+    plan = make_frame_plan(options, world);
+    require(plan.composite_reflections && plan.output_producer.effective == Provider::TemporalLighting &&
+                includes(plan.pass(Stage::Composition).reads, Product::Lighting | Product::Reflections) &&
+                includes(plan.pass(Stage::Reconstruction).reads, Product::CompositedRadiance) &&
+                plan.pass(Stage::Preview).reads == Product::ReconstructedLighting,
+            "Reflections must enter scene-linear composition before temporal reconstruction and display.");
+    auto layered = world;
+    layered.has_view_layers = true;
+    plan = make_frame_plan(options, layered);
+    require(plan.executes(Stage::ViewLayers) &&
+                includes(plan.pass(Stage::ViewLayers).reads, Product::OpaqueRadiance | Product::CameraDepth | Product::DirectionalShadow),
+            "Ordered layers require an immutable opaque source, opaque depth and their own world-space shadow query.");
+    verify_dependencies(plan);
+    options.output = Output::PathReference;
+    plan = make_frame_plan(options, layered);
+    require(!plan.executes(Stage::ViewLayers) && !plan.executes(Stage::Composition),
+            "Physical path transport must not overlay view-only alpha/refraction a second time.");
+}
+
+void verify_ray_availability() {
+    FrameOptions options;
+    options.technique = Technique::RayTraced;
+    options.ray_ambient_occlusion = true;
+    options.screen_reflections = true;
+    options.hybrid_reflections = true;
+    options.diffuse_probes = true;
+    const FrameAvailability missing{.has_instances = true, .has_local_shadow_views = true};
+    auto                    plan = make_frame_plan(options, missing);
+    require(plan.available() && plan.effective.technique == Technique::Hard &&
+                plan.visibility == ProviderChoice{Provider::RayTracedShadows, Provider::HardShadows, FrameFallback::RaySceneUnavailable},
+            "Raster shadows must declare why they were selected for missing ray data.");
+    require(plan.occlusion.effective == Provider::ScreenSpaceOcclusion && plan.reflections.effective == Provider::ScreenSpaceReflections &&
+                plan.diffuse.effective == Provider::EnvironmentDiffuse && !plan.effective.diffuse_probes && !plan.uses_probes &&
+                !plan.executes(Stage::Probes),
+            "All unavailable ray consumers must use their effective fallbacks.");
+    require(plan.update_directional_shadow && plan.update_local_shadows, "The visibility fallback must produce both raster shadow inputs.");
+    options.output = Output::Visibility;
+    const FrameAvailability populated{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    plan = make_frame_plan(options, populated);
+    require(includes(plan.pass(Stage::Visibility).reads, Product::RayScene | Product::CameraDepth | Product::GeometricNormals) &&
+                !plan.executes(Stage::Shadow),
+            "Software ray visibility reconstructs positions and offsets rays using the geometric normals.");
+    options.output = Output::ProbeDiffuse;
+    plan = make_frame_plan(options, missing);
+    require(!plan.available() && plan.output_producer.fallback == FrameFallback::RaySceneUnavailable && !plan.executes(Stage::Probes) &&
+                plan.executes(Stage::Preview),
+            "The isolated probe view must report unavailable rather than presenting an approximation.");
+    options.output = Output::PathReference;
+    plan = make_frame_plan(options, missing);
+    require(!plan.available() && plan.output_producer.requested == Provider::SoftwarePath && !plan.executes(Stage::Reference) &&
+                plan.pass(Stage::Preview).reads == Product::None,
+            "The reference display cannot read stale ray scene data.");
+    const FrameAvailability empty{.ray_scene = RaySceneStatus::Empty};
+    plan = make_frame_plan(options, empty);
+    require(plan.available() && plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Lighting),
+            "The empty ray scene should still trace the environment.");
+    plan.set_reference_saturated(true);
+    require(!plan.executes(Stage::Reference) && includes(plan.published, Product::ReferenceRadiance),
+            "A saturated reference must publish the latest accumulated image.");
+    plan.set_reference_saturated(false);
+    require(plan.executes(Stage::Reference) && !includes(plan.published, Product::ReferenceRadiance),
+            "An invalidated reference must resume recording samples.");
+}
+
+void verify_temporal_inputs() {
+    FrameOptions current;
+    current.ambient_occlusion = false;
+    const auto previous = current;
+    current.exposure_ev = 2;
+    current.reflection_strength = 1;
+    current.hybrid_reflections = true;
+    current.ao_radius = 2;
+    current.probe_strength = 0.6f;
+    require(same_temporal_lighting_inputs(current, previous), "Display edits and disabled providers must keep the accumulated lighting.");
+    current.screen_reflections = true;
+    require(!same_temporal_lighting_inputs(current, previous), "Enabling composited reflection radiance must invalidate temporal history.");
+    current.screen_reflections = false;
+    current.diffuse_probes = true;
+    require(!same_temporal_lighting_inputs(current, previous), "Changing a diffuse provider must invalidate lighting history.");
+}
+
+void verify_reference_override() {
+    FrameOptions requested;
+    requested.output = Output::PathReference;
+    requested.visibility_buffer = true;
+    requested.reference_denoise = true;
+    requested.temporal_antialiasing = true;
+    requested.fsr_quality = 3;
+    requested.frame_generation = true;
+    requested.screen_reflections = true;
+    requested.diffuse_probes = true;
+    requested.reference_samples = 47;
+    requested.reference_bounces = 4;
+    requested.reference_samples_per_frame = 2;
+    FrameAvailability const available{
+        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true, .presentation_inputs = true};
+    auto const reference = make_frame_plan(requested, available);
+    verify_dependencies(reference);
+    require(reference.primary.effective == Provider::SoftwarePrimary && !reference.raster_path_primary &&
+                !reference.complex_path_transport && !reference.effective.visibility_buffer &&
+                reference.output_product == Product::ReferenceRadiance && reference.executes(Stage::Reference) &&
+                !reference.executes(Stage::Surface) && !reference.executes(Stage::Denoise) && !reference.executes(Stage::Lighting) &&
+                !reference.executes(Stage::Occlusion) && !reference.executes(Stage::Probes) && !reference.executes(Stage::Reflections) &&
+                !reference.executes(Stage::Reconstruction) && !reference.executes(Stage::Upscaling) &&
+                !reference.executes(Stage::PresentationInputs),
+            "Reference must trace independent camera paths and bypass composable lighting and display reconstruction.");
+    require(reference.requested.reference_denoise && reference.requested.visibility_buffer && reference.requested.frame_generation &&
+                reference.effective.reference_samples == 47 && reference.effective.reference_bounces == 4 &&
+                reference.effective.reference_samples_per_frame == 2,
+            "Reference must preserve authored choices and its explicit transport budget without silently raising work.");
+    requested.output = Output::Lighting;
+    auto const normal = make_frame_plan(requested, available);
+    verify_dependencies(normal);
+    require(normal.effective.visibility_buffer && normal.executes(Stage::Upscaling) && normal.executes(Stage::PresentationInputs) &&
+                normal.executes(Stage::Lighting),
+            "Leaving reference must restore ordinary requested visibility, lighting, reconstruction and presentation choices.");
+    auto optical = available;
+    optical.has_complex_path_transport = true;
+    requested.output = Output::PathReference;
+    require(make_frame_plan(requested, optical).complex_path_transport,
+            "Optical materials must retain the general path integrator even without explicit medium interfaces.");
+    optical.has_complex_path_transport = false;
+    optical.has_medium_interfaces = true;
+    require(make_frame_plan(requested, optical).complex_path_transport,
+            "Explicit scene or camera media must retain the general path integrator.");
+}
+
+void verify_primary_modes() {
+    FrameOptions options;
+    options.software_primary = true;
+    FrameAvailability const present{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true};
+    auto                    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::SoftwarePrimary && plan.shared_surfaces && !plan.executes(Stage::Culling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::RayScene) &&
+                includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial | Product::RayScene),
+            "Software visibility must publish shared primary interactions for deferred lighting without raster camera culling.");
+    plan = make_frame_plan(options, {.has_instances = true});
+    verify_dependencies(plan);
+    require(plan.available() && !plan.effective.software_primary &&
+                plan.primary == ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, FrameFallback::RaySceneUnavailable},
+            "A missing software primary scene must explicitly fall back to available raster visibility.");
+    options.path_transport = true;
+    options.software_primary = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.raster_path_primary && plan.shared_surfaces && plan.output_producer.effective == Provider::RasterPath &&
+                includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial | Product::CameraDepth) &&
+                !plan.executes(Stage::Lighting) && !plan.executes(Stage::ViewLayers),
+            "Raster-assisted path lighting must consume the shared first interaction and never overlay raster lighting afterward.");
+    options.software_primary = true;
+    options.reference_denoise = true;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(!plan.raster_path_primary && plan.primary.effective == Provider::SoftwarePrimary && plan.executes(Stage::Denoise) &&
+                plan.output_product == Product::DenoisedRadiance,
+            "Software path lighting and its display filter require physical primary guides.");
+    plan = make_frame_plan(options, {});
+    verify_dependencies(plan);
+    require(!plan.available() && !plan.executes(Stage::Reference) && !plan.executes(Stage::Denoise),
+            "Unavailable physical path transport must not silently substitute composited lighting or stale reconstruction.");
+}
+
+void verify_visibility_modes() {
+    FrameAvailability const present{.has_instances = true};
+    FrameOptions            options;
+    options.output = Output::Normals;
+    options.visibility_buffer = true;
+    auto plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::VisibilityBufferSurfaces && plan.executes(Stage::DepthPrepass) &&
+                !plan.executes(Stage::DepthPyramid) && !plan.executes(Stage::OcclusionCulling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::PrimitiveVisibility | Product::CameraDepth) &&
+                !frame_needs_ray_scene(options),
+            "Visibility decoding must have an explicit coverage producer and must not require ray acceleration geometry.");
+    options.gpu_occlusion_culling = true;
+    options.gpu_frustum_culling = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(!plan.executes(Stage::Culling) && plan.executes(Stage::DepthPyramid) && plan.executes(Stage::OcclusionCulling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
+            "Current-depth occlusion must remain independently selectable from the preserved frustum control.");
+    options.output = Output::Lighting;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.output_producer.effective == Provider::VisibilityLighting && !plan.shared_surfaces &&
+                includes(plan.pass(Stage::Lighting).reads, Product::RasterScene | Product::PrimitiveVisibility | Product::Visibility) &&
+                !includes(plan.pass(Stage::Lighting).reads, Product::OcclusionVisibleInstances) &&
+                !includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial),
+            "Visibility lighting must decode original winning triangles without wide material guides or compacted triangle replay.");
+    plan = make_frame_plan(options, {.has_instances = true, .has_nontriangles = true});
+    verify_dependencies(plan);
+    require(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility | Product::OcclusionVisibleInstances),
+            "Mixed visibility lighting must retain compacted native point/line draws after its fullscreen triangle resolve.");
+    options.fsr_quality = 1U;
+    plan = make_frame_plan(options, present);
+    require(plan.output_producer ==
+                ProviderChoice{Provider::FsrUpscaling, Provider::VisibilityLighting, FrameFallback::UpscalerUnavailable},
+            "Unavailable upscaling must report the actual visibility lighting fallback provider.");
+    options.fsr_quality = 0U;
+    options.output = Output::Normals;
+    options.visibility_buffer = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::CameraSurfaces && plan.executes(Stage::DepthPrepass) &&
+                !includes(plan.pass(Stage::DepthPrepass).writes, Product::PrimitiveVisibility),
+            "Direct raster surfaces must be able to consume conservative depth culling without visibility-buffer decoding.");
+    options.visibility_buffer = true;
+    options.software_primary = true;
+    plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
+    verify_dependencies(plan);
+    require(plan.effective.software_primary && !plan.effective.visibility_buffer && !plan.effective.gpu_occlusion_culling &&
+                !plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::DepthPyramid),
+            "Software primary rays must not execute or report unrelated camera raster culling work.");
+    for (auto output : viewport_outputs) {
+        options.output = output;
+        for (bool software : {false, true}) {
+            options.software_primary = software;
+            for (auto ray : {RaySceneStatus::Unavailable, RaySceneStatus::Empty, RaySceneStatus::Populated}) {
+                verify_dependencies(make_frame_plan(options, {.ray_scene = ray, .has_instances = true, .has_view_layers = true}));
+            }
+        }
+    }
+    options.software_primary = false;
+    options.output = Output::PathReference;
+    plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
+    require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.raster_path_primary,
+            "The independent path reference must not quietly replace its primary rays with raster visibility.");
+}
+
+void verify_upscaling() {
+    FrameOptions options{};
+    options.fsr_quality = 2U;
+    options.temporal_antialiasing = true;
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true};
+    auto              plan = make_frame_plan(options, available);
+    require(plan.executes(Stage::Upscaling) && !plan.executes(Stage::Reconstruction) && plan.executes(Stage::Composition) &&
+                plan.output_product == Product::UpscaledRadiance && plan.output_producer.effective == FrameProvider::FsrUpscaling,
+            "FSR must reconstruct composited HDR once, before display conversion.");
+    verify_dependencies(plan);
+    available.fsr_available = false;
+    plan = make_frame_plan(options, available);
+    require(!plan.executes(Stage::Upscaling) && plan.executes(Stage::Reconstruction) && plan.effective.fsr_quality == 0U &&
+                plan.output_producer.fallback == FrameFallback::UpscalerUnavailable,
+            "Unavailable FSR must retain native rendering and report its actual fallback.");
+    verify_dependencies(plan);
+    available.fsr_available = true;
+    available.perspective_camera = false;
+    plan = make_frame_plan(options, available);
+    require(plan.reconstruction.fallback == FrameFallback::OrthographicUpscaling && !plan.executes(Stage::Upscaling),
+            "Orthographic depth must not be silently treated as perspective depth by FSR.");
+    options.path_transport = true;
+    plan = make_frame_plan(options, available);
+    require(plan.reconstruction.fallback == FrameFallback::ProgressiveUpscaling && !plan.executes(Stage::Upscaling),
+            "Progressive reference accumulation must retain its original sample estimator.");
+    verify_dependencies(plan);
+    options.path_transport = false;
+    options.output = Output::Normals;
+    plan = make_frame_plan(options, available);
+    require(!plan.executes(Stage::Upscaling) && plan.effective.fsr_quality == 0U,
+            "Diagnostic outputs must retain native pixel identities.");
+}
+
+void verify_combinations() {
+    for (unsigned option = 0; option < 32; ++option) {
+        for (const auto output : viewport_outputs) {
+            FrameOptions options;
+            options.output = output;
+            options.ambient_occlusion = (option & 1) != 0;
+            options.ray_ambient_occlusion = (option & 2) != 0;
+            options.screen_reflections = (option & 4) != 0;
+            options.hybrid_reflections = options.screen_reflections;
+            options.temporal_antialiasing = (option & 8) != 0;
+            options.diffuse_probes = (option & 16) != 0;
+            for (unsigned technique = 0; technique < techniques.size(); ++technique) {
+                options.technique = static_cast<Technique>(technique);
+                for (const auto ray_scene : {RaySceneStatus::Unavailable, RaySceneStatus::Empty, RaySceneStatus::Populated}) {
+                    const FrameAvailability world{.ray_scene = ray_scene,
+                                                  .has_instances = ray_scene != RaySceneStatus::Empty,
+                                                  .has_local_shadow_views = true,
+                                                  .directional_shadow_cached = option % 2 == 0,
+                                                  .local_shadows_cached = option % 3 == 0,
+                                                  .probes_cached = option % 5 == 0,
+                                                  .reference_saturated = option % 7 == 0,
+                                                  .has_view_layers = option % 2 != 0};
+                    const auto              plan = make_frame_plan(options, world);
+                    verify_dependencies(plan);
+                    if (ray_scene != RaySceneStatus::Unavailable) {
+                        bool reads_ray_scene = false;
+                        for (const auto& pass : plan.passes) {
+                            reads_ray_scene |= pass.required && includes(pass.reads, Product::RayScene);
+                        }
+                        require(frame_needs_ray_scene(options) == reads_ray_scene,
+                                "Hosts must request the ray scene when any planned producer needs it.");
+                    }
+                }
+            }
+        }
+    }
+}
+
+void verify_nontriangle_primary() {
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_nontriangles = true};
+    for (bool visibility : {false, true}) {
+        FrameOptions options;
+        options.output = Output::PathReference;
+        options.visibility_buffer = visibility;
+        options.software_primary = true;
+        auto const plan = make_frame_plan(options, available);
+        require(plan.raster_path_primary && plan.shared_surfaces && !plan.effective.software_primary && !plan.effective.visibility_buffer &&
+                    plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
+                "Zero-area point/line primitives need explicit raster primary coverage in a path frame.");
+        verify_dependencies(plan);
+        options.output = Output::Lighting;
+        auto const software = make_frame_plan(options, available);
+        require(software.effective.software_primary && software.shared_surfaces,
+                "Software camera visibility can retain its triangle provider while rasterizing point/line primary guides.");
+        verify_dependencies(software);
+    }
+}
+
+void verify_medium_primary() {
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_medium_interfaces = true};
+    for (bool visibility : {false, true}) {
+        FrameOptions options;
+        options.visibility_buffer = visibility;
+        options.path_transport = true;
+        auto plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(
+            plan.available() && !plan.raster_path_primary && plan.effective.software_primary && !plan.shared_surfaces &&
+                plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Culling) &&
+                !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial) &&
+                plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::SoftwarePath, FrameFallback::MediumInterfacePrimary},
+            "A participating camera medium or explicit interface must trace every camera boundary instead of skipping to a raster hit.");
+        options.reference_denoise = true;
+        plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(plan.primary.effective == Provider::SoftwarePrimary && plan.shared_surfaces && plan.executes(Stage::Denoise) &&
+                    includes(plan.pass(Stage::Surface).reads, Product::RayScene) &&
+                    !includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial),
+                "Medium-aware independent path rays may publish separate software primary guides for denoising.");
+        plan = make_frame_plan(options, {.has_instances = true, .has_medium_interfaces = true});
+        verify_dependencies(plan);
+        require(!plan.available() && !plan.executes(Stage::Reference) &&
+                    plan.output_producer == ProviderChoice{Provider::RasterPath, Provider::Unavailable, FrameFallback::RaySceneUnavailable},
+                "Required medium-aware camera rays must not fall back to a physically incomplete raster primary when ray data is absent.");
+        options.output = Output::PathReference;
+        plan = make_frame_plan(options, available);
+        verify_dependencies(plan);
+        require(plan.output_producer == ProviderChoice{Provider::SoftwarePath, Provider::SoftwarePath, FrameFallback::None} &&
+                    !plan.raster_path_primary,
+                "An explicitly requested independent path reference already satisfies medium camera tracing without a fallback.");
+        auto mixed = available;
+        mixed.has_nontriangles = true;
+        for (auto output : {Output::PathReference, Output::Lighting}) {
+            options.output = output;
+            plan = make_frame_plan(options, mixed);
+            verify_dependencies(plan);
+            require(
+                !plan.available() && plan.output_producer.fallback == FrameFallback::NonTriangleMediumTransport &&
+                    !plan.executes(Stage::Reference) && !plan.executes(Stage::Denoise) && plan.pass(Stage::Preview).reads == Product::None,
+                "Unsupported mixed medium and point/line path transport must report unavailable instead of dropping geometry or boundaries.");
+        }
+        options.path_transport = false;
+        options.reference_denoise = false;
+        plan = make_frame_plan(options, mixed);
+        verify_dependencies(plan);
+        require(plan.available() && plan.executes(Stage::Lighting) && plan.effective.visibility_buffer == visibility &&
+                    plan.output_producer.fallback == FrameFallback::None,
+                "Participating-media path requirements must not disable ordinary opaque raster or visibility lighting.");
+    }
+}
+} // namespace
+
+TEST(RendererFramePlan, UnknownShadowTechnique) { verify_unknown_shadow_technique(); }
+
+TEST(RendererFramePlan, MinimalViews) { verify_minimal_views(); }
+
+TEST(RendererFramePlan, RayAvailability) { verify_ray_availability(); }
+
+TEST(RendererFramePlan, TemporalInputs) { verify_temporal_inputs(); }
+
+TEST(RendererFramePlan, ReferenceOverride) { verify_reference_override(); }
+
+TEST(RendererFramePlan, PrimaryModes) { verify_primary_modes(); }
+
+TEST(RendererFramePlan, VisibilityModes) { verify_visibility_modes(); }
+
+TEST(RendererFramePlan, Upscaling) { verify_upscaling(); }
+
+TEST(RendererFramePlan, NontrianglePrimary) { verify_nontriangle_primary(); }
+
+TEST(RendererFramePlan, MediumPrimary) { verify_medium_primary(); }
+
+TEST(RendererFramePlan, Combinations) { verify_combinations(); }

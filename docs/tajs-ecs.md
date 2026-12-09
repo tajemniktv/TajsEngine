@@ -365,47 +365,24 @@ tracking does not imply incremental GPU publication or a renderer dirty list.
 See the [migration validation report](tajs-ecs-validation.md) for native test,
 capture-parity, sanitizer, and benchmark results.
 
-The full engine retains its Windows x64 requirements. The core can be built
-independently with a C++23 compiler and the repository's CMake minimum version:
+Use the Windows x64 Development preset for ECS test and benchmark work.
 
-```sh
-cmake -S . -B cmake-build-ecs -DTAJS_ECS_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build cmake-build-ecs --config Release
-ctest --test-dir cmake-build-ecs -C Release --output-on-failure
+```powershell
+python tools/tajs.py build --preset development
+python tools/tajs.py test --subsystem ecs
+python tools/tajs.py benchmark ecs 100000 20
 ```
 
-`TAJS_ECS_ONLY` returns before configuring the Windows engine, editor, renderer,
-and shader toolchain. It builds `tajs_ecs_core_test` when `BUILD_TESTING` is enabled
-and always builds `tajs_ecs_benchmark`. For the full engine, use the existing
-development preset:
-
-```sh
-cmake --preset development
-cmake --build --preset development
-ctest --test-dir cmake-build-clang-development -R "^ecs\." --output-on-failure
-```
-
-| CTest name | Coverage |
+| GoogleTest suite | Coverage |
 | --- | --- |
-| `ecs.core` | Handle lifetimes, pools/joins, independent cursors, failed patches/copies, query guards, deferred failure handling, and a randomized reference model |
-| `ecs.world` | Durable identity, required/runtime components, scene copy/move behavior, hierarchy cache invalidation, affine edits, and native codec boundaries |
-| `ecs.publication` | Native primitive/light extraction after pool relocation, save/reopen ordering, independent worlds, and snapshot resource lifetime |
-
-The existing scene, Composition, project authoring, storage, renderer, and editor
-tests remain integration gates; the three ECS tests do not replace them.
-
-The benchmark accepts `[entity-count] [iterations]`, for example:
-
-```sh
-./cmake-build-ecs/tajs_ecs_benchmark 100000 20
-```
+| `EcsCore` | Handle lifetimes, pools/joins, independent cursors, failed patches/copies, query guards, deferred failure handling, and a randomized reference model |
+| `EcsWorld` | Durable identity, required/runtime components, scene copy/move behavior, hierarchy cache invalidation, affine edits, and native codec boundaries |
+| `EcsPublication` | Native primitive/light extraction after pool relocation, save/reopen ordering, independent worlds, and snapshot resource lifetime |
 
 With no arguments it uses 10,000 and 100,000 entities and ten iterations. Output is
 CSV with checksums and timings for reserved creation, joined queries, tracked
 patches at 0/1/10/100 percent densities, changed-row scans/queries, cloning, and
-destruction. Reservation is outside the creation timing. Use the appropriate
-configuration subdirectory and `.exe` on multi-configuration Windows builds.
-Compare optimized builds on the same hardware and workload; these measurements
+destruction. Reservation is outside the creation timing. Compare optimized builds on the same hardware and workload; these measurements
 are not engine frame-time or cross-engine performance claims.
 
 ## Current limits

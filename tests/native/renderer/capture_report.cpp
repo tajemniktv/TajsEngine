@@ -1,0 +1,114 @@
+#include "tests/support/environment.h"
+#include "engine/core/document_json.h"
+#include "tools/capture/capture.h"
+#include "engine/platform/image.h"
+#include "engine/platform/png.h"
+#include "tests/support/lab_fixture.h"
+
+#include <objbase.h>
+
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace {
+void verify_png_in_mta(const std::filesystem::path& target) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        throw std::runtime_error("Could not initialize the capture test's multithreaded COM apartment.");
+    }
+    struct Uninitialize {
+        ~Uninitialize() { CoUninitialize(); }
+    } com;
+
+    const std::vector<std::uint8_t> pixel{23, 71, 119, 255};
+    tajs::platform::write_png(target, 1, 1, pixel);
+    APTTYPE          apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || apartment != APTTYPE_MTA) {
+        throw std::runtime_error("PNG export must leave the caller's COM apartment active.");
+    }
+    std::ifstream                   input(target, std::ios::binary);
+    const std::vector<std::uint8_t> encoded(std::istreambuf_iterator<char>(input), {});
+    const auto                      decoded = tajs::platform::decode_texture_image(encoded);
+    if (decoded.width != 1 || decoded.height != 1 || decoded.pixels != pixel) {
+        throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
+    }
+}
+}
+
+TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
+    tajs::test::TestDirectory temp;
+    using namespace tajs;
+    using namespace renderer;
+    const std::filesystem::path assets = tajs::test::shader_assets();
+    const std::filesystem::path output = temp.path();
+    const auto                  report = capture::capture_batch(
+        {
+            .input = test::lab_level("Fixture.tlevel"),
+            .capture_directory = output,
+            .warp = true,
+            .gpu_frustum_culling = false,
+            .linear_capture = true,
+            .publish_ray_scene = false,
+            .width = 32,
+            .height = 24,
+            .output = Output::Lighting,
+            .technique = Technique::RayTraced,
+        },
+        assets);
+    if (report.scenes.size() != 1 || report.scenes.front().captures.size() != 1) {
+        throw std::runtime_error("Expected one captured frame for the shadow fixture.");
+    }
+    const auto& frame = report.scenes.front().captures.front();
+    if (frame.plan.visibility !=
+            ProviderChoice{FrameProvider::RayTracedShadows, FrameProvider::HardShadows, FrameFallback::RaySceneUnavailable} ||
+        !frame.plan.executes(Stage::Shadow) || !frame.plan.executes(Stage::Visibility)) {
+        throw std::runtime_error("The capture must report its executed raster fallback.");
+    }
+    if (frame.plan.pass(Stage::Culling).required || frame.timings.measured(Stage::Culling)) {
+        throw std::runtime_error("Disabled culling must not appear as a measured pass.");
+    }
+    if (std::filesystem::file_size(frame.display) == 0 || std::filesystem::file_size(frame.linear) == 0) {
+        throw std::runtime_error("Expected readable display and linear artifacts.");
+    }
+    const auto display_contents = [&] {
+        std::ifstream image(frame.display, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>{});
+    };
+    const auto original_png = display_contents();
+    const auto require_invalid_png = [&](unsigned width, unsigned height, std::vector<std::uint8_t> rgba) {
+        try {
+            platform::write_png(frame.display, width, height, std::move(rgba));
+        } catch (const std::invalid_argument&) {
+            if (display_contents() != original_png) {
+                throw std::runtime_error("An invalid PNG write changed the existing capture.");
+            }
+            return;
+        }
+        throw std::runtime_error("The PNG writer accepted invalid dimensions or pixels.");
+    };
+    require_invalid_png(1, 1, {1, 2, 3});
+    require_invalid_png(std::numeric_limits<unsigned>::max(), 1, {1, 2, 3, 4});
+    verify_png_in_mta(output / "mta.png");
+    std::ofstream json(output / "capture.json", std::ios::binary | std::ios::trunc);
+    json.exceptions(std::ios::failbit | std::ios::badbit);
+    capture::write_capture_report(json, report);
+    json.close();
+    auto const serialized = tajs::document_json::Json::parse(std::ifstream(output / "capture.json"));
+    EXPECT_EQ(serialized.at("schema_version"), 1);
+    EXPECT_EQ(serialized.at("status"), "success");
+    auto const& captured = serialized.at("scenes").at(0).at("captures").at(0);
+    auto const& visibility = captured.at("providers").at("visibility");
+    EXPECT_EQ(visibility.at("requested"), "ray_traced_shadows");
+    EXPECT_EQ(visibility.at("effective"), "hard_shadows");
+    EXPECT_EQ(visibility.at("fallback"), "ray_scene_unavailable");
+    EXPECT_EQ(captured.at("providers").at("primary").at("effective"), "camera_surfaces");
+    EXPECT_EQ(captured.at("linear_product"), "composited_scene_radiance");
+    EXPECT_EQ(captured.at("path_denoising"), false);
+    EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
+    EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);
+    EXPECT_TRUE(captured.at("stages").at("culling").at("milliseconds").is_null());
+}

@@ -2,30 +2,10 @@ cmake_minimum_required(VERSION 4.4)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded CACHE STRING "MSVC ABI object debug information format")
 project(TajsEngine LANGUAGES C CXX)
 
-include(cmake/TajsCoverage.cmake)
-
 add_library(tajs_ecs INTERFACE)
 add_library(Tajs::ECS ALIAS tajs_ecs)
 target_compile_features(tajs_ecs INTERFACE cxx_std_23)
 target_include_directories(tajs_ecs INTERFACE "${PROJECT_SOURCE_DIR}")
-
-option(TAJS_ECS_ONLY "Build the portable TajsECS tests and benchmark without the Windows engine" OFF)
-if(TAJS_ECS_ONLY)
-    include(CTest)
-    add_executable(tajs_ecs_benchmark tests/ecs_benchmark.cpp)
-    target_link_libraries(tajs_ecs_benchmark PRIVATE Tajs::ECS)
-    if(BUILD_TESTING)
-        add_executable(tajs_ecs_core_test tests/ecs_core.cpp)
-        target_link_libraries(tajs_ecs_core_test PRIVATE Tajs::ECS)
-        add_test(NAME ecs.core COMMAND tajs_ecs_core_test)
-    endif()
-    tajs_coverage_target(tajs_ecs_benchmark)
-    if(BUILD_TESTING)
-        tajs_coverage_target(tajs_ecs_core_test)
-    endif()
-    tajs_coverage_finish()
-    return()
-endif()
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "TajsEngine requires a Windows x64 target.")
@@ -49,6 +29,8 @@ if(NOT target_architecture MATCHES "^(x64|x86_64|amd64)$")
 endif()
 
 include(cmake/TajsToolchain.cmake)
+include(cmake/TajsCoverage.cmake)
+include(cmake/TajsSanitizers.cmake)
 include(cmake/TajsGraphicsToolchain.cmake)
 include(cmake/TajsFsr.cmake)
 include(cmake/asset_codecs.cmake)
@@ -68,7 +50,16 @@ if(MSVC)
 endif()
 
 add_executable(TajsEngine
-    editor/main.cpp
+    application/main.cpp
+    application/launch.cpp
+    application/options.cpp
+    application/project_commands.cpp
+    application/diagnostics.cpp
+    application/session_tool.cpp
+    application/diagnostics_probe.cpp
+    application/gltf_runtime_probe.cpp
+    application/gltf_render_probe.cpp
+    application/ecs_benchmark.cpp
     editor/editor_windows.cpp
     editor/asset_document_preview.cpp
     editor/asset_import.cpp
@@ -84,7 +75,7 @@ add_executable(TajsEngine
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/transform_gizmo.cpp
-    editor/tajsengine.manifest
+    application/tajsengine.manifest
     editor/ui_script.cpp
     editor/workspace.cpp
     editor/workspace_assets.cpp
@@ -252,15 +243,9 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_referenc
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaque fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceCounters fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaqueCounters fragment)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/ray_counter_diagnostics.slang" ValidateRayCounters compute)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/fsr-inputs.slang" PrepareFsrInputs compute)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/descriptor_publication.slang" DescriptorPublication compute)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_sampling.slang" TextureSampling compute)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_sampling.slang" TextureSampling compute BINDLESS)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/volume_sampling.slang" VolumeSampling compute)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/pbrt_transport.slang" PbrtTransportMath compute)
 tajs_shader("${shader_frame_dir}/compose-radiance.slang" ComposeRadiance fragment)
 tajs_shader("${shader_frame_dir}/view-layers.slang" ShadeViewLayer fragment)
 tajs_shader("${shader_frame_dir}/view-layers.slang" ViewLayerDepth fragment)
@@ -273,7 +258,20 @@ tajs_shader("${shader_frame_dir}/viewport_overlay.slang" OverlayPixel fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeVertex vertex)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositePixel fragment)
 
+set(tajs_default_testing ON)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(tajs_default_testing OFF)
+endif()
+option(BUILD_TESTING "Compile and register TajsEngine tests" "${tajs_default_testing}")
 include(CTest)
+if(BUILD_TESTING)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_counter_diagnostics.slang" ValidateRayCounters compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/descriptor_publication.slang" DescriptorPublication compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute BINDLESS)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/volume_sampling.slang" VolumeSampling compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/pbrt_transport.slang" PbrtTransportMath compute)
+endif()
 
 add_custom_target(TajsEngineAssets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/assets"
@@ -302,16 +300,6 @@ install(TARGETS TajsGpuCounters RUNTIME DESTINATION .)
 install(FILES tools/profiling/diagnostics_tools.py tools/profiling/regression.py tools/profiling/analyze_capture.py
     tools/profiling/overhead_study.py tools/profiling/workloads.json DESTINATION tools/profiling)
 
-add_executable(TajsDiagnostics tools/profiling/session.cpp)
-target_link_libraries(TajsDiagnostics PRIVATE Tajs::Engine)
-target_include_directories(TajsDiagnostics SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
-tajs_profiler_runtime(TajsDiagnostics)
-install(TARGETS TajsDiagnostics RUNTIME DESTINATION .)
-
-add_executable(TajsDiagnosticsProbe tools/profiling/diagnostics_probe.cpp)
-target_link_libraries(TajsDiagnosticsProbe PRIVATE Tajs::Engine)
-tajs_profiler_runtime(TajsDiagnosticsProbe)
-
 add_executable(TajsProcessDump tools/profiling/process_dump.cpp)
 target_link_libraries(TajsProcessDump PRIVATE Tajs::Engine)
 target_include_directories(TajsProcessDump SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
@@ -324,7 +312,15 @@ install(FILES "${TAJS_AGILITY_ROOT}/LICENSE-CODE.txt" DESTINATION D3D12 RENAME A
 
 if(BUILD_TESTING)
     add_subdirectory(tests)
+    tajs_sanitize(tajs_native_tests)
+    tajs_coverage_target(tajs_native_tests)
+else()
+    # CMake leaves the old root test plan when reconfiguring a build with
+    # BUILD_TESTING disabled. Do not expose registrations for retired binaries.
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake")
 endif()
+tajs_sanitize(tajs_engine)
+tajs_sanitize(tajs_capture)
 
 # Coverage is applied explicitly to first-party targets only.
 tajs_coverage_target(tajs_engine)
@@ -334,12 +330,7 @@ foreach(target IN LISTS tajs_root_targets)
     get_target_property(kind "${target}" TYPE)
     if(kind STREQUAL "EXECUTABLE")
         tajs_coverage_target("${target}")
+        tajs_sanitize("${target}")
     endif()
 endforeach()
-if(BUILD_TESTING)
-    get_property(tajs_test_targets DIRECTORY tests PROPERTY BUILDSYSTEM_TARGETS)
-    foreach(target IN LISTS tajs_test_targets)
-        tajs_coverage_target("${target}")
-    endforeach()
-endif()
 tajs_coverage_finish()

@@ -269,7 +269,7 @@ def run_batch(args, records, report, settings, fingerprint):
         record["attempts"].append(attempt)
         attempts[record["key"]] = (record, attempt)
     manifest_path = batch / "manifest.json"
-    command = [str(args.probe_exe), str(manifest_path)]
+    command = [str(args.probe_exe), *([] if args.legacy_probe else ["--gltf-render-probe"]), str(manifest_path)]
     manifest = {"schema_version": 1, "batch_directory": str(batch), "shader_assets": str(args.assets),
                 "derived_cache": str(args.output / "DerivedData"), "width": settings["size"][0], "height": settings["size"][1],
                 "mode": settings["mode"], "gpu_validation": args.validate, "samples": entries}
@@ -379,9 +379,9 @@ def main(argv=None):
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--corpus", type=Path, help="Defaults to the inventory report's recorded corpus path")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--probe-exe", type=Path, required=True, help="Built tajs_gltf_render_probe executable")
-    parser.add_argument("--exe", type=Path, help="Optional matching TajsEngine.exe for provenance")
-    parser.add_argument("--assets", type=Path, required=True, help="Staged engine shader assets")
+    parser.add_argument("--probe-exe", type=Path, help="Standalone probe for validating historical builds")
+    parser.add_argument("--exe", type=Path, help="TajsEngine executable with the render-probe mode")
+    parser.add_argument("--assets", type=Path, help="Staged shaders, defaulting to assets next to the executable")
     parser.add_argument("--revision", default=CORPUS_REVISION)
     parser.add_argument("--model", action="append", default=[])
     parser.add_argument("--variant", action="append", default=[])
@@ -408,8 +408,11 @@ def main(argv=None):
         parser.error("This compact inventory requires --corpus")
     args.corpus = Path(corpus_path).resolve(strict=True)
     args.output = args.output.resolve()
-    args.probe_exe = args.probe_exe.resolve(strict=True)
-    args.assets = args.assets.resolve(strict=True)
+    if not (args.exe or args.probe_exe):
+        parser.error("Specify --exe.")
+    args.legacy_probe = args.probe_exe is not None
+    args.probe_exe = (args.probe_exe or args.exe).resolve(strict=True)
+    args.assets = (args.assets or args.probe_exe.parent / "assets").resolve(strict=True)
     if args.exe:
         args.exe = args.exe.resolve(strict=True)
     if args.output == args.corpus or args.corpus in args.output.parents:

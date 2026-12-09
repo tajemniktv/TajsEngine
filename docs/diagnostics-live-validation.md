@@ -212,7 +212,7 @@ python tools/profiling/overhead_study.py `
 ```
 
 The output must be a new path. This command launches no engine, GPU test or
-external profiler. [Analyzer contracts](../tests/diagnostics_overhead_study.py)
+external profiler. [Analyzer contracts](../tests/python/diagnostics_overhead_study.py)
 cover unavailable GPU durations, changed images/projects, unintended policy
 differences, control drift, failed processes, Tracy reconnection and native hash
 ordering. The [capture analyzer](../tools/profiling/analyze_capture.py) separately

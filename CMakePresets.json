@@ -23,7 +23,8 @@
       "inherits": "ninja-zen3",
       "binaryDir": "${sourceDir}/cmake-build-clang-debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON"
       }
     },
     {
@@ -41,7 +42,8 @@
       "inherits": "debug",
       "binaryDir": "${sourceDir}/cmake-build-clang-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF"
       }
     },
     {
@@ -89,35 +91,19 @@
       "cacheVariables": {
         "TAJS_COVERAGE": "ON",
         "TAJS_CPU_TARGET": "x64",
-        "BUILD_TESTING": "ON"
-      }
-    },
-    {
-      "name": "ecs-coverage-windows",
-      "displayName": "Portable ECS coverage (Windows)",
-      "inherits": "development",
-      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage-windows",
-      "cacheVariables": {
-        "TAJS_COVERAGE": "ON",
-        "TAJS_ECS_ONLY": "ON",
-        "TAJS_CPU_TARGET": "x64",
         "BUILD_TESTING": "ON",
-        "CMAKE_BUILD_TYPE": "Debug"
+        "TAJS_INTERACTIVE_EDITOR_TESTS": "OFF"
       }
     },
     {
-      "name": "ecs-coverage-linux",
-      "displayName": "Portable ECS coverage (Linux)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-ecs-coverage-linux",
+      "name": "asan",
+      "displayName": "AddressSanitizer (clang-cl, x64)",
+      "inherits": "development",
+      "binaryDir": "${sourceDir}/cmake-build-clang-asan",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "TAJS_ECS_ONLY": "ON",
-        "TAJS_COVERAGE": "ON",
-        "BUILD_TESTING": "ON"
+        "TAJS_ADDRESS_SANITIZER": "ON",
+        "TAJS_CPU_TARGET": "x64",
+        "TAJS_INTERACTIVE_EDITOR_TESTS": "OFF"
       }
     }
   ],
@@ -151,12 +137,8 @@
       "configurePreset": "coverage"
     },
     {
-      "name": "ecs-coverage-windows",
-      "configurePreset": "ecs-coverage-windows"
-    },
-    {
-      "name": "ecs-coverage-linux",
-      "configurePreset": "ecs-coverage-linux"
+      "name": "asan",
+      "configurePreset": "asan"
     }
   ]
 }

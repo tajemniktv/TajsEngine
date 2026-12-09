@@ -68,9 +68,11 @@ std::uint64_t thread_id() noexcept {
 void name_thread(std::string_view name) noexcept {
     instant("Thread name", Category::General, name, thread_id());
 #if defined(TAJS_TRACY_ENABLED)
-    std::array<char, 96> copy{};
-    copy_text(copy, name);
-    tracy::SetThreadName(copy.data());
+    if (TracyIsStarted) {
+        std::array<char, 96> copy{};
+        copy_text(copy, name);
+        tracy::SetThreadName(copy.data());
+    }
 #endif
 }
 std::string_view status_name(Status value) noexcept {
@@ -275,7 +277,14 @@ Settings Recorder::settings() const {
 }
 bool Recorder::enabled() const noexcept { return impl_->enabled.load(std::memory_order_relaxed); }
 bool Recorder::scopes_enabled() const noexcept { return enabled() && impl_->scopes.load(std::memory_order_relaxed); }
-bool Recorder::tracy_enabled() const noexcept { return enabled() && impl_->tracy.load(std::memory_order_relaxed); }
+bool Recorder::tracy_enabled() const noexcept {
+#if defined(TAJS_TRACY_ENABLED)
+    if (!TracyIsStarted) {
+        return false;
+    }
+#endif
+    return enabled() && impl_->tracy.load(std::memory_order_relaxed);
+}
 bool Recorder::publish(Event event) noexcept {
     if (!enabled() ||
         ((event.kind == EventKind::CpuSpan || event.kind == EventKind::CpuWait) ? !scopes_enabled()
@@ -460,14 +469,14 @@ bool tracy_compiled() noexcept {
 }
 bool tracy_connected() noexcept {
 #if defined(TAJS_TRACY_ENABLED)
-    return TracyIsConnected;
+    return TracyIsStarted && TracyIsConnected;
 #else
     return false;
 #endif
 }
 std::uint64_t tracy_connection_generation() noexcept {
 #if defined(TAJS_TRACY_ENABLED) && defined(TRACY_ON_DEMAND)
-    return tracy::GetProfiler().ConnectionId();
+    return TracyIsStarted ? tracy::GetProfiler().ConnectionId() : 0;
 #else
     return 0;
 #endif

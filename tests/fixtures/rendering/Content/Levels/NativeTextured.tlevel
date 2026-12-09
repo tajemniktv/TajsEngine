@@ -1,0 +1,108 @@
+{
+  "format": "tajs-level",
+  "schema_version": 1,
+  "id": "f3129143-84dc-45e7-a764-c10562ac785b",
+  "name": "native-textured",
+  "revision": 6,
+  "settings": {
+    "active_camera": 4,
+    "active_sun": 5
+  },
+  "graph": {
+    "schema_version": 3,
+    "next_entity_id": 8,
+    "entities": [
+      {
+        "id": 4,
+        "name": "Camera",
+        "position": [
+          0.0,
+          0.0,
+          -5.0
+        ],
+        "basis": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0000001192092896,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0000001192092896
+          ]
+        ],
+        "rotation_degrees": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "components": {
+          "camera": {
+            "near_m": 0.05000000074505806,
+            "far_m": 250.0,
+            "vertical_fov_degrees": 90.0
+          }
+        }
+      },
+      {
+        "id": 5,
+        "name": "Directional Light",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "basis": [
+          [
+            0.9063076376914978,
+            0.0,
+            -0.42261824011802673
+          ],
+          [
+            0.38302209973335266,
+            0.42261815071105957,
+            0.8213933706283569
+          ],
+          [
+            0.17860616743564606,
+            -0.9063075184822083,
+            0.38302215933799744
+          ]
+        ],
+        "components": {
+          "light": {
+            "kind": "directional",
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "intensity": 5.0,
+            "range_m": 12.0,
+            "inner_degrees": 18.0,
+            "outer_degrees": 32.0,
+            "shadows": true
+          }
+        }
+      },
+      {
+        "id": 6,
+        "name": "textured",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "composition": {
+          "source": "6de28360-57d3-4cbc-93da-1adcf9b2b67e"
+        }
+      }
+    ]
+  }
+}

@@ -14,7 +14,7 @@ The Windows build compiles every Slang entry and material-binding variant to **S
 
 Developer executable directories receive `D3D12/D3D12Core.dll` and the matching validation layer. Installation includes the core runtime and its notices, and omits the developer validation DLL. The application exports the matching SDK version and relative path. [Agility integration](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
 
-`TajsEngine --graphics-info` reports the selected adapter's shader model, binding tier, wave sizes, native 16-bit operations, enhanced barriers, DXR, and mesh-shader tiers. Use `--warp` to query WARP separately. Startup rejects adapters below SM 6.8 with a direct diagnostic. Software tracing works independently of DXR or mesh-shader support; a newer runtime does not manufacture those hardware capabilities. The portable `TAJS_ECS_ONLY` build bypasses the graphics packages entirely.
+`TajsEngine --graphics-info` reports the selected adapter's shader model, binding tier, wave sizes, native 16-bit operations, enhanced barriers, DXR, and mesh-shader tiers. Use `--warp` to query WARP separately. Startup rejects adapters below SM 6.8 with a direct diagnostic. Software tracing works independently of DXR or mesh-shader support; a newer runtime does not manufacture those hardware capabilities.
 
 The device uses `ID3D12Device16::CheckFeatureSupport1` with the pinned SDK version for D3D12 capability queries. This keeps reported features tied to the headers the engine was compiled against and avoids the older query's deprecation warning in the preview validation layer. [Version-aware feature queries](https://microsoft.github.io/DirectX-Specs/d3d/D3D12CheckFeatureSupportWithSDKVersion.html)
 

@@ -296,7 +296,7 @@ poses and deformed vertices against ufbx evaluation, including geometric
 transforms, progressive blend targets, multiple takes and more than four skin
 influences. `tests/fbx_project.cpp` checks durable native import/reimport.
 
-`tests/blend_import.py` is an optional installed-Blender integration gate. It
+`tests/workflows/blend_import.py` is an optional installed-Blender integration gate. It
 creates an isolated scene with evaluated geometry, a linked library, external
 image, relative evaluation-file locator, camera, light and World; imports it
 with managed dependencies; moves the original fixture directory; then checks

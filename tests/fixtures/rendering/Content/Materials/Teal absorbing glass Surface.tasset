@@ -1,0 +1,60 @@
+{
+  "id": "d5b0b4d0-2781-46e3-9358-de3b694855c8",
+  "kind": "material",
+  "name": "Teal absorbing glass Surface",
+  "payload": {
+    "parameters": {
+      "alpha_cutoff": 0.0,
+      "attenuation_color": [
+        0.07999999821186066,
+        0.75,
+        0.5299999713897705
+      ],
+      "attenuation_distance_m": 0.6200000047683716,
+      "coat": 0.0,
+      "coat_normal_scale": 1.0,
+      "coat_roughness": 0.0,
+      "color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "diffuse_transmission": 0.0,
+      "diffuse_transmission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "dispersion": 0.0,
+      "double_sided": true,
+      "emission": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ior": 1.5199999809265137,
+      "metallic": 0.0,
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "opacity": 1.0,
+      "roughness": 0.1599999964237213,
+      "sheen_color": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheen_roughness": 0.0,
+      "specular": 1.0,
+      "specular_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "thickness_m": 0.7099999785423279,
+      "transmission": 1.0,
+      "unlit": false
+    }
+  },
+  "revision": 1,
+  "schema_version": 2
+}

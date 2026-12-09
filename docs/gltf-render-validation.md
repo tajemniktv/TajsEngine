@@ -9,11 +9,10 @@ The default pin is `e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea`.
 Build the native probe with the normal development assets:
 
 ```powershell
-cmake --build cmake-build-clang-development --target tajs_gltf_render_probe
+cmake --build cmake-build-clang-development --target TajsEngine
 python tools/validation/gltf_render_samples.py `
   --inventory C:/Validation/gltf-roundtrip/report.json `
   --output C:/Validation/gltf-render-hardware `
-  --probe-exe cmake-build-clang-development/tests/tajs_gltf_render_probe.exe `
   --exe cmake-build-clang-development/TajsEngine.exe `
   --assets cmake-build-clang-development/assets `
   --size 128x96 --mode lighting --timeout 180 --startup-timeout 180

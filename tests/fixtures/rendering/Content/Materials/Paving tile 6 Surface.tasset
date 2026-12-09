@@ -1,0 +1,60 @@
+{
+  "id": "00b8eb46-cbc6-472f-9ff2-a4876bcc69c3",
+  "kind": "material",
+  "name": "Paving tile 6 Surface",
+  "payload": {
+    "parameters": {
+      "alpha_cutoff": 0.0,
+      "attenuation_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "attenuation_distance_m": 0.0,
+      "coat": 0.0,
+      "coat_normal_scale": 1.0,
+      "coat_roughness": 0.0,
+      "color": [
+        0.6100000143051147,
+        0.5299999713897705,
+        0.4099999964237213
+      ],
+      "diffuse_transmission": 0.0,
+      "diffuse_transmission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "dispersion": 0.0,
+      "double_sided": true,
+      "emission": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ior": 1.5,
+      "metallic": 0.0,
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "opacity": 1.0,
+      "roughness": 0.6200000047683716,
+      "sheen_color": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheen_roughness": 0.0,
+      "specular": 1.0,
+      "specular_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "thickness_m": 0.0,
+      "transmission": 0.0,
+      "unlit": false
+    }
+  },
+  "revision": 1,
+  "schema_version": 2
+}

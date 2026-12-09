@@ -13,12 +13,34 @@
 | `engine/renderer/` | Scene rendering, frame passes, and rendering techniques |
 | `engine/ui/` | Retained widgets, layout, input, and semantics, with separate Windows Automation and D3D12 composition adapters |
 | `engine/ui/controls/` | Reusable fields, menus, dialog hosting, scrollbars, tab sizing, and splitter gestures |
+| `application/` | Windows entry point, CLI mode selection, initialization policy, and engine-aware commands |
 | `editor/` | Document views, window hosting, editor tools, and the integrated native workspace |
 | `tools/capture/` | Offscreen capture host and versioned capture reports |
-| `tests/` | Tests and their fixtures |
+| `tests/native/` | Subsystem-owned GoogleTest cases linked into test-enabled application builds |
+| `tests/support/`, `tests/fixtures/`, `tests/shaders/` | Test lifetimes, deterministic inputs, reusable scenes, and test-only compute shaders |
+| `tests/python/`, `tests/workflows/` | Python tooling checks and external application and desktop workflows |
 | `docs/` | Architecture and other project documentation |
 
-TajsEngine targets Windows x64. The native editor and the offscreen capture mode use the same engine library (`Tajs::Engine`). The dependency-free `Tajs::ECS` target is portable C++23 and can be built separately with `TAJS_ECS_ONLY`. CMake enforces source include boundaries between Core, ECS, the Entity Graph, Assets, Project, Scene, Platform, Graphics, Renderer, and TajsUI. Graphics receives native texture formats and packed mip data. Assets handle texture preparation and caching, and renderer publication maps the prepared texture format to D3D12. TajsUI controls and text layout depend on the UI core and DirectWrite. The compositor and glyph atlas are the UI adapters that use Graphics. Ninja reads Slang depfiles so changes to an imported module rebuild its dependent shader entries and descriptor variants.
+TajsEngine targets Windows x64. The native editor and the offscreen capture mode use the same engine library (`Tajs::Engine`). The dependency-free `Tajs::ECS` target retains platform-independent C++23 interfaces inside the Windows application build. CMake enforces source include boundaries between Core, ECS, the Entity Graph, Assets, Project, Scene, Platform, Graphics, Renderer, and TajsUI. Graphics receives native texture formats and packed mip data. Assets handle texture preparation and caching, and renderer publication maps the prepared texture format to D3D12. TajsUI controls and text layout depend on the UI core and DirectWrite. The compositor and glyph atlas are the UI adapters that use Graphics. Ninja reads Slang depfiles so changes to an imported module rebuild its dependent shader entries and descriptor variants.
+
+## Application and development tools
+
+`TajsEngine.exe` starts the editor by default or with `--editor`. The application layer dispatches
+CPU project and asset queries/edits, graphics information, offscreen captures,
+diagnostics session commands, glTF probes, the ECS benchmark, and native tests.
+The editor consumes project and render services through the same engine APIs as
+the file-based commands. Project validation checks the native descriptor,
+startup Level, decoded Levels, and asset dependency closure without starting a
+device. Capture and presentation construct their graphics services explicitly.
+Live Tracy profiling starts only in host modes that provide it. Test and
+discovery invocations leave the optional Tracy client idle.
+
+`TajsDiagnostics` and the former validation-probe and benchmark executables have
+application modes. `TajsProcessDump.exe` can collect from another process, even
+when the application has stopped responding. `TajsGpuCounters.exe` owns the
+isolated vendor profiler runtime and its replay jobs. Python remains responsible
+for CMake, CI, corpus and benchmark scheduling, external process control, Blender,
+and analysis. See [development validation](development-validation.md).
 
 Levels and Compositions use the same in-memory `EntityWorld`, backed by TajsECS component pools. Name, local transform, parent, persistent identity, mesh, light, camera, environment, collider, script, and Composition links have separate typed storage. Reads expose const component data; `set`, `patch`, and `remove` track changes. `EntityRecord` is a detached codec/inspection value, never a second live entity store. Levels add active camera, environment, and directional light selections. The native codecs retain the existing JSON schema and durable entity IDs. Process-local generational ECS handles do not enter project files. Assets own Material properties and reusable meshes, textures, and Compositions. Components reference assets by persistent ID. See [TajsECS](tajs-ecs.md) for storage, lifetime, mutation, and extension contracts.
 

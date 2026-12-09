@@ -130,7 +130,7 @@ The model and schema live in `engine/scene/render_settings.*`; the versioned cod
 and the Reference override.
 
 `tests/settings.cpp` covers concrete settings, enum choices, resets, strict decoding and legacy migration.
-`tests/project_authoring_session.cpp`, `tests/scene_units.cpp` and `tests/native_storage.cmake` cover transactional edits,
+`tests/native/scene/project_authoring_session.cpp`, `tests/native/scene/scene_units.cpp` and `tests/workflows/native_storage.cmake` cover transactional edits,
 save/reopen behavior, units and command-line storage. `tests/frame_plan.cpp` covers Reference canonicalization and restoration
 of ordinary requests. These contracts are separate from GPU correctness and performance measurements.
 See [settings and path verification](settings-path-validation.md) for the measured build, hardware gates and Cornell comparison.

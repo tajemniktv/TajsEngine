@@ -102,6 +102,17 @@ in narrow numerical contexts.
 - Comment rationale, invariants and unusual constraints, not syntax. Keep code
   and docs accurate; do not add repetitive comments to inflate apparent quality.
 
+## Native tests
+
+Put each case with its owning subsystem. Use GoogleTest assertions or the
+shared fatal assertion in `tests/support/assertions.h` for helpers and
+worker-thread invariants. Use the test directory fixture for writable projects
+and preserve independent case execution. Seed randomized checks explicitly
+and record seeds in failure context. Assert invariants and explain numerical
+tolerances next to the comparison. Keep test-only shaders and input data under
+`tests/`. Put GPU setup in the owning test and preserve CTest's graphics lock.
+Use `GTEST_SKIP()` with the missing capability when the required path cannot run.
+
 ## Inspection and cleanup policy
 
 One CLion project profile: TajsEngine. Errors are compiler/definite violations;

@@ -149,7 +149,7 @@ def main(argv=None):
     parser.add_argument("--workloads", type=Path, default=Path(__file__).with_name("workloads.json"))
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path)
-    parser.add_argument("--analyzer", type=Path, help="TajsDiagnostics executable used for the authoritative session comparison")
+    parser.add_argument("--analyzer", type=Path, help="Historical standalone session analyzer")
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--lab", type=Path, help="Lab fixture root; defaults to <repo>/projects/Lab")
     parser.add_argument("--output", type=Path, required=True)
@@ -173,7 +173,7 @@ def main(argv=None):
     for executable in executables.values():
         if not executable.is_file():
             raise ValueError(f"Executable not found: {executable}")
-    analyzer = (args.analyzer or args.before.parent / "TajsDiagnostics.exe").resolve()
+    analyzer = (args.analyzer or args.after or args.before).resolve()
     if args.after and not analyzer.is_file():
         raise ValueError(f"Native session analyzer not found: {analyzer}")
     args.output.mkdir(parents=True)
@@ -217,7 +217,8 @@ def main(argv=None):
             pairs.setdefault((run["workload"], run["repetition"]), {})[run["variant"]] = run
         for (name, repetition), pair in pairs.items():
             destination = args.output / name / f"{repetition:03d}-comparison.json"
-            command = [str(analyzer), "compare", str(Path(pair["before"]["directory"]) / "session"),
+            command = [str(analyzer), *([] if args.analyzer else ["--diagnostics"]), "compare",
+                       str(Path(pair["before"]["directory"]) / "session"),
                        str(Path(pair["after"]["directory"]) / "session"), "--output", str(destination)]
             outcome = run_external(command, destination.with_suffix(".log"), 60)
             before_images = {image["name"]: image["sha256"] for image in pair["before"]["raw_images"]}

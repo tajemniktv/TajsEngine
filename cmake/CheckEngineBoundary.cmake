@@ -44,10 +44,10 @@ if (CMAKE_SCRIPT_MODE_FILE)
         foreach (line IN LISTS dependencies)
             string(REPLACE "\\" "/" dependency "${line}")
             string(TOLOWER "${dependency}" dependency)
-            if (dependency MATCHES "${include_pattern}([^>\"]*/)?editor/" OR
+            if (dependency MATCHES "${include_pattern}([^>\"]*/)?(application|editor|tests)/" OR
             (source MATCHES "[.]slang$" AND
-                    dependency MATCHES "${import_pattern}(editor([./;]|[ 	])|\"([^\"]*/)?editor/)"))
-                message(FATAL_ERROR "engine/${relative_source} depends on the editor: ${line}")
+                    dependency MATCHES "${import_pattern}((application|editor|tests)([./;]|[ 	])|\"([^\"]*/)?(application|editor|tests)/)"))
+                message(FATAL_ERROR "engine/${relative_source} depends on host or test code: ${line}")
             endif ()
             if (forbidden_modules AND
                 dependency MATCHES "${include_pattern}([^>\"]*/)?(${forbidden_modules})/")

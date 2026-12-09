@@ -1,0 +1,244 @@
+{
+  "format": "tajs-level",
+  "schema_version": 1,
+  "id": "864f942c-9a95-4c59-b4c4-2127b1cee238",
+  "name": "material-checks",
+  "revision": 4,
+  "settings": {
+    "active_camera": 6,
+    "active_sun": 7
+  },
+  "graph": {
+    "schema_version": 2,
+    "next_entity_id": 8,
+    "entities": [
+      {
+        "id": 1,
+        "name": "Unit radiance control",
+        "position": [
+          -2.119999885559082,
+          0.0,
+          1.3799999952316284
+        ],
+        "basis": [
+          [
+            1.5499999523162842,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.7000000476837158,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.11999999731779099
+          ]
+        ],
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "materials": {
+              "surface": "cdb8035a-0142-4667-a649-b50d9308312b"
+            }
+          }
+        }
+      },
+      {
+        "id": 2,
+        "name": "Unit target behind absorbing glass",
+        "position": [
+          0.0,
+          0.0,
+          1.3799999952316284
+        ],
+        "basis": [
+          [
+            1.5499999523162842,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.7000000476837158,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.11999999731779099
+          ]
+        ],
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "materials": {
+              "surface": "cdb8035a-0142-4667-a649-b50d9308312b"
+            }
+          }
+        }
+      },
+      {
+        "id": 3,
+        "name": "Unit target behind clear glass",
+        "position": [
+          2.119999885559082,
+          0.0,
+          1.3799999952316284
+        ],
+        "basis": [
+          [
+            1.5499999523162842,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.7000000476837158,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.11999999731779099
+          ]
+        ],
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "materials": {
+              "surface": "cdb8035a-0142-4667-a649-b50d9308312b"
+            }
+          }
+        }
+      },
+      {
+        "id": 4,
+        "name": "2 m colored absorber",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "basis": [
+          [
+            1.6699999570846558,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.8200000524520874,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            2.0
+          ]
+        ],
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "materials": {
+              "surface": "ba6eb365-e17a-4262-a0e9-7cc0a42c5f8a"
+            }
+          }
+        }
+      },
+      {
+        "id": 5,
+        "name": "2 m clear control",
+        "position": [
+          2.119999885559082,
+          0.0,
+          0.0
+        ],
+        "basis": [
+          [
+            1.6699999570846558,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.8200000524520874,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            2.0
+          ]
+        ],
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "materials": {
+              "surface": "df48ef63-1912-495f-8bfe-88cd94f0cee0"
+            }
+          }
+        }
+      },
+      {
+        "id": 6,
+        "name": "Camera",
+        "position": [
+          0.0,
+          0.0,
+          -6.0
+        ],
+        "components": {
+          "camera": {
+            "near_m": 0.05000000074505806,
+            "far_m": 250.0,
+            "vertical_fov_degrees": 56.25
+          }
+        }
+      },
+      {
+        "id": 7,
+        "name": "Directional Light",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "basis": [
+          [
+            0.9063077569007874,
+            0.0,
+            -0.4226182699203491
+          ],
+          [
+            0.3830221891403198,
+            0.42261824011802673,
+            0.8213936686515808
+          ],
+          [
+            0.17860618233680725,
+            -0.9063076972961426,
+            0.3830221891403198
+          ]
+        ],
+        "components": {
+          "light": {
+            "kind": "directional",
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "intensity": 5.0,
+            "range_m": 12.0,
+            "inner_degrees": 18.0,
+            "outer_degrees": 32.0,
+            "shadows": true
+          }
+        }
+      }
+    ]
+  }
+}

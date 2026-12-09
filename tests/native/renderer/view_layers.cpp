@@ -1,0 +1,306 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+constexpr unsigned    width = 65;
+constexpr unsigned    height = 49;
+constexpr std::size_t center = (height / 2U) * width + width / 2U;
+
+using tajs::test::require;
+
+std::shared_ptr<assets::MeshAsset const> quad() {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = {
+        {.position = {-2, -2, 0}, .normal = {0, 0, -1}, .uv = {0, 1}, .tangent = {1, 0, 0, 1}},
+        {.position = {2, -2, 0}, .normal = {0, 0, -1}, .uv = {1, 1}, .tangent = {1, 0, 0, 1}},
+        {.position = {2, 2, 0}, .normal = {0, 0, -1}, .uv = {1, 0}, .tangent = {1, 0, 0, 1}},
+        {.position = {-2, 2, 0}, .normal = {0, 0, -1}, .uv = {0, 0}, .tangent = {1, 0, 0, 1}},
+    };
+    mesh->indices = {0, 2, 1, 0, 3, 2};
+    mesh->min = {-2, -2, 0};
+    mesh->max = {2, 2, 0};
+    return mesh;
+}
+
+scene::EvaluatedStaticMeshSection layer(scene::EntityId const id, std::shared_ptr<assets::MeshAsset const> mesh, float const z,
+                                        DirectX::XMFLOAT3 const color, float const opacity, bool const blend) {
+    auto section = test::section(id);
+    section.mesh = std::move(mesh);
+    section.material.base_color = color;
+    section.material.unlit = true;
+    section.material.opacity = opacity;
+    section.material.alpha_blend = blend;
+    section.casts_shadows = false;
+    test::set_translation(section, {0, 0, z});
+    return section;
+}
+
+void require_color(renderer::Renderer& renderer, std::array<float, 3> const expected, char const* message) {
+    auto const image = renderer.capture_linear();
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        auto const value = image.pixels[center * 4U + channel];
+        if (!std::isfinite(value) || std::abs(value - expected[channel]) > 0.0002F) {
+            std::cerr << "Channel " << channel << ": expected " << expected[channel] << ", actual " << value << '\n';
+            throw std::runtime_error(message);
+        }
+    }
+}
+
+void verify_ordered_layers(renderer::Renderer& renderer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sun.illuminance = 0;
+    auto const mesh = quad();
+    // Deliberately publish nearest first. Draw order follows camera depth, not document order.
+    world.sections = {layer(3, mesh, -2, {0, 1, 0}, 0.25F, true), layer(1, mesh, 0, {1, 0, 0}, 1, false),
+                      layer(2, mesh, -1, {0, 0, 1}, 0.5F, true)};
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    auto const draw = [&] {
+        static_cast<void>(test::publish(renderer, world, false));
+        renderer.draw(world.camera, frame);
+    };
+    draw();
+    require_color(renderer, {0.375F, 0.25F, 0.375F}, "Two ordered alpha layers must compose over the opaque receiver in linear light.");
+    require(renderer.frame_plan().executes(renderer::Stage::ViewLayers), "A blended scene must execute its view-layer pass.");
+    require(renderer.capture_surface_ids().pixels[center] == 3, "Picking must select the nearest covered transparent layer.");
+
+    std::ranges::reverse(world.sections);
+    draw();
+    require_color(renderer, {0.375F, 0.25F, 0.375F}, "Reordering authored rows must not reverse depth-ordered transparency.");
+    auto& near_layer = world.sections.back();
+    near_layer.material.opacity = 0;
+    draw();
+    require_color(renderer, {0.5F, 0, 0.5F}, "Zero coverage must contribute no radiance.");
+    require(renderer.capture_surface_ids().pixels[center] == 2, "Zero-opacity fragments must not capture picking IDs.");
+
+    world.sections.front().material.alpha_blend = false;
+    draw();
+    require_color(renderer, {0, 0, 1}, "Disabling blend mode must move the row back to opaque camera batches without a mesh edit.");
+    world.sections.front().material.alpha_blend = true;
+    near_layer.material.opacity = 0.25F;
+    world.sections.push_back(layer(4, mesh, -3, {0.2F, 0.4F, 0.6F}, 1, false));
+    draw();
+    require_color(renderer, {0.2F, 0.4F, 0.6F}, "Opaque foreground depth must occlude every view-only layer behind it.");
+    require(renderer.capture_surface_ids().pixels[center] == 4, "An occluded layer must not overwrite foreground picking IDs.");
+
+    world.sections.pop_back();
+    frame.temporal_antialiasing = true;
+    draw();
+    for (unsigned index = 0; index < 8; ++index) {
+        renderer.draw(world.camera, frame);
+    }
+    require_color(renderer, {0.375F, 0.25F, 0.375F}, "Reactive layer coverage must remain stable through temporal reconstruction.");
+    // Transform-only publication deliberately retains temporal history. Prior reactive taps
+    // must be rejected when the opaque surface is exposed by the moving layers.
+    test::set_translation(world.sections.front(), {20, 0, -1});
+    test::set_translation(world.sections.back(), {20, 0, -2});
+    draw();
+    require_color(renderer, {1, 0, 0}, "Moving a transparent layer away must not leave temporal color on the exposed surface.");
+}
+
+void verify_screen_transmission(renderer::Renderer& renderer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sun.illuminance = 0;
+    auto const mesh = quad();
+    auto       glass = layer(2, mesh, -1, {1, 1, 1}, 1, false);
+    glass.material.unlit = false;
+    glass.material.transmission = 1;
+    glass.material.index_of_refraction = 1;
+    glass.material.roughness = 0;
+    glass.material.thickness_m = 0.2F;
+    world.sections = {layer(1, mesh, 0, {0.2F, 0.6F, 0.9F}, 1, false), glass};
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    static_cast<void>(test::publish(renderer, world, false));
+    renderer.draw(world.camera, frame);
+    require_color(renderer, {0.2F, 0.6F, 0.9F},
+                  "A matched-index lossless slab must transmit opaque scene radiance without double-counting the environment.");
+    require(renderer.capture_surface_ids().pixels[center] == 2, "A refractive surface remains selectable independently of its background.");
+}
+
+void verify_closed_transmission(renderer::Renderer& renderer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sun.illuminance = 0;
+    auto const      backdrop = quad();
+    auto            closed = std::make_shared<assets::MeshAsset>(*assets::primitive_mesh(assets::PrimitiveKind::Box));
+    constexpr float thickness = 0.71F;
+    for (auto& vertex : closed->vertices) {
+        vertex.position.z *= thickness;
+    }
+    closed->min.z *= thickness;
+    closed->max.z *= thickness;
+    auto glass = layer(2, closed, -1, {1, 1, 1}, 1, false);
+    glass.material.unlit = false;
+    glass.material.transmission = 1;
+    glass.material.index_of_refraction = 1.52F;
+    glass.material.roughness = 0;
+    glass.material.thickness_m = thickness;
+    world.sections = {layer(1, backdrop, 0, {0, 0, 0}, 1, false), glass};
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    auto const draw = [&] {
+        static_cast<void>(test::publish(renderer, world, false));
+        renderer.draw(world.camera, frame);
+    };
+    constexpr std::array background{0.2F, 0.6F, 0.9F};
+    auto const           response = [&](std::array<float, 3> transmission, char const* message) {
+        // The change in an unlit background isolates transmitted radiance from
+        // the glass's unchanged interface reflection and procedural environment.
+        world.sections.front().material.base_color = {0, 0, 0};
+        draw();
+        auto const reflection = renderer.capture_linear();
+        world.sections.front().material.base_color = {background[0], background[1], background[2]};
+        draw();
+        std::array<float, 3> expected{};
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            expected[channel] = reflection.pixels[center * 4U + channel] + background[channel] * transmission[channel];
+        }
+        require_color(renderer, expected, message);
+    };
+    // Normal-incidence Fresnel transmission through the raster slab's entrance
+    // interface. Equal IOR would hide the old zero-NdotV back-face overwrite.
+    float const      eta = (glass.material.index_of_refraction - 1) / (glass.material.index_of_refraction + 1);
+    float const      transmission = 1 - eta * eta;
+    std::array const clear{transmission, transmission, transmission};
+    response(clear, "A closed IOR-1.52 slab must retain its nearest surface and transmit the opaque background.");
+    require(renderer.capture_surface_ids().pixels[center] == 2, "A refractive closed section must retain its picking identity.");
+
+    auto       reversed = std::make_shared<assets::MeshAsset>(*closed);
+    auto const triangle_count = reversed->indices.size() / 3U;
+    for (std::size_t triangle = 0; triangle < triangle_count / 2U; ++triangle) {
+        for (std::size_t corner = 0; corner < 3U; ++corner) {
+            std::swap(reversed->indices[triangle * 3U + corner], reversed->indices[(triangle_count - triangle - 1U) * 3U + corner]);
+        }
+    }
+    world.sections[1].mesh = reversed;
+    response(clear, "Reversing a closed slab's triangle order must not replace its entrance surface with its exit surface.");
+    world.sections[1].mesh = closed;
+
+    world.sections[1].material.attenuation_color = {0.08F, 0.75F, 0.53F};
+    world.sections[1].material.attenuation_distance_m = 0.62F;
+    std::array const absorption{
+        transmission * std::pow(0.08F, thickness / 0.62F),
+        transmission * std::pow(0.75F, thickness / 0.62F),
+        transmission * std::pow(0.53F, thickness / 0.62F),
+    };
+    response(absorption, "A closed colored slab must retain its finite thickness and channel-dependent absorption.");
+
+    world.sections[1].material.alpha_blend = true;
+    world.sections[1].material.opacity = 0.5F;
+    world.sections[1].material.attenuation_distance_m = 0;
+    float const      partial_transmission = 0.5F + 0.5F * transmission;
+    std::array const partial_clear{partial_transmission, partial_transmission, partial_transmission};
+    response(partial_clear, "A half-covered refractive slab must blend its nearest surface once over the background.");
+    world.sections[1].mesh = reversed;
+    response(partial_clear, "Partial refractive coverage must be independent of near/far triangle submission order.");
+    world.sections[1].mesh = closed;
+    world.sections[1].material.attenuation_distance_m = 0.62F;
+    std::array const partial_absorption{
+        0.5F + 0.5F * absorption[0],
+        0.5F + 0.5F * absorption[1],
+        0.5F + 0.5F * absorption[2],
+    };
+    response(partial_absorption, "Partial coverage must preserve the transmitted slab's colored absorption and uncovered background.");
+
+    auto rear_glass = glass;
+    rear_glass.id = 3;
+    test::set_translation(rear_glass, {0, 0, -0.1F});
+    world.sections.push_back(rear_glass);
+    response({0.5F * (transmission + absorption[0]), 0.5F * (transmission + absorption[1]), 0.5F * (transmission + absorption[2])},
+             "Partial refraction must use its own nearest depth while retaining full-coverage refraction behind it.");
+    world.sections.pop_back();
+
+    world.sections[1].material.opacity = 0;
+    response({1, 1, 1}, "Zero-coverage refractive fragments must not enter the section-depth prepass.");
+    require(renderer.capture_surface_ids().pixels[center] == 1, "Zero-coverage refraction must preserve background picking.");
+    world.sections[1].material.opacity = 0.5F;
+    world.sections[1].material.alpha_cutoff = 0.75F;
+    response({1, 1, 1}, "The refractive depth prepass must honor the same alpha cutoff as shading.");
+    require(renderer.capture_surface_ids().pixels[center] == 1, "Cutoff-rejected refraction must preserve background picking.");
+
+    // An ordinary alpha-blended closed object intentionally accumulates both
+    // faces. Nearest-surface selection applies only when refraction is enabled.
+    world.sections[1].material.alpha_cutoff = 0;
+    world.sections[1].material.transmission = 0;
+    world.sections[1].material.unlit = true;
+    world.sections[1].material.base_color = {1, 0, 0};
+    world.sections.front().material.base_color = {0, 0, 0};
+    draw();
+    require_color(renderer, {0.75F, 0, 0}, "Both faces of a non-refractive half-covered section must still accumulate.");
+    response({0.25F, 0.25F, 0.25F}, "Ordinary closed alpha geometry must not be collapsed to a nearest refractive surface.");
+
+    // Unlit bypasses physical transmission even when an earlier lit material
+    // left its transmission, IOR, thickness, and attenuation values in place.
+    world.sections[1].material.transmission = 1;
+    world.sections.front().material.base_color = {0, 0, 0};
+    draw();
+    require_color(renderer, {0.75F, 0, 0}, "Unlit alpha must accumulate both faces despite stale physical transmission settings.");
+    response({0.25F, 0.25F, 0.25F}, "Unlit alpha must retain ordinary coverage with stale transmission and IOR.");
+    world.sections[1].material.alpha_blend = false;
+    draw();
+    require_color(renderer, {1, 0, 0}, "Opaque unlit shading must ignore stale physical transmission and fractional opacity.");
+    require(!renderer.frame_plan().executes(renderer::Stage::ViewLayers), "Opaque unlit materials must remain in opaque camera batches.");
+    require(renderer.capture_surface_ids().pixels[center] == 2, "Opaque unlit geometry must retain its camera-surface picking identity.");
+
+    // A constant full metal has no dielectric transmission. Its reflection can
+    // vary, but the uncovered background must still pass through both alpha faces.
+    world.sections[1].material.unlit = false;
+    world.sections[1].material.metallic = 1;
+    world.sections[1].material.alpha_blend = true;
+    response({0.25F, 0.25F, 0.25F}, "A constant full-metal alpha section must accumulate both faces despite stale transmission.");
+    world.sections[1].material.alpha_blend = false;
+    draw();
+    require(!renderer.frame_plan().executes(renderer::Stage::ViewLayers), "A constant opaque full metal must remain in opaque batches.");
+
+    world.sections[1] = glass;
+    world.sections[1].material.thickness_m = 0;
+    response(clear, "A thin-sheet material on closed geometry must not be blackened by a later far face.");
+
+    // Both translucent layers are in front of the refractive section. The depth
+    // copy is active, but fractional-alpha draws must still accumulate normally.
+    world.sections.push_back(layer(3, backdrop, -2, {0, 0, 1}, 0.5F, true));
+    world.sections.push_back(layer(4, backdrop, -3, {0, 1, 0}, 0.25F, true));
+    response({transmission * 0.375F, transmission * 0.375F, transmission * 0.375F},
+             "Fractional-alpha layers must retain both contributions in front of a nearest-surface refractive section.");
+    require(renderer.capture_surface_ids().pixels[center] == 4, "The nearest blended layer must retain picking over refraction.");
+    world.sections.resize(2);
+
+    auto back_sheet = std::make_shared<assets::MeshAsset>(*backdrop);
+    for (auto& vertex : back_sheet->vertices) {
+        vertex.normal.z = 1;
+    }
+    for (std::size_t triangle = 0; triangle < back_sheet->indices.size(); triangle += 3U) {
+        std::swap(back_sheet->indices[triangle + 1U], back_sheet->indices[triangle + 2U]);
+    }
+    world.sections[1].mesh = back_sheet;
+    world.sections[1].authored_outward_normals = false;
+    world.sections[1].material.double_sided = true;
+    response(clear, "Nearest-surface refraction must preserve a two-sided sheet seen from its back face.");
+    world.sections[1].material.alpha_blend = true;
+    world.sections[1].material.opacity = 0.5F;
+    response(partial_clear, "The partial-refraction prepass must preserve a two-sided sheet seen from its back face.");
+}
+
+} // namespace
+
+TEST(RendererViewLayersGpu, Contracts) {
+    bool               warp = tajs::test::use_warp();
+    auto               validation = tajs::test::validation();
+    graphics::Device   device(warp, validation);
+    renderer::Renderer renderer(device, tajs::test::shader_assets());
+    renderer.resize(width, height);
+    verify_ordered_layers(renderer);
+    verify_screen_transmission(renderer);
+    verify_closed_transmission(renderer);
+    device.wait_idle();
+}

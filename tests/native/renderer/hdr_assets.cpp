@@ -1,0 +1,159 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+#include "engine/assets/native_asset_codec.h"
+#include "engine/assets/native_import.h"
+#include "engine/platform/heightmap_image.h"
+
+#include <exr.h>
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <format>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace tajs;
+using tajs::test::require;
+
+std::vector<std::uint8_t> fixture() {
+    std::array<float, 32> pixels{};
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+        pixels[i] = 2;
+        pixels[i + 1] = .5F;
+        pixels[i + 2] = 4;
+        pixels[i + 3] = 1;
+    }
+    exr_part part{};
+    require(exr_rgba_float_to_part(nullptr, pixels.data(), 4, 2, 4, EXR_PIXEL_FLOAT, &part) == EXR_SUCCESS,
+            "Could not create the HDR fixture.");
+    exr_image image{};
+    image.num_parts = 1;
+    image.parts = &part;
+    void*       data = nullptr;
+    std::size_t bytes = 0;
+    auto const  result = exr_save_to_memory(&data, &bytes, nullptr, &image, EXR_COMPRESSION_ZIP);
+    exr_part_free(nullptr, &part);
+    require(result == EXR_SUCCESS, "Could not encode the HDR fixture.");
+    std::vector<std::uint8_t> encoded(static_cast<std::uint8_t const*>(data), static_cast<std::uint8_t const*>(data) + bytes);
+    std::free(data);
+    return encoded;
+}
+
+DirectX::XMFLOAT3 center_rgb(core::LinearImage const& image) {
+    auto const pixel = (std::size_t(image.height / 2) * image.width + image.width / 2) * 4;
+    return {image.pixels[pixel], image.pixels[pixel + 1], image.pixels[pixel + 2]};
+}
+
+void close_rgb(core::LinearImage const& image, DirectX::XMFLOAT3 expected, char const* message, float tolerance = .003F) {
+    auto const actual = center_rgb(image);
+    if (!std::isfinite(actual.x) || !std::isfinite(actual.y) || !std::isfinite(actual.z) || std::abs(actual.x - expected.x) >= tolerance ||
+        std::abs(actual.y - expected.y) >= tolerance || std::abs(actual.z - expected.z) >= tolerance) {
+        throw std::runtime_error(std::format("{} Got ({}, {}, {}), expected ({}, {}, {}).", message, actual.x, actual.y, actual.z,
+                                             expected.x, expected.y, expected.z));
+    }
+}
+
+void verify(graphics::Device& device, std::filesystem::path const& shaders, std::filesystem::path const& directory) {
+    std::filesystem::create_directories(directory);
+    auto const source = directory / "hdr-fixture.exr";
+    auto const bytes = fixture();
+    {
+        std::ofstream out(source, std::ios::binary);
+        out.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        require(static_cast<bool>(out), "Could not write the isolated EXR source.");
+    }
+    assets::AssetDatabase database;
+    auto const texture = assets::import_texture_asset(database, source, assets::read_texture_source(source, assets::AssetKind::Texture2D));
+    // Separate source keys keep a color texture and environment authored as
+    // different assets even when their underlying encoded image is shared.
+    auto const environment = database.create("HDR environment", assets::read_texture_source(source, assets::AssetKind::EnvironmentTexture));
+    std::vector<assets::AssetRecord> records;
+    for (auto const& record : database.records()) {
+        records.push_back(assets::decode_native_asset(assets::encode_native_asset(record, directory), directory));
+    }
+    std::filesystem::remove(source);
+    auto        reopened = assets::AssetDatabase::from_records(records);
+    auto const* texture_asset = reopened.find(texture)->get<assets::Texture2DAsset>();
+    auto const* environment_asset = reopened.find(environment)->get<assets::EnvironmentTextureAsset>();
+    require(texture_asset && environment_asset && texture_asset->image->encoded == bytes && environment_asset->encoded == bytes,
+            "Native HDR assets must preserve encoded source bytes and reopen without the source file.");
+    auto const heights = platform::decode_heightmap_image(bytes);
+    close_rgb(heights, {2, .5F, 4}, "EXR numeric height samples were normalized or clipped.");
+
+    renderer::Renderer renderer(device, shaders);
+    renderer.resize(48, 32);
+    scene::RenderWorldSnapshot world;
+    world.environment.strength = 0;
+    world.sun.illuminance = 0;
+    world.camera.position = {0, 0, -3};
+    world.camera.yaw = 0;
+    world.camera.pitch = 0;
+    auto section = test::section(37);
+    section.material.base_color = {0, 0, 0};
+    section.material.emission = {1, 1, 1};
+    section.material.emissive_texture.image = texture_asset->image;
+    // Automatic color interpretation must still respect the scene-linear EXR
+    // container instead of applying the usual sRGB emissive-map fallback.
+    world.sections.push_back(section);
+    static_cast<void>(test::publish(renderer, world, true));
+    renderer::FrameOptions options;
+    options.output = renderer::Output::Lighting;
+    options.ambient_occlusion = false;
+    renderer.draw(world.camera, options);
+    close_rgb(renderer.capture_linear(options.output), {2, .5F, 4},
+              "EXR material upload lost floating-point range or applied an sRGB transfer function.");
+
+    // The fallback hemisphere is an environment source, just like an HDR map.
+    // Its strength scales reflected illumination but must never scale emission.
+    // Exercise all material producers so a hidden/zero-strength environment
+    // cannot leave residual raster light while reference transport is dark.
+    std::array<renderer::FrameOptions, 3> providers{options, options, options};
+    providers[1].visibility_buffer = true;
+    providers[2].software_primary = true;
+    for (auto const& provider : providers) {
+        world.environment.strength = 1;
+        static_cast<void>(test::publish(renderer, world, true));
+        renderer.draw(world.camera, provider);
+        auto const unit = center_rgb(renderer.capture_linear(provider.output));
+        require(unit.x > 2.001F && unit.y > .501F && unit.z > 4.001F,
+                "The environment-strength fixture must expose measurable reflected illumination.");
+        for (float strength : {0.F, .25F, 2.F}) {
+            world.environment.strength = strength;
+            static_cast<void>(test::publish(renderer, world, true));
+            renderer.draw(world.camera, provider);
+            close_rgb(renderer.capture_linear(provider.output),
+                      {2 + strength * (unit.x - 2), .5F + strength * (unit.y - .5F), 4 + strength * (unit.z - 4)},
+                      "Fallback environment strength must scale reflected light independently of HDR emission.", .00004F);
+        }
+    }
+    world.environment.strength = 0;
+    static_cast<void>(test::publish(renderer, world, true));
+    options.output = renderer::Output::PathReference;
+    options.reference_samples = 1;
+    options.reference_bounces = 1;
+    renderer.draw(world.camera, options);
+    close_rgb(renderer.capture_linear(options.output), {2, .5F, 4}, "EXR emission differs in independent path transport.");
+
+    world.sections.clear();
+    world.environment.strength = .5F;
+    world.environment.encoded = std::make_shared<std::vector<std::uint8_t> const>(environment_asset->encoded);
+    static_cast<void>(test::publish(renderer, world, false));
+    options.output = renderer::Output::Lighting;
+    renderer.draw(world.camera, options);
+    close_rgb(renderer.capture_linear(options.output), {1, .25F, 2}, "Imported EXR environment radiance or intensity changed.");
+    device.wait_idle();
+}
+} // namespace
+
+TEST(RendererHdrAssetsGpu, Contracts) {
+    tajs::test::TestDirectory temp;
+    bool                      warp = tajs::test::use_warp();
+    auto                      validation = tajs::test::validation(graphics::ValidationMode::Api);
+    graphics::Device          device(warp, validation);
+    verify(device, tajs::test::shader_assets(), temp.path());
+    std::cout
+        << "HDR texture/environment import, offline native reopen, numeric heightmaps, float raster/path uploads, and fallback environment strength passed.\n";
+}

@@ -1,4 +1,4 @@
-# Project-local, reproducible graphics tools. The portable ECS target returns before this file.
+# Project-local, reproducible graphics tools.
 # Update versions and archive hashes together; never resolve a moving "latest" at configure time.
 set(TAJS_GRAPHICS_TOOLCHAIN_DIR "${PROJECT_SOURCE_DIR}/.codex/tools/graphics" CACHE PATH
     "Download cache and extracted Agility SDK, Slang, and DXC packages")

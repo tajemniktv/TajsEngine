@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-OWNED = {"engine", "editor", "tests", "tools", "projects"}
+OWNED = {"application", "engine", "editor", "tests", "tools", "projects"}
 SOURCES = {".c", ".cc", ".cpp", ".cxx"}
 HEADERS = {".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
 PIN = "22.1.3"

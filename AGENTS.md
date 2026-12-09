@@ -4,6 +4,10 @@
   subsystem.
 - Keep the engine independent of the viewer and editor. Route windowing and native input through `engine/platform/` and
   GPU operations through `engine/graphics/`. Put pass and technique decisions in `engine/renderer/`.
+- Route engine-aware commands through `application/` and reuse engine APIs. Use `tools/tajs.py` for build and validation
+  orchestration. Keep separate executable targets for demonstrable process-isolation requirements.
+- Put native tests under `tests/native/<subsystem>/`. Use the embedded GoogleTest registry and CTest labels, timeouts,
+  graphics locks and skips. Use fixture-owned GPU setup and keep Release presets test-free.
 - Reuse the CMake preset build directories. Use development preset for dogfood.
 - Use `docs/` for project documentation.
 - Follow [the coding standard](docs/coding-standard.md). Let the pinned clang-format handle presentation; do not spend

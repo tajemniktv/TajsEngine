@@ -1,0 +1,192 @@
+#include "tests/support/environment.h"
+#include "editor/scene_tools.h"
+#include "editor/transform_gizmo.h"
+
+#include "engine/platform/image.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace tajs;
+
+using tajs::test::require;
+
+std::shared_ptr<assets::MeshAsset> triangle(float const z, DirectX::XMFLOAT2 const uv = {0.25F, 0.5F}) {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = {
+        {.position = {-2, -2, z}, .uv = uv, .uv1 = {0.75F, 0.5F}},
+        {.position = {0, 2, z}, .uv = uv, .uv1 = {0.75F, 0.5F}},
+        {.position = {2, -2, z}, .uv = uv, .uv1 = {0.75F, 0.5F}},
+    };
+    mesh->indices = {0, 1, 2};
+    mesh->min = {-2, -2, z};
+    mesh->max = {2, 2, z};
+    return mesh;
+}
+
+scene::EvaluatedStaticMeshSection section(scene::EntityId const id, float const z) {
+    scene::EvaluatedStaticMeshSection result;
+    result.id = id;
+    result.mesh = triangle(z);
+    DirectX::XMStoreFloat4x4(&result.transform, DirectX::XMMatrixIdentity());
+    return result;
+}
+
+scene::EntityId pick(scene::RenderWorldSnapshot const& world, std::optional<unsigned>* primitive = nullptr) {
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    return editor::pick_object(world, camera, 32, 24, 65, 49, primitive);
+}
+
+void coverage() {
+    scene::RenderWorldSnapshot world;
+    world.sections = {section(10, 0), section(20, -1)};
+    auto& front = world.sections.back();
+    front.primitive = 2;
+    front.material.alpha_blend = true;
+    front.material.opacity = 0;
+    require(pick(world) == 10, "A fully transparent placement must not intercept viewport selection.");
+    front.material.opacity = 0.1F;
+    std::optional<unsigned> primitive;
+    require(pick(world, &primitive) == 20 && primitive == 2, "A material drop must identify the visible surface's primitive.");
+    front.material.opacity = 0;
+    front.material.alpha_blend = false;
+    require(pick(world) == 20, "Opacity is inactive for opaque materials without an alpha cutoff.");
+    front.material.alpha_cutoff = 0.5F;
+    require(pick(world, &primitive) == 10 && primitive == 0, "A material drop through an alpha mask must target the surface behind it.");
+
+    auto image = std::make_shared<assets::ImageAsset>();
+    image->encoded = platform::encode_texture_png({.width = 2, .height = 1, .pixels = {255, 255, 255, 0, 255, 255, 255, 255}});
+    front.material.opacity = 1;
+    front.material.base_color_texture.image = image;
+    require(pick(world) == 10, "A base-color texture hole must expose the object behind it.");
+    front.material.base_color_texture.texcoord = 1;
+    require(pick(world) == 20, "Coverage must use the authored UV set.");
+    front.material.base_color_texture.texcoord = 0;
+    front.mesh = triangle(-1, {1.25F, 0.5F});
+    require(pick(world) == 10, "Repeat addressing must wrap the mask at level zero.");
+    front.material.base_color_texture.address_u = assets::TextureAddress::Clamp;
+    require(pick(world) == 20, "Clamp addressing must retain the edge texel.");
+    front.material.base_color_texture.address_u = assets::TextureAddress::Mirror;
+    require(pick(world) == 20, "Mirror addressing must reflect odd UV intervals.");
+    front.mesh = triangle(-1, {-0.25F, 0.5F});
+    require(pick(world) == 10, "Negative mirrored UVs must sample the reflected first texel.");
+
+    front.mesh = triangle(-1, {0.5F, 0.5F});
+    front.material.alpha_cutoff = 0.49F;
+    require(pick(world) == 20, "Bilinear coverage above the cutoff must remain selectable.");
+    front.material.alpha_cutoff = 0.51F;
+    require(pick(world) == 10, "Bilinear coverage below the cutoff must expose the next object.");
+
+    // The nearest triangle can be a hole while a farther triangle in the same
+    // section is solid. Rejecting the entire mesh after one hit is incorrect.
+    auto       mesh = triangle(-2);
+    auto const farther = triangle(-1, {0.75F, 0.5F});
+    mesh->vertices.insert(mesh->vertices.end(), farther->vertices.begin(), farther->vertices.end());
+    mesh->indices.insert(mesh->indices.end(), {3, 4, 5});
+    mesh->max.z = -1;
+    front.mesh = mesh;
+    front.material.alpha_cutoff = 0.5F;
+    require(pick(world) == 20, "Picking must continue through cutout triangles inside one mesh.");
+    DirectX::XMStoreFloat4x4(&front.transform, DirectX::XMMatrixScaling(-1.5F, 0.7F, 2.0F));
+    require(pick(world) == 20, "Mirrored nonuniform placements must preserve covered-hit selection.");
+}
+
+void point_and_line_coverage() {
+    scene::RenderWorldSnapshot world;
+    auto                       background = section(10, 2);
+    auto                       points = std::make_shared<assets::MeshAsset>();
+    points->topology = assets::MeshTopology::Points;
+    points->vertices = {{.position = {0, 0, 0}}};
+    points->indices = {0};
+    auto front = section(20, 0);
+    front.mesh = points;
+    world.sections = {background, front};
+    require(pick(world) == 20, "An authored point covers one viewport pixel and must remain selectable without triangle conversion.");
+    front.material.alpha_blend = true;
+    front.material.opacity = 0;
+    world.sections.back() = front;
+    require(pick(world) == 10, "A transparent point must not intercept surface selection.");
+    auto lines = std::make_shared<assets::MeshAsset>();
+    lines->topology = assets::MeshTopology::Lines;
+    lines->vertices = {{.position = {-1, 0, 0}}, {.position = {1, 0, 0}}};
+    lines->indices = {0, 1};
+    front.mesh = lines;
+    front.material.opacity = 1;
+    world.sections.back() = front;
+    require(pick(world) == 20, "Indexed line segments must participate in depth-ordered viewport selection.");
+    front.transform._43 = 3;
+    world.sections.back() = front;
+    require(pick(world) == 10, "A point/line behind an opaque triangle must not override its depth.");
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    front.transform._43 = 0;
+    world.sections.back() = front;
+    require(editor::pick_object(world, camera, 32, 25, 65, 49) == 10,
+            "A one-pixel line must not acquire world-space thickness during picking.");
+}
+
+void reflected_gizmo() {
+    using namespace DirectX;
+    XMFLOAT2 const viewport{641, 479};
+    auto const     world = XMMatrixTranslation(.25F, .4F, 0);
+    auto const     mirrored_pixel = [&](XMFLOAT2 first, XMFLOAT2 reflected) {
+        return std::abs(first.x - reflected.x) < .001F && std::abs(first.y + reflected.y - (viewport.y - 1.F)) < .001F;
+    };
+    for (auto kind : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
+        for (float roll : {0.F, .37F}) {
+            scene::Camera camera{
+                .position = {0, 0, -6}, .projection_kind = kind, .orthographic_width_m = 8, .orthographic_height_m = 6, .roll = roll};
+            auto reflected_camera = camera;
+            reflected_camera.reflected_y = true;
+            auto const first = editor::make_transform_gizmo(camera, world, viewport, editor::TransformTool::Combined, false);
+            auto const reflected = editor::make_transform_gizmo(reflected_camera, world, viewport, editor::TransformTool::Combined, false);
+            require(first && reflected && first->span_m > 0 && reflected->span_m > 0 && first->span_m == reflected->span_m,
+                    "A reflected camera must retain a positive unchanged physical gizmo size.");
+            require(mirrored_pixel(first->center, reflected->center), "The gizmo center must follow the reflected film projection.");
+            for (unsigned axis = 0; axis < first->axes.size(); ++axis) {
+                auto const& original_handle = first->axes[axis];
+                auto const& reflected_handle = reflected->axes[axis];
+                require(original_handle.tip.has_value() == reflected_handle.tip.has_value(),
+                        "Film reflection must retain the same visible positive-axis handles.");
+                if (original_handle.tip) {
+                    require(mirrored_pixel(*original_handle.tip, *reflected_handle.tip),
+                            "Film reflection must mirror handle pixels without reversing their physical axes.");
+                }
+                for (std::size_t point = 0; point < original_handle.ring.size(); ++point) {
+                    auto const& original_point = original_handle.ring[point];
+                    auto const& reflected_point = reflected_handle.ring[point];
+                    require(original_point.has_value() == reflected_point.has_value() &&
+                                (!original_point || mirrored_pixel(*original_point, *reflected_point)),
+                            "Each rotation-ring point must preserve its physical angle under film reflection.");
+                }
+            }
+            for (unsigned axis : {0U, 1U}) {
+                require(first->axes[axis].tip && reflected->axes[axis].tip, "Both in-plane gizmo handles must be visible.");
+                auto const start = *first->axes[axis].tip;
+                auto const reflected_start = *reflected->axes[axis].tip;
+                auto const drag = editor::begin_axis_drag(*first, camera, start, viewport);
+                auto const reflected_drag = editor::begin_axis_drag(*reflected, reflected_camera, reflected_start, viewport);
+                require(drag && reflected_drag && drag->axis == axis && reflected_drag->axis == axis,
+                        "Reflected handle picking must retain the same world axis.");
+                XMFLOAT2 const finish{start.x + .3F * (start.x - first->center.x), start.y + .3F * (start.y - first->center.y)};
+                XMFLOAT2 const reflected_finish{finish.x, viewport.y - 1.F - finish.y};
+                auto const     distance = editor::axis_drag_distance(*drag, first->origin, camera, finish, viewport);
+                auto const     reflected_distance =
+                    editor::axis_drag_distance(*reflected_drag, reflected->origin, reflected_camera, reflected_finish, viewport);
+                require(distance && reflected_distance && *distance > 0 && *reflected_distance > 0 &&
+                            std::abs(*distance - *reflected_distance) < .001F,
+                        "Dragging outward on a reflected handle must preserve positive world-axis displacement.");
+            }
+        }
+    }
+}
+} // namespace
+
+TEST(EditorViewportPicking, Coverage) { coverage(); }
+
+TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }
+
+TEST(EditorViewportPicking, ReflectedGizmo) { reflected_gizmo(); }

@@ -67,9 +67,9 @@ Scopes cover editor phases, rendering extraction/animation, command recording/su
 ```powershell
 TajsEngine.exe --open path/to/project.tproject --diagnostics-session path/to/new-session
 TajsEngine.exe --open path/to/level.tlevel --capture-dir path/to/new-images --path-samples 64 --path-bounces 3 --linear --diagnostics-session path/to/new-session --diagnostics-context "cache_state=fresh process; caches retained" --diagnostics-context phase=progressive_reference
-TajsDiagnostics.exe inspect path/to/new-session
-TajsDiagnostics.exe export path/to/session path/to/new-export
-TajsDiagnostics.exe compare path/to/before path/to/after --output path/to/new-comparison.json
+TajsEngine.exe --diagnostics inspect path/to/new-session
+TajsEngine.exe --diagnostics export path/to/session path/to/new-export
+TajsEngine.exe --diagnostics compare path/to/before path/to/after --output path/to/new-comparison.json
 ```
 
 The capture command renders on the GPU. Session creation and exports require new destinations. The native session contains bounded JSON records, CSV series, and a real Perfetto protobuf export. Perfetto export represents native records; it does not convert or replace Tracy's detailed stream. The decoder rejects unknown schemas, duplicate keys, malformed types/ranges and excessive input sizes. Interrupted exports retain clearly marked partial artifacts instead of silently becoming complete sessions.
@@ -84,9 +84,9 @@ The editor refreshes its embedded Git revision and dirty flag at each build, inc
 
 The comparator's percentiles use **nearest rank**, including p50; p95/p99 have a sample-sufficiency flag and should not be treated as a reliable tail from a tiny population. Nested CPU scopes are inclusive. Multiple threads or GPU queues are not summed into a fictitious critical path.
 
-`TajsDiagnostics compare` exits 0 for comparable conditions, 2 for incompatible/insufficient coverage, and 1 for an input/I/O error. The original sessions remain unchanged. Artifact hashing runs on the capture worker and is recorded as instrumentation work, not presented as free. Native project identity includes material/scene assets and bulk payloads, not merely the project filename.
+`TajsEngine --diagnostics compare` exits 0 for comparable conditions, 2 for incompatible/insufficient coverage, and 1 for an input/I/O error. The original sessions remain unchanged. Artifact hashing runs on the capture worker and is recorded as instrumentation work, not presented as free. Native project identity includes material/scene assets and bulk payloads, not merely the project filename.
 
-Use `TajsDiagnostics inspect path/to/failure --allow-incomplete` to explicitly inspect a failure bundle. Incomplete sessions remain ineligible for comparison. Interactive captures with unsaved project state do not claim an exact on-disk scene identity; save the project before collecting a static A/B pair.
+Use `TajsEngine --diagnostics inspect path/to/failure --allow-incomplete` to explicitly inspect a failure bundle. Incomplete sessions remain ineligible for comparison. Interactive captures with unsaved project state do not claim an exact on-disk scene identity; save the project before collecting a static A/B pair.
 
 ## Build and connect Tracy
 
@@ -104,7 +104,7 @@ Launch the matching Tracy viewer/capture executable and attach locally. A CPU-on
 ```powershell
 tracy-capture.exe -a 127.0.0.1 -s 4 -m 64 -o probe.tracy
 # In another terminal, while capture is waiting:
-TajsDiagnosticsProbe.exe path/to/new-probe-session
+TajsEngine.exe --diagnostics-probe path/to/new-probe-session
 tracy-csvexport.exe -f Probe probe.tracy
 ```
 

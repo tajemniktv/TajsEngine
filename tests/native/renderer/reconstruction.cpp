@@ -1,0 +1,164 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+
+using tajs::test::require;
+
+constexpr unsigned width = 99;
+constexpr unsigned height = 67;
+
+void verify_reflections(renderer::Renderer& renderer) {
+    auto document = test::world();
+    document.camera.position = {0, 0, -6};
+    document.sun.illuminance = 0;
+
+    auto mirror = test::section(document.sections.size() + 1);
+    test::set_scale(mirror, {4, 3, 0.1f});
+    mirror.material.roughness = 0.06f;
+    mirror.material.base_color = {0.1f, 0.1f, 0.1f};
+    mirror.material.metallic = 1.0f;
+    document.sections.push_back(mirror);
+    auto emitter = test::section(document.sections.size() + 1);
+    test::set_translation(emitter, {0, 0, -8});
+    test::set_scale(emitter, {4, 3, 0.1f});
+    emitter.material.base_color = {0, 0, 0};
+    emitter.material.metallic = 1.0f;
+    emitter.material.emission = {4, 0, 0};
+    document.sections.push_back(emitter);
+
+    test::publish(renderer, document, true);
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::Reflections;
+    frame.ambient_occlusion = false;
+    const auto capture = [&] {
+        renderer.draw(document.camera, frame);
+        const auto  data = renderer.capture();
+        const auto* pixel = data.data() + ((height / 2) * width + width / 2) * 4;
+        return std::array{unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2])};
+    };
+    const auto screen = capture();
+    frame.hybrid_reflections = true;
+    const auto hybrid = capture();
+    require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24,
+            "Only the world-ray fallback should see the emitter behind the camera.");
+    document.sections.pop_back();
+    test::publish(renderer, document, true);
+    require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");
+}
+
+void verify_temporal(renderer::Renderer& renderer) {
+    const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
+    auto       document = scene::extract_render_world(level.document, level.assets);
+    require(document.sections.size() == 7 && document.local_lights.size() == 2,
+            "Opening the Lab project must resolve the Cornell startup Level.");
+    test::publish(renderer, document, false);
+    auto frame = renderer::frame_options(level.render_settings);
+    frame.temporal_antialiasing = true;
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "Enabling TAA should request history samples.");
+    const auto initial = renderer.capture();
+    for (unsigned sample = 1; sample < 8; ++sample) {
+        renderer.draw(document.camera, frame);
+    }
+    require(!renderer.temporal_pending(), "A stationary camera should settle after eight frames.");
+    require(initial != renderer.capture(), "Settling must change the jittered edge samples.");
+    const auto linear = renderer.capture_linear();
+    require(linear.width == width && linear.height == height && linear.pixels.size() == 4 * width * height,
+            "Temporal history should provide linear HDR at viewport size.");
+
+    document.sections.front().material.emission = {80, 30, 8};
+    test::publish(renderer, document, false);
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "A material edit should restart settling.");
+    const auto first_after_edit = renderer.capture_linear().pixels;
+    frame.temporal_antialiasing = false;
+    renderer.draw(document.camera, frame);
+    frame.temporal_antialiasing = true;
+    renderer.draw(document.camera, frame);
+    require(first_after_edit == renderer.capture_linear().pixels, "The first frame after an edit must match a fresh temporal history.");
+
+    document.camera.position.x += 0.15f;
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "Camera motion should restart settling.");
+    frame.temporal_antialiasing = false;
+    renderer.draw(document.camera, frame);
+    require(!renderer.temporal_pending(), "Disabling TAA should stop settling.");
+}
+
+void verify_provider_fallback(renderer::Renderer& renderer) {
+    using namespace renderer;
+    auto  document = test::world();
+    auto& box = document.sections.emplace_back(test::section(1));
+    test::set_scale(box, {2, 2, 2});
+    document.camera.position = {0, 0, -5};
+    test::publish(renderer, document, false);
+
+    FrameOptions options;
+    options.technique = Technique::RayTraced;
+    options.ray_ambient_occlusion = true;
+    options.diffuse_probes = true;
+    renderer.draw(document.camera, options);
+    const auto plan = renderer.frame_plan();
+    require(plan.available() && plan.visibility.fallback == FrameFallback::RaySceneUnavailable &&
+                plan.occlusion.effective == FrameProvider::ScreenSpaceOcclusion && !plan.uses_probes,
+            "The raster layout must remain renderable with explicit fallbacks when ray data is stale.");
+
+    options.output = Output::PathReference;
+    renderer.draw(document.camera, options);
+    require(!renderer.frame_plan().available() && renderer.frame_plan().output_producer.fallback == FrameFallback::RaySceneUnavailable,
+            "The reference preview must report unavailable ray data.");
+    const auto cleared = renderer.capture();
+    for (std::size_t index = 4; index < cleared.size(); ++index) {
+        require(cleared[index] == cleared[index % 4], "An unavailable preview must clear the previously displayed image.");
+    }
+
+    test::publish(renderer, document, true);
+    renderer.draw(document.camera, options);
+    require(renderer.frame_plan().available() && renderer.path_samples() == 1 && renderer.capture() != cleared,
+            "Publishing the requested ray scene must make the reference preview available.");
+}
+
+void verify_selection_overlay(renderer::Renderer& renderer) {
+    using namespace renderer;
+    auto document = test::world();
+    document.camera.position = {0, 0, -5};
+    auto& box = document.sections.emplace_back(test::section(1));
+    test::set_scale(box, {2, 2, 2});
+    const auto selection = test::bounds(box);
+    test::publish(renderer, document, true);
+    FrameOptions frame;
+    frame.reference_samples = 1;
+    for (const auto output : {Output::PathReference, Output::Depth, Output::Normals, Output::ShadowMap}) {
+        frame.output = output;
+        renderer.draw(document.camera, frame);
+        const auto previous = renderer.capture();
+        const auto reference = output == Output::PathReference ? renderer.capture_linear(output).pixels : std::vector<float>{};
+        renderer.draw(document.camera, frame, FrameExecution::Wait, &selection);
+        require((renderer.capture() != previous) == (output != Output::ShadowMap),
+                "Selection outlines belong on camera outputs and stay clear of the shadow map view.");
+        if (output == Output::PathReference) {
+            require(renderer.path_samples() == 1 && renderer.capture_linear(output).pixels == reference,
+                    "The selection outline must not alter scene-linear path samples.");
+        }
+    }
+}
+} // namespace
+
+TEST(RendererReconstructionGpu, Contracts) {
+    bool               warp = tajs::test::use_warp();
+    bool               validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
+    graphics::Device   device(warp, validate);
+    renderer::Renderer renderer(device, tajs::test::shader_assets());
+    renderer.resize(width, height);
+    verify_reflections(renderer);
+    verify_temporal(renderer);
+    verify_provider_fallback(renderer);
+    verify_selection_overlay(renderer);
+}
