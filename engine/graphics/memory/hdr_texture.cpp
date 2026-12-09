@@ -140,8 +140,9 @@ SampledTexture upload_hdr_texture_mips(Device& device, std::span<LinearImage con
     if (images.empty() || images.size() > max_texture_mip_levels) {
         throw std::invalid_argument("An authored HDR mip chain must be nonempty.");
     }
-    auto format = choose_format(images.front());
-    if (images.size() > std::bit_width(std::max(images.front().width, images.front().height))) {
+    auto       format = choose_format(images.front());
+    auto const max_levels = static_cast<std::size_t>(std::bit_width(std::max(images.front().width, images.front().height)));
+    if (images.size() > max_levels) {
         throw std::invalid_argument("An authored HDR mip chain has too many levels.");
     }
     for (std::size_t mip = 1; mip < images.size(); ++mip) {

@@ -1278,7 +1278,7 @@ void read_image_based_environment(cgltf_data const& data, SourcePayload& payload
         environment->irradiance[coefficient] = {coefficients[coefficient][0], coefficients[coefficient][1], coefficients[coefficient][2]};
     }
     auto const& mips = source.at("specularImages");
-    if (!mips.is_array() || mips.empty() || mips.size() > std::bit_width(size)) {
+    if (!mips.is_array() || mips.empty() || mips.size() > static_cast<std::size_t>(std::bit_width(size))) {
         throw std::runtime_error("An image-based light needs a nonempty valid roughness mip chain.");
     }
     for (std::size_t mip = 0; mip < mips.size(); ++mip) {

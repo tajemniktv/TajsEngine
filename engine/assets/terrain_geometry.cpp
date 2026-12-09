@@ -236,7 +236,8 @@ build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_
             TerrainChunkGeometry chunk{.first_column = x,
                                        .first_row = z,
                                        .cell_columns = std::min(source.chunk_cells, source.columns - 1U - x),
-                                       .cell_rows = std::min(source.chunk_cells, source.rows - 1U - z)};
+                                       .cell_rows = std::min(source.chunk_cells, source.rows - 1U - z),
+                                       .levels = {}};
             auto const           index = result.size();
             if (previous_source && index < previous_chunks.size() && previous_chunks[index]) {
                 auto const& previous = *previous_chunks[index];

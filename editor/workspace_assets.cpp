@@ -1136,8 +1136,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 try {
                     if (begin) {
                         flush_edit();
-                        state->terrain_stroke =
-                            AssetDocumentViewState::TerrainStroke{.source = source, .preview = *source, .brush = state->terrain_brush};
+                        state->terrain_stroke = AssetDocumentViewState::TerrainStroke{
+                            .source = source, .preview = *source, .brush = state->terrain_brush, .points = {}};
                     }
                     auto&                            stroke = *state->terrain_stroke;
                     assets::TerrainStrokePoint const point{((event.position.x - box.x) / box.width - .5F) * current.width_m,

@@ -240,7 +240,7 @@ void enrich_manifest(tajs::diagnostics::CaptureManifest& manifest) {
             return;
         }
         try {
-            auto path = std::filesystem::u8path(found->second);
+            auto path = std::filesystem::path(std::u8string(found->second.begin(), found->second.end()));
             manifest.metadata[output] = kind == 0 ? file_sha256(path) : tree_hash(path, kind == 1);
         } catch (std::exception const& error) {
             manifest.metadata[std::string(output) + "_error"] = error.what();

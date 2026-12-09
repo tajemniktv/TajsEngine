@@ -1,3 +1,7 @@
+#ifndef TAJS_WAVE_CULLING
+#define TAJS_WAVE_CULLING 0
+#endif
+
 struct Bounds
 {
     float3 minimum;

@@ -2,7 +2,6 @@ module fsr_inputs;
 
 import frame.frame_data;
 
-Texture2D<float4> input_color : register(t0);
 Texture2D<float> input_depth : register(t1);
 Texture2D<float4> input_motion : register(t2);
 RWTexture2D<float2> output_motion : register(u0);
@@ -34,7 +33,7 @@ void PrepareFsrInputs(uint3 dispatch_id : SV_DispatchThreadID)
     }
     output_motion[pixel] = all(isfinite(motion)) ? motion : 0.0;
     output_depth[pixel] = depth;
-    const float transparency = saturate(input_color.Load(int3(pixel, 0)).a);
+    const float transparency = saturate(pass_input.Load(int3(pixel, 0)).a);
     const float missing_history = depth < 1.0 && previous.w < 0.5 ? 1.0 : 0.0;
     output_reactive[pixel] = max(transparency, missing_history);
 }

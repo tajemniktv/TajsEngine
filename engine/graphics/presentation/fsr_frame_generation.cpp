@@ -5,7 +5,8 @@
 #include "engine/graphics/diagnostics/gpu_markers.h"
 #include "engine/graphics/shaders/fsr_api.h"
 #include "thirdparty/amd-fsr-api/framegeneration/include/dx12/ffx_api_framegeneration_dx12.h"
-#include "thirdparty/amd-fsr-api/framegeneration/include/ffx_framegeneration.h"
+
+#include <amd-fsr-api/framegeneration/include/ffx_framegeneration.h>
 
 #include <algorithm>
 #include <atomic>
