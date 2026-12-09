@@ -2,24 +2,24 @@
 
 TajsEngine owns the measurement identities, bounded history, project collection policy and native Diagnostics window. Tracy is the selected detailed CPU tracing backend. PIX events, AMD telemetry/counters and external profilers are optional adapters. A library being compiled or a tool being installed is **not** evidence that its capture works on a particular driver.
 
-The [architecture and qualification plan](profiling-diagnostics-plan.md) describes the measurement contract and workload matrix. This guide describes the implementation and how to use it. Hardware qualification is recorded separately in [diagnostics validation](diagnostics-validation.md).
+The [architecture and qualification plan](profiling-diagnostics-plan.md) describes the measurement contract and workload matrix. This guide describes the implementation and how to use it.
 
 ## What each measurement means
 
-| Signal | Meaning |
-| --- | --- |
-| Editor update CPU time | Elapsed time inside the editor update. Named scopes include descheduling and nested waits. |
-| CPU wait | A separately tagged blocking interval, with the operation/fence where available. |
-| Scene GPU stages | Completed native queue timestamp intervals for an immutable render plan, settings, camera, extent and sample batch. |
-| Submission GPU envelope | Explicit timestamp pair surrounding the queue's recorded work. It may contain scene and UI work; it is not a displayed-frame latency. |
-| Composition | A host-window composition and the scene-image version it used, including image reuse. |
-| Submit CPU | Elapsed time in the submission path, including its nested work and waits. This is separate from the exact Present call. |
-| Present CPU | Entry-to-return time for the actual swapchain Present call. An incomplete call is not a valid duration; a successful return does not establish display time or generated-frame classification. |
-| Display observation | An external PresentMon observation; only explicit process/swapchain lifetime matches are joined. |
-| ADLX sensors | Device-wide samples with their source epoch timestamp, QPC observation bracket, age, units and per-metric availability. |
-| Process memory | Whole-process private commit and working set, including libraries. It is not an allocation-by-callsite ledger. |
-| DXGI memory | Local/nonlocal budget and usage. Engine resource allocation events are a separate ownership signal, not physical residency. |
-| Software ray counters | Counts from opt-in shader atomics. They perturb the workload and are not AMD hardware counters or baseline timings. |
+| Signal                  | Meaning                                                                                                                                                                                        |
+|-------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Editor update CPU time  | Elapsed time inside the editor update. Named scopes include descheduling and nested waits.                                                                                                     |
+| CPU wait                | A separately tagged blocking interval, with the operation/fence where available.                                                                                                               |
+| Scene GPU stages        | Completed native queue timestamp intervals for an immutable render plan, settings, camera, extent and sample batch.                                                                            |
+| Submission GPU envelope | Explicit timestamp pair surrounding the queue's recorded work. It may contain scene and UI work; it is not a displayed-frame latency.                                                          |
+| Composition             | A host-window composition and the scene-image version it used, including image reuse.                                                                                                          |
+| Submit CPU              | Elapsed time in the submission path, including its nested work and waits. This is separate from the exact Present call.                                                                        |
+| Present CPU             | Entry-to-return time for the actual swapchain Present call. An incomplete call is not a valid duration; a successful return does not establish display time or generated-frame classification. |
+| Display observation     | An external PresentMon observation; only explicit process/swapchain lifetime matches are joined.                                                                                               |
+| ADLX sensors            | Device-wide samples with their source epoch timestamp, QPC observation bracket, age, units and per-metric availability.                                                                        |
+| Process memory          | Whole-process private commit and working set, including libraries. It is not an allocation-by-callsite ledger.                                                                                 |
+| DXGI memory             | Local/nonlocal budget and usage. Engine resource allocation events are a separate ownership signal, not physical residency.                                                                    |
+| Software ray counters   | Counts from opt-in shader atomics. They perturb the workload and are not AMD hardware counters or baseline timings.                                                                            |
 
 The native record format distinguishes valid, pending, not recorded, unsupported, cached, canceled, dropped and error states. Zero remains a possible measurement. GPU raw ticks, per-queue frequency and calibration remain separate from CPU QPC and telemetry timestamps. No stable-power-state or driver tuning is applied.
 
@@ -27,14 +27,14 @@ The native record format distinguishes valid, pending, not recorded, unsupported
 
 Project Settings contains a separate **Diagnostics** section. Its concrete settings are serialized in `diagnostics_settings`; they do not change the renderer's quality settings or introduce profiles/inheritance. Editing diagnostic policy supports normal project Undo/Redo and reset-to-default controls. A diagnostics-only edit does not reset path accumulation or recreate the renderer.
 
-| Group | Controls |
-| --- | --- |
-| Collection | Native recorder, coarse CPU scopes, sparse events, Tracy zones, observer insertion cost, GPU queries, markers, resource events, software ray counters. |
-| History | Recent event/frame capacity, capture record limits, pre/post-trigger windows, spike threshold. |
-| Telemetry | Poll interval and stale age, process memory, system load, DXGI budgets, opt-in ADLX metrics. |
+| Group      | Controls                                                                                                                                                  |
+|------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Collection | Native recorder, coarse CPU scopes, sparse events, Tracy zones, observer insertion cost, GPU queries, markers, resource events, software ray counters.    |
+| History    | Recent event/frame capacity, capture record limits, pre/post-trigger windows, spike threshold.                                                            |
+| Telemetry  | Poll interval and stale age, process memory, system load, DXGI budgets, opt-in ADLX metrics.                                                              |
 | Validation | API layer, GPU-based validation and the three DRED features independently. These are device-creation settings; the UI reports effective state separately. |
-| Tools | Explicit external-tool integration policy. Executable locations remain machine-local. |
-| Display | HUD, history window, CPU and scene-GPU budget annotations. Budgets do not silently change quality or pacing. |
+| Tools      | Explicit external-tool integration policy. Executable locations remain machine-local.                                                                     |
+| Display    | HUD, history window, CPU and scene-GPU budget annotations. Budgets do not silently change quality or pacing.                                              |
 
 Normal project defaults leave ADLX, ray atomics, API/GPU validation and forced DRED features off. The Debug build can have its own effective debug-layer default; inspect effective device state. An optional backend being absent must leave portable diagnostics usable.
 
@@ -112,12 +112,12 @@ The fixture records `Probe.CpuWork` and `Probe.Sleep`; it creates no graphics de
 
 ## PIX and AMD integrations
 
-| Adapter | Build option / runtime action | Scope |
-| --- | --- | --- |
-| PIX events | `TAJS_PIX_SDK_ROOT` points to extracted WinPixEventRuntime SDK | Named native queue/pass/composition markers. Marker visibility must be checked independently in PIX and RGP. |
-| ADLX | `TAJS_ADLX_SDK_ROOT`, then enable ADLX in project diagnostics | Read-only current metrics on a worker, matched by rendering-adapter LUID. Individual unsupported metrics remain unavailable. |
-| AGS | `TAJS_AGS_SDK_ROOT`; explicit `--diagnostics-ags-info ABSOLUTE_DLL_PATH` | Supplemental device/driver information only; it does not create an AGS device or claim extensions on the native device. |
-| GPUPerfAPI | `TAJS_GPA_SDK_ROOT`; `TajsGpuCounters` worker | Explicit, separately qualified discrete hardware-counter collection. No automatic profiling clock policy. |
+| Adapter    | Build option / runtime action                                            | Scope                                                                                                                        |
+|------------|--------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| PIX events | `TAJS_PIX_SDK_ROOT` points to extracted WinPixEventRuntime SDK           | Named native queue/pass/composition markers. Marker visibility must be checked independently in PIX and RGP.                 |
+| ADLX       | `TAJS_ADLX_SDK_ROOT`, then enable ADLX in project diagnostics            | Read-only current metrics on a worker, matched by rendering-adapter LUID. Individual unsupported metrics remain unavailable. |
+| AGS        | `TAJS_AGS_SDK_ROOT`; explicit `--diagnostics-ags-info ABSOLUTE_DLL_PATH` | Supplemental device/driver information only; it does not create an AGS device or claim extensions on the native device.      |
+| GPUPerfAPI | `TAJS_GPA_SDK_ROOT`; `TajsGpuCounters` worker                            | Explicit, separately qualified discrete hardware-counter collection. No automatic profiling clock policy.                    |
 
 SDK locations are cache settings, not checked-in vendor sources. SDK helpers/headers are not copied into the public repository. The build installs the relevant Tracy/PIX notices for the components it packages. Keep optional SDK distribution decisions separate from local evaluation.
 
