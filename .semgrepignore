@@ -1,0 +1,17 @@
+# Keep first-party runtime, tests, tooling and workflows in scope.
+# This file replaces Semgrep's default ignore list; keep exclusions narrow.
+.git/
+thirdparty/
+.codex/
+.codex-attachments/
+.idea/
+cmake-build-*/
+**/__pycache__/
+**/generated/
+# Restore common dependency and build-output exclusions without excluding tests.
+build/
+dist/
+node_modules/
+.venv/
+venv/
+vendor/

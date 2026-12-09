@@ -1,0 +1,134 @@
+{
+  "usage": "PR quality gates for TajsEngine; first matching path wins. Maintainability is advisory in GitHub during calibration.",
+  "rule_sets": [
+    {
+      "matching_content_path": "thirdparty/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "tests/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "projects/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "branding/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "engine/graphics/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "engine/renderer/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "No PR health gate; retain project analysis where applicable."
+    },
+    {
+      "matching_content_path": "engine/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": true,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "Only critical structural health rules; no perfect-health or hotspot-decline requirement."
+    },
+    {
+      "matching_content_path": "editor/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": true,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "Only critical structural health rules; no perfect-health or hotspot-decline requirement."
+    },
+    {
+      "matching_content_path": "tools/**",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": true,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      },
+      "quality_gates_doc": "Only critical structural health rules; no perfect-health or hotspot-decline requirement."
+    },
+    {
+      "matching_content_path": "**/*",
+      "quality_gates": {
+        "hotspot_decline": false,
+        "critical_health_rules": false,
+        "refactoring_goals": false,
+        "supervise_goals": false,
+        "new_code_health": false,
+        "advisory_health_rules": false,
+        "codeowners_for_critical_code": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "usage": "Calibrate C++ thresholds without disabling structural analysis; reassess scores after the policy change.",
+  "rule_sets": [
+    {
+      "matching_content_path": "engine/graphics/**",
+      "rules": [],
+      "thresholds": [
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": 25
+        }
+      ]
+    },
+    {
+      "matching_content_path": "engine/renderer/**",
+      "rules": [],
+      "thresholds": [
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": 25
+        }
+      ]
+    },
+    {
+      "matching_content_path": "tests/**",
+      "rules": [],
+      "thresholds": [
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": 25
+        }
+      ]
+    },
+    {
+      "matching_content_path": "**/*",
+      "rules": [],
+      "thresholds": [
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": 20
+        }
+      ]
+    }
+  ]
+}
