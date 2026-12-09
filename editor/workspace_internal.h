@@ -4,6 +4,7 @@
 #include "engine/scene/material_variants.h"
 
 #include "editor/workspace.h"
+#include "editor/diagnostics/diagnostics.h"
 #include "editor/workspace_layout.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
@@ -197,6 +198,11 @@ struct Workspace::State {
     void build_project_settings(Item& dialog, float width, float height, DocumentTab const& tab);
     void render_setting_row(Item& list, std::string const& id, float y, float width, std::size_t index,
                             scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit);
+    void setting_row(Item& list, std::string const& id, float y, float width, core::SettingDefinition const& definition,
+                     core::SettingValue const& value, core::SettingChoices choices,
+                     std::function<void(std::optional<std::wstring>)> commit);
+    void build_diagnostics_settings(Item& dialog, float width, float height, DocumentTab const& tab,
+                                    std::function<void(ProjectSettingsCommand)> const& edit);
     void finish_modal(unsigned choice);
     void build_header(Item& root);
     void build_document_tabs(Item& root);
@@ -232,6 +238,7 @@ struct Workspace::State {
     void paint_asset_preview(ui::DrawList& out, Box bounds, assets::AssetId asset, Icon icon, float icon_size) const;
     void build_log(Item& root, Box b);
     void build_diagnostics(Item& root, Box b);
+    void build_diagnostics_workspace(Item& root, Box b);
     void refresh_outliner();
     void refresh_log();
     void copy_log();
@@ -252,6 +259,10 @@ struct Workspace::State {
     float                                                         width = 0, height = 0;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
     bool                                                          focus_viewport = false, diagnostics_visible = false;
+    std::shared_ptr<DiagnosticsView>                              diagnostics_view;
+    std::shared_ptr<renderer::CompletedRenderFrame const>         completed_frame;
+    bool                                                          diagnostics_detached = false;
+    std::uint64_t                                                 diagnostics_revision = 0;
     ui::DockTabDrag                                               docking_drag;
     ui::PointerDrag                                               hierarchy_drag;
     scene::EntityId                                               hierarchy_target = 0;

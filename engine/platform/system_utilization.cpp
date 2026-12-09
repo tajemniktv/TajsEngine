@@ -104,6 +104,9 @@ int gpu_load(PDH_HCOUNTER const counter, std::wstring_view const adapter, std::u
 
 SystemUtilization::SystemUtilization(std::optional<LUID> adapter)
     : worker_([this, adapter](std::stop_token const& stop) {
+          LARGE_INTEGER frequency{}, previous{};
+          QueryPerformanceFrequency(&frequency);
+          frequency_.store(static_cast<std::uint64_t>(frequency.QuadPart));
           Query query;
           if (PdhOpenQueryW(nullptr, 0U, &query.handle) != ERROR_SUCCESS) {
               return;
@@ -125,14 +128,42 @@ SystemUtilization::SystemUtilization(std::optional<LUID> adapter)
           std::unique_lock             lock(mutex);
           // Rate counters need a previous sample before they can produce a formatted value.
           static_cast<void>(PdhCollectQueryData(query.handle));
+          QueryPerformanceCounter(&previous);
           while (!stop.stop_requested()) {
               static_cast<void>(wake.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; }));
               if (stop.stop_requested()) {
                   break;
               }
-              bool const collected = PdhCollectQueryData(query.handle) == ERROR_SUCCESS;
-              cpu_.store(collected ? cpu_load(cpu) : -1);
-              gpu_.store(collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1);
+              bool const    collected = PdhCollectQueryData(query.handle) == ERROR_SUCCESS;
+              auto          cpu_value = collected ? cpu_load(cpu) : -1;
+              auto          gpu_value = collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1;
+              LARGE_INTEGER sampled{};
+              QueryPerformanceCounter(&sampled);
+              sequence_.fetch_add(1);
+              cpu_.store(cpu_value);
+              gpu_.store(gpu_value);
+              interval_begin_.store(static_cast<std::uint64_t>(previous.QuadPart));
+              sampled_.store(static_cast<std::uint64_t>(sampled.QuadPart));
+              sequence_.fetch_add(1);
+              previous = sampled;
           }
       }) {}
+
+SystemLoad SystemUtilization::latest() const {
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        auto before = sequence_.load();
+        if (before & 1U) {
+            continue;
+        }
+        SystemLoad value{.cpu = cpu_.load(),
+                         .gpu = gpu_.load(),
+                         .interval_begin_qpc = interval_begin_.load(),
+                         .sampled_qpc = sampled_.load(),
+                         .qpc_frequency = frequency_.load()};
+        if (before == sequence_.load()) {
+            return value;
+        }
+    }
+    return {};
+}
 } // namespace tajs::platform

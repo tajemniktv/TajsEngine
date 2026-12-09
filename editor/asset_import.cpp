@@ -1,3 +1,5 @@
+#include "engine/core/diagnostics/diagnostics.h"
+
 #include "editor/asset_import.h"
 
 #include <stdexcept>
@@ -16,6 +18,7 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
                                                         std::filesystem::path const& source, assets::AssetKind kind,
                                                         assets::AssetId existing, bool managed, bool relink,
                                                         std::filesystem::path const& destination) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Import transaction begin", diagnostics::Category::Asset);
     if (source.empty() || pending()) {
         return std::nullopt;
     }
@@ -51,6 +54,7 @@ void AssetImport::start(scene::ProjectAuthoringSession const& session, Context c
 bool AssetImport::ready() const { return request_ && request_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
 
 std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession const& session, std::uint64_t generation) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Import transaction publication", diagnostics::Category::Asset);
     if (!ready()) {
         return std::nullopt;
     }

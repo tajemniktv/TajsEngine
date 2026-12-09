@@ -33,6 +33,12 @@ public:
     void animation_play(scene::EntityId player, bool playing);
     void animation_seek(scene::EntityId player, float seconds);
     void submitted(std::uint64_t submission) { submission_ = submission; }
+    void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
+        if (renderer_)
+            renderer_->set_diagnostic_context(context);
+    }
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->diagnostics_id() : 0; }
+    [[nodiscard]] std::uint64_t scene_image_id() const { return renderer_ ? renderer_->last_recorded_frame_id() : 0; }
     void release_inactive_resources();
     [[nodiscard]] bool has_render_resources() const { return renderer_ || image_.resource; }
     [[nodiscard]] bool wants_frame() const { return dirty_ || overlay_dirty_ || pending_.valid() || animation_pending_; }

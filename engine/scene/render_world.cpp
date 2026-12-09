@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/render_world.h"
 
 #include "engine/assets/material_edit.h"
@@ -194,6 +195,7 @@ bool needs_resolution(EntityWorld const& world) {
 }
 
 RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
         resolved.emplace();
@@ -232,6 +234,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
 }
 
 RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Graph", tajs::diagnostics::Category::Scene);
     std::optional<EntityWorld> resolved;
     if (needs_resolution(authored)) {
         resolved = resolve_compositions(authored, database).graph;

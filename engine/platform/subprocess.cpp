@@ -1,4 +1,5 @@
 #include "engine/platform/subprocess.h"
+#include "engine/core/diagnostics/diagnostics.h"
 
 #include <windows.h>
 
@@ -55,6 +56,7 @@ std::wstring quote(std::wstring const& argument) {
 
 ProcessResult run_process(std::filesystem::path const& executable, std::span<std::wstring const> arguments,
                           std::filesystem::path const& working_directory, std::chrono::milliseconds timeout) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Process.Run", tajs::diagnostics::Category::Asset);
     if (!executable.is_absolute() || !std::filesystem::is_regular_file(executable) || timeout.count() <= 0) {
         throw std::invalid_argument("A subprocess needs an existing absolute executable and a positive timeout.");
     }
@@ -129,7 +131,10 @@ ProcessResult run_process(std::filesystem::path const& executable, std::span<std
     };
     for (;;) {
         drain();
-        auto const status = WaitForSingleObject(process.get(), 20);
+        auto const status = [&] {
+            TAJS_PROFILE_WAIT("Process.Wait");
+            return WaitForSingleObject(process.get(), 20);
+        }();
         if (status == WAIT_OBJECT_0)
             break;
         if (status == WAIT_FAILED)

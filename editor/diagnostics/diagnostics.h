@@ -1,0 +1,117 @@
+#pragma once
+
+#include "engine/core/diagnostics/session.h"
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/vendor_telemetry.h"
+#include "engine/platform/diagnostics/process_metrics.h"
+#include "engine/platform/system_utilization.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
+#include "engine/scene/render_settings.h"
+
+#include <deque>
+#include <functional>
+#include <future>
+#include <map>
+
+namespace tajs::editor {
+enum class DiagnosticsPage { Overview, Timeline, Cpu, Gpu, Presentation, Startup, Memory, Shaders, Messages, Captures, Device };
+enum class DiagnosticsAction { Record, Stop, Export, ExportStartup, NextFrame, ArmSpike, RefreshCaptures, Compare, OpenCaptureFolder };
+
+struct DiagnosticsCapture {
+    std::filesystem::path directory;
+    std::string           name;
+    bool                  incomplete = false;
+};
+
+struct DiagnosticsView {
+    DiagnosticsPage                                                   page = DiagnosticsPage::Overview;
+    float                                                             scroll_y = 0;
+    bool                                                              frozen = false;
+    bool                                                              armed_spike = false;
+    bool                                                              next_frame = false;
+    std::optional<std::uint64_t>                                      host_filter;
+    std::optional<std::uint64_t>                                      view_filter;
+    std::shared_ptr<diagnostics::Snapshot const>                      live;
+    std::shared_ptr<diagnostics::Snapshot const>                      frozen_snapshot;
+    std::deque<std::shared_ptr<renderer::CompletedRenderFrame const>> render_frames;
+    std::shared_ptr<renderer::CompletedRenderFrame const>             selected_render;
+    diagnostics::SessionProgress                                      session;
+    scene::DiagnosticsSettings                                        settings;
+    platform::ProcessMetrics                                          process;
+    platform::SystemLoad                                              system;
+    graphics::VendorTelemetrySnapshot                                 vendor;
+    std::optional<graphics::VideoMemoryBudget>                        local_memory;
+    std::optional<graphics::VideoMemoryBudget>                        nonlocal_memory;
+    graphics::UploadStagingStats                                      upload;
+    graphics::DeviceCapabilities                                      caps;
+    std::vector<std::pair<std::string, std::string>>                  device;
+    std::vector<DiagnosticsCapture>                                   captures;
+    std::optional<std::size_t>                                        compare_before;
+    std::optional<std::size_t>                                        compare_after;
+    std::shared_ptr<diagnostics::SessionComparison const>             comparison;
+    std::function<void(DiagnosticsAction)>                            command;
+    std::string                                                       message;
+    bool                                                              worker_busy = false;
+    std::uint64_t                                                     revision = 0;
+
+    [[nodiscard]] diagnostics::Snapshot const* snapshot() const { return (frozen ? frozen_snapshot : live).get(); }
+    [[nodiscard]] std::shared_ptr<renderer::CompletedRenderFrame const> selected_frame() const;
+    void freeze(bool value);
+};
+
+// The editor thread owns this controller. Producer callbacks only write to the
+// engine recorder. Snapshot copies and disk work stay outside render recording.
+class EditorDiagnostics {
+public:
+    explicit EditorDiagnostics(graphics::Device& device, std::filesystem::path capture_root, std::filesystem::path shaders);
+    ~EditorDiagnostics();
+    [[nodiscard]] std::shared_ptr<DiagnosticsView> const& view() const { return view_; }
+    void configure(scene::ProjectRenderSettings const& settings, std::filesystem::path project, std::uint64_t generation, bool unsaved);
+    void consume(std::shared_ptr<renderer::CompletedRenderFrame const> frame);
+    void register_view(std::uint64_t view, std::string source);
+    bool poll(platform::SystemLoad system, bool visible);
+    void action(DiagnosticsAction action);
+    [[nodiscard]] renderer::RenderDiagnosticContext context(std::uint64_t host, std::uint64_t view, std::uint64_t update) const;
+    [[nodiscard]] std::uint64_t settings_revision() const { return settings_revision_; }
+    [[nodiscard]] diagnostics::CaptureManifest manifest() const;
+
+private:
+    struct WorkerResult {
+        std::vector<DiagnosticsCapture>                       captures;
+        std::shared_ptr<diagnostics::SessionComparison const> comparison;
+        std::string                                           message;
+    };
+    std::filesystem::path next_directory(std::string_view kind) const;
+    void start_capture(bool triggered, bool next_frame);
+    void export_history(bool startup);
+    void refresh_captures();
+    void sample_telemetry();
+    void check_spikes(diagnostics::Snapshot const& snapshot);
+
+    graphics::Device&                        device_;
+    std::filesystem::path                    root_;
+    std::filesystem::path                    project_;
+    std::filesystem::path                    shaders_;
+    scene::ProjectRenderSettings             project_settings_;
+    std::uint64_t                            generation_ = 0;
+    std::uint64_t                            settings_revision_ = 0;
+    std::map<std::uint64_t, std::string>     view_sources_;
+    std::shared_ptr<DiagnosticsView>         view_ = std::make_shared<DiagnosticsView>();
+    std::unique_ptr<graphics::AdlxTelemetry> adlx_;
+    platform::ProcessMetricsSampler          process_;
+    std::future<WorkerResult>                worker_;
+    diagnostics::Tick                        next_poll_ = 0;
+    diagnostics::Tick                        next_telemetry_ = 0;
+    diagnostics::Id                          session_seen_ = 0;
+    std::uint64_t                            spike_frame_sequence_ = 0;
+    std::uint64_t                            last_vendor_qpc_ = 0;
+    bool                                     configured_ = false;
+    bool                                     unsaved_ = true;
+};
+
+void apply_diagnostics_policy(scene::DiagnosticsSettings const& settings);
+double completed_scene_ms(renderer::CompletedRenderFrame const& frame);
+// Worker-only finalizer: snapshots are immutable and remain valid after the renderer closes.
+void finalize_render_manifest(diagnostics::CaptureManifest& manifest, std::uint64_t after_completion = 0, diagnostics::Tick begin = 0,
+                              diagnostics::Tick end = 0);
+} // namespace tajs::editor

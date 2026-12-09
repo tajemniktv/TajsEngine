@@ -409,6 +409,10 @@ LevelDocumentViewState& Workspace::State::level_view() {
 }
 
 void Workspace::State::update_title() const {
+    if (diagnostics_detached) {
+        window.title(L"Diagnostics");
+        return;
+    }
     auto const* tab = active_tab();
     window.title(tab ? tab->title + (tab->dirty ? L" * - TajsEngine" : L" - TajsEngine") : L"TajsEngine");
 }
@@ -679,9 +683,10 @@ void Workspace::State::build_viewport(Item& root) {
     };
     auto& performance = root.add(std::move(badge));
     label(performance, "viewport.timing", {.x = 10.0F, .y = 0.0F, .width = performance_width - 18.0F, .height = 24.0F}, timing, live, true);
-    if (gpu_timings) {
+    tooltips["viewport.timing"] = L"CPU cadence between host Present returns; not observed display FPS.";
+    if (gpu_timings && (!diagnostics_view || diagnostics_view->settings.show_hud)) {
         label(performance, "viewport.gpu_timing", {.x = 10.0F, .y = 22.0F, .width = performance_width - 18.0F, .height = 18.0F},
-              gpu_timing.empty() ? L"GPU —" : gpu_timing);
+              gpu_timing.empty() ? L"Scene GPU —" : gpu_timing);
     }
 
     bool const  stack_fallback = !performance_on_top && available < performance_width + gap + 154.0F;
@@ -873,6 +878,7 @@ void Workspace::State::arrange_workspace() {
     if (!rebuild) {
         return;
     }
+    TAJS_PROFILE_SCOPE_CATEGORY("UI layout and widgets", diagnostics::Category::Editor);
     auto const begin = std::chrono::steady_clock::now();
     rebuild = false;
     tooltips.clear();
@@ -882,7 +888,10 @@ void Workspace::State::arrange_workspace() {
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
     auto const* tab = active_tab();
-    if (preferences_view) {
+    if (diagnostics_detached && diagnostics_view) {
+        regions_.viewport = {};
+        build_diagnostics_workspace(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F});
+    } else if (preferences_view) {
         float const top = preferences_detached ? 3.F : 86.F;
         if (!preferences_detached) {
             build_header(root);
@@ -996,6 +1005,7 @@ bool Workspace::caption_maximize(Point p) const {
 std::optional<ui::Rect> Workspace::text_caret() const { return state_->controls.text_caret(); }
 
 DrawList const& Workspace::draw_list() {
+    TAJS_PROFILE_SCOPE_CATEGORY("UI draw list", diagnostics::Category::Editor);
     auto& s = *state_;
     s.arrange_workspace();
     if (s.repaint || (s.tree.dirty() & Dirty::Paint) != Dirty::None) {
@@ -1238,7 +1248,9 @@ void Workspace::set_system_load(platform::SystemLoad value) {
 
 void Workspace::set_presentation_rate(double fps) {
     auto& s = *state_;
-    auto  rate = fps > 0.0 ? std::format(L"Editor {:.0f} FPS", fps) : L"Editor FPS —";
+    auto  rate = s.diagnostics_view && !s.diagnostics_view->settings.show_hud ? std::wstring{}
+                 : fps > 0.0                                                  ? std::format(L"Host CPU {:.0f}/s", fps)
+                                                                              : L"Host CPU cadence —";
     if (rate != s.timing) {
         s.timing = std::move(rate);
         if (auto* readout = s.tree.find("viewport.timing")) {
@@ -1248,22 +1260,32 @@ void Workspace::set_presentation_rate(double fps) {
     }
 }
 
-void Workspace::set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned samples) {
-    auto&      s = *state_;
-    auto const provider = renderer::provider_label(plan.output_producer.effective);
-    bool const diagnostics_layout = s.diagnostics_visible && s.timings.available != timings.available;
-    bool const diagnostics_changed =
+void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> completed) {
+    if (!completed) {
+        return;
+    }
+    auto& s = *state_;
+    if (s.completed_frame == completed) {
+        return;
+    }
+    s.completed_frame = std::move(completed);
+    auto const& timings = s.completed_frame->timings;
+    auto const& plan = s.completed_frame->plan;
+    auto const  samples = s.completed_frame->path_samples_total;
+    auto const  provider = renderer::provider_label(plan.output_producer.effective);
+    bool const  diagnostics_layout = s.diagnostics_visible && s.timings.available != timings.available;
+    bool const  diagnostics_changed =
         s.diagnostics_visible && (diagnostics_layout || s.timings.milliseconds != timings.milliseconds || s.provider != provider);
     s.timings = timings;
     s.provider = provider;
-    std::wstring gpu_timing = L"GPU —";
+    std::wstring gpu_timing = s.diagnostics_view && !s.diagnostics_view->settings.show_hud ? L"" : L"Scene GPU —";
     std::wstring sample_progress;
     if (plan.available() && plan.path_transport) {
         sample_progress = std::format(L"{} spp", samples);
     }
-    if (plan.available() && s.gpu_timings) {
+    if (plan.available() && s.gpu_timings && (!s.diagnostics_view || s.diagnostics_view->settings.show_hud)) {
         if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
-            gpu_timing = std::format(L"GPU {:.2f} ms", ms);
+            gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
         }
     }
     std::wstring fallback;
@@ -1297,6 +1319,22 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
             }
         }
         s.request(diagnostics_layout);
+    }
+}
+
+void Workspace::bind_diagnostics(std::shared_ptr<DiagnosticsView> view, bool detached) {
+    state_->diagnostics_view = std::move(view);
+    state_->diagnostics_detached = detached;
+    state_->request();
+}
+
+void Workspace::refresh_diagnostics() {
+    auto& s = *state_;
+    if (s.diagnostics_view && s.diagnostics_revision != s.diagnostics_view->revision) {
+        s.diagnostics_revision = s.diagnostics_view->revision;
+        if (s.diagnostics_detached || s.diagnostics_visible) {
+            s.request();
+        }
     }
 }
 

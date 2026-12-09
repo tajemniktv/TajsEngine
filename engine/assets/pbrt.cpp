@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/pbrt.h"
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
@@ -1789,6 +1790,7 @@ ModelSource Reader::read(bool) {
 } // namespace
 
 ModelSource load_pbrt(Path const& path, ModelSourceFile const& observe, bool include_unused_images, ModelImportOptions options) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.PBRT", tajs::diagnostics::Category::Asset);
     return Reader(std::filesystem::weakly_canonical(std::filesystem::absolute(path)), observe, options).read(include_unused_images);
 }
 } // namespace tajs::assets

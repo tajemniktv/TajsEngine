@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/gltf_codecs.h"
 #include "engine/core/log.h"
@@ -1932,6 +1933,7 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
 
 GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe, bool include_unused_external_images,
                     ModelImportOptions import_options) try {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.glTF", tajs::diagnostics::Category::Asset);
     auto const bytes = read_bytes(path, max_payload_bytes);
     if (observe) {
         observe(path.filename(), bytes);

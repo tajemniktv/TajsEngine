@@ -6,6 +6,8 @@
 
 #include <filesystem>
 #include <map>
+#include <string>
+#include <vector>
 
 namespace tajs::graphics {
 class Device;
@@ -21,9 +23,16 @@ private:
     friend class Renderer;
 
     [[nodiscard]] PrimitivePipelines geometry(ID3D12PipelineState* triangles) const;
+    void prepare_ray_diagnostics(graphics::Device& device);
+    std::filesystem::path                                                                      shader_directory_;
+    std::string                                                                                material_shader_suffix_;
+    std::vector<std::byte>                                                                     root_signature_bytes_;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC                                                         ray_diagnostic_template_{};
     std::map<ID3D12PipelineState*, std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 2>> topology_pipelines_;
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> ray_diagnostic_root_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> path_counter_pipeline_, path_opaque_counter_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
         outline_pipeline_, overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_,
         material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_,

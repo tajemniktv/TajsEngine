@@ -3,16 +3,25 @@
 
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/diagnostics/gpu_markers.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <deque>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
+#include <type_traits>
 
 namespace tajs::renderer {
+struct RendererDiagnosticState {
+    std::deque<std::shared_ptr<CompletedRenderFrame const>> frames;
+};
 namespace {
 using namespace DirectX;
 using namespace frame_layout;
@@ -20,6 +29,107 @@ using graphics::check;
 using graphics::Device;
 using scene::Bounds;
 using scene::Camera;
+
+std::mutex                                              completed_history_mutex;
+std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
+std::uint64_t                                           completion_sequence = 0;
+
+std::uint64_t camera_identity(Camera const& camera) {
+    // Hash each semantic component, never object padding or a transient pointer.
+    std::array const floats{camera.position.x,
+                            camera.position.y,
+                            camera.position.z,
+                            camera.yaw,
+                            camera.pitch,
+                            camera.roll,
+                            camera.near_distance_m,
+                            camera.far_distance_m,
+                            camera.vertical_fov_degrees,
+                            camera.aspect_ratio,
+                            camera.orthographic_width_m,
+                            camera.orthographic_height_m,
+                            camera.medium_absorption.x,
+                            camera.medium_absorption.y,
+                            camera.medium_absorption.z,
+                            camera.medium_scattering.x,
+                            camera.medium_scattering.y,
+                            camera.medium_scattering.z,
+                            camera.medium_anisotropy};
+    std::uint64_t    hash = 14695981039346656037ULL;
+    auto             mix = [&](std::uint32_t word) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            hash ^= (word >> shift) & 255U;
+            hash *= 1099511628211ULL;
+        }
+    };
+    for (float value : floats)
+        mix(std::bit_cast<std::uint32_t>(value));
+    mix(static_cast<std::uint32_t>(camera.projection_kind));
+    mix(camera.reflected_y ? 1U : 0U);
+    return hash == 0 ? 1 : hash;
+}
+
+std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    auto          mix = [&](auto value) {
+        std::uint32_t word;
+        if constexpr (std::is_same_v<decltype(value), float>)
+            word = std::bit_cast<std::uint32_t>(value);
+        else
+            word = static_cast<std::uint32_t>(value);
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            hash ^= (word >> shift) & 255U;
+            hash *= 1099511628211ULL;
+        }
+    };
+    for (auto const* options : {&plan.requested, &plan.effective}) {
+        auto const& o = *options;
+        mix(o.technique);
+        mix(o.output);
+        mix(o.ambient_occlusion);
+        mix(o.ray_ambient_occlusion);
+        mix(o.screen_reflections);
+        mix(o.hybrid_reflections);
+        mix(o.temporal_antialiasing);
+        mix(o.exposure_ev);
+        mix(o.ao_radius);
+        mix(o.ao_intensity);
+        mix(o.reflection_range);
+        mix(o.reflection_strength);
+        mix(o.shadow_filter_scale);
+        mix(o.gpu_frustum_culling);
+        mix(o.gpu_occlusion_culling);
+        mix(o.visibility_buffer);
+        mix(o.reference_samples);
+        mix(o.continuous_reference);
+        mix(o.reference_bounces);
+        mix(o.reference_samples_per_frame);
+        mix(o.reference_denoise);
+        mix(o.diffuse_probes);
+        mix(o.probe_spacing);
+        mix(o.probe_radius);
+        mix(o.probe_strength);
+        mix(o.software_primary);
+        mix(o.path_transport);
+        mix(o.probe_updates_per_frame);
+        mix(o.fsr_quality);
+        mix(o.fsr_sharpness);
+        mix(o.frame_generation);
+        mix(o.descriptor_binding);
+    }
+    for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
+                               &plan.reconstruction}) {
+        mix(choice->requested);
+        mix(choice->effective);
+        mix(choice->fallback);
+    }
+    mix(plan.path_transport);
+    mix(plan.shared_surfaces);
+    mix(plan.complex_path_transport);
+    mix(plan.raster_path_primary);
+    mix(instrumented);
+    return hash == 0 ? 1 : hash;
+}
 
 struct FrameConstants {
     XMFLOAT4X4                    view_projection;
@@ -111,11 +221,130 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
     }
     return resources ? resources : std::make_shared<RenderResources>(device);
 }
+
+void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<graphics::GpuTimestamps> const& timestamps,
+                           std::shared_ptr<RayCounters> const& ray_counters, std::shared_ptr<RendererDiagnosticState> const& destination,
+                           graphics::SubmissionSnapshot const& submission) {
+    frame->submission = submission;
+    frame->recording_id = submission.recording_id;
+    frame->submission_id = submission.submission_id;
+    frame->fence_value = submission.fence_value;
+    frame->completed_ns = submission.completed_ns;
+    frame->status = submission.complete() && submission.error == graphics::SubmissionError::None ? diagnostics::Status::Valid
+                    : submission.phase == graphics::SubmissionPhase::Canceled                    ? diagnostics::Status::Canceled
+                                                                                                 : diagnostics::Status::Error;
+    if (submission.complete()) {
+        try {
+            frame->gpu = timestamps->read_result(submission.calibration);
+        } catch (...) {
+            frame->gpu.status = diagnostics::Status::Error;
+        }
+    } else {
+        frame->gpu.status = frame->status;
+    }
+    if (ray_counters) {
+        if (submission.complete()) {
+            try {
+                frame->ray_counters = ray_counters->read();
+            } catch (...) {
+                frame->ray_counters.status = diagnostics::Status::Error;
+            }
+        } else
+            frame->ray_counters.status = frame->status;
+        for (unsigned index = 0; index < ray_counter_count; ++index) {
+            auto counter = diagnostics::make_event(diagnostics::EventKind::Counter, diagnostics::Category::Render, ray_counter_names[index],
+                                                   "Instrumented software shader; not a baseline timing or hardware counter");
+            counter.frame_id = frame->frame_id;
+            counter.related_id = submission.submission_id;
+            counter.value = frame->ray_counters.values[index];
+            counter.status = frame->ray_counters.status;
+            diagnostics::set_unit(counter, "count");
+            static_cast<void>(diagnostics::record(counter));
+        }
+    }
+    frame->gpu.intervals.resize(stages.size(), frame->gpu.status);
+    frame->gpu.milliseconds.resize(stages.size());
+    double gpu_ms = 0;
+    for (unsigned index = 0; index < stages.size(); ++index) {
+        if (!frame->plan.passes[index].execute) {
+            frame->gpu.intervals[index] =
+                frame->plan.passes[index].required ? diagnostics::Status::Cached : diagnostics::Status::NotRecorded;
+            frame->gpu.milliseconds[index] = 0;
+        }
+        auto const valid = frame->gpu.intervals[index] == diagnostics::Status::Valid;
+        frame->timings.available[index] = valid;
+        frame->timings.milliseconds[index] = valid ? frame->gpu.milliseconds[index] : 0;
+        gpu_ms += frame->timings.milliseconds[index];
+        auto event =
+            diagnostics::make_event(diagnostics::EventKind::GpuPass, diagnostics::Category::Render, stages[index].key, frame->integrator);
+        event.frame_id = frame->frame_id;
+        event.related_id = submission.submission_id;
+        event.status = frame->gpu.intervals[index];
+        event.value = frame->timings.milliseconds[index];
+        diagnostics::set_unit(event, "ms");
+        event.payload[2] = frame->gpu.frequency;
+        event.payload[3] = submission.queue_id;
+        if (frame->gpu.ticks.size() > index + 1U) {
+            event.payload[0] = frame->gpu.ticks[index];
+            event.payload[1] = frame->gpu.ticks[index + 1U];
+        }
+        static_cast<void>(diagnostics::record(event));
+    }
+    diagnostics::FrameSummary summary;
+    summary.id = frame->frame_id;
+    summary.view_id = frame->context.view_id;
+    summary.host_id = frame->context.host_id;
+    summary.update_id = frame->context.update_id;
+    summary.project_generation = frame->context.project_generation;
+    summary.renderer_id = frame->renderer_id;
+    summary.recording_id = frame->recording_id;
+    summary.submission_id = frame->submission_id;
+    summary.fence_value = frame->fence_value;
+    summary.scene_image_id = frame->frame_id;
+    summary.settings_revision = frame->render_settings_identity;
+    summary.scene_revision = frame->scene_revision;
+    summary.camera_revision = frame->context.camera_revision;
+    summary.begin = frame->record_begin_ticks;
+    summary.end = frame->record_end_ticks;
+    summary.kind = diagnostics::FrameKind::Scene;
+    summary.status = frame->status;
+    summary.gpu_status = frame->gpu.status;
+    summary.cpu_elapsed_ms = diagnostics::milliseconds(summary.begin, summary.end);
+    summary.gpu_elapsed_ms = gpu_ms;
+    summary.width = frame->render_width;
+    summary.height = frame->render_height;
+    summary.sample_begin = frame->path_sample_begin;
+    summary.sample_end = frame->path_samples_total;
+    auto const label = std::string("Scene.") + frame->integrator + (frame->ray_counters.instrumented ? ".instrumented" : "");
+    std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
+    static_cast<void>(diagnostics::record(summary));
+    {
+        std::lock_guard lock(completed_history_mutex);
+        frame->completion_sequence = ++completion_sequence;
+        completed_history.push_back(frame);
+        if (completed_history.size() > 512)
+            completed_history.pop_front();
+    }
+    destination->frames.push_back(std::move(frame));
+    constexpr std::size_t history_capacity = 256;
+    if (destination->frames.size() > history_capacity)
+        destination->frames.pop_front();
+}
 } // namespace
+
+std::vector<std::shared_ptr<CompletedRenderFrame const>> completed_diagnostics_history(std::uint64_t after_completion) {
+    std::lock_guard                                          lock(completed_history_mutex);
+    std::vector<std::shared_ptr<CompletedRenderFrame const>> result;
+    for (auto const& frame : completed_history)
+        if (frame->completion_sequence > after_completion)
+            result.push_back(frame);
+    return result;
+}
 
 Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
                    scene::DescriptorBinding const descriptor_binding)
-    : graphics_(graphics), resources_(resources_for(graphics, std::move(resources))), descriptor_binding_(descriptor_binding),
+    : graphics_(graphics), diagnostic_state_(std::make_shared<RendererDiagnosticState>()),
+      resources_(resources_for(graphics, std::move(resources))), descriptor_binding_(descriptor_binding),
       material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
@@ -128,6 +357,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       pipelines_(graphics, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
       depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
       fsr_(graphics, assets, srvs_, fsr_output_srv) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Initialize", diagnostics::Category::Startup);
     auto& device = graphics.native();
     frame_slots_.reserve(graphics::CommandQueue::slot_count);
     for (unsigned index = 0U; index < graphics::CommandQueue::slot_count; ++index) {
@@ -160,6 +390,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
 }
 
 Renderer::~Renderer() {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Destroy", diagnostics::Category::Render);
     try {
         graphics_.wait_idle();
     } catch (...) {
@@ -168,20 +399,28 @@ Renderer::~Renderer() {
 }
 
 Renderer::FrameSlot::FrameSlot(Device& device)
-    : timestamps(device, static_cast<unsigned>(Stage::Count)),
+    : timestamps(std::make_shared<graphics::GpuTimestamps>(device, static_cast<unsigned>(Stage::Count))),
       constants(graphics::create_buffer(device.native(), frame_buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                         L"Frame constants")),
       preview_constants(graphics::create_buffer(device.native(), frame_buffer_bytes, D3D12_HEAP_TYPE_UPLOAD,
                                                 D3D12_RESOURCE_STATE_GENERIC_READ, L"Display and overlay constants")) {}
 
-void Renderer::FrameSlot::read_timings(PassTimings& timings) const {
-    timestamps.read(timings.milliseconds, timings.available);
-    for (unsigned index = 0U; index < stages.size(); ++index) {
-        if (!stages[index]) {
-            timings.milliseconds[index] = 0.0;
-            timings.available[index] = false;
-        }
-    }
+void Renderer::collect_diagnostics() {
+    graphics_.collect_diagnostics();
+    if (auto latest = latest_completed_frame())
+        timings_ = latest->timings;
+}
+
+std::shared_ptr<CompletedRenderFrame const> Renderer::latest_completed_frame() const {
+    return diagnostic_state_->frames.empty() ? nullptr : diagnostic_state_->frames.back();
+}
+
+std::vector<std::shared_ptr<CompletedRenderFrame const>> Renderer::diagnostics_history(std::uint64_t after_frame) const {
+    std::vector<std::shared_ptr<CompletedRenderFrame const>> result;
+    for (auto const& frame : diagnostic_state_->frames)
+        if (frame->frame_id > after_frame)
+            result.push_back(frame);
+    return result;
 }
 
 FrameOptions frame_options(scene::RenderSettings const& settings) {
@@ -222,6 +461,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
     if (std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
@@ -239,6 +479,7 @@ SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool cons
 }
 
 SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PublishWorld", diagnostics::Category::Scene);
     auto const publication = scene_.publish(std::move(world), ray_queries, shadows_);
     if (publication.radiance_changed || publication.temporal_changed) {
         history_.scene_changed(publication.temporal_changed);
@@ -249,10 +490,13 @@ SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool 
     } else if (!publication.probe_dirty_bounds.empty()) {
         probes_.invalidate(publication.probe_dirty_bounds, publication.probe_shadow_range);
     }
+    ++scene_revision_;
+    scene_upload_stats_ = publication.stats;
     return publication.stats;
 }
 
 void Renderer::resize(unsigned const width, unsigned const height) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Resize", diagnostics::Category::Render);
     if (width == targets_.display_width_ && height == targets_.display_height_)
         return;
     if (targets_.resize(width, height)) {
@@ -263,11 +507,14 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 }
 
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Prepare", diagnostics::Category::Render);
     if (requested.descriptor_binding != descriptor_binding_) {
         throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
     }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
+    if (graphics::graphics_diagnostics_options().ray_counters && frame_uses_path_transport(requested))
+        pipelines_.prepare_ray_diagnostics(graphics_);
     if (terrain_source_) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
@@ -299,17 +546,22 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
     prepare(camera, requested);
-    auto const slot = graphics_.command_slot();
     static_cast<void>(graphics_.begin());
-    record(camera, requested, selection, overlay);
+    try {
+        record(camera, requested, selection, overlay);
+    } catch (...) {
+        graphics_.cancel_recording();
+        throw;
+    }
     bool const wait = execution == FrameExecution::Wait;
     graphics_.submit(wait);
-    if (wait) {
-        frame_slots_[slot].read_timings(timings_);
-    }
+    collect_diagnostics();
 }
 
 void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const* selection, std::span<OverlayTriangle const> overlay) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
+    auto const begin_ticks = diagnostics::now();
+    auto const begin_ns = graphics::diagnostics_nanoseconds();
     if (requested.descriptor_binding != descriptor_binding_) {
         throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
     }
@@ -318,25 +570,53 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
     }
     lighting_draws_ = {};
-    auto const        ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
-                                  : scene_.has_ray_geometry() ? RaySceneStatus::Populated
-                                                              : RaySceneStatus::Empty;
-    FrameAvailability availability{.ray_scene = ray_scene,
-                                   .has_instances = scene_.has_instances(),
-                                   .has_local_shadow_views = shadows_.has_local_views(),
-                                   .directional_shadow_cached = shadows_.directional_ready(),
-                                   .local_shadows_cached = shadows_.local_ready(),
-                                   .has_view_layers = scene_.has_view_layers(),
-                                   .fsr_available = fsr_.active(),
-                                   .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
-                                   .presentation_inputs = fsr_.inputs_ready(),
-                                   .has_nontriangles = scene_.has_nontriangles(),
-                                   .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
-                                                            camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
-                                                            camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
-                                                            camera.medium_scattering.z > 0.F,
-                                   .has_complex_path_transport = scene_.has_complex_path_transport()};
-    auto              plan = make_frame_plan(requested, availability);
+    auto recorded = std::make_shared<CompletedRenderFrame>();
+    struct FinishRecording {
+        CompletedRenderFrame& frame;
+        ~FinishRecording() {
+            if (frame.record_end_ticks == 0) {
+                frame.record_end_ticks = diagnostics::now();
+                frame.record_end_ns = graphics::diagnostics_nanoseconds();
+            }
+        }
+    } finish_recording{*recorded};
+    recorded->renderer_id = diagnostics_id_;
+    recorded->frame_id = diagnostics::next_id();
+    recorded->scene_revision = scene_revision_;
+    auto const adapter = graphics_.native().GetAdapterLuid();
+    recorded->adapter_luid_low = adapter.LowPart;
+    recorded->adapter_luid_high = static_cast<std::uint32_t>(adapter.HighPart);
+    recorded->context = diagnostic_context_;
+    recorded->context.camera_revision = camera_identity(camera);
+    recorded->camera = camera;
+    recorded->record_begin_ticks = begin_ticks;
+    recorded->record_begin_ns = begin_ns;
+    recorded->cpu_frequency = diagnostics::clock_provider().frequency;
+    recorded->cpu_clock_domain = diagnostics::clock_provider().domain;
+    recorded->render_width = targets_.width_;
+    recorded->render_height = targets_.height_;
+    recorded->display_width = targets_.display_width_;
+    recorded->display_height = targets_.display_height_;
+    graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
+    auto const              ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
+                                        : scene_.has_ray_geometry() ? RaySceneStatus::Populated
+                                                                    : RaySceneStatus::Empty;
+    FrameAvailability       availability{.ray_scene = ray_scene,
+                                         .has_instances = scene_.has_instances(),
+                                         .has_local_shadow_views = shadows_.has_local_views(),
+                                         .directional_shadow_cached = shadows_.directional_ready(),
+                                         .local_shadows_cached = shadows_.local_ready(),
+                                         .has_view_layers = scene_.has_view_layers(),
+                                         .fsr_available = fsr_.active(),
+                                         .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
+                                         .presentation_inputs = fsr_.inputs_ready(),
+                                         .has_nontriangles = scene_.has_nontriangles(),
+                                         .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
+                                                                  camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
+                                                                  camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
+                                                                  camera.medium_scattering.z > 0.F,
+                                         .has_complex_path_transport = scene_.has_complex_path_transport()};
+    auto                    plan = make_frame_plan(requested, availability);
     if (plan.pass(Stage::Shadow).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
         availability.directional_shadow_cached = shadows_.directional_ready();
@@ -448,101 +728,149 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     surface_instances_address_ = plan.executes(Stage::Surface) ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
     srvs_.begin_frame(graphics_.command_slot(), &list);
-    if (slot.submitted) {
-        slot.read_timings(timings_);
+    collect_diagnostics();
+    slot.timestamps->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
+    recorded->recording_id = graphics_.recording_snapshot().recording_id;
+    recorded->plan = plan;
+    recorded->path_sample_begin = history_.path_samples();
+    recorded->path_samples_generated = samples_this_frame;
+    recorded->path_samples_total = history_.path_samples() + samples_this_frame;
+    recorded->integrator = plan.path_transport ? (plan.complex_path_transport ? "optical_media" : "opaque_vacuum") : "none";
+    auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && accumulate;
+    recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
+    recorded->ray_counters.instrumented = instrument_rays;
+    recorded->render_settings_identity = settings_identity(plan, instrument_rays);
+    std::shared_ptr<RayCounters> counters;
+    if (instrument_rays) {
+        pipelines_.prepare_ray_diagnostics(graphics_);
+        if (!slot.ray_counters)
+            slot.ray_counters = std::make_shared<RayCounters>(graphics_);
+        counters = slot.ray_counters;
     }
+    if (plan.path_transport)
+        recorded->shader_variant = std::string(plan.complex_path_transport ? "TraceReference" : "TraceReferenceOpaque") +
+                                   (instrument_rays ? "Counters" : "") + pipelines_.material_shader_suffix_ + ".dxil";
+    graphics_.observe_recording(
+        [recorded, timestamps = slot.timestamps, counters, destination = diagnostic_state_](auto const& submission) {
+            complete_render_frame(recorded, timestamps, counters, destination, submission);
+        });
+    graphics::GpuStageEvents stage_events(list);
+    auto                     stamp_stage = [&](Stage stage) {
+        auto const index = static_cast<unsigned>(stage);
+        slot.timestamps->stamp(list, index);
+        char const* name = nullptr;
+        if (stage != Stage::Count && plan.executes(stage)) {
+            name = stages[index].key;
+            if (stage == Stage::Reference)
+                name = instrument_rays
+                           ? (plan.complex_path_transport ? "reference.optical_media.instrumented" : "reference.opaque_vacuum.instrumented")
+                           : (plan.complex_path_transport ? "reference.optical_media" : "reference.opaque_vacuum");
+        }
+        stage_events.next(name, recorded->frame_id);
+    };
     write_constants(*slot.constants.Get(), std::as_bytes(std::span(&frame, 1U)));
     camera_culling_ = plan.executes(Stage::Culling);
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Culling));
+    stamp_stage(Stage::Culling);
     if (camera_culling_) {
         scene_.cull(list, frame.view_projection);
     }
 
     bind_view(list, slot.constants->GetGPUVirtualAddress());
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Shadow));
+    stamp_stage(Stage::Shadow);
     if (plan.update_directional_shadow) {
         shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get());
     }
     if (plan.update_local_shadows) {
         shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::DepthPrepass));
+    stamp_stage(Stage::DepthPrepass);
     if (plan.executes(Stage::DepthPrepass)) {
         draw_camera_depth(list, plan);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::DepthPyramid));
+    stamp_stage(Stage::DepthPyramid);
     if (plan.executes(Stage::DepthPyramid)) {
         depth_pyramid_.record(list, *targets_.view_depth_.Get());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::OcclusionCulling));
+    stamp_stage(Stage::OcclusionCulling);
     if (plan.executes(Stage::OcclusionCulling)) {
         scene_.cull(list, frame.view_projection, &depth_pyramid_, options.gpu_frustum_culling);
         camera_culling_ = true;
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Surface));
+    stamp_stage(Stage::Surface);
     if (plan.executes(Stage::Surface)) {
         draw_surfaces(list, plan, centered_inverse_projection);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Visibility));
+    stamp_stage(Stage::Visibility);
     if (plan.executes(Stage::Visibility)) {
         draw_visibility(list, options, view_projection);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Occlusion));
+    stamp_stage(Stage::Occlusion);
     if (plan.executes(Stage::Occlusion)) {
         draw_occlusion(list, projection, inverse_view, options);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Probes));
+    stamp_stage(Stage::Probes);
     if (plan.executes(Stage::Probes)) {
         probes_.record(list, *pipelines_.probe_pipeline_.Get());
         viewport(list, targets_.width_, targets_.height_);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Lighting));
+    stamp_stage(Stage::Lighting);
     if (plan.executes(Stage::Lighting)) {
         draw_lighting(list, options, centered_inverse_projection);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Reflections));
+    stamp_stage(Stage::Reflections);
     if (plan.executes(Stage::Reflections)) {
         draw_reflections(list, view_projection, options.hybrid_reflections);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Materials));
+    stamp_stage(Stage::Materials);
     if (plan.executes(Stage::Materials)) {
         draw_material_preview(list, options);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Reference));
+    stamp_stage(Stage::Reference);
     if (accumulate) {
         auto* pipeline = plan.complex_path_transport ? pipelines_.path_pipeline_.Get() : pipelines_.path_opaque_pipeline_.Get();
+        if (counters) {
+            counters->begin(list);
+            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+            list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
+            pipeline =
+                plan.complex_path_transport ? pipelines_.path_counter_pipeline_.Get() : pipelines_.path_opaque_counter_pipeline_.Get();
+        }
         history_.record_path(list, centered_inverse_projection, *pipeline);
+        if (counters) {
+            counters->resolve(list);
+            bind_view(list, slot.constants->GetGPUVirtualAddress());
+        }
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Denoise));
+    stamp_stage(Stage::Denoise);
     if (plan.executes(Stage::Denoise)) {
         history_.record_denoise(list, *pipelines_.path_denoise_pipeline_.Get(), accumulate);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Composition));
+    stamp_stage(Stage::Composition);
     if (plan.executes(Stage::Composition)) {
         compose_radiance(list, plan);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::ViewLayers));
+    stamp_stage(Stage::ViewLayers);
     if (plan.executes(Stage::ViewLayers)) {
         draw_view_layers(list, options, camera_view);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Reconstruction));
+    stamp_stage(Stage::Reconstruction);
     if (temporal) {
         history_.record_temporal(list, *pipelines_.temporal_pipeline_.Get());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Upscaling));
+    stamp_stage(Stage::Upscaling);
     if (plan.executes(Stage::Upscaling)) {
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
                     *targets_.motion_.Get(), camera, options);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::PresentationInputs));
+    stamp_stage(Stage::PresentationInputs);
     if (plan.executes(Stage::PresentationInputs) && !plan.executes(Stage::Upscaling)) {
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
                     *targets_.motion_.Get(), camera, options);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Preview));
+    stamp_stage(Stage::Preview);
     viewport(list, targets_.display_width_, targets_.display_height_);
     auto const reference = plan.path_transport;
     auto const source = plan.executes(Stage::Upscaling)     ? fsr_output_srv
@@ -568,15 +896,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         draw_preview(list, plan, preview, nullptr, {}, PreviewLayer::Scene);
         draw_preview(list, plan, preview, selection, overlay, PreviewLayer::Overlay);
     }
-    slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Count));
+    stamp_stage(Stage::Count);
     if (plan.executes(Stage::Surface)) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
-    slot.timestamps.resolve(list);
-    for (unsigned index = 0U; index < slot.stages.size(); ++index) {
-        slot.stages[index] = plan.passes[index].execute;
-    }
-    slot.submitted = true;
+    slot.timestamps->resolve(list);
     shadows_.finish_frame(plan.update_directional_shadow, plan.update_local_shadows);
     if (plan.executes(Stage::Surface)) {
         finish_surface_frame(frame.view_projection);
@@ -588,14 +912,32 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     last_camera_ = camera;
     last_preview_inputs_ = preview;
     last_plan_ = plan;
+    recorded->workload = {.instances = scene_.instance_count(),
+                          .lights = scene_.light_count(),
+                          .meshes = scene_upload_stats_.meshes_in_use,
+                          .mesh_uploads = scene_upload_stats_.mesh_uploads,
+                          .texture_uploads = scene_upload_stats_.texture_uploads,
+                          .instance_upload_bytes = scene_upload_stats_.instance_bytes,
+                          .lighting_triangle_draws = lighting_draws_.geometry.triangles,
+                          .lighting_line_draws = lighting_draws_.geometry.lines,
+                          .lighting_point_draws = lighting_draws_.geometry.points,
+                          .lighting_indirect_draws = lighting_draws_.geometry.indirect,
+                          .lighting_fullscreen_draws = lighting_draws_.fullscreen_resolves,
+                          .pixel_samples = std::uint64_t{targets_.width_} * targets_.height_ * samples_this_frame};
+    recorded->record_end_ticks = diagnostics::now();
+    recorded->record_end_ns = graphics::diagnostics_nanoseconds();
+    last_recorded_frame_id_ = recorded->frame_id;
+    last_recorded_context_ = recorded->context;
 }
 
 void Renderer::record_preview_overlay(Bounds const* selection, std::span<OverlayTriangle const> const overlay) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PreviewOverlay", diagnostics::Category::Render);
     if (!last_plan_.executes(Stage::Preview)) {
         return;
     }
-    auto&      list = graphics_.recording_list();
-    auto const slot = graphics_.command_slot();
+    auto&                   list = graphics_.recording_list();
+    graphics::GpuEventScope marker(list, "Renderer.PreviewOverlay", last_recorded_frame_id_);
+    auto const              slot = graphics_.command_slot();
     srvs_.begin_frame(slot, &list);
     auto&          constants = *frame_slots_[slot].preview_constants.Get();
     FrameConstants display{};
@@ -618,10 +960,10 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
     }
 }
 
-void Renderer::bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const constants) const {
+void Renderer::bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const constants, bool ray_diagnostics) const {
     std::array const heaps{srvs_.native(), material_samplers_.native()};
     list.SetDescriptorHeaps(graphics::d3d_uint<heaps.size()>(), heaps.data());
-    list.SetGraphicsRootSignature(pipelines_.root_.Get());
+    list.SetGraphicsRootSignature(ray_diagnostics ? pipelines_.ray_diagnostic_root_.Get() : pipelines_.root_.Get());
     list.SetGraphicsRootConstantBufferView(0U, constants);
     // A list can record multiple views that have identical root signatures but different heaps.
     for (auto const slot : {1U, 3U, 4U, 5U, 6U}) {
@@ -664,6 +1006,10 @@ std::optional<graphics::FrameGenerationInput> Renderer::frame_generation_inputs(
         return std::array{result.x, result.y, result.z};
     };
     graphics::FrameGenerationInput input{};
+    input.scene_image_id = last_recorded_frame_id_;
+    input.renderer_id = diagnostics_id_;
+    input.view_id = last_recorded_context_.view_id;
+    input.host_id = last_recorded_context_.host_id;
     input.depth = fsr_.depth();
     input.motion = fsr_.motion();
     input.render_width = size.render_width;

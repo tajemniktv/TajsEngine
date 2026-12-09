@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "workloads": [
+    {
+      "name": "cornell-reference",
+      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--path-samples", "64", "--path-bounces", "3", "--linear"],
+      "warmup_scene_frames": 8,
+      "require_linear_output": true,
+      "phase": "progressive_reference_first_64_samples",
+      "timeout_seconds": 600,
+      "quality_policy": "compare exact raw linear PFM at the same 64 samples and three bounces",
+      "cache_state": "fresh process; driver and disk caches retained"
+    },
+    {
+      "name": "cornell-lighting-startup",
+      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--output", "lighting", "--linear"],
+      "warmup_scene_frames": 0,
+      "require_linear_output": true,
+      "phase": "first_lighting_capture",
+      "timeout_seconds": 600,
+      "quality_policy": "raw linear PFM with the project's exact settings; startup scenario, not warmed throughput",
+      "cache_state": "fresh process; driver and disk caches retained"
+    }
+  ]
+}

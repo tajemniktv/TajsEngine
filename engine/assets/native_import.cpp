@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_import.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/obj.h"
@@ -456,6 +457,7 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
 }
 
 AssetId import_model_composition(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
@@ -643,6 +645,7 @@ bool is_model_source(fs::path const& path) {
 
 ModelSource load_model_source(fs::path const& path, ModelSourceFile const& observe, bool const include_unused_images,
                               ModelImportOptions options) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Source", tajs::diagnostics::Category::Asset);
     auto const extension = path.extension().wstring();
     if (_wcsicmp(extension.c_str(), L".obj") == 0) {
         return load_obj(path, observe, include_unused_images, options);

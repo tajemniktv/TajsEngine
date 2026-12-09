@@ -1,4 +1,9 @@
+#ifndef TAJS_RAY_DIAGNOSTICS
+#define TAJS_RAY_DIAGNOSTICS 0
+#endif
+
 import frame.frame_data;
+import diagnostics.ray_counters;
 import frame.primary_surface;
 import transport.ray_query;
 import transport.ray_surface;
@@ -115,6 +120,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
 float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
         uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel)
 {
+    ray_counter_add(8u);
     float3 radiance = 0.0;
     float3 throughput = 1.0;
     PathMedium media[path_medium_capacity] = {};
@@ -135,6 +141,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
     // an independent finite budget so a depth-one path can cross an entire fog slab.
     [loop] for (uint step = 0u; step < bounce_limit + (medium_transport ? 64u : 0u); ++step)
     {
+        ray_counter_add(9u);
         RayHit hit = {};
         RaySurfaceMaterial material = {};
         bool found = false;
@@ -210,6 +217,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
                 throughput *= flight.weight;
                 if (flight.scattered)
                 {
+                    ray_counter_add(11u);
                     const float strength = pbr_max_component(throughput);
                     if (!(strength > 0.0) || !all(isfinite(throughput)))
                     {
@@ -229,6 +237,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
                         const float survival = clamp(strength, 0.05, 0.95);
                         if (path_random(random_state) >= survival)
                         {
+                            ray_counter_add(12u);
                             break;
                         }
                         throughput /= survival;
@@ -354,10 +363,12 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
             const float survival = clamp(strength, 0.05, 0.95);
             if (path_random(random_state) >= survival)
             {
+                ray_counter_add(12u);
                 break;
             }
             throughput /= survival;
         }
+        ray_counter_add(10u);
         ++bounce;
         primary_leg = false;
         origin = hit.position + material.geometric_normal * (changes_side ? -bias : bias);
@@ -413,3 +424,15 @@ float4 TraceReferenceOpaque(float4 position : SV_Position, float2 uv : TEXCOORD0
 {
     return trace_reference<false>(position, uv);
 }
+
+#if TAJS_RAY_DIAGNOSTICS
+float4 TraceReferenceCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return trace_reference<true>(position, uv);
+}
+
+float4 TraceReferenceOpaqueCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return trace_reference<false>(position, uv);
+}
+#endif

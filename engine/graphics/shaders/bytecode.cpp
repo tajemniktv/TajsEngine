@@ -1,11 +1,15 @@
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
 
 #include <fstream>
 #include <stdexcept>
 
 namespace tajs::graphics {
 std::vector<std::byte> load_shader(std::filesystem::path const& path) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Shader.Bytecode.Read", diagnostics::Category::Shader);
+    diagnostics::Scope detail("Shader.Bytecode.File", diagnostics::Category::Shader);
+    detail.detail(path.filename().string());
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     auto const    length = static_cast<std::streamoff>(input.tellg());
     if (length <= 0) {

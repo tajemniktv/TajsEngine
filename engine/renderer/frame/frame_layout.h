@@ -73,6 +73,7 @@ constexpr unsigned primary_vertex_modulation_srv = lights_srv + (145U - 116U);
 constexpr unsigned advanced_materials_srv = lights_srv + (146U - 116U);
 constexpr unsigned scene_table_size = 147U - 116U;
 constexpr unsigned surface_instances_root = 9;
+constexpr unsigned ray_diagnostics_root = surface_instances_root + 1;
 constexpr unsigned path_color_srv = lights_srv + scene_table_size;
 constexpr unsigned temporal_color_srv = path_color_srv + 2;
 constexpr unsigned temporal_depth_srv = temporal_color_srv + 2;

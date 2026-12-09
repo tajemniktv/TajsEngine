@@ -59,6 +59,8 @@ public:
     void draw_shadows(ID3D12GraphicsCommandList& list) const;
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
+    [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
+    [[nodiscard]] std::size_t light_count() const { return lights_.size(); }
     [[nodiscard]] bool has_nontriangles() const;
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }

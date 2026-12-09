@@ -1,11 +1,17 @@
 #include "engine/graphics/commands/command_queue.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/gpu_markers.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 
 #include <stdexcept>
 
 namespace tajs::graphics {
-CommandQueue::CommandQueue(ID3D12Device& device) : fence_(device) {
+CommandQueue::CommandQueue(ID3D12Device& device) : device_(device), queue_id_(diagnostics::next_id()), fence_(device) {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Create", diagnostics::Category::Startup);
     constexpr auto                     type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     constexpr D3D12_COMMAND_QUEUE_DESC queue_desc{
         .Type = type, .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE, .NodeMask = 0U};
@@ -19,6 +25,18 @@ CommandQueue::CommandQueue(ID3D12Device& device) : fence_(device) {
     }
 }
 
+CommandQueue::~CommandQueue() {
+    // Device destruction is the final ownership boundary. Never map queries whose
+    // completion is unknown, even when a failure occurred after ExecuteCommandLists.
+    for (auto const& batch : pending_) {
+        if (batch->lifecycle.snapshot().phase == SubmissionPhase::Recording)
+            batch->lifecycle.cancel(0, diagnostics_nanoseconds());
+        else
+            batch->lifecycle.lost(diagnostics_nanoseconds());
+        publish_batch(batch);
+    }
+}
+
 std::uint64_t CommandQueue::timestamp_frequency() const {
     UINT64 frequency = 0U;
     check(queue_->GetTimestampFrequency(&frequency), "Get graphics timestamp frequency");
@@ -26,6 +44,7 @@ std::uint64_t CommandQueue::timestamp_frequency() const {
 }
 
 void CommandQueue::prepare_slot() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.PrepareSlot", diagnostics::Category::Submit);
     if (state_ != State::Idle) {
         throw std::logic_error("The graphics queue cannot start a new command list.");
     }
@@ -34,6 +53,7 @@ void CommandQueue::prepare_slot() {
     }
     auto& slot = slots_[slot_];
     fence_.wait(slot.fence);
+    collect_diagnostics();
     slot.fence = 0U;
     slot.resources.clear();
     collect_retired();
@@ -57,6 +77,9 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
     if (state_ == State::Recording) {
         // The direct queue executes in order. This slot's fence also covers earlier uses.
         keep_alive(resources);
+        for (auto* resource : resources)
+            if (resource)
+                record_resource_retirement(*resource, active_->lifecycle.snapshot().recording_id, 0);
         return;
     }
     if (state_ != State::Idle) {
@@ -64,6 +87,9 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
     }
     collect_retired();
     auto const fence = fence_.latest();
+    for (auto* resource : resources)
+        if (resource)
+            record_resource_retirement(*resource, 0, fence);
     if (resources.empty() || fence_.completed() >= fence) {
         return;
     }
@@ -95,16 +121,30 @@ void CommandQueue::collect_retired() {
 }
 
 ID3D12GraphicsCommandList& CommandQueue::begin() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Begin", diagnostics::Category::Submit);
     prepare_slot();
-    auto const& slot = slots_[slot_];
+    auto& slot = slots_[slot_];
     state_ = State::Failed;
     check(slot.allocator->Reset(), "Reset command allocator");
     check(slot.list->Reset(slot.allocator.Get(), nullptr), "Reset command list");
+    auto       batch = std::make_shared<DiagnosticBatch>(queue_id_, diagnostics::next_id(), diagnostics_nanoseconds());
+    auto const options = graphics_diagnostics_options();
+    if (options.gpu_timestamps) {
+        if (!slot.envelope)
+            slot.envelope = std::make_shared<GpuTimestamps>(device_, timestamp_frequency(), 1U);
+        batch->envelope = slot.envelope;
+    }
+    pending_.push_back(batch);
+    active_ = std::move(batch);
     state_ = State::Recording;
+    active_->marker = begin_gpu_event(*slot.list.Get(), "GPU.Submission.Envelope", active_->lifecycle.snapshot().recording_id);
+    if (active_->envelope)
+        active_->envelope->stamp(*slot.list.Get(), 0);
     return *slot.list.Get();
 }
 
 ID3D12GraphicsCommandList* CommandQueue::try_begin() {
+    collect_diagnostics();
     if (state_ != State::Idle) {
         throw std::logic_error("The graphics queue cannot start a new command list.");
     }
@@ -122,30 +162,90 @@ ID3D12GraphicsCommandList& CommandQueue::recording_list() const {
 }
 
 void CommandQueue::execute() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Execute", diagnostics::Category::Submit);
     auto& list = recording_list();
     state_ = State::Failed;
-    check(list.Close(), "Close command list");
+    if (active_->envelope) {
+        active_->envelope->stamp(list, 1);
+        active_->envelope->resolve(list);
+    }
+    if (active_->marker)
+        end_gpu_event(list);
+    active_->marker = false;
+    HRESULT const closed = list.Close();
+    if (FAILED(closed)) {
+        active_->lifecycle.cancel(closed, diagnostics_nanoseconds());
+        collect_diagnostics();
+        check(closed, "Close command list");
+    }
+    GpuClockCalibration calibration;
+    calibration.queue_id = queue_id_;
+    if (active_->envelope) {
+        calibration.gpu_frequency = timestamp_frequency();
+        LARGE_INTEGER cpu_frequency{};
+        if (QueryPerformanceFrequency(&cpu_frequency))
+            calibration.cpu_frequency = static_cast<std::uint64_t>(cpu_frequency.QuadPart);
+        calibration.collection_begin_ns = diagnostics_nanoseconds();
+        calibration.valid =
+            SUCCEEDED(queue_->GetClockCalibration(&calibration.gpu_ticks, &calibration.cpu_ticks)) && calibration.cpu_frequency != 0;
+        calibration.collection_end_ns = diagnostics_nanoseconds();
+        auto correlation =
+            diagnostics::make_event(diagnostics::EventKind::ClockCalibration, diagnostics::Category::Submit, "GPU.Queue.ClockCalibration",
+                                    "GPU ticks paired with Windows QPC; collection bracket is CPU monotonic nanoseconds");
+        correlation.related_id = active_->lifecycle.snapshot().recording_id;
+        correlation.status = calibration.valid ? diagnostics::Status::Valid : diagnostics::Status::Unsupported;
+        correlation.payload = {calibration.gpu_ticks, calibration.cpu_ticks, calibration.gpu_frequency, calibration.cpu_frequency};
+        correlation.value = static_cast<double>(calibration.collection_end_ns - calibration.collection_begin_ns);
+        diagnostics::set_unit(correlation, "collection_ns");
+        static_cast<void>(diagnostics::record(correlation));
+    }
+    active_->lifecycle.calibration(calibration);
     ID3D12CommandList* const command_list = &list;
     queue_->ExecuteCommandLists(1U, &command_list);
+    active_->lifecycle.executed(diagnostics::next_id(), diagnostics_nanoseconds());
+    last_batch_ = active_;
     state_ = State::Submitted;
+    auto event = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Executed");
+    event.id = active_->lifecycle.snapshot().submission_id;
+    event.related_id = active_->lifecycle.snapshot().recording_id;
+    event.payload = {queue_id_, 0, calibration.gpu_ticks, calibration.cpu_ticks};
+    static_cast<void>(diagnostics::record(event));
 }
 
 void CommandQueue::retire(bool const wait) {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Retire", diagnostics::Category::Submit);
     if (state_ != State::Submitted) {
         throw std::logic_error("There is no submitted graphics command list to retire.");
     }
     state_ = State::Failed;
-    slots_[slot_].fence = fence_.signal(*queue_.Get());
+    try {
+        slots_[slot_].fence = fence_.signal(*queue_.Get());
+        active_->lifecycle.fenced(slots_[slot_].fence);
+    } catch (...) {
+        active_->lifecycle.fail(SubmissionError::FenceSignal, 0);
+        throw;
+    }
+    active_.reset();
     slot_ = (slot_ + 1U) % slot_count;
     prepared_ = false;
     state_ = State::Idle;
     if (wait) {
-        wait_idle();
+        // The Device still has to attach Present/validation errors. Collection
+        // happens after that, even if the fence is already complete here.
+        fence_.wait(fence_.latest());
     }
 }
 
 void CommandQueue::wait_idle() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.WaitIdle", diagnostics::Category::Wait);
+    if (active_ && active_->lifecycle.snapshot().phase == SubmissionPhase::Executed) {
+        // Recover an executed-but-unfenced batch. A later successful signal on
+        // this queue covers its commands; an unrelated old fence does not.
+        state_ = State::Submitted;
+        retire(false);
+    }
     fence_.wait(fence_.latest());
+    collect_diagnostics();
     for (auto& slot : slots_) {
         if (slot.fence != 0U) {
             slot.resources.clear();
@@ -153,5 +253,102 @@ void CommandQueue::wait_idle() {
         }
     }
     collect_retired();
+}
+
+void CommandQueue::observe_recording(CompletionObserver observer) {
+    static_cast<void>(recording_list());
+    active_->observers.push_back(std::move(observer));
+}
+
+SubmissionSnapshot CommandQueue::recording_snapshot() const {
+    static_cast<void>(recording_list());
+    return active_->lifecycle.snapshot();
+}
+
+void CommandQueue::note_submission_error(SubmissionError error, std::int64_t code) noexcept {
+    if (last_batch_)
+        last_batch_->lifecycle.fail(error, code);
+}
+
+void CommandQueue::cancel_recording() {
+    if (state_ != State::Recording)
+        throw std::logic_error("Only unsubmitted graphics recording can be canceled.");
+    if (active_->marker)
+        end_gpu_event(*slots_[slot_].list.Get());
+    static_cast<void>(slots_[slot_].list->Close());
+    active_->lifecycle.cancel(0, diagnostics_nanoseconds());
+    active_.reset();
+    state_ = State::Idle;
+    prepared_ = false;
+    collect_diagnostics();
+}
+
+void CommandQueue::collect_diagnostics() {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Diagnostics.Collect", diagnostics::Category::Capture);
+    auto completed = std::uint64_t{0};
+    try {
+        completed = fence_.completed();
+    } catch (...) {
+        for (auto const& batch : pending_)
+            batch->lifecycle.lost(diagnostics_nanoseconds());
+        while (!pending_.empty()) {
+            auto batch = std::move(pending_.front());
+            pending_.pop_front();
+            publish_batch(batch);
+        }
+        throw;
+    }
+    for (auto it = pending_.begin(); it != pending_.end();) {
+        auto const& lifecycle = (*it)->lifecycle;
+        if (!lifecycle.snapshot().terminal())
+            static_cast<void>((*it)->lifecycle.complete(completed, diagnostics_nanoseconds()));
+        if (!lifecycle.snapshot().terminal()) {
+            ++it;
+            continue;
+        }
+        auto batch = std::move(*it);
+        it = pending_.erase(it);
+        publish_batch(batch);
+    }
+}
+
+void CommandQueue::publish_batch(std::shared_ptr<DiagnosticBatch> const& batch) noexcept {
+    auto const& snapshot = batch->lifecycle.snapshot();
+    auto event = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Terminal");
+    event.related_id = snapshot.submission_id ? snapshot.submission_id : snapshot.recording_id;
+    event.status = snapshot.complete()                           ? diagnostics::Status::Valid
+                   : snapshot.phase == SubmissionPhase::Canceled ? diagnostics::Status::Canceled
+                                                                 : diagnostics::Status::Error;
+    event.payload = {snapshot.queue_id, snapshot.recording_id, snapshot.fence_value, static_cast<std::uint64_t>(snapshot.error)};
+    static_cast<void>(diagnostics::record(event));
+    if (snapshot.complete() && batch->envelope) {
+        try {
+            auto const timing = batch->envelope->read_result(snapshot.calibration);
+            auto gpu = diagnostics::make_event(diagnostics::EventKind::GpuPass, diagnostics::Category::Render, "GPU.Submission.Envelope");
+            gpu.related_id = snapshot.submission_id;
+            gpu.status = timing.status;
+            gpu.value = timing.milliseconds.front();
+            diagnostics::set_unit(gpu, "ms");
+            gpu.payload = {timing.ticks.front(), timing.ticks.back(), timing.frequency, snapshot.queue_id};
+            static_cast<void>(diagnostics::record(gpu));
+        } catch (...) {
+            auto error = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Device,
+                                                 "GPU.Submission.TimestampReadFailed");
+            error.status = diagnostics::Status::Error;
+            error.related_id = snapshot.submission_id;
+            static_cast<void>(diagnostics::record(error));
+        }
+    }
+    for (auto const& observer : batch->observers) {
+        try {
+            observer(snapshot);
+        } catch (...) {
+            auto error =
+                diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Device, "GPU.Submission.ObserverFailed");
+            error.status = diagnostics::Status::Error;
+            error.related_id = snapshot.recording_id;
+            static_cast<void>(diagnostics::record(error));
+        }
+    }
 }
 } // namespace tajs::graphics

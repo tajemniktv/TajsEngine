@@ -4,6 +4,7 @@
 #include "engine/graphics/presentation/swap_chain.h"
 #include "engine/platform/window.h"
 #include "engine/ui/windows_automation.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 
 #include <chrono>
 
@@ -18,7 +19,7 @@ struct ImageBinding;
 namespace tajs::editor {
 class AssetThumbnails;
 
-enum class WindowRole { Main, Document, Preferences };
+enum class WindowRole { Main, Document, Preferences, Diagnostics };
 
 struct WindowExtent {
     SIZE  client{};
@@ -59,6 +60,10 @@ public:
     bool                                 viewport_waits_for_ui = false;
     bool                                 dirty = true;
     bool                                 closing = false;
+    renderer::RenderDiagnosticContext    diagnostic_context;
+    std::uint64_t                        scene_renderer_id = 0;
+    std::uint64_t                        scene_image_id = 0;
+    std::uint64_t                        last_presented_image_id = 0;
 
 private:
     friend class EditorWindows;

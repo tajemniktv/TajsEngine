@@ -20,6 +20,7 @@ public:
 
 private:
     ID3D12Device&                       device_;
+    std::uint64_t                       diagnostics_id_;
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     HANDLE                              event_ = nullptr;
     std::uint64_t                       value_ = 0;

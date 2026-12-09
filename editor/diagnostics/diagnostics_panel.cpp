@@ -1,0 +1,624 @@
+#include "editor/workspace_internal.h"
+
+#include "editor/scene_tools.h"
+#include "engine/graphics/diagnostics/options.h"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <map>
+#include <set>
+
+namespace tajs::editor {
+namespace {
+using namespace tajs::diagnostics;
+struct Readout {
+    std::wstring name;
+    std::wstring value;
+    bool         heading = false;
+    bool         warning = false;
+    double       bar_begin = 0;
+    double       bar_size = 0;
+};
+using Readouts = std::vector<Readout>;
+
+std::wstring bytes(std::uint64_t value) { return std::format(L"{:.2f} MiB", static_cast<double>(value) / (1024.0 * 1024.0)); }
+std::wstring yes(bool value) { return value ? L"On" : L"Off"; }
+std::wstring elapsed(double value) { return std::format(L"{:.3f} ms", value); }
+void heading(Readouts& rows, std::wstring name, std::wstring detail = {}) { rows.push_back({std::move(name), std::move(detail), true}); }
+void row(Readouts& rows, std::wstring name, std::wstring value, bool warning = false) {
+    rows.push_back({std::move(name), std::move(value), false, warning});
+}
+bool matches_frame(FrameSummary const& frame, DiagnosticsView const& state) {
+    return (!state.host_filter || frame.host_id == *state.host_filter) && (!state.view_filter || frame.view_id == *state.view_filter);
+}
+FrameSummary const* last_frame(Snapshot const* snapshot, FrameKind kind, DiagnosticsView const& state) {
+    if (snapshot) {
+        for (auto frame = snapshot->frames.rbegin(); frame != snapshot->frames.rend(); ++frame) {
+            if (frame->kind == kind && frame->status == Status::Valid && matches_frame(*frame, state)) {
+                return &*frame;
+            }
+        }
+    }
+    return nullptr;
+}
+std::wstring frame_name(FrameKind kind) {
+    switch (kind) {
+        case FrameKind::Editor:
+            return L"CPU update";
+        case FrameKind::Scene:
+            return L"Scene";
+        case FrameKind::Composition:
+            return L"Composition";
+        case FrameKind::Present:
+            return L"Present call";
+        case FrameKind::Display:
+            return L"Observed display";
+    }
+    return L"Frame";
+}
+std::wstring age(std::uint64_t end, std::uint64_t frequency, unsigned stale_ms) {
+    if (end == 0 || frequency == 0) {
+        return L"Not sampled";
+    }
+    LARGE_INTEGER current{};
+    QueryPerformanceCounter(&current);
+    auto const milliseconds =
+        current.QuadPart >= static_cast<LONGLONG>(end)
+            ? 1000.0 * static_cast<double>(static_cast<std::uint64_t>(current.QuadPart) - end) / static_cast<double>(frequency)
+            : 0.0;
+    return std::format(L"{:.0f} ms old{}", milliseconds, milliseconds > stale_ms ? L" · stale" : L"");
+}
+void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& frame) {
+    heading(rows, L"Selected completed render", std::format(L"Renderer {} / frame {}", frame.renderer_id, frame.frame_id));
+    row(rows, L"Owner at recording",
+        std::format(L"Host {} · view {} · update {}", frame.context.host_id, frame.context.view_id, frame.context.update_id));
+    row(rows, L"Submission",
+        std::format(L"Recording {} · submission {} · fence {}", frame.recording_id, frame.submission_id, frame.fence_value));
+    row(rows, L"Configuration",
+        std::format(L"Project {} · settings {} · scene {}", frame.context.project_generation, frame.context.settings_revision,
+                    frame.scene_revision));
+    row(rows, L"Resolution",
+        std::format(L"Render {} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width,
+                    frame.display_height));
+    row(rows, L"Path sample batch",
+        std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
+                    frame.path_samples_total));
+    row(rows, L"Integrator", wide(frame.integrator));
+    row(rows, L"Shader variant", wide(frame.shader_variant));
+    row(rows, L"GPU measurement", wide(status_name(frame.gpu.status)));
+    row(rows, L"Clock calibration",
+        frame.gpu.calibration.valid ? std::format(L"Queue {} · GPU {} Hz · CPU {} Hz · bracket {}–{} ns", frame.gpu.calibration.queue_id,
+                                                  frame.gpu.calibration.gpu_frequency, frame.gpu.calibration.cpu_frequency,
+                                                  frame.gpu.calibration.collection_begin_ns, frame.gpu.calibration.collection_end_ns)
+                                    : L"Not recorded · GPU and CPU timelines are not overlaid");
+    row(rows, L"Submitted scene",
+        std::format(L"{} instances · {} meshes · {} lights", frame.workload.instances, frame.workload.meshes, frame.workload.lights));
+    row(rows, L"Scene uploads",
+        std::format(L"{} meshes · {} textures · {} instance bytes", frame.workload.mesh_uploads, frame.workload.texture_uploads,
+                    frame.workload.instance_upload_bytes));
+}
+void overview(Readouts& rows, DiagnosticsView const& state) {
+    auto const* snapshot = state.snapshot();
+    heading(rows, L"Live measurements", state.frozen ? L"Analysis selection frozen; collection continues" : L"Recent bounded history");
+    auto const* update = last_frame(snapshot, FrameKind::Editor, state);
+    row(rows, L"CPU editor update", update ? elapsed(update->cpu_elapsed_ms) : L"Not recorded",
+        update && update->cpu_elapsed_ms > state.settings.cpu_budget_ms);
+    auto const* present = last_frame(snapshot, FrameKind::Present, state);
+    row(rows, L"Present API call CPU", present ? elapsed(present->cpu_elapsed_ms) : L"Not recorded");
+    auto const frame = state.selected_frame();
+    row(rows, L"Completed scene GPU stages",
+        frame ? frame->gpu.status == Status::Valid ? elapsed(completed_scene_ms(*frame)) : wide(status_name(frame->gpu.status))
+              : L"Pending",
+        frame && completed_scene_ms(*frame) > state.settings.gpu_budget_ms);
+    row(rows, L"Observed display cadence", L"Not recorded · Present return is a CPU boundary");
+    row(rows, L"Tracy", !tracy_compiled() ? L"Not compiled" : tracy_connected() ? L"Connected" : L"Available · waiting for a client");
+    if (snapshot) {
+        auto const& stats = snapshot->statistics;
+        row(rows, L"Retained native history",
+            std::format(L"{} events · {} frame summaries", snapshot->events.size(), snapshot->frames.size()));
+        row(rows, L"Retention and drops",
+            std::format(L"{} overwritten events · {} overwritten frames · {} queue overflows", stats.events_overwritten,
+                        stats.frames_overwritten, stats.event_queue_overflows + stats.frame_queue_overflows),
+            stats.event_queue_overflows != 0 || stats.frame_queue_overflows != 0 || stats.contention_drops != 0);
+        row(rows, L"Staging capacity",
+            std::format(L"{} events · {} frame summaries", stats.event_staging_capacity, stats.frame_staging_capacity));
+        row(rows, L"Recorder publication overhead",
+            std::format(L"{} calls · {:.3f} ms total · {:.3f} ms max", stats.observer_calls, milliseconds(0, stats.observer_ticks),
+                        milliseconds(0, stats.observer_max_ticks)));
+    }
+    if (frame) {
+        selected_frame_rows(rows, *frame);
+    }
+    heading(rows, L"Budgets", L"Annotations; rendering quality is unchanged");
+    row(rows, L"CPU / scene GPU", elapsed(state.settings.cpu_budget_ms) + L" / " + elapsed(state.settings.gpu_budget_ms));
+}
+void cpu_rows(Readouts& rows, DiagnosticsView const& state) {
+    struct Aggregate {
+        unsigned count = 0;
+        double   total = 0;
+        double   maximum = 0;
+    };
+    std::map<std::string, Aggregate> groups;
+    auto const*                      snapshot = state.snapshot();
+    if (snapshot) {
+        for (auto const& event : snapshot->events) {
+            if ((event.kind != EventKind::CpuSpan && event.kind != EventKind::CpuWait) || event.status != Status::Valid) {
+                continue;
+            }
+            auto&      value = groups[event.label.data()];
+            auto const duration = milliseconds(event.begin, event.end);
+            ++value.count;
+            value.total += duration;
+            value.maximum = std::max(value.maximum, duration);
+        }
+    }
+    heading(rows, L"Native CPU phases", L"Elapsed spans include waits and descheduling; nested totals overlap");
+    std::vector<std::pair<std::string, Aggregate>> ordered(groups.begin(), groups.end());
+    std::ranges::sort(ordered, [](auto const& a, auto const& b) { return a.second.total > b.second.total; });
+    for (auto const& [name, value] : ordered) {
+        row(rows, wide(name),
+            std::format(L"{} calls · mean {:.3f} ms · max {:.3f} ms · total {:.3f} ms", value.count, value.total / value.count,
+                        value.maximum, value.total));
+    }
+    if (ordered.empty()) {
+        row(rows, L"CPU scopes", L"No completed scopes in the retained selection");
+    }
+    row(rows, L"Active / ready / blocked CPU", L"Requires OS scheduler evidence; not inferred from elapsed scopes");
+    row(rows, L"Detailed zones, stacks and locks",
+        tracy_compiled() ? L"Connect Tracy for an explicit detailed recording" : L"Tracy backend is not compiled");
+}
+void timeline(Readouts& rows, DiagnosticsView const& state, bool startup) {
+    auto const* snapshot = state.snapshot();
+    heading(rows, startup ? L"Startup and transitions" : L"Coarse CPU timeline",
+            L"CPU clock domain; GPU intervals remain separate unless calibrated");
+    if (!snapshot) {
+        row(rows, L"History", L"Waiting for a recorder snapshot");
+        return;
+    }
+    auto const window_ticks =
+        static_cast<Tick>(static_cast<long double>(state.settings.graph_window_ms) * snapshot->clock.frequency / 1000.L);
+    Tick                                   begin = snapshot->captured_at > window_ticks ? snapshot->captured_at - window_ticks : 0;
+    std::vector<diagnostics::Event const*> events;
+    for (auto const& event : snapshot->events) {
+        if (startup ? event.category == Category::Startup : event.end >= begin) {
+            if (event.kind != EventKind::Counter) {
+                events.push_back(&event);
+            }
+        }
+    }
+    if (events.empty()) {
+        row(rows, L"History",
+            startup ? L"No retained startup events · history may have expired or collection was disabled"
+                    : L"No events in the selected window");
+        return;
+    }
+    std::ranges::sort(events, {}, [](diagnostics::Event const* event) { return event->begin; });
+    if (startup) {
+        begin = events.front()->begin;
+    }
+    Tick const   end = startup ? std::max(events.back()->end, events.back()->begin + 1U) : snapshot->captured_at;
+    double const span = static_cast<double>(std::max<Tick>(1, end - begin));
+    if (events.size() > 200) {
+        row(rows, L"Visible rows", L"Newest 200 events; export preserves the retained raw series");
+        events.erase(events.begin(), events.end() - 200);
+    }
+    for (auto const* event : events) {
+        double const position = static_cast<double>(event->begin >= begin ? event->begin - begin : 0) / span;
+        double const duration = static_cast<double>(event->end >= event->begin ? event->end - event->begin : 0) / span;
+        rows.push_back({wide(event->label.data()),
+                        std::format(L"{} · {:.3f} ms · thread {} · flow {}", wide(status_name(event->status)),
+                                    milliseconds(event->begin, event->end), event->thread, event->related_id),
+                        false, event->status == Status::Error || event->status == Status::Dropped, position, duration});
+    }
+}
+void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
+    auto const frame = state.selected_frame();
+    if (!frame) {
+        heading(rows, L"GPU stages", L"Waiting for a completed render frame");
+        return;
+    }
+    selected_frame_rows(rows, *frame);
+    heading(rows, L"Requested and effective methods", L"Metadata belongs to this completed frame");
+    std::array const choices{std::pair{L"Output", frame->plan.output_producer},       std::pair{L"Primary visibility", frame->plan.primary},
+                             std::pair{L"Shadows", frame->plan.visibility},           std::pair{L"AO", frame->plan.occlusion},
+                             std::pair{L"Reflections", frame->plan.reflections},      std::pair{L"Diffuse GI", frame->plan.diffuse},
+                             std::pair{L"Reconstruction", frame->plan.reconstruction}};
+    for (auto const& [name, choice] : choices) {
+        row(rows, name,
+            std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
+                        choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));
+    }
+    heading(rows, L"Scene stage intervals", L"Excludes UI composition and display latency");
+    double const total = completed_scene_ms(*frame);
+    for (std::size_t index = 0; index < frame->timings.available.size(); ++index) {
+        auto const& pass = frame->plan.passes[index];
+        auto const  measured = frame->timings.available[index];
+        auto const  name = renderer::stages[index].label;
+        rows.push_back({std::wstring(name),
+                        measured        ? elapsed(frame->timings.milliseconds[index])
+                        : pass.execute  ? L"Not recorded"
+                        : pass.required ? L"Cached / reused"
+                                        : L"Not required",
+                        false, false, 0, measured && total > 0 ? frame->timings.milliseconds[index] / total : 0});
+    }
+}
+void presentation(Readouts& rows, DiagnosticsView const& state) {
+    heading(rows, L"Image and presentation lineage", L"Composition and Present records are CPU-side evidence");
+    row(rows, L"Displayed / dropped frames", L"Not observed in-process · correlate an external PresentMon trace");
+    auto const* snapshot = state.snapshot();
+    unsigned    shown = 0;
+    if (snapshot) {
+        for (auto entry = snapshot->frames.rbegin(); entry != snapshot->frames.rend() && shown < 120; ++entry) {
+            if (entry->kind == FrameKind::Editor || !matches_frame(*entry, state)) {
+                continue;
+            }
+            row(rows, std::format(L"{} {}", frame_name(entry->kind), entry->id),
+                std::format(L"host {} / view {} · image {} · render {}:{} · submission {} · {}{}", entry->host_id, entry->view_id,
+                            entry->scene_image_id, entry->renderer_id, entry->source_frame_id, entry->submission_id,
+                            entry->reused_image ? L"reused" : L"new", entry->generated ? L" · generated output" : L""));
+            ++shown;
+        }
+    }
+    if (shown == 0) {
+        row(rows, L"Lineage", L"No frame summaries in this selection");
+    }
+}
+void memory(Readouts& rows, DiagnosticsView const& state) {
+    heading(rows, L"Process memory", L"Live sample · includes third-party allocations");
+    row(rows, L"Sample age", age(state.process.end_qpc, state.process.qpc_frequency, state.settings.telemetry_stale_ms));
+    row(rows, L"Private commit", state.process.memory_valid ? bytes(state.process.private_commit_bytes) : L"Not recorded");
+    row(rows, L"Resident working set", state.process.memory_valid ? bytes(state.process.working_set_bytes) : L"Not recorded");
+    row(rows, L"Peak working set", state.process.memory_valid ? bytes(state.process.peak_working_set_bytes) : L"Not recorded");
+    row(rows, L"Process CPU",
+        state.process.cpu_core_percent ? std::format(L"{:.1f}% · 100% = one logical core", *state.process.cpu_core_percent)
+                                       : L"Not recorded");
+    row(rows, L"Process I/O read / write",
+        state.process.read_bytes && state.process.write_bytes
+            ? bytes(*state.process.read_bytes) + L" / " + bytes(*state.process.write_bytes) + L" cumulative"
+            : L"Not recorded");
+    row(rows, L"Tagged allocator allocations", L"Not recorded · process memory is not an allocation attribution");
+    heading(rows, L"DXGI memory", L"Live process video-memory accounting; not per-resource physical residency");
+    row(rows, L"Local usage / budget",
+        state.local_memory ? bytes(state.local_memory->usage_bytes) + L" / " + bytes(state.local_memory->budget_bytes)
+                           : L"Unsupported or disabled");
+    row(rows, L"Nonlocal usage / budget",
+        state.nonlocal_memory ? bytes(state.nonlocal_memory->usage_bytes) + L" / " + bytes(state.nonlocal_memory->budget_bytes)
+                              : L"Unsupported or disabled");
+    row(rows, L"Upload reusable capacity", bytes(state.upload.reusable_capacity_bytes));
+    row(rows, L"Upload staging bytes", bytes(state.upload.staged_bytes) + L" cumulative");
+    row(rows, L"Upload allocations / reuse",
+        std::format(L"{} reusable · {} transient · {} reuses · {} deferred resources", state.upload.reusable_allocations,
+                    state.upload.transient_allocations, state.upload.reuses, state.upload.deferred_resources));
+    auto const* snapshot = state.snapshot();
+    if (snapshot) {
+        heading(rows, L"Recent resource events", L"Engine-visible lifetimes; sizes are not assumed resident bytes");
+        unsigned count = 0;
+        for (auto event = snapshot->events.rbegin(); event != snapshot->events.rend() && count < 60; ++event) {
+            if (event->kind == EventKind::Resource) {
+                row(rows, wide(event->label.data()), wide(event->detail.data()));
+                ++count;
+            }
+        }
+        if (!count) {
+            row(rows, L"Resource history", L"No retained resource events");
+        }
+    }
+}
+void messages(Readouts& rows, DiagnosticsView const& state, bool shaders) {
+    heading(rows, shaders ? L"Shaders and pipeline creation" : L"Diagnostic events",
+            shaders ? L"Measured creation scopes and selected integrator" : L"Native recorder messages and failures");
+    if (shaders) {
+        if (auto frame = state.selected_frame()) {
+            row(rows, L"Selected integrator", wide(frame->integrator));
+            row(rows, L"Selected shader variant", wide(frame->shader_variant));
+            row(rows, L"Ray counting status",
+                std::format(L"{} · requested {} · instrumented {}{}", wide(status_name(frame->ray_counters.status)),
+                            yes(frame->ray_counters.requested), yes(frame->ray_counters.instrumented),
+                            frame->ray_counters.overflow ? L" · overflow" : L""));
+            if (frame->ray_counters.status == Status::Valid) {
+                for (unsigned i = 0; i < renderer::ray_counter_count; ++i) {
+                    row(rows, wide(renderer::ray_counter_names[i]), std::to_wstring(frame->ray_counters.values[i]));
+                }
+            }
+        }
+        row(rows, L"Ray counters",
+            state.settings.ray_counters ? L"Requested · inspect instrumented records and backend availability"
+                                        : L"Not recorded · ordinary shader variant");
+        row(rows, L"Hardware shader evidence", L"Open exported shader identities in RGA/RGP; external results are separate artifacts");
+    }
+    unsigned count = 0;
+    if (auto const* snapshot = state.snapshot()) {
+        for (auto event = snapshot->events.rbegin(); event != snapshot->events.rend() && count < 150; ++event) {
+            bool const relevant = shaders ? event->category == Category::Shader || event->category == Category::Pipeline
+                                          : event->kind == EventKind::Diagnostic || event->status == Status::Error ||
+                                                event->status == Status::Canceled || event->status == Status::Dropped;
+            if (relevant) {
+                row(rows, wide(event->label.data()),
+                    std::format(L"{} · {:.3f} ms · {}", wide(status_name(event->status)), milliseconds(event->begin, event->end),
+                                wide(event->detail.data())),
+                    event->status == Status::Error);
+                ++count;
+            }
+        }
+    }
+    if (!count) {
+        row(rows, L"History", L"No matching events in the retained selection");
+    }
+}
+void device(Readouts& rows, DiagnosticsView const& state) {
+    heading(rows, L"Device and tools", L"Reported capabilities; availability does not imply qualification");
+    for (auto const& [name, value] : state.device) {
+        row(rows, wide(name), wide(value));
+    }
+    auto const& caps = state.caps;
+    row(rows, L"Shader model / binding tier",
+        std::format(L"{}.{} / {}", static_cast<unsigned>(caps.shader_model) >> 4U, static_cast<unsigned>(caps.shader_model) & 15U,
+                    static_cast<unsigned>(caps.resource_binding)));
+    row(rows, L"Heap indexing / descriptor copies", yes(caps.direct_heap_indexing) + L" / " + yes(caps.gpu_descriptor_copy));
+    row(rows, L"Wave operations",
+        std::format(L"{} · {}–{} lanes", yes(caps.wave_operations), caps.wave_lane_minimum, caps.wave_lane_maximum));
+    row(rows, L"Native 16-bit / enhanced barriers", yes(caps.native_16bit_operations) + L" / " + yes(caps.enhanced_barriers));
+    row(rows, L"DXR / mesh shader tier",
+        std::format(L"{} / {}", static_cast<unsigned>(caps.raytracing), static_cast<unsigned>(caps.mesh_shaders)));
+    row(rows, L"System load sample age", age(state.system.sampled_qpc, state.system.qpc_frequency, state.settings.telemetry_stale_ms));
+    heading(rows, L"Requested startup diagnostics", L"Compare with effective device state above; changes require restart");
+    row(rows, L"D3D12 debug layer / GPU validation", yes(state.settings.api_validation) + L" / " + yes(state.settings.gpu_validation));
+    row(rows, L"DRED breadcrumbs / page faults / contexts",
+        yes(state.settings.dred_breadcrumbs) + L" / " + yes(state.settings.dred_page_faults) + L" / " + yes(state.settings.dred_contexts));
+    row(rows, L"Whole-system CPU / busiest adapter engine",
+        std::format(L"{} / {}", state.system.cpu < 0 ? L"Unavailable" : std::format(L"{}%", state.system.cpu),
+                    state.system.gpu < 0 ? L"Unavailable" : std::format(L"{}%", state.system.gpu)));
+    heading(rows, L"AMD ADLX", wide(graphics::vendor_status_name(state.vendor.status)));
+    row(rows, L"Provider", wide(state.vendor.reason));
+    row(rows, L"Sample age", age(state.vendor.end_qpc, state.vendor.qpc_frequency, state.settings.telemetry_stale_ms));
+    row(rows, L"Requested / effective interval",
+        std::format(L"{} / {} ms", state.vendor.requested_interval_ms, state.vendor.effective_interval_ms));
+    for (auto const& metric : state.vendor.metrics) {
+        if (!metric.name.empty()) {
+            row(rows, wide(metric.name),
+                metric.value && metric.status == graphics::VendorStatus::Available
+                    ? std::format(L"{:.2f} {}", *metric.value, wide(metric.unit))
+                    : wide(graphics::vendor_status_name(metric.status)));
+        }
+    }
+    row(rows, L"Driver / software", wide(state.vendor.driver_version) + L" / " + wide(state.vendor.software_version));
+}
+} // namespace
+
+void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
+    using ui::Role;
+    auto const state = diagnostics_view;
+    if (!state) {
+        return;
+    }
+    auto& shell = region(root, "diagnostics.workspace", Role::Panel, b, L"Diagnostics");
+    label(shell, "diagnostics.workspace.title", {.x = 14.F, .y = 6.F, .width = 180.F, .height = 25.F}, L"Diagnostics", text, true);
+    auto const status_text = state->worker_busy ? L"Export / comparison worker running" : wide(session_state_name(state->session.state));
+    label(shell, "diagnostics.workspace.status", {.x = 200.F, .y = 6.F, .width = b.width - 214.F, .height = 25.F}, status_text, muted);
+    auto const action = [this, state](DiagnosticsAction requested) {
+        if (state->command) {
+            state->command(requested);
+        }
+        request();
+    };
+    bool const recording = state->session.state == SessionState::Recording || state->session.state == SessionState::PostTrigger;
+    float      x = 14.F;
+    auto       control = [&](std::string id, std::wstring text, float width, DiagnosticsAction requested, bool enabled = true,
+                             bool active = false) {
+        button(
+            shell, std::move(id), {.x = x, .y = 39.F, .width = width, .height = 27.F}, std::move(text),
+            [action, requested] { action(requested); }, enabled, active);
+        x += width + 5.F;
+    };
+    control("diagnostics.record", L"Record", 70.F, DiagnosticsAction::Record, !recording);
+    control("diagnostics.stop", L"Stop", 57.F, DiagnosticsAction::Stop, recording || state->armed_spike || state->next_frame);
+    control("diagnostics.next_frame", L"Next frame", 92.F, DiagnosticsAction::NextFrame, !recording);
+    control("diagnostics.arm_spike", state->armed_spike ? L"Disarm spike" : L"Arm spike", 99.F, DiagnosticsAction::ArmSpike, !recording,
+            state->armed_spike);
+    control("diagnostics.export", L"Export", 67.F, DiagnosticsAction::Export, !state->worker_busy);
+    control("diagnostics.startup", L"Export startup", 112.F, DiagnosticsAction::ExportStartup, !state->worker_busy);
+    button(
+        shell, "diagnostics.freeze", {.x = x, .y = 39.F, .width = 91.F, .height = 27.F}, state->frozen ? L"Resume live" : L"Freeze view",
+        [this, state] {
+            state->freeze(!state->frozen);
+            request();
+        },
+        true, state->frozen);
+
+    auto filter = [&](std::string id, float left, bool host) {
+        auto const selected = host ? state->host_filter : state->view_filter;
+        auto const title = selected ? std::format(L"{} {}", host ? L"Host" : L"View", *selected) : host ? L"All hosts" : L"All views";
+        button(shell, id, {.x = left, .y = 75.F, .width = 122.F, .height = 25.F}, title, [this, state, host, id] {
+            std::set<std::uint64_t> ids;
+            if (auto const* snapshot = state->snapshot()) {
+                for (auto const& frame : snapshot->frames) {
+                    ids.insert(host ? frame.host_id : frame.view_id);
+                }
+            }
+            std::vector<MenuItem> items;
+            auto                  choose = [this, state, host](std::optional<std::uint64_t> id) {
+                (host ? state->host_filter : state->view_filter) = id;
+                state->selected_render.reset();
+                state->scroll_y = 0;
+                request();
+            };
+            items.push_back({.label = host ? L"All hosts" : L"All views", .choose = [choose] { choose({}); }});
+            for (auto id : ids) {
+                items.push_back({.label = std::format(L"{} {}", host ? L"Host" : L"View", id), .choose = [choose, id] { choose(id); }});
+            }
+            if (auto const* widget = tree.find(id)) {
+                open_menu("menu." + id, widget->bounds, std::move(items));
+            }
+        });
+    };
+    filter("diagnostics.filter.host", 14.F, true);
+    filter("diagnostics.filter.view", 141.F, false);
+    auto const selected = state->selected_frame();
+    button(shell, "diagnostics.frame", {.x = 268.F, .y = 75.F, .width = std::min(350.F, b.width - 282.F), .height = 25.F},
+           selected ? std::format(L"Scene {}:{} · view {}", selected->renderer_id, selected->frame_id, selected->context.view_id)
+                    : L"No completed scene",
+           [this, state] {
+               std::vector<MenuItem> items;
+               items.push_back({.label = L"Latest completed scene", .choose = [this, state] {
+                                    state->freeze(false);
+                                    state->selected_render.reset();
+                                    request();
+                                }});
+               unsigned count = 0;
+               for (auto frame = state->render_frames.rbegin(); frame != state->render_frames.rend() && count < 80; ++frame) {
+                   if ((state->host_filter && (*frame)->context.host_id != *state->host_filter) ||
+                       (state->view_filter && (*frame)->context.view_id != *state->view_filter)) {
+                       continue;
+                   }
+                   auto saved = *frame;
+                   items.push_back({.label = std::format(L"{}:{} · host {} / view {} · {:.2f} ms", saved->renderer_id, saved->frame_id,
+                                                         saved->context.host_id, saved->context.view_id, completed_scene_ms(*saved)),
+                                    .choose = [this, state, saved] {
+                                        state->freeze(true);
+                                        state->selected_render = saved;
+                                        request();
+                                    }});
+                   ++count;
+               }
+               if (auto const* widget = tree.find("diagnostics.frame")) {
+                   open_menu("menu.diagnostics.frame", widget->bounds, std::move(items), true);
+               }
+           });
+
+    static constexpr std::array names{L"Overview", L"Timeline",         L"CPU",         L"GPU",      L"Presentation",    L"Startup",
+                                      L"Memory",   L"Shaders and rays", L"Diagnostics", L"Captures", L"Device and tools"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        button(
+            shell, key("diagnostics.page", i), {.x = 14.F, .y = 113.F + 29.F * static_cast<float>(i), .width = 150.F, .height = 26.F},
+            names[i],
+            [this, state, i] {
+                state->page = static_cast<DiagnosticsPage>(i);
+                state->scroll_y = 0;
+                request();
+            },
+            true, static_cast<std::size_t>(state->page) == i);
+    }
+    Readouts rows;
+    switch (state->page) {
+        case DiagnosticsPage::Overview:
+            overview(rows, *state);
+            break;
+        case DiagnosticsPage::Timeline:
+            timeline(rows, *state, false);
+            break;
+        case DiagnosticsPage::Cpu:
+            cpu_rows(rows, *state);
+            break;
+        case DiagnosticsPage::Gpu:
+            gpu_rows(rows, *state);
+            break;
+        case DiagnosticsPage::Presentation:
+            presentation(rows, *state);
+            break;
+        case DiagnosticsPage::Startup:
+            timeline(rows, *state, true);
+            break;
+        case DiagnosticsPage::Memory:
+            memory(rows, *state);
+            break;
+        case DiagnosticsPage::Shaders:
+            messages(rows, *state, true);
+            break;
+        case DiagnosticsPage::Messages:
+            messages(rows, *state, false);
+            break;
+        case DiagnosticsPage::Device:
+            device(rows, *state);
+            break;
+        case DiagnosticsPage::Captures:
+            heading(rows, L"Local captures", L"Select A and B, then Compare");
+            row(rows, L"Current session",
+                std::format(L"{} events · {} frames · {} dropped events · {} dropped frames{}", state->session.event_count,
+                            state->session.frame_count, state->session.dropped_events, state->session.dropped_frames,
+                            state->session.truncated ? L" · truncated" : L""));
+            row(rows, L"Pre-trigger detail", L"Native coarse records only; absent Tracy stacks cannot be reconstructed");
+            if (state->comparison) {
+                heading(rows, L"Comparison",
+                        state->comparison->comparable ? L"Comparable configuration" : L"Qualified: review differences");
+                for (auto const& difference : state->comparison->differences) {
+                    row(rows, L"Difference", wide(difference), true);
+                }
+                for (auto const& metric : state->comparison->metrics) {
+                    row(rows, wide(metric.metric),
+                        std::format(L"median {:.3f} → {:.3f} · Δ {:.3f} · n={} / {}", metric.before.median, metric.after.median,
+                                    metric.median_delta, metric.before.count, metric.after.count));
+                    row(rows, L"Distribution",
+                        std::format(L"p95 {:.3f} → {:.3f} · p99 {:.3f} → {:.3f}{}", metric.before.p95, metric.after.p95, metric.before.p99,
+                                    metric.after.p99,
+                                    metric.before.tails_sufficient && metric.after.tails_sufficient ? L"" : L" · tails under-sampled"));
+                }
+            }
+            break;
+    }
+    constexpr float line = 30.F;
+    auto const capture_rows = state->page == DiagnosticsPage::Captures ? static_cast<float>(state->captures.size()) * line + 42.F : 0.F;
+    auto const extent = static_cast<float>(rows.size()) * line + capture_rows;
+    Box const  bounds{.x = 179.F, .y = 113.F, .width = std::max(0.F, b.width - 207.F), .height = std::max(0.F, b.height - 155.F)};
+    auto&      list = scroll(shell, "diagnostics.content", bounds, L"Diagnostics content", state->scroll_y, extent);
+    float      y = -state->scroll_y;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto const& entry = rows[i];
+        auto const  name_width = std::clamp(bounds.width * .32F, 160.F, 280.F);
+        label(list, key("diagnostics.row.name", i), {.x = 4.F, .y = y, .width = name_width - 10.F, .height = 27.F}, entry.name,
+              entry.heading ? accent : text, entry.heading);
+        label(list, key("diagnostics.row.value", i), {.x = name_width, .y = y, .width = bounds.width - name_width - 4.F, .height = 27.F},
+              entry.value, entry.warning ? warning : muted);
+        tooltips[key("diagnostics.row.name", i)] = entry.name;
+        tooltips[key("diagnostics.row.value", i)] = entry.value;
+        if (entry.bar_size > 0) {
+            auto bar =
+                node(key("diagnostics.row.bar", i), Role::None, {.x = 4.F, .y = y + 27.F, .width = bounds.width - 8.F, .height = 2.F});
+            bar.on_paint = [begin = entry.bar_begin, size = entry.bar_size](Item const& self, ui::DrawList& draws) {
+                auto region = self.bounds;
+                region.x += region.width * static_cast<float>(std::clamp(begin, 0.0, 1.0));
+                region.width *= static_cast<float>(std::clamp(size, 0.0, 1.0 - std::clamp(begin, 0.0, 1.0)));
+                surface(draws, region, accent);
+            };
+            list.add(std::move(bar));
+        }
+        y += line;
+    }
+    if (state->page == DiagnosticsPage::Captures) {
+        button(
+            list, "diagnostics.captures.refresh", {.x = 4.F, .y = y, .width = 86.F, .height = 27.F}, L"Refresh",
+            [action] { action(DiagnosticsAction::RefreshCaptures); }, !state->worker_busy);
+        button(
+            list, "diagnostics.captures.compare", {.x = 96.F, .y = y, .width = 86.F, .height = 27.F}, L"Compare",
+            [action] { action(DiagnosticsAction::Compare); }, !state->worker_busy && state->compare_before && state->compare_after);
+        button(
+            list, "diagnostics.captures.folder", {.x = 188.F, .y = y, .width = 130.F, .height = 27.F}, L"Open capture folder",
+            [action] { action(DiagnosticsAction::OpenCaptureFolder); }, state->settings.external_tools);
+        y += 42.F;
+        for (std::size_t i = 0; i < state->captures.size(); ++i) {
+            button(
+                list, key("diagnostics.capture.before", i), {.x = 4.F, .y = y, .width = 32.F, .height = 25.F}, L"A",
+                [this, state, i] {
+                    state->compare_before = i;
+                    request();
+                },
+                !state->captures[i].incomplete, state->compare_before == i);
+            button(
+                list, key("diagnostics.capture.after", i), {.x = 41.F, .y = y, .width = 32.F, .height = 25.F}, L"B",
+                [this, state, i] {
+                    state->compare_after = i;
+                    request();
+                },
+                !state->captures[i].incomplete, state->compare_after == i);
+            label(list, key("diagnostics.capture.name", i), {.x = 82.F, .y = y, .width = bounds.width - 86.F, .height = 26.F},
+                  wide(state->captures[i].name));
+            y += line;
+        }
+    }
+    scrollbar(shell, "diagnostics.scroll", {.x = b.width - 22.F, .y = bounds.y, .width = 9.F, .height = bounds.height}, state->scroll_y,
+              extent);
+    label(shell, "diagnostics.message", {.x = 14.F, .y = b.height - 32.F, .width = b.width - 28.F, .height = 27.F}, wide(state->message),
+          muted);
+    tooltips["diagnostics.message"] = wide(state->message);
+}
+} // namespace tajs::editor

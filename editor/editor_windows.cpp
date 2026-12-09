@@ -3,6 +3,7 @@
 #include "editor/asset_thumbnails.h"
 #include "editor/editor_shortcuts.h"
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/ui/d3d12_compositor.h"
 
@@ -35,6 +36,9 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
                     break;
                 case WindowRole::Preferences:
                     workspace.command({.action = Action::ClosePreferences});
+                    break;
+                case WindowRole::Diagnostics:
+                    workspace.command({.action = Action::CloseDiagnostics});
                     break;
             }
             return 0;
@@ -111,8 +115,31 @@ void EditorWindow::set_frame_limit(unsigned limit) {
 void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,
                            ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images,
                            bool vsync, bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Host composition and presentation", diagnostics::Category::Editor);
+    auto make_summary = [&](diagnostics::FrameKind kind) {
+        diagnostics::FrameSummary frame;
+        frame.id = diagnostics::next_id();
+        frame.kind = kind;
+        frame.host_id = host;
+        frame.view_id = diagnostic_context.view_id;
+        frame.update_id = diagnostic_context.update_id;
+        frame.project_generation = diagnostic_context.project_generation;
+        frame.settings_revision = diagnostic_context.settings_revision;
+        frame.camera_revision = diagnostic_context.camera_revision;
+        frame.renderer_id = scene_renderer_id;
+        frame.source_frame_id = frame.scene_image_id = scene_image_id;
+        frame.reused_image = scene_image_id != 0 && scene_image_id == last_presented_image_id;
+        frame.width = static_cast<unsigned>(extent.client.cx);
+        frame.height = static_cast<unsigned>(extent.client.cy);
+        frame.begin = diagnostics::now();
+        return frame;
+    };
+    auto composition = make_summary(diagnostics::FrameKind::Composition);
     workspace.set_presentation_rate(present_seconds > 0.0 ? 1.0 / present_seconds : 0.0);
     auto const& draw = workspace.draw_list();
+    auto        thumbnail_context = diagnostic_context;
+    thumbnail_context.view_id = 0;
+    thumbnails.set_diagnostic_context(thumbnail_context);
     thumbnails.append(device, commands, draw, workspace, images);
     bool generate = false;
     if (rendered_scene && generation && generation->scene) {
@@ -153,7 +180,10 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
             scene->premultiplied = false;
         }
         compositor.record(commands, destination, width, height, extent.dpi, draw, scene_images,
-                          {.layer = ui::CompositionLayer::Scene, .scene_texture = Workspace::viewport_texture});
+                          {.layer = ui::CompositionLayer::Scene,
+                           .scene_texture = Workspace::viewport_texture,
+                           .diagnostic_id = composition.id,
+                           .host_id = host});
         auto const ui_target = surface->begin_frame_generation_ui(commands);
         auto       overlay_images = images;
         auto       overlay = std::ranges::find(overlay_images, Workspace::viewport_texture, &ui::ImageBinding::id);
@@ -168,21 +198,85 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
             overlay->premultiplied = true;
         }
         compositor.record(commands, ui_target, width, height, extent.dpi, draw, overlay_images,
-                          {.layer = ui::CompositionLayer::Overlay, .scene_texture = Workspace::viewport_texture});
+                          {.layer = ui::CompositionLayer::Overlay,
+                           .scene_texture = Workspace::viewport_texture,
+                           .diagnostic_id = composition.id,
+                           .host_id = host});
         if (!surface->end_frame_generation_ui(commands)) {
             surface->disable_frame_generation();
-            compositor.record(commands, destination, width, height, extent.dpi, draw, images);
+            compositor.record(commands, destination, width, height, extent.dpi, draw, images,
+                              {.diagnostic_id = composition.id, .host_id = host});
         }
     } else {
-        compositor.record(commands, destination, width, height, extent.dpi, draw, images);
+        compositor.record(commands, destination, width, height, extent.dpi, draw, images,
+                          {.diagnostic_id = composition.id, .host_id = host});
     }
     device.end_back_buffer();
-    device.submit(*surface, vsync, false);
+    composition.end = diagnostics::now();
+    composition.cpu_elapsed_ms = diagnostics::milliseconds(composition.begin, composition.end);
+    auto       present = make_summary(diagnostics::FrameKind::Present);
+    auto const expected_recording = device.recording_snapshot().recording_id;
+    auto const previous_present = surface->last_present_record().id;
+    auto const generated_before = surface->frame_generation_status().generated_frames;
+    auto       finish_present = [&](bool succeeded) {
+        auto const batch = device.last_submission_snapshot();
+        bool const submitted = batch.recording_id == expected_recording && batch.executed();
+        composition.recording_id = present.recording_id = expected_recording;
+        composition.submission_id = present.submission_id = submitted ? batch.submission_id : 0;
+        composition.fence_value = present.fence_value = submitted ? batch.fence_value : 0;
+        composition.status = submitted ? diagnostics::Status::Valid : diagnostics::Status::Canceled;
+        auto const& call = surface->last_present_record();
+        bool const  started = call.id != previous_present && call.recording_id == expected_recording;
+        bool const  completed = started && call.end != 0 && call.end >= call.begin;
+        if (started) {
+            present.id = call.id;
+            present.begin = call.begin;
+        }
+        if (completed) {
+            present.end = call.end;
+            present.cpu_elapsed_ms = diagnostics::milliseconds(call.begin, call.end);
+            present.status = SUCCEEDED(static_cast<HRESULT>(call.result)) ? diagnostics::Status::Valid : diagnostics::Status::Error;
+        } else {
+            present.end = present.begin;
+            present.cpu_elapsed_ms = 0;
+            present.status = started ? diagnostics::Status::Error : diagnostics::Status::NotRecorded;
+        }
+        if (!succeeded && submitted) {
+            auto failure = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Submit,
+                                                   "Host submit or presentation failed after execution");
+            failure.related_id = batch.submission_id;
+            failure.status = diagnostics::Status::Error;
+            static_cast<void>(diagnostics::record(failure));
+        }
+        auto const generated_after = surface->frame_generation_status().generated_frames;
+        bool const generated_outputs = generated_after > generated_before;
+        static_cast<void>(diagnostics::record(composition));
+        static_cast<void>(diagnostics::record(present));
+        if (generated_outputs) {
+            auto event = diagnostics::make_event(diagnostics::EventKind::Presentation, diagnostics::Category::Present,
+                                                 "Frame generation outputs", "Generated outputs are not observed display events");
+            event.related_id = present.id;
+            event.frame_id = scene_image_id;
+            event.payload = {host, diagnostic_context.view_id, present.submission_id, generated_after - generated_before};
+            event.value = static_cast<double>(generated_after - generated_before);
+            static_cast<void>(diagnostics::record(event));
+        }
+    };
+    try {
+        TAJS_PROFILE_SCOPE_CATEGORY("Submit and Present CPU", diagnostics::Category::Present);
+        device.submit(*surface, vsync, false);
+    } catch (...) {
+        finish_present(false);
+        throw;
+    }
+    finish_present(true);
     submission = device.last_submission();
+    last_presented_image_id = scene_image_id;
     auto const now = Clock::now();
     if (last_present != Clock::time_point{}) {
         auto const seconds = std::chrono::duration<double>(now - last_present).count();
         present_seconds = present_seconds > 0.0 ? std::lerp(present_seconds, seconds, 0.15) : seconds;
+        diagnostics::counter("Host CPU present-return interval", seconds * 1000.0, "ms", diagnostics::Category::Present, host);
     }
     last_present = now;
     if (frame_limit_ != 0U) {
