@@ -29,6 +29,8 @@ struct CompositionOptions {
     // at the original painter-order position, then adds its premultiplied overlay.
     // The resulting transparent target contains premultiplied display RGB.
     std::uint64_t scene_texture = 0;
+    std::uint64_t diagnostic_id = 0;
+    std::uint64_t host_id = 0;
 };
 
 struct CompositionStats {

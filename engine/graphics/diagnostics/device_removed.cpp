@@ -1,5 +1,6 @@
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
 
 #include <wrl/client.h>
 
@@ -101,13 +102,24 @@ void append_details(std::string& report, HRESULT const breadcrumb_status, Breadc
 } // namespace
 
 void enable_device_removed_diagnostics() {
+    DeviceDiagnosticsStatus status{.requested = graphics_diagnostics_options()};
+    enable_device_removed_diagnostics(status);
+}
+
+void enable_device_removed_diagnostics(DeviceDiagnosticsStatus& status) {
     ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&settings)))) {
-        settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-        settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        settings->SetAutoBreadcrumbsEnablement(status.requested.dred_breadcrumbs ? D3D12_DRED_ENABLEMENT_FORCED_ON
+                                                                                 : D3D12_DRED_ENABLEMENT_FORCED_OFF);
+        settings->SetPageFaultEnablement(status.requested.dred_page_faults ? D3D12_DRED_ENABLEMENT_FORCED_ON
+                                                                           : D3D12_DRED_ENABLEMENT_FORCED_OFF);
+        status.dred_breadcrumbs = status.requested.dred_breadcrumbs;
+        status.dred_page_faults = status.requested.dred_page_faults;
         ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> contexts;
         if (SUCCEEDED(settings.As(&contexts))) {
-            contexts->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            contexts->SetBreadcrumbContextEnablement(status.requested.dred_contexts ? D3D12_DRED_ENABLEMENT_FORCED_ON
+                                                                                    : D3D12_DRED_ENABLEMENT_FORCED_OFF);
+            status.dred_contexts = status.requested.dred_contexts;
         }
     }
 }
@@ -138,6 +150,21 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
         }
     }
     core::log(core::LogLevel::Error, "gpu", report);
+    // Keep every DRED line in the bounded diagnostic stream, including its
+    // correlation ID, rather than truncating the entire report into one event.
+    auto const failure_id = diagnostics::next_id();
+    for (std::size_t offset = 0; offset < report.size();) {
+        auto const end = report.find('\n', offset);
+        auto       event = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Device, "GPU.DeviceRemoved",
+                                                   std::string_view(report).substr(offset, end - offset));
+        event.related_id = failure_id;
+        event.status = diagnostics::Status::Error;
+        event.payload[0] = static_cast<std::uint32_t>(reason);
+        static_cast<void>(diagnostics::record(event));
+        if (end == std::string::npos)
+            break;
+        offset = end + 1;
+    }
     throw std::runtime_error(report);
 }
 } // namespace tajs::graphics

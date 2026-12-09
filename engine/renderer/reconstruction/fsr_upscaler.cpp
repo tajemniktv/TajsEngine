@@ -1,4 +1,6 @@
 #include "engine/renderer/reconstruction/fsr_upscaler.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/gpu_markers.h"
 
 #include "engine/core/log.h"
 #include "engine/graphics/d3d12/device.h"
@@ -38,6 +40,7 @@ FsrUpscaler::FsrUpscaler(Device& device, std::filesystem::path const& shaders, g
 FsrUpscaler::~FsrUpscaler() { destroy_context(); }
 
 void FsrUpscaler::destroy_context() {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.DestroyContext", diagnostics::Category::Pipeline);
     if (context_) {
         static_cast<void>(FsrApi::instance().destroy(&context_, nullptr));
         context_ = nullptr;
@@ -50,6 +53,7 @@ void FsrUpscaler::invalidate(bool const reset) {
 }
 
 bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Camera const& camera, FrameOptions const& requested) {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.Prepare", diagnostics::Category::Render);
     bool const was_active = active();
     bool const had_inputs = inputs_ready_;
     inputs_ready_ = false;
@@ -188,6 +192,7 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
 }
 
 void FsrUpscaler::create_pipeline() {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.CreatePipeline", diagnostics::Category::Pipeline);
     if (pipeline_)
         return;
     D3D12_DESCRIPTOR_RANGE const ranges[]{{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -224,6 +229,7 @@ void FsrUpscaler::create_pipeline() {
 }
 
 void FsrUpscaler::create_targets() {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.CreateTargets", diagnostics::Category::Memory);
     auto make = [&](DXGI_FORMAT const format, wchar_t const* name, bool const display = false) {
         return graphics::create_texture_2d(device_.native(), display ? status_.display_width : status_.render_width,
                                            display ? status_.display_height : status_.render_height, format,
@@ -293,7 +299,10 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
 }
 
 void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const frame_constants, ID3D12Resource& color,
-                         ID3D12Resource& depth, ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options) {
+                         ID3D12Resource& depth, ID3D12Resource& motion, scene::Camera const& camera, FrameOptions const& options,
+                         std::uint64_t frame_id) {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Upscale.Record", diagnostics::Category::Render);
+    graphics::GpuEventScope marker(list, "FSR.Upscale", frame_id);
     if (!inputs_ready_)
         throw std::logic_error("Prepare FSR inputs before dispatch.");
     frame_layout::shader_view(device_.native(), color, color.GetDesc().Format, views_.cpu(0U));

@@ -115,6 +115,36 @@ void project_settings_lifecycle(fs::path const& root) {
            "Redo restores the settings discard.");
 }
 
+void diagnostics_settings_lifecycle(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const key = *session.settings_document();
+    auto const original_render = session.settings().values;
+    auto       draft = session.settings();
+    edit_diagnostics_setting(draft.diagnostics, "gpu_timestamps", "false");
+    edit_diagnostics_setting(draft.diagnostics, "pre_trigger_ms", "8000");
+    auto changed = session.commit({.settings = draft});
+    expect(changed.documents == std::vector{key} && changed.render_inputs.empty() && session.dirty(key),
+           "Diagnostics edits dirty Project Settings without invalidating rendering or progressive history.");
+    auto undone = session.restore(HistoryDirection::Undo);
+    expect(undone.documents == std::vector{key} && undone.render_inputs.empty() && !session.dirty(key),
+           "Undo restores concrete diagnostics defaults without a render invalidation.");
+    expect(session.restore(HistoryDirection::Redo).render_inputs.empty() && session.settings() == draft,
+           "Redo restores the diagnostics snapshot independently of render settings.");
+    static_cast<void>(session.save(key));
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    expect(reopened.settings() == draft && reopened.settings().values == original_render,
+           "Saving Diagnostics preserves all rendering values and survives reopening.");
+    edit_diagnostics_setting(draft.diagnostics, "gpu_timestamps", std::nullopt);
+    static_cast<void>(reopened.commit({.settings = draft}));
+    expect(reopened.settings().diagnostics.gpu_timestamps && reopened.settings().diagnostics.pre_trigger_ms == 8000,
+           "A field reset affects only its concrete default, not the rest of Diagnostics.");
+    static_cast<void>(reopened.save(key));
+    expect(NativeProject(fixture.project).descriptor().render_settings == draft, "Reset diagnostics values persist exactly.");
+}
+
 void specific_saves_and_identity(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
@@ -468,6 +498,7 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("Expected a fixture directory.");
     }
     project_settings_lifecycle(argv[1]);
+    diagnostics_settings_lifecycle(argv[1]);
     specific_saves_and_identity(argv[1]);
     dependency_and_discard(argv[1]);
     refresh_external_documents(argv[1]);

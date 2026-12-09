@@ -3,6 +3,8 @@
 //                                                                                                 -
 //--------------------------------------------------------------------------------------------------
 
+#include "engine/core/diagnostics/diagnostics.h"
+
 #include "editor/asset_thumbnails.h"
 #include "editor/asset_preview_source.h"
 #include "editor/workspace.h"
@@ -103,6 +105,7 @@ void AssetThumbnails::fail(Request request, std::string diagnostic) {
 }
 
 bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding const descriptor_binding) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Thumbnail preparation", diagnostics::Category::Asset);
     if (descriptor_binding_ != descriptor_binding) {
         // In-flight UI can still reference image-only entries with no renderer.
         device.wait_idle();
@@ -162,6 +165,7 @@ void AssetThumbnails::clear() {
 }
 
 void AssetThumbnails::start(assets::AssetId id) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Thumbnail request", diagnostics::Category::Asset);
     if (entries_.size() >= cache_capacity) {
         auto const oldest = std::ranges::min_element(entries_, {}, [](auto const& item) { return item.second.used; });
         if (oldest->second.used == frame_) {
@@ -186,6 +190,7 @@ void AssetThumbnails::start(assets::AssetId id) {
 }
 
 void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList& list) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Thumbnail rendering", diagnostics::Category::Render);
     if (!draw_) {
         return;
     }
@@ -195,6 +200,7 @@ void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList
         return;
     }
     auto texture = preview_texture_target(device);
+    renderer_->set_diagnostic_context(diagnostic_context_);
     renderer_->record(draw.camera, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
     auto const display = renderer_->preview_texture();
     if (display.resource == nullptr) {

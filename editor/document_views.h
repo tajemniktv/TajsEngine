@@ -41,6 +41,7 @@ struct AssetDocumentViewState {
 };
 
 struct ProjectSettingsViewState {
+    bool                       diagnostics = false;
     std::wstring               search;
     float                      scroll_y = 0.F;
     std::optional<std::size_t> group;

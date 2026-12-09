@@ -1,4 +1,5 @@
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
 
 #include <atomic>
 #include <chrono>
@@ -111,6 +112,11 @@ void log(LogLevel const level, std::string_view subsystem, std::string_view mess
         return;
     }
     try {
+        auto event = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::General,
+                                             subsystem.empty() ? "Engine.Log" : subsystem, message);
+        event.payload[0] = static_cast<std::uint64_t>(level);
+        event.status = level == LogLevel::Error ? diagnostics::Status::Error : diagnostics::Status::Valid;
+        static_cast<void>(diagnostics::record(event));
         auto&                  active = sink();
         std::scoped_lock const lock(active.mutex);
         auto const             time = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());

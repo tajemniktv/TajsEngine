@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/derived_data.h"
 
 #include "engine/platform/atomic_file.h"
@@ -438,6 +439,7 @@ void record_access(std::filesystem::path const& path) {
 
 std::optional<std::vector<std::uint8_t>> read_product(ProductLocation const& location, std::span<std::uint8_t> product_header,
                                                       std::uint64_t const maximum_data_bytes) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.DDC.Read", tajs::diagnostics::Category::Asset);
     auto const path = location.directory / product_name(location.key);
     if (product_header.size() > stream_limit - header_size || !regular_cache_file(path)) {
         return std::nullopt;
@@ -477,6 +479,7 @@ std::optional<std::vector<std::uint8_t>> read_product(ProductLocation const& loc
 }
 
 void store_product(ProductLocation const& location, Bytes product_header, Bytes data) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.DDC.Store", tajs::diagnostics::Category::Asset);
     auto const limit = std::min(location.budget, stream_limit);
     if (limit < header_size || product_header.size() > limit - header_size) {
         return;
@@ -583,15 +586,18 @@ void set_derived_data_options(DerivedDataOptions const& options) {
 
 std::vector<std::uint8_t> derived_bytes(DerivedDataKey const& key, DerivedDataOptions const& options,
                                         std::function<std::vector<std::uint8_t>()> const& generate) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.DDC.Bytes", tajs::diagnostics::Category::Asset);
     auto const product = locate_product(key, options);
     if (!product.has_value()) {
         return generate();
     }
     return coalesce_product<std::vector<std::uint8_t>>(*product, [&] {
         if (auto cached = read_product(*product, {}, options.budget_bytes)) {
+            tajs::diagnostics::counter("DDC.HitBytes", static_cast<double>(cached->size()), "bytes", tajs::diagnostics::Category::Asset);
             return std::move(*cached);
         }
         auto data = generate();
+        tajs::diagnostics::counter("DDC.GeneratedBytes", static_cast<double>(data.size()), "bytes", tajs::diagnostics::Category::Asset);
         store_product(*product, {}, data);
         return data;
     });

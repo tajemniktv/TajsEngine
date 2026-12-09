@@ -5,6 +5,7 @@
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
+#include <format>
 #include <stdexcept>
 #include <utility>
 
@@ -12,6 +13,7 @@ namespace tajs::graphics {
 SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12CommandQueue& queue, HWND window, DXGI_FORMAT const format)
     : device_(device), format_(format), rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast<unsigned>(buffers_.size()) + 1U),
       frame_generation_(std::make_unique<FsrFrameGeneration>(device)) {
+    TAJS_PROFILE_SCOPE_CATEGORY("SwapChain.Create", diagnostics::Category::Startup);
     Microsoft::WRL::ComPtr<IDXGIFactory5> presentation;
     BOOL                                  tearing = FALSE;
     if (SUCCEEDED(factory.QueryInterface(IID_PPV_ARGS(&presentation))) &&
@@ -78,6 +80,7 @@ SwapChain::~SwapChain() {
 }
 
 void SwapChain::resize(unsigned const width, unsigned const height) {
+    TAJS_PROFILE_SCOPE_CATEGORY("SwapChain.Resize", diagnostics::Category::Render);
     if (!needs_resize(width, height)) {
         return;
     }
@@ -90,19 +93,47 @@ void SwapChain::resize(unsigned const width, unsigned const height) {
     height_ = 0U;
     check(swap_chain_->ResizeBuffers(static_cast<UINT>(buffers_.size()), width, height, format_, flags_), "Resize swap chain");
     acquire_buffers(width, height);
+    ++generation_;
 }
 
 bool SwapChain::needs_resize(unsigned const width, unsigned const height) const {
     return width != 0U && height != 0U && (width != width_ || height != height_);
 }
 
-HRESULT SwapChain::present(bool const vsync) {
+HRESULT SwapChain::present(bool const vsync, SubmissionSnapshot const& submission) {
     if (ui_recording_) {
         throw std::logic_error("End frame-generation UI composition before presenting.");
     }
     constexpr UINT allow_tearing = static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
     UINT const     flags = !vsync && (flags_ & allow_tearing) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
-    return proxy_presentation_ ? frame_generation_->present(vsync ? 1U : 0U, flags) : swap_chain_->Present(vsync ? 1U : 0U, flags);
+    TAJS_PROFILE_SCOPE_CATEGORY("SwapChain.Present", diagnostics::Category::Present);
+    last_present_ = {.id = diagnostics::next_id(),
+                     .swapchain_id = diagnostics_id_,
+                     .swapchain_generation = generation_,
+                     .recording_id = submission.recording_id,
+                     .submission_id = submission.submission_id,
+                     .begin = diagnostics::now(),
+                     .proxy = proxy_presentation_,
+                     .vsync = vsync};
+    auto const result =
+        proxy_presentation_ ? frame_generation_->present(vsync ? 1U : 0U, flags) : swap_chain_->Present(vsync ? 1U : 0U, flags);
+    last_present_.end = diagnostics::now();
+    last_present_.result = result;
+    auto event = diagnostics::make_event(diagnostics::EventKind::Presentation, diagnostics::Category::Present,
+                                         proxy_presentation_ ? "Present.FsrProxy.Call" : "Present.Dxgi.Call",
+                                         "CPU API entry/return; display time is not observed");
+    event.id = last_present_.id;
+    event.related_id = submission.submission_id;
+    event.begin = last_present_.begin;
+    event.end = last_present_.end;
+    event.value = diagnostics::milliseconds(event.begin, event.end);
+    event.status = SUCCEEDED(result) ? diagnostics::Status::Valid : diagnostics::Status::Error;
+    event.payload = {diagnostics_id_, generation_, submission.recording_id, static_cast<std::uint64_t>(static_cast<std::uint32_t>(result))};
+    diagnostics::set_detail(event, std::format("CPU API entry/return; vsync={}; proxy={}; flags={}; display time is not observed", vsync,
+                                               proxy_presentation_, flags));
+    diagnostics::set_unit(event, "ms");
+    static_cast<void>(diagnostics::record(event));
+    return result;
 }
 
 bool SwapChain::prepare_frame_generation(ID3D12GraphicsCommandList& commands, FrameGenerationInput const& input, RECT viewport) {

@@ -45,6 +45,8 @@ include(cmake/TajsToolchain.cmake)
 include(cmake/TajsGraphicsToolchain.cmake)
 include(cmake/TajsFsr.cmake)
 include(cmake/asset_codecs.cmake)
+include(cmake/TajsDiagnostics.cmake)
+include(cmake/TajsProfilerAdapters.cmake)
 
 add_subdirectory(engine)
 
@@ -82,8 +84,15 @@ add_executable(TajsEngine
     editor/workspace_content.cpp
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
+    editor/diagnostics/diagnostics.cpp
+    editor/diagnostics/retained_history.cpp
+    editor/diagnostics/diagnostics_panel.cpp
 )
 target_link_libraries(TajsEngine PRIVATE Tajs::Capture)
+target_include_directories(TajsEngine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
+target_compile_definitions(TajsEngine PRIVATE TAJS_BUILD_CONFIGURATION="$<CONFIG>")
+tajs_configure_build_identity(TajsEngine)
+tajs_profiler_runtime(TajsEngine)
 if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()
@@ -164,6 +173,9 @@ function(tajs_shader source entry stage)
         set(variant "-extended")
         set(shader_defines "-DTAJS_EXTENDED_MATERIAL_BINDINGS=1")
     endif()
+    if(entry MATCHES "Counters$")
+        list(APPEND shader_defines "-DTAJS_RAY_DIAGNOSTICS=1")
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")
     set(reflection_args)
     set(reflection_byproducts)
@@ -185,7 +197,7 @@ function(tajs_shader source entry stage)
         VERBATIM
     )
     list(APPEND viewer_assets "${output}")
-    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|HybridReflections|TraceReference|TraceReferenceOpaque|Shade|ShadeViewLayer|ViewLayerDepth|VisibilityIdentity|VisibilityDepth|ResolveVisibility|ResolveVisibilityShared|ShadeVisibility)$")
+    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|HybridReflections|TraceReference|TraceReferenceOpaque|TraceReferenceCounters|TraceReferenceOpaqueCounters|Shade|ShadeViewLayer|ViewLayerDepth|VisibilityIdentity|VisibilityDepth|ResolveVisibility|ResolveVisibilityShared|ShadeVisibility)$")
         tajs_shader("${source}" "${entry}" "${stage}" EXTENDED)
         tajs_shader("${source}" "${entry}" "${stage}" BINDLESS)
     endif()
@@ -231,6 +243,9 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/temporal
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-denoise.slang" DenoisePath fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReference fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaque fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceCounters fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaqueCounters fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/ray_counter_diagnostics.slang" ValidateRayCounters compute)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/fsr-inputs.slang" PrepareFsrInputs compute)
@@ -270,6 +285,31 @@ add_dependencies(TajsEngine TajsImportTools)
 install(FILES tools/import/blender_bridge.py DESTINATION tools/import)
 
 install(TARGETS TajsEngine RUNTIME DESTINATION .)
+
+add_executable(TajsGpuCounters tools/profiling/gpu_counter_worker.cpp)
+target_link_libraries(TajsGpuCounters PRIVATE Tajs::Engine)
+target_include_directories(TajsGpuCounters SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
+add_dependencies(TajsGpuCounters TajsEngineAssets TajsGraphicsRuntime TajsFsrRuntime)
+tajs_profiler_runtime(TajsGpuCounters)
+install(TARGETS TajsGpuCounters RUNTIME DESTINATION .)
+install(FILES tools/profiling/diagnostics_tools.py tools/profiling/regression.py tools/profiling/analyze_capture.py
+    tools/profiling/overhead_study.py tools/profiling/workloads.json DESTINATION tools/profiling)
+
+add_executable(TajsDiagnostics tools/profiling/session.cpp)
+target_link_libraries(TajsDiagnostics PRIVATE Tajs::Engine)
+target_include_directories(TajsDiagnostics SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
+tajs_profiler_runtime(TajsDiagnostics)
+install(TARGETS TajsDiagnostics RUNTIME DESTINATION .)
+
+add_executable(TajsDiagnosticsProbe tools/profiling/diagnostics_probe.cpp)
+target_link_libraries(TajsDiagnosticsProbe PRIVATE Tajs::Engine)
+tajs_profiler_runtime(TajsDiagnosticsProbe)
+
+add_executable(TajsProcessDump tools/profiling/process_dump.cpp)
+target_link_libraries(TajsProcessDump PRIVATE Tajs::Engine)
+target_include_directories(TajsProcessDump SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
+tajs_profiler_runtime(TajsProcessDump)
+install(TARGETS TajsProcessDump RUNTIME DESTINATION .)
 install(FILES ${viewer_assets} DESTINATION assets)
 install(FILES "${TAJS_AGILITY_RUNTIME_DIR}/D3D12Core.dll" DESTINATION D3D12)
 install(FILES "${TAJS_AGILITY_ROOT}/LICENSE.txt" DESTINATION D3D12 RENAME Agility.LICENSE.txt)

@@ -1,0 +1,53 @@
+#pragma once
+
+#include "engine/core/diagnostics/diagnostics.h"
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstdint>
+
+namespace tajs::graphics {
+class Device;
+}
+namespace tajs::renderer {
+inline constexpr unsigned                                   ray_counter_count = 16;
+inline constexpr std::array<char const*, ray_counter_count> ray_counter_names{"Ray.NearestQueries",
+                                                                              "Ray.AnyHitQueries",
+                                                                              "Ray.BoundsTests",
+                                                                              "Ray.TriangleTests",
+                                                                              "Ray.AlphaRejections",
+                                                                              "Ray.TlasVisits",
+                                                                              "Ray.BlasVisits",
+                                                                              "Ray.CandidateHits",
+                                                                              "Path.Samples",
+                                                                              "Path.Steps",
+                                                                              "Path.SurfaceContinuations",
+                                                                              "Path.VolumeScatters",
+                                                                              "Path.RouletteTerminations",
+                                                                              "Ray.TlasStackHighWater",
+                                                                              "Ray.BlasStackHighWater",
+                                                                              "Ray.CounterOverflow"};
+
+struct RayCounterResult {
+    diagnostics::Status                          status = diagnostics::Status::NotRecorded;
+    bool                                         requested = false;
+    bool                                         instrumented = false;
+    bool                                         overflow = false;
+    std::array<std::uint32_t, ray_counter_count> values{};
+};
+
+// Opt-in atomics deliberately change the shader's cost. These are diagnostic
+// variants, never interchangeable with baseline timing or vendor HW counters.
+class RayCounters {
+public:
+    explicit RayCounters(graphics::Device& device);
+    void begin(ID3D12GraphicsCommandList& list) const;
+    void resolve(ID3D12GraphicsCommandList& list) const;
+    [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS address() const { return counters_->GetGPUVirtualAddress(); }
+    [[nodiscard]] RayCounterResult read() const;
+
+private:
+    Microsoft::WRL::ComPtr<ID3D12Resource> counters_, zero_, readback_;
+};
+} // namespace tajs::renderer

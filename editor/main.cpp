@@ -1,11 +1,21 @@
 #include <iostream>
 
+#include "tajs_build_identity.h"
 #include "editor/editor.h"
+#include "editor/diagnostics/diagnostics.h"
+#include "engine/core/diagnostics/session.h"
+#include "engine/platform/diagnostics/clock.h"
+#include "engine/platform/diagnostics/artifact_identity.h"
+#include "engine/platform/diagnostics/failure_bundle.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/diagnostics/gpu_counters.h"
+#include "engine/graphics/diagnostics/vendor_telemetry.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/assets/native_import.h"
 #include "engine/core/log.h"
+#include "engine/core/document_json.h"
 #include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
@@ -52,36 +62,44 @@ struct Options {
     };
     using EntityEdit = std::variant<tajs::scene::PropertyEdit, CompositionEdit>;
 
-    tajs::capture::CaptureOptions      capture;
-    std::vector<EntityEdit>            edits;
-    std::filesystem::path              save_level;
-    std::filesystem::path              ui_script;
-    bool                               help = false;
-    bool                               list_properties = false;
-    bool                               list_entities = false;
-    bool                               list_render_settings = false;
-    bool                               list_setting_schema = false;
-    bool                               graphics_info = false;
-    std::filesystem::path              import_asset;
-    std::filesystem::path              import_destination;
-    std::optional<assets::AssetId>     import_target;
-    bool                               relink_source = false;
-    bool                               managed_source = false;
-    bool                               allow_index_matches = false;
-    bool                               allow_missing_textures = false;
-    bool                               replace_imported_hierarchy = false;
-    std::filesystem::path              native_project;
-    std::optional<std::string>         initialize_project;
-    std::vector<std::filesystem::path> content_roots;
-    std::filesystem::path              levels_root;
-    std::optional<assets::AssetId>     place_asset;
-    std::optional<assets::AssetId>     find_references;
+    tajs::capture::CaptureOptions                                          capture;
+    std::vector<EntityEdit>                                                edits;
+    std::filesystem::path                                                  save_level;
+    std::filesystem::path                                                  ui_script;
+    bool                                                                   help = false;
+    bool                                                                   list_properties = false;
+    bool                                                                   list_entities = false;
+    bool                                                                   list_render_settings = false;
+    bool                                                                   list_diagnostics_settings = false;
+    bool                                                                   diagnostics_info = false;
+    std::filesystem::path                                                  diagnostics_session;
+    std::filesystem::path                                                  diagnostics_ags_library;
+    std::optional<std::pair<std::filesystem::path, std::filesystem::path>> diagnostics_compare;
+    unsigned                                                               diagnostics_duration_ms = 0;
+    std::map<std::string, std::string, std::less<>>                        diagnostics_context;
+    bool                                                                   list_setting_schema = false;
+    bool                                                                   graphics_info = false;
+    std::filesystem::path                                                  import_asset;
+    std::filesystem::path                                                  import_destination;
+    std::optional<assets::AssetId>                                         import_target;
+    bool                                                                   relink_source = false;
+    bool                                                                   managed_source = false;
+    bool                                                                   allow_index_matches = false;
+    bool                                                                   allow_missing_textures = false;
+    bool                                                                   replace_imported_hierarchy = false;
+    std::filesystem::path                                                  native_project;
+    std::optional<std::string>                                             initialize_project;
+    std::vector<std::filesystem::path>                                     content_roots;
+    std::filesystem::path                                                  levels_root;
+    std::optional<assets::AssetId>                                         place_asset;
+    std::optional<assets::AssetId>                                         find_references;
 
     std::vector<tajs::scene::AssetEdit> asset_edits;
 
     struct RenderEdit {
         std::string                property;
         std::optional<std::string> value;
+        bool                       diagnostics = false;
     };
 
     std::vector<RenderEdit> render_edits;
@@ -128,6 +146,48 @@ tajs::scene::EntityId entity_id(std::wstring_view const value) {
     return id;
 }
 
+bool parse_diagnostics_option(std::wstring_view flag, int& index, int argc, wchar_t** argv, Options& options) {
+    if (flag == L"--diagnostics-info") {
+        options.diagnostics_info = true;
+    } else if (flag == L"--list-diagnostics-settings") {
+        options.list_diagnostics_settings = true;
+    } else if (flag == L"--diagnostics-session" || flag == L"--diagnostics-ags-info") {
+        if (++index == argc || !argv[index][0] || std::wstring_view(argv[index]).starts_with(L"--")) {
+            throw std::runtime_error("Expected a path after a diagnostics option.");
+        }
+        if (flag == L"--diagnostics-session")
+            options.diagnostics_session = argv[index];
+        else
+            options.diagnostics_ags_library = argv[index];
+    } else if (flag == L"--diagnostics-duration-ms") {
+        if (++index == argc)
+            throw std::runtime_error("Expected a diagnostics duration in milliseconds.");
+        options.diagnostics_duration_ms = positive_number(argv[index], 86400000, "Diagnostics duration");
+    } else if (flag == L"--diagnostics-context") {
+        if (++index == argc)
+            throw std::runtime_error("Expected KEY=VALUE after --diagnostics-context.");
+        auto       value = tajs::editor::utf8(argv[index]);
+        auto const equal = value.find('=');
+        if (equal == std::string::npos || equal == 0 || equal + 1 == value.size())
+            throw std::runtime_error("Diagnostics context requires KEY=VALUE.");
+        auto const key = value.substr(0, equal);
+        if (key != "cache_state" && key != "phase" && key != "background") {
+            throw std::runtime_error("Declared diagnostics context accepts cache_state, phase or background.");
+        }
+        if (!options.diagnostics_context.emplace(key, value.substr(equal + 1)).second)
+            throw std::runtime_error("Duplicate diagnostics context key.");
+    } else if (flag == L"--diagnostics-compare") {
+        if (index + 2 >= argc)
+            throw std::runtime_error("Expected two saved sessions after --diagnostics-compare.");
+        auto first = std::filesystem::path(argv[++index]);
+        auto second = std::filesystem::path(argv[++index]);
+        options.diagnostics_compare = std::pair(std::move(first), std::move(second));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 Options parse_options(int argc, wchar_t** argv) {
     Options options;
     auto&   capture = options.capture;
@@ -139,6 +199,9 @@ Options parse_options(int argc, wchar_t** argv) {
         }
         if (option == L"--save-scene") {
             flag = L"--save-level";
+        }
+        if (parse_diagnostics_option(flag, index, argc, argv, options)) {
+            continue;
         }
         if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-level" ||
             flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
@@ -256,14 +319,16 @@ Options parse_options(int argc, wchar_t** argv) {
                                            .asset = id,
                                            .property = std::move(property),
                                            .texture = binding});
-        } else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting") {
-            bool const set = flag == L"--set-render-setting";
+        } else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting" || flag == L"--set-diagnostics-setting" ||
+                   flag == L"--reset-diagnostics-setting") {
+            bool const set = flag == L"--set-render-setting" || flag == L"--set-diagnostics-setting";
+            bool const diagnostic = flag == L"--set-diagnostics-setting" || flag == L"--reset-diagnostics-setting";
             if (argc - index <= (set ? 2 : 1)) {
                 throw std::runtime_error("Expected render setting KEY [VALUE].");
             }
             auto property = tajs::editor::utf8(argv[++index]);
             auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.render_edits.push_back({.property = std::move(property), .value = std::move(value)});
+            options.render_edits.push_back({.property = std::move(property), .value = std::move(value), .diagnostics = diagnostic});
         } else if (flag == L"--place-asset") {
             if (++index == argc) {
                 throw std::runtime_error("Expected an asset ID after --place-asset.");
@@ -416,6 +481,9 @@ void write_setting_schema() {
     for (auto const& value : tajs::scene::render_setting_schema()) {
         row(value);
     }
+    for (auto const& value : tajs::scene::diagnostics_setting_schema()) {
+        row(value);
+    }
 }
 
 void write_render_settings_list(std::filesystem::path const& source) {
@@ -436,6 +504,22 @@ void write_render_settings_list(std::filesystem::path const& source) {
         std::cout << core::format_setting_value(scene::render_setting_value(settings, index)) << '\t'
                   << core::format_setting_value(schema[index].default_value) << '\t' << !scene::render_setting_is_default(settings, index)
                   << '\n';
+    }
+}
+
+void write_diagnostics_settings_list(std::filesystem::path const& source) {
+    namespace scene = tajs::scene;
+    auto const descriptor = scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
+    if (!descriptor)
+        throw std::runtime_error("List diagnostics settings with --open FILE in a native project.");
+    scene::NativeProject const project(*descriptor);
+    auto const&                settings = project.descriptor().render_settings.diagnostics;
+    std::cout << "setting\tvalue\tdefault\tmodified\trestart_required\n" << std::boolalpha;
+    for (auto const& definition : scene::diagnostics_setting_schema()) {
+        auto const value = definition.get(settings);
+        std::cout << definition.key << '\t' << core::format_setting_value(value) << '\t'
+                  << core::format_setting_value(definition.default_value) << '\t' << (value != definition.default_value) << '\t'
+                  << definition.restart_required << '\n';
     }
 }
 
@@ -576,8 +660,11 @@ void apply_project_render_edits(Options const& options) {
     session.reset(std::make_unique<scene::NativeProject>(options.native_project), std::make_shared<assets::AssetDatabase const>());
     auto settings = session.settings();
     for (auto const& edit : options.render_edits) {
-        scene::edit_render_setting(settings.values, edit.property,
-                                   edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
+        auto const text = edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt;
+        if (edit.diagnostics)
+            scene::edit_diagnostics_setting(settings.diagnostics, edit.property, text);
+        else
+            scene::edit_render_setting(settings.values, edit.property, text);
     }
     static_cast<void>(session.commit({.settings = std::move(settings)}));
     static_cast<void>(session.save(session.settings_document().value()));
@@ -715,14 +802,193 @@ void author_native_assets(Options const& options) {
         write_asset_row(metadata.id, assets::asset_kind_name(metadata.kind), metadata.name, metadata.revision, metadata.dependencies);
     }
 }
+
+struct DiagnosticsSessionLifetime {
+    DiagnosticsSessionLifetime() = default;
+    DiagnosticsSessionLifetime(DiagnosticsSessionLifetime const&) = delete;
+    DiagnosticsSessionLifetime& operator=(DiagnosticsSessionLifetime const&) = delete;
+    DiagnosticsSessionLifetime(DiagnosticsSessionLifetime&&) = delete;
+    DiagnosticsSessionLifetime& operator=(DiagnosticsSessionLifetime&&) = delete;
+
+    bool started = false;
+    void finish() {
+        if (!started)
+            return;
+        tajs::diagnostics::sessions().stop();
+        tajs::diagnostics::sessions().wait();
+        started = false;
+        auto const progress = tajs::diagnostics::sessions().progress();
+        if (progress.state == tajs::diagnostics::SessionState::Failed)
+            throw std::runtime_error("Diagnostics export: " + progress.error);
+    }
+    ~DiagnosticsSessionLifetime() {
+        try {
+            finish();
+        } catch (...) {
+        }
+    }
+};
+
+tajs::scene::ProjectRenderSettings startup_diagnostics_policy(Options const& options) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project diagnostics bootstrap", tajs::diagnostics::Category::Startup);
+    auto source = options.capture.input;
+    if (source.empty())
+        source = options.native_project;
+    std::optional<std::filesystem::path> project;
+    if (tajs::scene::is_native_project(source))
+        project = source;
+    else if (tajs::scene::is_native_level(source))
+        project = tajs::scene::find_native_project(source);
+    auto settings = project ? tajs::scene::NativeProject(*project).descriptor().render_settings : tajs::scene::ProjectRenderSettings{};
+    tajs::editor::apply_diagnostics_policy(settings.diagnostics);
+    return settings;
+}
+
+tajs::diagnostics::CaptureManifest diagnostics_session_manifest(Options const& options, tajs::scene::ProjectRenderSettings const& settings,
+                                                                std::filesystem::path const& shaders) {
+    using namespace tajs;
+    diagnostics::CaptureManifest manifest;
+    manifest.session_name = options.capture.capture_directory.empty() ? "Editor startup" : "Offscreen capture";
+    auto text = [](std::filesystem::path const& path) { return editor::utf8(path.wstring()); };
+    auto source = options.capture.input;
+    if (!source.empty())
+        source = std::filesystem::absolute(source).lexically_normal();
+    manifest.workload["scene"] = source.empty() ? "unsaved" : text(source);
+    manifest.workload["cache_state"] = "unknown";
+    manifest.workload["phase"] = options.capture.capture_directory.empty() ? "interactive_startup" : "offscreen_capture";
+    for (auto const& [key, value] : options.diagnostics_context) {
+        manifest.workload[key] = value;
+        manifest.instrumentation["declared_context." + key] = "explicit command line declaration";
+    }
+    manifest.metadata["project_render_settings_at_launch"] = scene::encode_render_settings(settings.values);
+    manifest.metadata["shader_directory"] = text(shaders);
+    std::wstring executable(32768, L'\0');
+    auto const   length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (length != 0 && length < executable.size()) {
+        executable.resize(length);
+        manifest.metadata["executable_path"] = editor::utf8(executable);
+    }
+    auto const project = scene::is_native_project(source) ? std::optional(source)
+                         : scene::is_native_level(source) ? scene::find_native_project(source)
+                                                          : std::nullopt;
+    if (project)
+        manifest.metadata["project_directory"] = text(project->parent_path());
+    manifest.instrumentation["diagnostics_settings"] = scene::encode_diagnostics_settings(settings.diagnostics);
+    manifest.instrumentation["validation_cli"] = options.capture.validation ? "gpu" : "default";
+    manifest.instrumentation["display_observations"] = "not_recorded";
+    manifest.metadata["capture_width"] = std::to_string(options.capture.width);
+    manifest.metadata["capture_height"] = std::to_string(options.capture.height);
+    manifest.metadata["capture_path_samples"] = std::to_string(options.capture.path_samples);
+    manifest.metadata["capture_path_bounces"] = options.capture.path_bounces ? std::to_string(*options.capture.path_bounces) : "project";
+    manifest.metadata["capture_ao"] = options.capture.ambient_occlusion ? "project" : "disabled";
+    manifest.metadata["capture_frustum_culling"] = options.capture.gpu_frustum_culling ? "project" : "disabled";
+    manifest.metadata["capture_reflections"] = options.capture.screen_reflections ? "enabled" : "project";
+    manifest.metadata["capture_output"] = options.capture.output         ? std::to_string(static_cast<unsigned>(*options.capture.output))
+                                          : options.capture.path_samples ? "path_reference"
+                                                                         : "all_non_reference";
+    manifest.metadata["capture_technique"] =
+        options.capture.technique ? std::to_string(static_cast<unsigned>(*options.capture.technique)) : "all";
+    if (!options.capture.report_path.empty())
+        manifest.artifacts.push_back(text(std::filesystem::absolute(options.capture.report_path)));
+#if defined(TAJS_SOURCE_REVISION)
+    manifest.metadata["source_revision"] = TAJS_SOURCE_REVISION;
+#endif
+#if defined(TAJS_SOURCE_DIRTY)
+    manifest.metadata["source_dirty"] = TAJS_SOURCE_DIRTY;
+#endif
+#if defined(TAJS_BUILD_CONFIGURATION)
+    manifest.metadata["build_configuration"] = TAJS_BUILD_CONFIGURATION;
+#endif
+    return manifest;
+}
+
+void begin_diagnostics_session(Options const& options, tajs::scene::ProjectRenderSettings const& settings,
+                               std::filesystem::path const& shaders, DiagnosticsSessionLifetime& lifetime) {
+    if (options.diagnostics_session.empty())
+        return;
+    using namespace tajs;
+    diagnostics::SessionRequest request{
+        .directory = std::filesystem::absolute(options.diagnostics_session),
+        .manifest = diagnostics_session_manifest(options, settings, shaders),
+        .duration_ms = options.diagnostics_duration_ms,
+        .include_pre_trigger = true,
+        .enrich_manifest = platform::diagnostics::enrich_manifest,
+        .finalize_manifest = [](diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window) {
+            editor::finalize_render_manifest(manifest, window);
+        }};
+    std::string error;
+    if (!diagnostics::sessions().start(std::move(request), &error))
+        throw std::runtime_error("Diagnostics session: " + error);
+    lifetime.started = true;
+}
+
+std::optional<int> run_diagnostics_command(Options const& options, int argc) {
+    if (options.diagnostics_info) {
+        if (argc != 2)
+            throw std::runtime_error("--diagnostics-info is standalone and does not create a graphics device.");
+        auto const                clock = tajs::diagnostics::clock_provider();
+        tajs::document_json::Json info{
+            {"schema_version", 1},
+            {"kind", "diagnostics_backend_info"},
+            {"native_recorder", {{"status", "available"}}},
+            {"clock", {{"name", clock.name}, {"domain", clock.domain}, {"frequency_hz", clock.frequency}}},
+            {"tracy", {{"compiled", tajs::diagnostics::tracy_compiled()}, {"connected", tajs::diagnostics::tracy_connected()}}},
+            {"pix_markers", {{"compiled", tajs::graphics::pix_markers_compiled()}, {"effective_status", "unqueried"}}},
+            {"adlx", {{"compiled", tajs::graphics::AdlxTelemetry::compiled()}, {"effective_status", "unqueried"}}},
+            {"gpa", {{"compiled", tajs::graphics::GpuCounters::compiled()}, {"effective_status", "unqueried"}}},
+            {"graphics_device", {{"created", false}, {"capability_status", "unqueried"}}},
+            {"display_observations", {{"status", "not_recorded"}, {"provider", "external PresentMon workflow"}}}};
+        std::cout << info.dump(2) << '\n';
+        return 0;
+    }
+    if (!options.diagnostics_ags_library.empty()) {
+        if (argc != 3 || !options.diagnostics_ags_library.is_absolute())
+            throw std::runtime_error("Use --diagnostics-ags-info ABSOLUTE_DLL_PATH as a standalone explicit query.");
+        auto const info = tajs::graphics::query_ags_info(options.diagnostics_ags_library);
+        std::cout << tajs::graphics::vendor_status_name(info.status) << ": " << info.reason << '\n'
+                  << "Driver: " << info.driver_version << "\nSoftware: " << info.software_version << '\n';
+        for (auto const& device : info.devices) {
+            std::cout << std::format("{} vendor=0x{:04x} device=0x{:04x} compute_units={} work_groups={} local_bytes={}\n", device.name,
+                                     device.vendor_id, device.device_id, device.compute_units, device.work_groups, device.local_bytes);
+        }
+        std::cout << "AGS enumeration is not silently matched to the rendering adapter.\n";
+        return info.status == tajs::graphics::VendorStatus::Error ? 1 : 0;
+    }
+    if (options.diagnostics_compare) {
+        if (argc != 4)
+            throw std::runtime_error("--diagnostics-compare requires only two saved session paths.");
+        auto const comparison = tajs::diagnostics::compare_sessions(tajs::diagnostics::read_session(options.diagnostics_compare->first),
+                                                                    tajs::diagnostics::read_session(options.diagnostics_compare->second));
+        std::cout << tajs::diagnostics::comparison_json(comparison) << '\n';
+        return comparison.comparable ? 0 : 2;
+    }
+    if ((options.diagnostics_duration_ms != 0 || !options.diagnostics_context.empty()) && options.diagnostics_session.empty()) {
+        throw std::runtime_error("Diagnostics duration/context require --diagnostics-session DIRECTORY.");
+    }
+    if (options.list_diagnostics_settings) {
+        if (argc != 4 || options.capture.input.empty())
+            throw std::runtime_error("--list-diagnostics-settings requires only --open FILE.tproject or FILE.tlevel.");
+        write_diagnostics_settings_list(options.capture.input);
+        return 0;
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 int wmain(int const argc, wchar_t** argv) {
     bool interactive = false;
     bool scripted = false;
     bool logging_attempted = false;
+    bool runtime_started = false;
+    static_cast<void>(tajs::platform::diagnostics::install_native_clock());
+    tajs::diagnostics::name_thread("Editor main");
+    DiagnosticsSessionLifetime diagnostics_session;
     try {
-        auto const  options = parse_options(argc, argv);
+        auto const options = [&] {
+            TAJS_PROFILE_SCOPE_CATEGORY("Parse startup options", tajs::diagnostics::Category::Startup);
+            return parse_options(argc, argv);
+        }();
         auto const& capture = options.capture;
         if (options.help) {
             std::cout
@@ -736,6 +1002,12 @@ int wmain(int const argc, wchar_t** argv) {
             std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
             std::cout << "TajsEngine --list-setting-schema\n";
             std::cout << "TajsEngine --graphics-info [--warp] [--validate]\n";
+            std::cout << "TajsEngine --diagnostics-info | --diagnostics-ags-info ABSOLUTE_DLL_PATH\n";
+            std::cout << "TajsEngine --diagnostics-compare SESSION_A SESSION_B\n";
+            std::cout
+                << "TajsEngine --open FILE --diagnostics-session NEW_DIRECTORY [--diagnostics-duration-ms MS] [--diagnostics-context cache_state=warm]\n";
+            std::cout << "TajsEngine --open FILE.tproject --list-diagnostics-settings\n";
+            std::cout << "TajsEngine --project FILE.tproject --set-diagnostics-setting KEY VALUE [--reset-diagnostics-setting KEY]\n";
             std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
             std::cout
                 << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
@@ -755,6 +1027,9 @@ int wmain(int const argc, wchar_t** argv) {
             std::cout
                 << "Open a .tproject or .tlevel. Import glTF, GLB, OBJ, or FBX as project assets. Save levels inside Content/Levels.\n";
             return 0;
+        }
+        if (auto const result = run_diagnostics_command(options, argc)) {
+            return *result;
         }
         if (options.list_properties) {
             if (argc != 2) {
@@ -896,6 +1171,9 @@ int wmain(int const argc, wchar_t** argv) {
             throw std::runtime_error("Capture options require --capture-dir.");
         }
         auto const assets = assets_directory();
+        auto const diagnostic_settings = startup_diagnostics_policy(options);
+        begin_diagnostics_session(options, diagnostic_settings, assets, diagnostics_session);
+        runtime_started = true;
         interactive = capture.capture_directory.empty();
         if (interactive) {
             core::enable_log_history();
@@ -917,12 +1195,21 @@ int wmain(int const argc, wchar_t** argv) {
             core::log_path(core::LogLevel::Info, "host", "Capture batch finished", capture.capture_directory);
         }
         core::log(core::LogLevel::Info, "host", "Session finished");
+        diagnostics_session.finish();
         return 0;
     } catch (std::exception const& error) {
         if (!logging_attempted) {
             open_application_log(false);
         }
         core::log(core::LogLevel::Error, "host", error.what());
+        if (runtime_started && tajs::diagnostics::recorder().enabled()) {
+            try {
+                auto const failure = tajs::editor::editor_preferences_path().parent_path() / L"failures" /
+                                     std::format(L"failure-{}-{}", GetCurrentProcessId(), tajs::diagnostics::next_id());
+                static_cast<void>(tajs::platform::diagnostics::write_failure_bundle(failure, error.what()));
+            } catch (...) {
+            }
+        }
         std::cerr << "TajsEngine: " << error.what() << '\n';
         if (interactive && !scripted) {
             MessageBoxA(nullptr, error.what(), "TajsEngine", MB_OK | MB_ICONERROR);

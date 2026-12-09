@@ -2,6 +2,8 @@
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/presentation/fsr_frame_generation.h"
+#include "engine/graphics/diagnostics/presentation_record.h"
+#include "engine/graphics/diagnostics/submission.h"
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -20,7 +22,9 @@ public:
     SwapChain& operator=(SwapChain const&) = delete;
 
     HANDLE frame_ready_event() const { return frame_ready_event_.get(); }
-    HRESULT present(bool vsync);
+    HRESULT present(bool vsync, SubmissionSnapshot const& submission = {});
+    [[nodiscard]] PresentCall const& last_present_record() const { return last_present_; }
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return diagnostics_id_; }
     ID3D12Resource& back_buffer() const;
     D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv() const;
     bool needs_resize(unsigned width, unsigned height) const;
@@ -36,6 +40,9 @@ private:
     friend class Device;
     void resize(unsigned width, unsigned height);
     std::uint64_t last_submission_ = 0;
+    std::uint64_t diagnostics_id_ = diagnostics::next_id();
+    std::uint64_t generation_ = 1;
+    PresentCall   last_present_;
 
     struct CloseEvent {
         void operator()(HANDLE event) const noexcept { CloseHandle(event); }

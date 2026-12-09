@@ -126,6 +126,9 @@ NativeProjectDescriptor decode_project(std::string_view text) {
         }
         descriptor.render_settings.values = decode_render_settings(json.at("render_settings").dump());
     }
+    if (auto const diagnostics = json.find("diagnostics_settings"); diagnostics != json.end()) {
+        descriptor.render_settings.diagnostics = decode_diagnostics_settings(diagnostics->dump());
+    }
     validate_project_render_settings(descriptor.render_settings);
     if (auto const content = json.find("content_roots"); content != json.end()) {
         descriptor.layout.content_roots.clear();
@@ -147,6 +150,7 @@ void write_render_settings(Json& json, ProjectRenderSettings const& settings) {
     static_cast<void>(json.erase("quality_profiles"));
     static_cast<void>(json.erase("quality_profile"));
     json["render_settings"] = Json::parse(encode_render_settings(settings.values));
+    json["diagnostics_settings"] = Json::parse(encode_diagnostics_settings(settings.diagnostics));
 }
 
 std::string encode_project(NativeProjectDescriptor const& descriptor) {

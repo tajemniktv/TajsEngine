@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/blend.h"
 #include "engine/assets/gltf.h"
 #include "engine/core/asset_id.h"
@@ -186,6 +187,7 @@ fs::path find_blender_executable() {
 
 ModelSource load_blend(fs::path const& input, ModelSourceFile const& observe, bool, ModelImportOptions options,
                        BlendSourceDependency const& dependency, ModelSourceFile const& generated) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Blender", tajs::diagnostics::Category::Asset);
     auto const source = fs::weakly_canonical(fs::absolute(input));
     auto const original = read(source);
     if (original.size() < 12)

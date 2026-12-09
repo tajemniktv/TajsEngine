@@ -284,6 +284,49 @@ void check_legacy_migration(std::filesystem::path const& root) {
     write_text(path, saved.dump(2) + "\n");
 }
 
+void check_diagnostics(std::filesystem::path const& root) {
+    scene::DiagnosticsSettings settings;
+    auto const                 defaults = settings;
+    auto const                 schema = scene::diagnostics_setting_schema();
+    expect(!schema.empty() && !settings.dred_breadcrumbs && !settings.adlx_telemetry && !settings.ray_counters,
+           "Optional driver and shader instrumentation must be opt-in defaults.");
+    for (std::size_t i = 0; i < schema.size(); ++i) {
+        expect(scene::diagnostics_setting_is_default(settings, i), "Every new project diagnostics field starts at its shipped default.");
+        expect(!scene::edit_diagnostics_setting(settings, schema[i].key, std::nullopt), "Resetting a default must be a no-op.");
+    }
+    scene::edit_diagnostics_setting(settings, "event_capacity", "16384");
+    scene::edit_diagnostics_setting(settings, "spike_threshold_ms", "73.5");
+    scene::edit_diagnostics_setting(settings, "gpu_markers", "false");
+    expect(scene::decode_diagnostics_settings(scene::encode_diagnostics_settings(settings)) == settings,
+           "Diagnostics concrete values must round-trip through strict JSON.");
+    auto const before_invalid = settings;
+    for (auto const& invalid :
+         {std::pair{"event_capacity", "999999999999"}, std::pair{"event_capacity", "262145"}, std::pair{"spike_threshold_ms", "nan"},
+          std::pair{"spike_threshold_ms", "-1"}, std::pair{"gpu_markers", "maybe"}, std::pair{"missing", "1"}}) {
+        expect_invalid([&] { scene::edit_diagnostics_setting(settings, invalid.first, invalid.second); },
+                       "Diagnostics must reject unknown, malformed and oversized edits.");
+        expect(settings == before_invalid, "Rejected diagnostics edits preserve the previous concrete snapshot.");
+    }
+    for (auto const invalid : {R"({"event_capacity":1})", R"({"event_capacity":1048577})", R"({"gpu_markers":"false"})",
+                               R"({"spike_threshold_ms":null})", R"({"unknown":false})", "[]"}) {
+        expect_invalid([&] { scene::decode_diagnostics_settings(invalid); }, "Diagnostics JSON rejects invalid types and bounds.");
+    }
+    scene::edit_diagnostics_setting(settings, "event_capacity", std::nullopt);
+    scene::edit_diagnostics_setting(settings, "spike_threshold_ms", std::nullopt);
+    scene::edit_diagnostics_setting(settings, "gpu_markers", std::nullopt);
+    expect(settings == defaults, "Per-field diagnostics reset restores the concrete shipped values.");
+
+    auto const project_path = root / "diagnostics" / assets::asset_id_string(assets::new_asset_id()) / "Diagnostics.tproject";
+    scene::create_native_project(project_path, "Diagnostics");
+    auto json = nlohmann::json::parse(read_text(project_path));
+    expect(json.contains("diagnostics_settings") && json.at("diagnostics_settings").size() == schema.size(),
+           "New native project files persist the complete diagnostics snapshot separately from rendering.");
+    json.erase("diagnostics_settings");
+    write_text(project_path, json.dump());
+    expect(scene::NativeProject(project_path).descriptor().render_settings.diagnostics == defaults,
+           "Existing projects without diagnostics settings migrate to shipped defaults.");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -296,6 +339,7 @@ int wmain(int argc, wchar_t** argv) {
         check_render();
         check_render_pipeline_settings(root);
         check_legacy_migration(root);
+        check_diagnostics(root);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

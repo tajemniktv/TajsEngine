@@ -2,6 +2,9 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/graphics/diagnostics/gpu_markers.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/ui/glyph_atlas.h"
@@ -93,17 +96,17 @@ struct D3D12Compositor::Impl {
         std::size_t            capacity = 0ULL;
     };
 
-    std::array<VertexUpload, composition_slots>                           vertex_uploads;
-    std::array<std::optional<graphics::GpuTimestamps>, composition_slots> timers;
-    std::array<bool, composition_slots>                                   timer_submitted{};
-    CompositionStats                                                      totals;
-    bool                                                                  profiling = false;
-    std::vector<GpuAtlas>                                                 pages;
-    std::vector<Vertex>                                                   vertices;
-    std::vector<Batch>                                                    batches;
-    std::vector<GlyphAtlas::GlyphQuad>                                    quads;
+    std::array<VertexUpload, composition_slots>                             vertex_uploads;
+    std::array<std::shared_ptr<graphics::GpuTimestamps>, composition_slots> timers;
+    std::shared_ptr<CompositionStats>                                       totals = std::make_shared<CompositionStats>();
+    bool                                                                    profiling = false;
+    std::vector<GpuAtlas>                                                   pages;
+    std::vector<Vertex>                                                     vertices;
+    std::vector<Batch>                                                      batches;
+    std::vector<GlyphAtlas::GlyphQuad>                                      quads;
 
     Impl(graphics::Device& gpu, std::filesystem::path const& shaders) : device(gpu) {
+        TAJS_PROFILE_SCOPE_CATEGORY("UI.Compositor.Create", diagnostics::Category::Pipeline);
         auto&                            native = device.native();
         constexpr D3D12_DESCRIPTOR_RANGE range{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                                                .NumDescriptors = 1U,
@@ -310,28 +313,26 @@ struct D3D12Compositor::Impl {
 
     void record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE dest, unsigned const width, unsigned const height,
                 float const scale, DrawList const& list, std::span<ImageBinding const> images, CompositionOptions options) {
+        TAJS_PROFILE_SCOPE_CATEGORY("UI.Composition.Record", diagnostics::Category::Render);
         if (width == 0U || height == 0U || !std::isfinite(scale) || scale <= 0.0F) {
             return;
         }
         if (width > graphics::max_texture_2d_extent || height > graphics::max_texture_2d_extent) {
             throw std::invalid_argument("TajsUI destination exceeds the D3D12 texture size limit.");
         }
-        auto const begin = std::chrono::steady_clock::now();
-        auto const slot = device.command_slot() * composition_layers + static_cast<unsigned>(options.layer);
-        auto&      timer = timers[slot];
-        if (profiling && options.layer != CompositionLayer::Scene && !timer) {
-            timer.emplace(device, 1);
-        }
-        if (timer && timer_submitted[slot]) {
-            std::array<double, 1> elapsed{};
-            std::array<bool, 1>   available{};
-            timer->read(elapsed, available);
-            if (available.front()) {
-                ++totals.gpu_samples;
-                totals.gpu_ms += elapsed.front();
-            }
-        }
+        auto const begin = diagnostics::now();
+        if (options.diagnostic_id == 0)
+            options.diagnostic_id = diagnostics::next_id();
+        auto const*             label = options.layer == CompositionLayer::Complete ? "UI.Composition.Complete"
+                                        : options.layer == CompositionLayer::Scene  ? "UI.Composition.Scene"
+                                                                                    : "UI.Composition.Overlay";
+        graphics::GpuEventScope marker(commands, label, options.diagnostic_id);
+        auto const              slot = device.command_slot() * composition_layers + static_cast<unsigned>(options.layer);
+        auto&                   timer = timers[slot];
+        if (graphics::graphics_diagnostics_options().gpu_timestamps && (profiling || diagnostics::recorder().enabled()) && !timer)
+            timer = std::make_shared<graphics::GpuTimestamps>(device, 1);
         if (timer) {
+            timer->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
             timer->stamp(commands, 0U);
         }
         constexpr float transparent[]{0, 0, 0, 0};
@@ -419,9 +420,7 @@ struct D3D12Compositor::Impl {
                     commands.ClearRenderTargetView(dest, transparent, 1U, &batch.clip);
                 }
             }
-            if (timer) {
-                finish_stats(commands, *timer, slot, begin);
-            }
+            finish_stats(commands, timer, begin, options, label);
             return;
         }
         if (1ULL + images.size() + atlas.pages().size() > descriptors_per_frame) {
@@ -500,21 +499,46 @@ struct D3D12Compositor::Impl {
             commands.SetGraphicsRootDescriptorTable(0U, {gpu.ptr + (base + batch.descriptor) * static_cast<UINT64>(descriptor_size)});
             commands.DrawInstanced(batch.count, 1U, batch.first, 0U);
         }
-        if (timer) {
-            finish_stats(commands, *timer, slot, begin);
-        }
+        finish_stats(commands, timer, begin, options, label);
     }
 
-    void finish_stats(ID3D12GraphicsCommandList& commands, graphics::GpuTimestamps& timer, unsigned const slot,
-                      std::chrono::steady_clock::time_point begin) {
-        timer.stamp(commands, 1U);
-        timer.resolve(commands);
-        timer_submitted[slot] = true;
-        ++totals.frames;
-        totals.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-        totals.atlas_pages = atlas.pages().size();
-        totals.glyphs = atlas.glyph_count();
-        totals.batches = batches.size();
+    void finish_stats(ID3D12GraphicsCommandList& commands, std::shared_ptr<graphics::GpuTimestamps> const& timer, diagnostics::Tick begin,
+                      CompositionOptions options, char const* label) {
+        if (timer) {
+            timer->stamp(commands, 1U);
+            timer->resolve(commands);
+            device.observe_recording([timer, totals = totals, options, label](graphics::SubmissionSnapshot const& submission) {
+                auto event = diagnostics::make_event(diagnostics::EventKind::GpuPass, diagnostics::Category::Render, label);
+                event.frame_id = options.diagnostic_id;
+                event.parent_id = options.host_id;
+                event.related_id = submission.submission_id;
+                event.status =
+                    submission.phase == graphics::SubmissionPhase::Canceled ? diagnostics::Status::Canceled : diagnostics::Status::Error;
+                if (submission.complete()) {
+                    try {
+                        auto const result = timer->read_result(submission.calibration);
+                        event.status = result.status;
+                        event.value = result.milliseconds.front();
+                        diagnostics::set_unit(event, "ms");
+                        if (!result.ticks.empty())
+                            event.payload = {result.ticks.front(), result.ticks.back(), result.frequency, submission.queue_id};
+                        if (result.status == diagnostics::Status::Valid) {
+                            ++totals->gpu_samples;
+                            totals->gpu_ms += event.value;
+                        }
+                    } catch (...) {
+                        event.status = diagnostics::Status::Error;
+                        diagnostics::set_detail(event, "Completed composition timestamp readback failed");
+                    }
+                }
+                static_cast<void>(diagnostics::record(event));
+            });
+        }
+        ++totals->frames;
+        totals->cpu_ms += diagnostics::milliseconds(begin, diagnostics::now());
+        totals->atlas_pages = atlas.pages().size();
+        totals->glyphs = atlas.glyph_count();
+        totals->batches = batches.size();
     }
 };
 
@@ -538,6 +562,6 @@ void D3D12Compositor::record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESC
     impl_->record(commands, destination, width, height, dpi_scale, draw_list, images, options);
 }
 
-CompositionStats D3D12Compositor::stats() const { return impl_->totals; }
+CompositionStats D3D12Compositor::stats() const { return *impl_->totals; }
 void D3D12Compositor::enable_profiling() { impl_->profiling = true; }
 } // namespace tajs::ui

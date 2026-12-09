@@ -2,6 +2,7 @@
 
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/presentation/swap_chain.h"
+#include "engine/graphics/diagnostics/options.h"
 
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -79,12 +80,23 @@ public:
     ID3D12Device& native() const { return *device_.Get(); }
     HRESULT check_feature_support(D3D12_FEATURE feature, void* data, UINT size) const;
     DeviceCapabilities const& capabilities() const { return capabilities_; }
+    DeviceDiagnosticsStatus const& diagnostics_status() const { return diagnostics_status_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList& begin();
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();
     ID3D12GraphicsCommandList& recording_list() const { return commands_->recording_list(); }
+    void observe_recording(CommandQueue::CompletionObserver observer) { commands_->observe_recording(std::move(observer)); }
+    SubmissionSnapshot recording_snapshot() const { return commands_->recording_snapshot(); }
+    SubmissionSnapshot last_submission_snapshot() const { return commands_->last_submission_snapshot(); }
+    bool is_recording() const { return commands_->is_recording(); }
+    void collect_diagnostics() { commands_->collect_diagnostics(); }
+    void cancel_recording() {
+        commands_->cancel_recording();
+        back_buffer_recording_ = nullptr;
+    }
+    std::uint64_t diagnostics_queue_id() const { return commands_->diagnostics_id(); }
     void submit(bool wait = true);
     void submit(SwapChain& surface, bool vsync, bool wait);
     std::uint64_t last_submission() const { return commands_->last_submission(); }
@@ -117,6 +129,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12Device16>                                       device_;
     DeviceCapabilities                                                           capabilities_;
+    DeviceDiagnosticsStatus                                                      diagnostics_status_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;

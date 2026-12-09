@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/terrain.h"
 
 #include "engine/assets/asset_database.h"
@@ -213,6 +214,7 @@ bool reusable_chunk(TerrainSource const& source, TerrainSource const& previous, 
 } // namespace
 
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Terrain.BuildMesh", tajs::diagnostics::Category::Asset);
     validate_terrain(source);
     return full_grid(source, 0U, 0U, source.columns - 1U, source.rows - 1U);
 }
@@ -220,6 +222,7 @@ std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source)
 std::vector<std::shared_ptr<TerrainChunkGeometry const>>
 build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_source,
                      std::span<std::shared_ptr<TerrainChunkGeometry const> const> previous_chunks) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Terrain.BuildChunks", tajs::diagnostics::Category::Asset);
     validate_terrain(source);
     if (previous_source) {
         validate_terrain(*previous_source);

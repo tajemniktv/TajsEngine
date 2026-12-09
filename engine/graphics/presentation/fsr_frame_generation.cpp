@@ -1,6 +1,8 @@
 #include "engine/graphics/presentation/fsr_frame_generation.h"
 
 #include "engine/core/log.h"
+#include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/gpu_markers.h"
 #include "engine/graphics/shaders/fsr_api.h"
 #include "thirdparty/amd-fsr-api/framegeneration/include/dx12/ffx_api_framegeneration_dx12.h"
 #include "thirdparty/amd-fsr-api/framegeneration/include/ffx_framegeneration.h"
@@ -58,6 +60,12 @@ struct FsrFrameGeneration::Impl {
     std::uint64_t                frame_id = 0;
     std::uint64_t                prepared_id = 0;
     std::uint64_t                previous_prepared_id = 0;
+    std::uint64_t                diagnostic_id = diagnostics::next_id();
+    std::uint64_t                source_scene_image = 0;
+    std::uint64_t                previous_scene_image = 0;
+    std::uint64_t                source_renderer = 0;
+    std::uint64_t                source_view = 0;
+    std::uint64_t                source_host = 0;
     RECT                         previous_rect{};
     DXGI_FORMAT                  format = DXGI_FORMAT_UNKNOWN;
     bool                         active = false;
@@ -80,10 +88,17 @@ struct FsrFrameGeneration::Impl {
             core::log(core::LogLevel::Warning, "fsr", next);
         }
         error = std::move(next);
+        auto event =
+            diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Present, "FSR.FrameGeneration.Error", error);
+        event.related_id = diagnostic_id;
+        event.status = diagnostics::Status::Error;
+        event.payload[0] = static_cast<std::uint64_t>(result);
+        static_cast<void>(diagnostics::record(event));
         return false;
     }
 
     static ffxReturnCode_t generate(ffxDispatchDescFrameGeneration* input, void* context) noexcept {
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.Callback", diagnostics::Category::Render);
         auto& self = *static_cast<Impl*>(context);
         if (!input || !self.effect_context) {
             return FFX_API_RETURN_ERROR_PARAMETER;
@@ -106,6 +121,17 @@ struct FsrFrameGeneration::Impl {
             input->numGeneratedFrames = 0;
             self.callback_error.store(result, std::memory_order_relaxed);
         }
+        auto event =
+            diagnostics::make_event(diagnostics::EventKind::Counter, diagnostics::Category::Present, "FSR.Generation.RecordedOutputs",
+                                    "Successful SDK recording outputs; GPU completion and display classification are not observed here");
+        event.frame_id = self.source_scene_image;
+        event.related_id = self.diagnostic_id;
+        event.parent_id = self.source_host;
+        event.payload = {self.prepared_id, self.previous_scene_image, self.source_renderer, self.source_view};
+        event.value = result == FFX_API_RETURN_OK ? parameters.numGeneratedFrames : 0;
+        event.status = result == FFX_API_RETURN_OK ? diagnostics::Status::Valid : diagnostics::Status::Error;
+        diagnostics::set_unit(event, "recorded_outputs");
+        static_cast<void>(diagnostics::record(event));
         return result;
     }
 
@@ -126,6 +152,7 @@ struct FsrFrameGeneration::Impl {
         if (!swap_context || FAILED(device.GetDeviceRemovedReason())) {
             return;
         }
+        TAJS_PROFILE_WAIT("FSR.Proxy.WaitForPresents");
         ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 description{};
         description.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12;
         auto const result = api.dispatch(&swap_context, &description.header);
@@ -135,6 +162,7 @@ struct FsrFrameGeneration::Impl {
     }
 
     void stop() {
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.Disable", diagnostics::Category::Pipeline);
         // Disabling generation flushes previous interpolation/composition work
         // before the effect context or its inputs can be released.
         if (effect_context && active && SUCCEEDED(device.GetDeviceRemovedReason())) {
@@ -153,6 +181,7 @@ struct FsrFrameGeneration::Impl {
     }
 
     void release_effect() {
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.ReleaseContext", diagnostics::Category::Pipeline);
         stop();
         wait();
         if (effect_context) {
@@ -166,6 +195,7 @@ struct FsrFrameGeneration::Impl {
     }
 
     bool ensure_effect(FrameGenerationInput const& input, unsigned width, unsigned height) {
+        TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.EnsureContext", diagnostics::Category::Pipeline);
         std::uint32_t flags = 0;
         if (input.depth_inverted) {
             flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
@@ -233,6 +263,7 @@ FsrFrameGeneration::~FsrFrameGeneration() = default;
 
 bool FsrFrameGeneration::create_swap_chain(IDXGIFactory2& factory, ID3D12CommandQueue& queue, HWND window,
                                            DXGI_SWAP_CHAIN_DESC1& description, Microsoft::WRL::ComPtr<IDXGISwapChain3>& output) {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Proxy.CreateSwapChain", diagnostics::Category::Startup);
     auto&           state = *impl_;
     std::lock_guard lock(state.mutex);
     if (!state.api.available()) {
@@ -277,6 +308,7 @@ bool FsrFrameGeneration::create_swap_chain(IDXGIFactory2& factory, ID3D12Command
 
 bool FsrFrameGeneration::prepare(ID3D12GraphicsCommandList& commands, FrameGenerationInput const& input, RECT rect, unsigned window_width,
                                  unsigned window_height) {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.FrameGeneration.Prepare", diagnostics::Category::Render);
     auto&           state = *impl_;
     std::lock_guard lock(state.mutex);
     if (!state.swap_context) {
@@ -314,6 +346,7 @@ bool FsrFrameGeneration::prepare(ID3D12GraphicsCommandList& commands, FrameGener
         return false;
     }
     auto const                      frame_id = state.frame_id + 1;
+    GpuEventScope                   marker(commands, "FSR.FrameGeneration.Prepare", input.scene_image_id);
     ffxConfigureDescFrameGeneration configure{};
     configure.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
     configure.swapChain = state.swap_chain.Get();
@@ -361,6 +394,11 @@ bool FsrFrameGeneration::prepare(ID3D12GraphicsCommandList& commands, FrameGener
         return state.fail("Prepare FSR frame generation", result);
     }
     state.prepared_id = state.previous_prepared_id = frame_id;
+    state.previous_scene_image = prepare.reset ? 0 : state.source_scene_image;
+    state.source_scene_image = input.scene_image_id;
+    state.source_renderer = input.renderer_id;
+    state.source_view = input.view_id;
+    state.source_host = input.host_id;
     state.previous_rect = rect;
     state.error.clear();
     return true;
@@ -402,6 +440,7 @@ void FsrFrameGeneration::wait_for_presents() {
 }
 
 HRESULT FsrFrameGeneration::present(UINT interval, UINT flags) {
+    TAJS_PROFILE_SCOPE_CATEGORY("FSR.Proxy.Present", diagnostics::Category::Present);
     auto&           state = *impl_;
     std::lock_guard lock(state.mutex);
     if (!state.swap_chain) {
@@ -412,7 +451,7 @@ HRESULT FsrFrameGeneration::present(UINT interval, UINT flags) {
     }
     auto const result = state.swap_chain->Present(interval, flags);
     if (SUCCEEDED(result) && !state.reported_generation && state.generated_frames.load(std::memory_order_relaxed) != 0) {
-        core::log(core::LogLevel::Info, "fsr", "Submitted the first generated frame through the FSR presentation proxy.");
+        core::log(core::LogLevel::Info, "fsr", "The FSR proxy recorded its first interpolation output; display timing is unobserved.");
         state.reported_generation = true;
     }
     ++state.frame_id;
