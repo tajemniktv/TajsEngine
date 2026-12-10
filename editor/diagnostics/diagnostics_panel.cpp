@@ -280,7 +280,14 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
         state.process.read_bytes && state.process.write_bytes
             ? bytes(*state.process.read_bytes) + L" / " + bytes(*state.process.write_bytes) + L" cumulative"
             : L"Not recorded");
-    row(rows, L"Tagged allocator allocations", L"Not recorded · process memory is not an allocation attribution");
+    heading(rows, L"Native recorder storage", L"Requested CPU bytes; excludes other engine and library allocations");
+    if (auto const& storage = state.recorder_storage) {
+        row(rows, L"Recorder and staging", bytes(storage->implementation_bytes));
+        row(rows, L"History live / peak", bytes(storage->history_live_bytes) + L" / " + bytes(storage->history_peak_bytes));
+        row(rows, L"History allocation requests", std::to_wstring(storage->history_allocations));
+    } else {
+        row(rows, L"Recorder storage", L"Not recorded");
+    }
     heading(rows, L"DXGI memory", L"Live process video-memory accounting; not per-resource physical residency");
     row(rows, L"Local usage / budget",
         state.local_memory ? bytes(state.local_memory->usage_bytes) + L" / " + bytes(state.local_memory->budget_bytes)

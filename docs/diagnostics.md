@@ -110,6 +110,35 @@ tracy-csvexport.exe -f Probe probe.tracy
 
 The fixture records `Probe.CpuWork` and `Probe.Sleep`; it creates no graphics device. Its elapsed values include intentional sleeps and are not a CPU or GPU performance benchmark.
 
+## CPU allocation and observer study
+
+The Memory page and native capture counters now report **requested CPU bytes
+owned by the native recorder**: its fixed implementation and inline staging
+queues, plus live and peak heap bytes of its retained event/frame vectors.
+The history peak includes old and new storage briefly coexisting during
+configuration changes. The ledger does not see snapshot or export buffers,
+Tracy's heap, other engine allocations, allocator metadata or GPU allocations.
+Process private commit and peak working set remain separate OS measurements.
+
+Use a Tracy-enabled Windows Development build and a matching local
+`tracy-capture.exe`, with no other Tracy target running:
+
+```powershell
+python tools/profiling/cpu_observer_study.py --exe ./cmake-build-clang-development/TajsEngine.exe --tracy-capture C:/tools/Tracy/tracy-capture.exe --out .codex/temp/cpu-observer
+```
+
+The same executable runs `cpu_scope_pair` and `cpu_scope_and_frame` in three fresh-process conditions:
+collection disabled, native recorder, and native recorder with an attached
+Tracy client. The runner rotates through all six orders, saves every batch and
+Tracy trace, and reports paired per-iteration deltas. A dropped publication or
+changed Tracy connection fails the trial. Producer cost and producer plus
+native drain wall time are separate metrics. Control retains the disabled
+fast-path checks and the resident recorder; this is the cost of enabling
+collection in that build, not a comparison with a build without instrumentation.
+No GPU, session export, external collector CPU time or editor-frame estimate is
+included. Do not compare noisy runs or extrapolate the microbenchmark to FPS.
+
+
 ## PIX and AMD integrations
 
 | Adapter | Build option / runtime action | Scope |

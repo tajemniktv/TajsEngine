@@ -381,6 +381,12 @@ void EditorDiagnostics::sample_telemetry() {
     }
     if (policy.process_memory) {
         view_->process = process_.sample();
+        auto const storage = diagnostics::recorder().storage();
+        view_->recorder_storage = storage;
+        diagnostics::counter("Recorder live CPU storage", static_cast<double>(storage.implementation_bytes + storage.history_live_bytes),
+                             "bytes", diagnostics::Category::Memory);
+        diagnostics::counter("Recorder peak CPU storage", static_cast<double>(storage.implementation_bytes + storage.history_peak_bytes),
+                             "bytes", diagnostics::Category::Memory);
         if (view_->process.memory_valid) {
             diagnostics::counter("Process private commit", static_cast<double>(view_->process.private_commit_bytes), "bytes",
                                  diagnostics::Category::Memory);
@@ -395,6 +401,7 @@ void EditorDiagnostics::sample_telemetry() {
         }
     } else {
         view_->process = {};
+        view_->recorder_storage.reset();
     }
     view_->local_memory = policy.gpu_memory ? device_.video_memory_budget() : std::nullopt;
     view_->nonlocal_memory = policy.gpu_memory ? device_.video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL) : std::nullopt;
