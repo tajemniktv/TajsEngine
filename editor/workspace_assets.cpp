@@ -1093,6 +1093,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         tooltips["asset_inspector.terrain.import"] =
             L"PNG/TIFF retain 16-bit samples; PFM/HDR/EXR/TIFF can retain floating-point heights. Image values are height data.";
         y += row;
+        button(list, "asset_inspector.terrain.export", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Export heightmap…",
+               [this, id] { send_asset({.action = AssetAction::ExportTerrainHeightmap, .asset = id}); });
+        tooltips["asset_inspector.terrain.export"] = L"Save the signed height samples as an OpenEXR image.";
+        y += row;
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
         y += row;
         constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};

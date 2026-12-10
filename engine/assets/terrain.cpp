@@ -35,8 +35,10 @@ TerrainSource sample_heightmap(TerrainSource const& settings, unsigned width, un
     for (unsigned z = 0U; z < result.rows; ++z) {
         for (unsigned x = 0U; x < result.columns; ++x) {
             result.heights[static_cast<std::size_t>(z) * result.columns + x] =
-                bilinear(width, height, static_cast<float>(x) / static_cast<float>(result.columns - 1U),
-                         static_cast<float>(z) / static_cast<float>(result.rows - 1U), sample);
+                width == result.columns && height == result.rows
+                    ? sample(x, z)
+                    : bilinear(width, height, static_cast<float>(x) / static_cast<float>(result.columns - 1U),
+                               static_cast<float>(z) / static_cast<float>(result.rows - 1U), sample);
         }
     }
     validate_terrain(result);
@@ -111,16 +113,26 @@ TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::RgbaIm
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::LinearImage const& image) {
     return sample_heightmap(settings, image.width, image.height, image.pixels.size(), [&](unsigned x, unsigned y) {
         auto const* pixel = image.pixels.data() + (static_cast<std::size_t>(y) * image.width + x) * 4U;
+        if (pixel[0] == pixel[1] && pixel[1] == pixel[2]) {
+            return pixel[0];
+        }
         return 0.2126F * pixel[0] + 0.7152F * pixel[1] + 0.0722F * pixel[2];
     });
 }
 
 namespace {
+bool finite_point(TerrainStrokePoint const& point) { return std::isfinite(point[0]) && std::isfinite(point[1]); }
+
 void validate_brush(TerrainBrush const& brush) {
     if (!std::isfinite(brush.x_m) || !std::isfinite(brush.z_m) || !std::isfinite(brush.radius_m) || brush.radius_m <= 0.0F ||
         !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m) ||
-        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Fill) {
+        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Slope) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
+    }
+    if (brush.mode == TerrainBrushMode::Slope &&
+        (!brush.slope || !finite_point(brush.slope->start) || !finite_point(brush.slope->end) || brush.slope->start == brush.slope->end ||
+         !std::isfinite(brush.slope->start_height_m) || !std::isfinite(brush.slope->end_height_m))) {
+        throw std::invalid_argument("A terrain slope needs two distinct horizontal points with finite heights.");
     }
 }
 
@@ -189,11 +201,18 @@ bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
     };
     std::vector<Update> updates;
     updates.reserve(bounds.samples);
+    auto const slope_height = [&](double x, double z) {
+        auto const& slope = *brush.slope;
+        auto const  dx = static_cast<double>(slope.end[0]) - slope.start[0];
+        auto const  dz = static_cast<double>(slope.end[1]) - slope.start[1];
+        auto const  t = std::clamp(((x - slope.start[0]) * dx + (z - slope.start[1]) * dz) / (dx * dx + dz * dz), 0.0, 1.0);
+        return std::lerp(static_cast<double>(slope.start_height_m), static_cast<double>(slope.end_height_m), t);
+    };
     for (unsigned z = bounds.first_z; z <= bounds.end_z; ++z) {
         for (unsigned x = bounds.first_x; x <= bounds.end_x; ++x) {
-            double const px = (static_cast<double>(x) / (source.columns - 1U) - .5) * source.width_m - brush.x_m;
-            double const pz = (static_cast<double>(z) / (source.rows - 1U) - .5) * source.depth_m - brush.z_m;
-            double const distance = std::hypot(px, pz) / brush.radius_m;
+            double const px = (static_cast<double>(x) / (source.columns - 1U) - .5) * source.width_m;
+            double const pz = (static_cast<double>(z) / (source.rows - 1U) - .5) * source.depth_m;
+            double const distance = std::hypot(px - brush.x_m, pz - brush.z_m) / brush.radius_m;
             if (distance >= 1.0) {
                 continue;
             }
@@ -211,7 +230,8 @@ bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
                 float const increment = static_cast<float>(delta);
                 after += brush.mode == TerrainBrushMode::Raise ? increment : -increment;
             } else {
-                double target = static_cast<double>(brush.target_height_m) / source.height_scale_m;
+                double target =
+                    (brush.mode == TerrainBrushMode::Slope ? slope_height(px, pz) : brush.target_height_m) / source.height_scale_m;
                 if (brush.mode == TerrainBrushMode::Smooth) {
                     target = 0;
                     unsigned count = 0U;
@@ -307,8 +327,7 @@ bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std
                            std::span<std::size_t const> breaks) {
     validate_terrain(source);
     validate_brush(brush);
-    if (points.empty() || points.size() > 4096U ||
-        !std::ranges::all_of(points, [](auto const& p) { return std::isfinite(p[0]) && std::isfinite(p[1]); })) {
+    if (points.empty() || points.size() > 4096U || !std::ranges::all_of(points, finite_point)) {
         throw std::invalid_argument("A terrain stroke requires 1 to 4096 finite path points.");
     }
     std::vector<TerrainStrokePoint> dabs;

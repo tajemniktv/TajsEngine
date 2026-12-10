@@ -699,11 +699,15 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     if (level && level->terrain_sculpt_available) {
-        float const width = sculpt ? std::min(300.F, available) : 90.F;
-        bool const  flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
-        bool const  cutout =
+        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope"};
+        float const          width = sculpt ? std::min(370.F, available) : 90.F;
+        bool const           flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
+        bool const           cutout =
             level->terrain_brush.mode == assets::TerrainBrushMode::Cut || level->terrain_brush.mode == assets::TerrainBrushMode::Fill;
-        float const height = sculpt ? (flatten ? 134.F : 98.F) : band;
+        auto const  columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
+        auto const  rows = (modes.size() + columns - 1U) / columns;
+        float const field_top = 35.F + 25.F * static_cast<float>(rows);
+        float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
         float const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
         auto& terrain = group("viewport.terrain", {.x = left, .y = bottom - height, .width = width, .height = height}, L"Terrain sculpt");
         auto& toggle = button(
@@ -719,14 +723,17 @@ void Workspace::State::build_viewport(Item& root) {
         style_button(toggle, Icon::None, sculpt);
         tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
         if (sculpt) {
-            constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill"};
-            float const          mode_width = (width - 6.F) / static_cast<float>(modes.size());
+            float const mode_width = (width - 6.F) / static_cast<float>(columns);
             for (std::size_t index = 0; index < modes.size(); ++index) {
                 auto const mode = static_cast<assets::TerrainBrushMode>(index);
                 bool const active = mode == level->terrain_brush.mode;
                 auto&      mode_button = button(
                     terrain, "viewport.terrain.mode." + std::to_string(index),
-                    {.x = 3.F + mode_width * static_cast<float>(index), .y = 34.F, .width = mode_width, .height = 25.F}, modes[index],
+                    {.x = 3.F + mode_width * static_cast<float>(index % columns),
+                     .y = 34.F + 25.F * static_cast<float>(index / columns),
+                     .width = mode_width,
+                     .height = 25.F},
+                    modes[index],
                     [this, level, mode] {
                         level->terrain_brush.mode = mode;
                         request();
@@ -737,6 +744,9 @@ void Workspace::State::build_viewport(Item& root) {
                     tooltips[mode_button.id] = mode == assets::TerrainBrushMode::Cut
                                                    ? L"Cut holes through the terrain. Control-drag fills them."
                                                    : L"Fill terrain cutouts. Control-drag cuts new holes.";
+                }
+                if (mode == assets::TerrainBrushMode::Slope) {
+                    tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
                 }
             }
             auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
@@ -756,13 +766,14 @@ void Workspace::State::build_viewport(Item& root) {
                            });
             };
             float const field_width = (width - 12.F) * .5F;
-            field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = 60.F, .width = field_width});
+            field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
             if (!cutout) {
                 field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
-                      {.x = 9.F + field_width, .y = 60.F, .width = field_width});
+                      {.x = 9.F + field_width, .y = field_top, .width = field_width});
             }
             if (flatten) {
-                field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = 96.F, .width = field_width});
+                field("height", L"Flatten height", &assets::TerrainBrush::target_height_m,
+                      {.x = 3.F, .y = field_top + 36.F, .width = field_width});
                 tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";
             }
         }

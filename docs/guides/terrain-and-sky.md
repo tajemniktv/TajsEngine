@@ -25,6 +25,12 @@ negative. Top image rows map to the terrain's negative-Z edge. Import resamples
 into the authored grid and stores the resulting samples inside the native
 asset; reopening the project does not require the original image file.
 
+**Export heightmap** writes the authored samples as a single-channel float32
+OpenEXR image without normalizing the range. Use the same sample counts and
+height scale on import for an exact height round trip. The EXR contains heights
+only. Keep the native terrain asset to preserve width, depth, cutouts, and
+materials.
+
 The asset inspector provides **Raise**, **Lower**, **Smooth** and **Flatten**.
 Choose a mode and radius, then drag the heightfield map. The map previews the
 whole stroke while the pointer is captured, including movement outside its
@@ -47,6 +53,11 @@ Picking uses the visible placement's fine authored triangles throughout the
 gesture. The preview affects every placement of the asset in that viewport.
 Undo and Redo change the shared heightfield in one step. Save the project to
 keep the stroke when reopening the Level.
+
+Use **Slope** to grade a straight run between heights. Press at the starting
+height, drag to the ending height, and release to commit. The brush radius
+sets the width of the graded run. Height per dab controls how quickly the
+terrain approaches the slope.
 
 Use **Cut** to open holes for cave meshes, entrances or trenches. **Fill**
 restores the original height surface through a cutout. Control temporarily swaps

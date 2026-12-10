@@ -252,6 +252,14 @@ void strokes() {
     require(sculpt_terrain(source, {.mode = TerrainBrushMode::Lower, .radius_m = 2, .strength_m = 1}) &&
                 source.heights[16U * source.columns + 16U] == -.5F,
             "Lowering must preserve signed heights with metre-scaled brush strength.");
+    TerrainSource      grade{.columns = 9U, .rows = 9U, .width_m = 8, .depth_m = 8, .height_scale_m = 2, .heights = {}};
+    TerrainSlope const slope{.start = {-2, 0}, .end = {2, 0}, .start_height_m = -2, .end_height_m = 2};
+    TerrainBrush const ramp{.mode = TerrainBrushMode::Slope, .radius_m = 1.1F, .strength_m = 200, .slope = slope};
+    require(sculpt_terrain_stroke(grade, ramp, std::array{slope.start, slope.end}) && terrain_surface_height(grade, -2, 0) == -2 &&
+                terrain_surface_height(grade, -1, 0) == -1 && terrain_surface_height(grade, 0, 0) == 0 &&
+                terrain_surface_height(grade, 1, 0) == 1 && terrain_surface_height(grade, 2, 0) == 2 &&
+                terrain_surface_height(grade, 1, 2) == 0,
+            "The grade brush must interpolate the endpoint heights using horizontal position and keep samples outside its footprint.");
     auto invalid_source = source;
     invalid_source.chunk_cells = 12;
     rejects([&] { validate_terrain(invalid_source); }, "Non-power-of-two chunk dimensions must fail.");

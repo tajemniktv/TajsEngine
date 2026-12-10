@@ -345,6 +345,9 @@ std::filesystem::path Window::select_mesh_asset() const { return file_dialog(fal
 
 std::filesystem::path Window::select_material_texture() const { return file_dialog(false, texture_filter, nullptr, {}); }
 std::filesystem::path Window::select_heightmap() const { return file_dialog(false, heightmap_filter, nullptr, {}); }
+std::filesystem::path Window::select_heightmap_destination() const {
+    return file_dialog(true, L"OpenEXR heightmap (*.exr)\0*.exr\0", L"exr", L"Heightmap.exr");
+}
 
 void Window::wait_for_events(DWORD const timeout) { wait_for_window_messages(timeout); }
 

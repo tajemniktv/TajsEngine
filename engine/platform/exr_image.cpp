@@ -1,4 +1,5 @@
 #include "engine/platform/exr_image.h"
+#include "engine/platform/atomic_file.h"
 
 #include <exr.h>
 
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -285,5 +287,35 @@ core::LinearImage decode_exr_image(std::span<std::uint8_t const> encoded, bool c
             result.pixels[at + 3] = alpha;
         }
     return result;
+}
+void write_scalar_exr(std::filesystem::path const& path, ImageExtent size, std::span<float const> samples) {
+    auto const count = static_cast<std::uint64_t>(size.width) * size.height;
+    if (!count || size.width > 16384U || size.height > 16384U || count > maximum_pixels || count != samples.size() ||
+        !std::ranges::all_of(samples, [](float sample) { return std::isfinite(sample); })) {
+        throw std::invalid_argument("EXR output needs a complete, finite scalar image within 32 megapixels.");
+    }
+
+    exr_writer* handle = nullptr;
+    check(exr_writer_create(nullptr, &handle), "create writer");
+    std::unique_ptr<exr_writer, decltype(&exr_writer_destroy)> writer(handle, exr_writer_destroy);
+    auto const       window = exr_box2i{0, 0, static_cast<int>(size.width) - 1, static_cast<int>(size.height) - 1};
+    exr_channel      channel{.name = "Y", .pixel_type = EXR_PIXEL_FLOAT, .x_sampling = 1, .y_sampling = 1};
+    exr_header const header{.part_type = EXR_PART_SCANLINE,
+                            .compression = EXR_COMPRESSION_ZIP,
+                            .line_order = EXR_LINEORDER_INCREASING_Y,
+                            .data_window = window,
+                            .display_window = window,
+                            .pixel_aspect_ratio = 1.F,
+                            .screen_window_width = 1.F,
+                            .num_channels = 1,
+                            .channels = &channel};
+    check(exr_writer_add_part(writer.get(), &header, nullptr), "define scalar image");
+    check(exr_writer_set_channel(writer.get(), 0, "Y", samples.data()), "set image samples");
+    void*       bytes = nullptr;
+    std::size_t written = 0;
+    check(exr_writer_finalize_to_memory(writer.get(), &bytes, &written), "encode scalar image");
+    std::unique_ptr<void, decltype(&std::free)> encoded(bytes, std::free);
+    write_atomic_file(
+        path, [&](std::ostream& output) { output.write(static_cast<char const*>(encoded.get()), static_cast<std::streamsize>(written)); });
 }
 } // namespace tajs::platform

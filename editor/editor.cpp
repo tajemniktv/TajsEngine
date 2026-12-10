@@ -29,6 +29,7 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/material_variants.h"
+#include "engine/scene/procedural_authoring.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/components.h"
 #include "engine/scene/composition.h"
@@ -2268,6 +2269,17 @@ private:
                 apply_native_asset_edit(next);
                 break;
             }
+            case ExportTerrainHeightmap: {
+                auto const path = context_window().select_heightmap_destination();
+                if (!path.empty()) {
+                    if (CompareStringOrdinal(path.extension().c_str(), -1, L".exr", -1, TRUE) != CSTR_EQUAL) {
+                        throw std::invalid_argument("Choose an .exr file for the heightmap.");
+                    }
+                    scene::export_terrain_heightmap(*project_.session().database(), event.asset, path);
+                    context_workspace().set_status(L"Heightmap exported to " + path.filename().wstring());
+                }
+                break;
+            }
             case RelocateLevel:
             case DuplicateLevel:
             case SetStartupLevel:
@@ -3380,6 +3392,11 @@ private:
             return;
         }
         try {
+            if (stroke.points.empty()) {
+                runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+                stroke.preview.reset();
+                return;
+            }
             auto       database = *project_.session().database();
             auto const changed = scene::apply_asset_edit(database, {.operation = scene::AssetOperation::SculptTerrain,
                                                                     .asset = stroke.target.asset,
@@ -3458,12 +3475,26 @@ private:
                 level_view().terrain_brush.target_height_m = local->y;
                 return Handled;
             }
+            if (brush.mode == assets::TerrainBrushMode::Slope) {
+                assets::TerrainStrokePoint const anchor{local->x, local->z};
+                brush.slope = assets::TerrainSlope{.start = anchor, .end = anchor, .start_height_m = local->y, .end_height_m = local->y};
+            }
             stroke.emplace(*target, brush);
         }
         if (stroke) {
             if (local) {
                 assets::TerrainStrokePoint const point{local->x, local->z};
-                if (stroke->points.empty() || stroke->gap || stroke->points.back() != point) {
+                if (auto& slope = stroke->brush.slope) {
+                    if (slope->end != point) {
+                        slope->end = point;
+                        slope->end_height_m = local->y;
+                        stroke->points.clear();
+                        if (slope->start != point) {
+                            stroke->points.assign({slope->start, point});
+                        }
+                        stroke->pending = true;
+                    }
+                } else if (stroke->points.empty() || stroke->gap || stroke->points.back() != point) {
                     if (std::exchange(stroke->gap, false)) {
                         stroke->breaks.push_back(stroke->points.size());
                     }
@@ -3477,14 +3508,16 @@ private:
         if (end) {
             auto completed = std::move(*stroke);
             stroke.reset();
-            actions_.push(context_host_, project_.generation(),
-                          AssetEvent{.action = AssetAction::SculptTerrain,
-                                     .asset = completed.target.asset,
-                                     .view = views_.active(context_host_),
-                                     .terrain_brush = completed.brush,
-                                     .terrain_stroke = std::move(completed.points),
-                                     .terrain_stroke_breaks = std::move(completed.breaks),
-                                     .terrain_stroke_source = std::move(completed.target.source)});
+            if (!completed.points.empty()) {
+                actions_.push(context_host_, project_.generation(),
+                              AssetEvent{.action = AssetAction::SculptTerrain,
+                                         .asset = completed.target.asset,
+                                         .view = views_.active(context_host_),
+                                         .terrain_brush = completed.brush,
+                                         .terrain_stroke = std::move(completed.points),
+                                         .terrain_stroke_breaks = std::move(completed.breaks),
+                                         .terrain_stroke_source = std::move(completed.target.source)});
+            }
             runtime.viewport.invalidate_overlay();
             return Release;
         }

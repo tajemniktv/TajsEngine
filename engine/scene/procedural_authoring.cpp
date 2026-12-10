@@ -1,6 +1,7 @@
 #include "engine/scene/procedural_authoring.h"
 
 #include "engine/core/units.h"
+#include "engine/platform/exr_image.h"
 #include "engine/platform/heightmap_image.h"
 #include "engine/scene/primitive_authoring.h"
 
@@ -134,6 +135,19 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
     assets::rebuild_terrain_geometry(next, std::move(recipe));
     database.replace(edit.asset, std::move(next));
     return {.selected = edit.asset, .affects_world = true};
+}
+
+void export_terrain_heightmap(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
+    auto const* record = database.find(asset);
+    auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!mesh || !mesh->terrain) {
+        throw std::invalid_argument("Select a generated Terrain asset.");
+    }
+    auto const& source = *mesh->terrain;
+    auto const  flat =
+        source.heights.empty() ? std::vector<float>(static_cast<std::size_t>(source.columns) * source.rows) : std::vector<float>{};
+    auto const& samples = source.heights.empty() ? flat : source.heights;
+    platform::write_scalar_exr(path, {.width = source.columns, .height = source.rows}, samples);
 }
 
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit) {

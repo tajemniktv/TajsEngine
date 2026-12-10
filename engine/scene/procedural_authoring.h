@@ -6,5 +6,6 @@ namespace tajs::scene {
 assets::AssetId create_terrain_asset(assets::AssetDatabase& database, std::string name);
 assets::AssetId create_sky_asset(assets::AssetDatabase& database, std::string name);
 AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit const& edit);
+void export_terrain_heightmap(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path);
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit);
 } // namespace tajs::scene

@@ -30,18 +30,24 @@ struct TerrainSource {
     bool operator==(TerrainSource const&) const = default;
 };
 
-enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill };
-
-struct TerrainBrush {
-    TerrainBrushMode mode = TerrainBrushMode::Raise;
-    float            x_m = 0.0F;
-    float            z_m = 0.0F;
-    float            radius_m = 4.0F;
-    float            strength_m = 0.5F;
-    float            target_height_m = 0.0F;
-};
+enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope };
 
 using TerrainStrokePoint = std::array<float, 2U>;
+
+struct TerrainSlope {
+    TerrainStrokePoint start, end;
+    float              start_height_m, end_height_m;
+};
+
+struct TerrainBrush {
+    TerrainBrushMode            mode = TerrainBrushMode::Raise;
+    float                       x_m = 0.0F;
+    float                       z_m = 0.0F;
+    float                       radius_m = 4.0F;
+    float                       strength_m = 0.5F;
+    float                       target_height_m = 0.0F;
+    std::optional<TerrainSlope> slope{};
+};
 
 struct TerrainMeshLevel {
     std::shared_ptr<MeshAsset const> mesh;

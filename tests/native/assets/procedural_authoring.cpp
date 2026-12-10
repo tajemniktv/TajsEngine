@@ -54,6 +54,30 @@ void heightmap_precision() {
     require(pfm.width == 2U && pfm.height == 2U && pfm.pixels[0] == -.25F && pfm.pixels[4] == .5F && pfm.pixels[8] == 0.0F &&
                 pfm.pixels[12] == 1.0F,
             "Float heightmap import must preserve signed elevations and PFM row orientation.");
+
+    tajs::test::TestDirectory temp;
+    AssetDatabase             database;
+    auto const                asset = create_terrain_asset(database, "EXR height fixture");
+    auto const                flat_path = temp.path() / L"Flat.exr";
+    export_terrain_heightmap(database, asset, flat_path);
+    auto const flat = platform::read_heightmap_image(flat_path);
+    auto const flat_terrain = terrain_from_heightmap(*database.find(asset)->get<StaticMeshAsset>()->terrain, flat);
+    require(std::ranges::all_of(flat_terrain.heights, [](float sample) { return sample == 0.F; }),
+            "An implicit flat heightfield must export as complete zero-valued samples.");
+    auto mesh = *database.find(asset)->get<StaticMeshAsset>();
+    auto source = resize_terrain(*mesh.terrain, 15, 27);
+    source.heights.resize(source.columns * source.rows);
+    for (std::size_t sample = 0; sample < source.heights.size(); ++sample) {
+        source.heights[sample] = (static_cast<float>(sample) - 200.F) / 63.F;
+    }
+    rebuild_terrain_geometry(mesh, source);
+    database.replace(asset, std::move(mesh));
+    auto const path = temp.path() / L"Signed-height.exr";
+    export_terrain_heightmap(database, asset, path);
+    auto blank = source;
+    blank.heights.clear();
+    require(terrain_from_heightmap(blank, platform::read_heightmap_image(path)) == source,
+            "EXR export and import on matching grids must retain signed float32 samples, including values above one.");
 }
 
 bool same_vertices(MeshAsset const& a, MeshAsset const& b) {
