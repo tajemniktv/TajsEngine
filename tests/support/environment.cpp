@@ -25,8 +25,11 @@ std::filesystem::path fixtures() { return TAJS_TEST_FIXTURES; }
 
 TestDirectory::TestDirectory() {
     auto const& options = runtime_options();
-    auto const  root = options.artifacts.empty() ? std::filesystem::temp_directory_path() / "TajsTests" : options.artifacts;
-    std::filesystem::create_directories(root);
+    auto const  requested = options.artifacts.empty() ? std::filesystem::temp_directory_path() / "TajsTests" : options.artifacts;
+    std::filesystem::create_directories(requested);
+    // Windows runners can supply an 8.3 TEMP alias. Project loading canonicalizes its root;
+    // use the same path spelling for fixture setup, expected paths, and subsequent asset operations.
+    auto const  root = std::filesystem::canonical(requested);
     auto const  stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     auto const* info = testing::UnitTest::GetInstance()->current_test_info();
     for (unsigned attempt = 0; attempt < 100; ++attempt) {

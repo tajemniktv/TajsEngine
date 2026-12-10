@@ -53,7 +53,9 @@ jobs:
           python-version: '3.13'
       - name: Install CMake and Ninja
         run: |
-          python -m pip install --only-binary=:all: cmake==4.4.2 ninja==1.13.0
+          # 4.4.4 reverts the GoogleTest wrapper introduced in 4.4.2.
+          # Coverage and embedded batching need direct test executable entries.
+          python -m pip install --only-binary=:all: cmake==4.4.4 ninja==1.13.0
       - name: Test development tooling
         run: python -m unittest discover -s tools/development -t tools -p "test_*.py"
       - name: Build, test and export coverage
@@ -83,6 +85,8 @@ jobs:
             .codex/artifacts/coverage/tests.xml
             .codex/artifacts/coverage/run-*/*.log
             .codex/artifacts/coverage/run-*/result.json
+            .codex/artifacts/coverage/run-*/ctest-discovery.json
+            .codex/artifacts/coverage/run-*/coverage-targets.tsv
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn
