@@ -6,6 +6,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 
 #include <algorithm>
+#include <cmath>
 #include <span>
 
 namespace tajs::renderer {
@@ -122,6 +123,22 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_samples_ = 0U;
         path_frames_ = 0U;
     }
+}
+
+unsigned ViewHistory::schedule_path_samples(FrameOptions const& options) {
+    auto const limit = path_sample_limit(options);
+    if (path_samples_ >= limit) {
+        return 0U;
+    }
+    if (path_samples_ == 0U) {
+        path_sample_credit_ = 0.0;
+    }
+    // Generate a preview immediately, then carry any fractional deficit forward.
+    // This spreads whole samples across frames without changing their weights.
+    path_sample_credit_ += static_cast<double>(options.reference_samples_per_frame);
+    auto const batch = static_cast<unsigned>(std::ceil(path_sample_credit_));
+    path_sample_credit_ -= batch;
+    return std::min(batch, limit - path_samples_);
 }
 
 XMMATRIX ViewHistory::jitter_path_projection(XMMATRIX const& projection, bool const accumulate) const {

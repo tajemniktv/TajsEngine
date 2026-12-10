@@ -55,12 +55,22 @@ display of the accumulated result. The finite path budget is shared with ordinar
 
 | Setting | Shipped default | Accepted range |
 | --- | --- | --- |
-| `path_sample_limit` | 32 samples per pixel | 1–4096 |
-| `path_max_bounces` | 3 scattering events | 1–8 |
-| `path_samples_per_frame` | 1 sample per pixel | 1–16 |
+| `path_sample_limit` | 32 samples per pixel | 1–1,048,576, integer |
+| `path_max_bounces` | 3 scattering events | 1–64, integer |
+| `path_samples_per_frame` | 1 sample per pixel per rendered frame | 0.01–32, fractional values supported |
 
-`path_continuous` allows interactive path views to continue beyond the sample limit. Captures remain finite. Denoising is
-an ordinary Path lighting display choice; Reference always presents the unfiltered estimator.
+These are typed settings. The sample target controls convergence. The rate controls work per rendered frame. At 0.25
+SPP/frame, the viewport traces an immediate sample and then one sample every four rendered frames. It reuses the latest
+image between batches and counts only samples actually traced. Generated presentation frames do not advance this cadence.
+
+The renderer caps each batch at 32 SPP and at 256 requested bounce slots per pixel. For example, 64 bounces allow at most
+4 SPP/frame. The project keeps the requested rate. Frame diagnostics record requested and effective options alongside
+the number of generated and accumulated samples. The cap bounds one dimension of work. GPU time still depends on
+resolution, scene complexity and transport.
+
+`path_continuous` allows interactive path views to continue past the finite target up to 1,048,576 SPP. The hard ceiling
+keeps sample indices and FP32 accumulation counts in range. Denoising is an ordinary Path lighting display choice.
+Reference always presents the unfiltered estimator.
 
 The existing geometry limits still apply. Points and lines use explicit raster primary coverage with surface-based
 secondary rays. Combining point/line geometry with participating-medium interfaces is reported unavailable. Missing ray
@@ -111,6 +121,7 @@ TajsEngine --project Scene.tproject --set-render-setting primary_visibility visi
 TajsEngine --project Scene.tproject --set-render-setting lighting_transport path
 TajsEngine --project Scene.tproject --set-render-setting descriptor_binding bounded
 TajsEngine --project Scene.tproject --set-render-setting ao_radius_m "25 cm"
+TajsEngine --project Scene.tproject --set-render-setting path_samples_per_frame 0.25
 TajsEngine --project Scene.tproject --reset-render-setting ao_radius_m
 TajsEngine --open Scene.tproject --list-render-settings
 ```
@@ -119,8 +130,10 @@ The list has `setting`, `value`, `default` and `modified` columns. `modified` co
 default. Distance controls accept supported unit text and store meters. Multiple edits in one command are validated
 before the project is saved. The old profile/scope edit arguments are not part of the new interface.
 
-Capture's `--path-samples` and `--path-bounces` remain execution controls for a finite reference capture. They do not
-create project profiles or change saved settings.
+`--path-samples` overrides the finite target and selects Reference for that capture. `--path-bounces` can override its
+bounce depth. CLI captures ignore continuous mode and raise authored rates below 1 to 1 SPP/frame to avoid idle batches.
+They run until the exact sample target, with the same per-frame workload cap. The capture report records the requested
+and completed sample counts and the requested and effective frame rates. These overrides leave the saved settings intact.
 
 ## Implementation and test ownership
 

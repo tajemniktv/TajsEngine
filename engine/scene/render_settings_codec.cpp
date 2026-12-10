@@ -160,7 +160,7 @@ RenderSettings convert_legacy(LegacySettings const& old) {
         .reflection_strength = old.reflection_strength,
         .path_sample_limit = old.reference_samples,
         .path_max_bounces = old.reference_bounces,
-        .path_samples_per_frame = old.reference_samples_per_frame,
+        .path_samples_per_frame = static_cast<float>(old.reference_samples_per_frame),
         .path_denoise = old.reference_denoise,
         .path_continuous = old.continuous_reference,
         .reconstruction_method = old.fsr_quality != 0        ? ReconstructionMethod::Fsr

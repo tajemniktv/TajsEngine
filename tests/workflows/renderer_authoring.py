@@ -110,7 +110,8 @@ snapshots = execute("path-controls-and-reuse", [
     "assert\tproject.render.path_samples_per_frame.value\tvalue\t2",
     "assert\tproject.render.path_denoise.value\tvalue\tOff",
     "assert\tproject.render.path_continuous.value\tvalue\tOff",
-    perform("project.render.path_samples_per_frame.value", "set-value", "3"),
+    perform("project.render.path_samples_per_frame.value", "set-value", "0.25"),
+    perform("project.render.path_max_bounces.value", "set-value", "24"),
     perform("project.render.path_sample_limit.value", "set-value", "7"),
     perform("project.render.path_denoise.value"),
     *menu_command(101),
@@ -148,7 +149,8 @@ for label in ["Path Lighting", "Stopped continuous path", "Independent Path Refe
     assert before["scene_frames"] == opened["scene_frames"] and before["path_samples"] == opened["path_samples"], label
     assert opened["presented"] > before["presented"], label
 saved = json.loads(project.read_bytes())["render_settings"]
-assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7 and saved["path_samples_per_frame"] == 3, saved
+assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7, saved
+assert saved["path_samples_per_frame"] == 0.25 and saved["path_max_bounces"] == 24, saved
 assert saved["path_denoise"] and saved["path_continuous"] is False, saved
 print("PASS path controls: both modes expose sample progress; finite and continuous budgets work; settings save; settled popups and selection reuse the scene.", flush=True)
 
@@ -157,7 +159,8 @@ execute("reopen-path-settings", [
     "assert-state\tpath_samples\teq\t7",
     *path_settings(),
     "assert\tproject.render.path_sample_limit.value\tvalue\t7",
-    "assert\tproject.render.path_samples_per_frame.value\tvalue\t3",
+    "assert\tproject.render.path_samples_per_frame.value\tvalue\t0.25",
+    "assert\tproject.render.path_max_bounces.value\tvalue\t24",
     "assert\tproject.render.path_denoise.value\tvalue\tOn",
     "assert\tproject.render.path_continuous.value\tvalue\tOff",
 ])

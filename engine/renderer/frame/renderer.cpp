@@ -645,13 +645,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options.reference_bounces, plan.raster_path_primary);
-        auto const limit = options.continuous_reference ? std::numeric_limits<unsigned>::max() : std::max(1U, options.reference_samples);
-        plan.set_reference_saturated(history_.path_samples() >= limit);
-        if (history_.path_samples() < limit) {
-            samples_this_frame =
-                std::min(std::clamp(options.reference_samples_per_frame, 1U, scene::RenderSettings::max_reference_samples_per_frame),
-                         limit - history_.path_samples());
-        }
+        samples_this_frame = history_.schedule_path_samples(options);
+        plan.set_reference_cached(samples_this_frame == 0U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);
     if (plan.executes(Stage::Upscaling)) {

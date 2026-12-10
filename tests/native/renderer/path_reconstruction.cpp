@@ -53,7 +53,24 @@ void verify_reconstruction(renderer::Renderer& renderer) {
     }
 
     renderer.reset_surface_history();
+    frame.reference_samples_per_frame = 0.25F;
+    for (unsigned index = 0; index < 17; ++index) {
+        renderer.draw(world.camera, frame);
+        require(renderer.path_samples() == index / 4U + 1U &&
+                    renderer.frame_plan().executes(renderer::Stage::Reference) == (index % 4U == 0U),
+                "A quarter sample per frame starts with a preview, advances once every four frames, and skips transport in between.");
+    }
+    require(renderer.capture_linear(renderer::Output::PathReference).pixels == sequential.pixels,
+            "Skipped frames must preserve ping-pong history and the weights of the same sample sequence.");
+    auto moved = world.camera;
+    moved.position.x += 0.1F;
+    renderer.draw(moved, frame);
+    require(renderer.path_samples() == 1 && renderer.frame_plan().executes(renderer::Stage::Reference),
+            "A new camera view must receive an immediate sample at a fractional rate.");
+
+    renderer.reset_surface_history();
     frame.reference_samples = 1;
+    frame.reference_samples_per_frame = 1.F;
     renderer.draw(world.camera, frame);
     auto const raw = renderer.capture_linear(renderer::Output::PathReference);
     auto const raw_display = renderer.capture();

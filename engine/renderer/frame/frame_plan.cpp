@@ -1,5 +1,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 
+#include <cmath>
+
 namespace tajs::renderer {
 namespace {
 using Product = FrameProduct;
@@ -306,6 +308,19 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
+    if (plan.path_transport) {
+        using Limits = scene::RenderSettings;
+        // Bound requested scattering work per pixel in a single submission. Actual
+        // work still depends on scene complexity, transport and resolution.
+        constexpr unsigned bounce_slots_per_pixel = 256U;
+        auto&              effective = plan.effective;
+        effective.reference_samples = std::clamp(requested.reference_samples, 1U, Limits::max_path_samples);
+        effective.reference_bounces = std::clamp(requested.reference_bounces, 1U, Limits::max_path_bounces);
+        auto const maximum_rate =
+            static_cast<float>(std::min(Limits::max_path_samples_per_frame, bounce_slots_per_pixel / effective.reference_bounces));
+        auto const rate = std::isfinite(requested.reference_samples_per_frame) ? requested.reference_samples_per_frame : 1.F;
+        effective.reference_samples_per_frame = std::clamp(rate, Limits::min_path_samples_per_frame, maximum_rate);
+    }
     plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
     plan.raster_path_primary =
         plan.path_transport && !availability.has_medium_interfaces &&
@@ -411,7 +426,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                  Product::RayScene | Product::RasterScene |
                      (plan.raster_path_primary ? Product::SurfaceMaterial | Product::CameraDepth : Product::None),
                  Product::ReferenceRadiance);
-        plan.set_reference_saturated(availability.reference_saturated);
+        plan.set_reference_cached(availability.reference_saturated);
         if (requested.reference_denoise) {
             schedule(plan, Stage::Denoise,
                      Product::ReferenceRadiance | Product::CameraDepth | Product::SurfaceNormals | Product::SurfaceId |
@@ -454,9 +469,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
 
 void FramePlan::set_probes_cached(bool const cached) { set_cached(*this, Stage::Probes, Product::ProbeAtlas, cached); }
 
-void FramePlan::set_reference_saturated(bool const saturated) {
-    set_cached(*this, Stage::Reference, Product::ReferenceRadiance, saturated);
-}
+void FramePlan::set_reference_cached(bool const cached) { set_cached(*this, Stage::Reference, Product::ReferenceRadiance, cached); }
 
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.

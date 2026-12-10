@@ -230,21 +230,23 @@ budget and ordinary Path Lighting's display filtering:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `path_sample_limit` | 32 | Finite samples-per-pixel limit, from 1 through 4096; offscreen CLI captures always respect it |
-| `path_max_bounces` | 3 | Maximum scattering events, from 1 through 8 |
-| `path_samples_per_frame` | 1 | Samples submitted per pixel in one frame, from 1 through 16 |
+| `path_sample_limit` | 32 | Finite samples-per-pixel target from 1 through 1,048,576 |
+| `path_max_bounces` | 3 | Maximum scattering events from 1 through 64 |
+| `path_samples_per_frame` | 1 | Average samples per pixel per rendered frame from 0.01 through 32 |
 | `path_denoise` | `false` | Filter ordinary Path Lighting's displayed result; Reference stays raw |
-| `path_continuous` | `false` | Keep interactive path views accumulating beyond the finite limit |
+| `path_continuous` | `false` | Keep interactive path views accumulating beyond the finite target, up to 1,048,576 SPP |
 
 The existing finite defaults remain unchanged. Legacy project values migrate to
 these keys when the old defaults and selected profile are flattened. Opening the
 project does not rewrite its files. Enable **Continuous accumulation** when an interactive
-view should continue refining. Offscreen CLI capture explicitly disables continuous mode,
-independently of the project's interactive setting.
+view should continue refining. Offscreen CLI capture disables continuous mode, accepts a
+finite target override and raises rates below 1 SPP/frame to avoid idle batches. See
+[Project render settings](project-render-settings.md) for rate and workload limits.
 
-The final finite batch is shortened to reach the exact limit. Sample count and
-ping-pong frame parity are tracked separately: a three-sample frame advances the
-sample mean by three and the history target by one. The unjittered camera, clip
+The final finite batch is shortened to reach the exact target. Fractional rates use
+whole-sample batches with fractional carry across frames. Sample count and ping-pong
+frame parity are tracked separately. A three-sample frame advances the sample mean
+by three and the history target by one. An idle frame advances neither. The unjittered camera, clip
 interval, bounce setting, scene radiance, and raster/full-ray estimator identity
 govern history validity. Display exposure and the denoise switch do not alter raw
 accumulated radiance. Increasing the finite limit can continue a valid history;

@@ -152,7 +152,7 @@ struct FramePlan {
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
     [[nodiscard]] bool available() const { return output_producer.effective != FrameProvider::Unavailable; }
     void set_probes_cached(bool cached);
-    void set_reference_saturated(bool saturated);
+    void set_reference_cached(bool cached);
 };
 
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);

@@ -35,9 +35,10 @@ struct RenderSettings {
     static constexpr float    max_shadow_filter_scale = 4;
     static constexpr unsigned default_path_samples = 32;
     static constexpr unsigned default_path_bounces = 3;
-    static constexpr unsigned max_path_samples = 4096;
-    static constexpr unsigned max_path_bounces = 8;
-    static constexpr unsigned max_path_samples_per_frame = 16;
+    static constexpr unsigned max_path_samples = 1U << 20;
+    static constexpr unsigned max_path_bounces = 64;
+    static constexpr float    min_path_samples_per_frame = 0.01F;
+    static constexpr unsigned max_path_samples_per_frame = 32;
     // Existing capture limits remain source-compatible while their callers migrate.
     static constexpr unsigned default_reference_samples = default_path_samples;
     static constexpr unsigned default_reference_bounces = default_path_bounces;
@@ -74,7 +75,7 @@ struct RenderSettings {
     float                  reflection_strength = 0.35F;
     unsigned               path_sample_limit = default_path_samples;
     unsigned               path_max_bounces = default_path_bounces;
-    unsigned               path_samples_per_frame = 1;
+    float                  path_samples_per_frame = 1;
     bool                   path_denoise = false;
     bool                   path_continuous = false;
     ReconstructionMethod   reconstruction_method = ReconstructionMethod::None;

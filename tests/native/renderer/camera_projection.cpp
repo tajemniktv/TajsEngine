@@ -111,7 +111,8 @@ renderer::FrameOptions options(unsigned provider) {
     frame.path_transport = provider >= 3 && provider <= 5;
     frame.output = provider == 6 ? renderer::Output::PathReference : renderer::Output::Lighting;
     frame.gpu_occlusion_culling = frame.visibility_buffer;
-    frame.reference_samples = frame.reference_samples_per_frame = frame.reference_bounces = 1;
+    frame.reference_samples = frame.reference_bounces = 1;
+    frame.reference_samples_per_frame = 1.F;
     return frame;
 }
 

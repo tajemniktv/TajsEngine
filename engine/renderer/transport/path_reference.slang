@@ -22,7 +22,9 @@ cbuffer ReferenceCamera : register(b1)
 };
 
 static const float path_infinity = 3.402823466e38;
-static const uint path_max_bounces = 16;
+// Match RenderSettings' implementation limits.
+static const uint path_max_bounces = 64u;
+static const uint path_max_samples_per_frame = 32u;
 uint path_hash(uint input)
 {
     const uint state = input * 747796405u + 2891336453u;
@@ -381,7 +383,7 @@ float4 trace_reference<let medium_transport : bool>(float4 position, float2 uv)
 {
     const uint2 pixel = uint2(position.xy);
     const uint first_sample = path_options.x;
-    const uint sample_count = clamp(path_options.w, 1u, 16u);
+    const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
     uint width, height;
     pass_input.GetDimensions(width, height);
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);

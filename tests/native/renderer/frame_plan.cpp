@@ -2,6 +2,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -138,10 +139,10 @@ void verify_ray_availability() {
     plan = make_frame_plan(options, empty);
     require(plan.available() && plan.executes(Stage::Reference) && !plan.executes(Stage::Surface) && !plan.executes(Stage::Lighting),
             "The empty ray scene should still trace the environment.");
-    plan.set_reference_saturated(true);
+    plan.set_reference_cached(true);
     require(!plan.executes(Stage::Reference) && includes(plan.published, Product::ReferenceRadiance),
             "A saturated reference must publish the latest accumulated image.");
-    plan.set_reference_saturated(false);
+    plan.set_reference_cached(false);
     require(plan.executes(Stage::Reference) && !includes(plan.published, Product::ReferenceRadiance),
             "An invalidated reference must resume recording samples.");
 }
@@ -192,6 +193,31 @@ void verify_reference_override() {
                 reference.effective.reference_samples == 47 && reference.effective.reference_bounces == 4 &&
                 reference.effective.reference_samples_per_frame == 2,
             "Reference must preserve authored choices and its explicit transport budget without silently raising work.");
+    auto budget = requested;
+    budget.reference_samples = 20000;
+    budget.reference_bounces = 64;
+    budget.reference_samples_per_frame = 32.F;
+    auto const limited = make_frame_plan(budget, available);
+    require(limited.requested.reference_samples_per_frame == 32.F && limited.effective.reference_samples_per_frame == 4.F &&
+                limited.effective.reference_bounces == 64 && path_sample_limit(limited.effective) == 20000,
+            "The path workload cap must limit batch size independently of bounce depth and accumulation target.");
+    budget.reference_bounces = 8;
+    require(make_frame_plan(budget, available).effective.reference_samples_per_frame == 32.F,
+            "A shallow path must admit the maximum authored batch rate.");
+    budget.reference_samples = std::numeric_limits<unsigned>::max();
+    budget.reference_bounces = 0;
+    budget.reference_samples_per_frame = std::numeric_limits<float>::quiet_NaN();
+    auto const sanitized = make_frame_plan(budget, available);
+    require(path_sample_limit(sanitized.effective) == tajs::scene::RenderSettings::max_path_samples &&
+                sanitized.effective.reference_bounces == 1 && sanitized.effective.reference_samples_per_frame == 1.F,
+            "Direct frame requests must remain bounded before reaching the shader or accumulating sample indices.");
+    budget.continuous_reference = true;
+    budget.reference_samples = 5;
+    budget.reference_samples_per_frame = 0.25F;
+    auto const continuous = make_frame_plan(budget, available);
+    require(path_sample_limit(continuous.effective) == tajs::scene::RenderSettings::max_path_samples &&
+                continuous.effective.reference_samples_per_frame == 0.25F,
+            "Continuous mode must preserve the fractional rate and stop before sample counts approach precision or overflow limits.");
     requested.output = Output::Lighting;
     auto const normal = make_frame_plan(requested, available);
     verify_dependencies(normal);

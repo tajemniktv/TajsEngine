@@ -85,6 +85,13 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
     row(rows, L"Path sample batch",
         std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
                     frame.path_samples_total));
+    if (frame.plan.path_transport) {
+        auto const requested = frame.plan.requested.reference_samples_per_frame;
+        auto const effective = frame.plan.effective.reference_samples_per_frame;
+        row(rows, L"Path sampling rate",
+            requested == effective ? std::format(L"{} SPP/frame", effective)
+                                   : std::format(L"{} requested · {} effective SPP/frame", requested, effective));
+    }
     row(rows, L"Integrator", wide(frame.integrator));
     row(rows, L"Shader variant", wide(frame.shader_variant));
     row(rows, L"GPU measurement", wide(status_name(frame.gpu.status)));

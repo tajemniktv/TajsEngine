@@ -182,17 +182,29 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, FrameOptions frame, const std::filesystem::path& stem,
                           const CaptureOptions& options) {
     const bool reference = frame_uses_path_transport(frame);
-    // Capture exactly the requested budget even when the interactive preference is continuous.
+    // A headless capture has no presentation cadence to fill with idle frames.
+    auto const requested_rate = frame.reference_samples_per_frame;
+    if (reference) {
+        frame.reference_samples_per_frame = std::max(1.F, requested_rate);
+    }
     frame.continuous_reference = false;
-    auto const samples_per_frame =
-        std::clamp(frame.reference_samples_per_frame, 1U, scene::RenderSettings::max_reference_samples_per_frame);
-    const auto frame_count = reference ? (frame.reference_samples + samples_per_frame - 1U) / samples_per_frame : 1U;
-    for (unsigned index = 0; index < frame_count; ++index) {
+    unsigned accumulated = 0;
+    for (;;) {
         renderer.draw(camera, frame);
         if (!renderer.frame_plan().available()) {
             throw std::runtime_error(reference ? "The path reference requires a published ray scene."
                                                : "The selected output requires a published ray scene.");
         }
+        auto const samples = renderer.path_samples();
+        auto const target = renderer.frame_plan().effective.reference_samples;
+        if (!reference || samples == target) {
+            break;
+        }
+        if (samples > target || samples <= accumulated) {
+            throw std::runtime_error(
+                std::format("Path capture did not advance toward its {} SPP target ({} before, {} after).", target, accumulated, samples));
+        }
+        accumulated = samples;
     }
     while (renderer.probes_pending() != 0U || (!reference && frame.output == Output::Lighting &&
                                                (frame.temporal_antialiasing || frame.fsr_quality != 0U) && renderer.temporal_pending())) {
@@ -203,6 +215,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
         .plan = renderer.frame_plan(),
         .timings = renderer.timings(),
         .samples_per_pixel = reference ? std::optional{renderer.path_samples()} : std::nullopt,
+        .requested_path_samples_per_frame = reference ? std::optional{requested_rate} : std::nullopt,
         .display = stem,
         .camera = camera,
         .upscaling = renderer.upscaling_status(),
@@ -221,6 +234,9 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress) {
     if (options.input.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
         throw std::invalid_argument("Capture requires an input, a directory, and nonzero dimensions.");
+    }
+    if (options.path_samples > scene::RenderSettings::max_path_samples) {
+        throw std::invalid_argument("The requested Path Reference sample count exceeds the supported accumulation limit.");
     }
     if (options.path_bounces && (options.path_samples == 0U || *options.path_bounces == 0U ||
                                  *options.path_bounces > scene::RenderSettings::max_reference_bounces)) {

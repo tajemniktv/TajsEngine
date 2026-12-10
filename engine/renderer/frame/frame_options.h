@@ -2,6 +2,7 @@
 
 #include "engine/scene/render_settings.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -100,10 +101,10 @@ struct FrameOptions {
     bool                     gpu_frustum_culling = true;
     bool                     gpu_occlusion_culling = false;
     bool                     visibility_buffer = false;
-    unsigned                 reference_samples = 32;
+    unsigned                 reference_samples = scene::RenderSettings::default_path_samples;
     bool                     continuous_reference = false;
-    unsigned                 reference_bounces = 3;
-    unsigned                 reference_samples_per_frame = 1;
+    unsigned                 reference_bounces = scene::RenderSettings::default_path_bounces;
+    float                    reference_samples_per_frame = 1;
     bool                     reference_denoise = false;
     bool                     diffuse_probes = false;
     float                    probe_spacing = 1.25F;
@@ -121,6 +122,11 @@ struct FrameOptions {
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};
 
 FrameOptions frame_options(scene::RenderSettings const& settings);
+
+[[nodiscard]] constexpr unsigned path_sample_limit(FrameOptions const& options) {
+    return options.continuous_reference ? scene::RenderSettings::max_path_samples
+                                        : std::clamp(options.reference_samples, 1U, scene::RenderSettings::max_path_samples);
+}
 
 struct UpscalingStatus {
     unsigned      requested_quality = 0;

@@ -178,7 +178,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const     changed = dirty_;
     bool const     available = renderer_->frame_plan().available();
     bool const     path = renderer::frame_uses_path_transport(frame_);
-    unsigned const limit = frame_.continuous_reference ? std::numeric_limits<unsigned>::max() : std::max(1U, frame_.reference_samples);
+    unsigned const limit = renderer::path_sample_limit(frame_);
     bool const     path_pending = available && path && renderer_->path_samples() < limit;
     bool const     temporal_pending = available && !path && frame_.output == renderer::Output::Lighting &&
                                       (frame_.temporal_antialiasing || frame_.fsr_quality != 0U) && renderer_->temporal_pending();

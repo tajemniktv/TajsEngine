@@ -119,16 +119,18 @@ void check_render() {
            "Disabling an effect must retain its selected method.");
     scene::edit_render_setting(settings, "lighting_transport", "path");
     scene::edit_render_setting(settings, "primary_visibility", "software_ray");
-    scene::edit_render_setting(settings, "path_sample_limit", "5");
-    scene::edit_render_setting(settings, "path_samples_per_frame", "2");
+    scene::edit_render_setting(settings, "path_sample_limit", "20000");
+    scene::edit_render_setting(settings, "path_max_bounces", "24");
+    scene::edit_render_setting(settings, "path_samples_per_frame", "0.25");
     scene::edit_render_setting(settings, "path_denoise", "true");
     scene::edit_render_setting(settings, "path_continuous", "true");
     scene::edit_render_setting(settings, "probe_updates_per_frame", "17");
     auto const reopened = scene::decode_render_settings(scene::encode_render_settings(settings));
     expect(reopened == settings, "Concrete path, retained method and scheduling values must round-trip exactly.");
     auto const frame = renderer::frame_options(reopened);
-    expect(frame.path_transport && frame.software_primary && frame.reference_samples == 5 && frame.reference_samples_per_frame == 2 &&
-               frame.reference_denoise && frame.continuous_reference && frame.probe_updates_per_frame == 17,
+    expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
+               frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
+               frame.probe_updates_per_frame == 17,
            "The renderer must receive the concrete path and probe controls.");
 
     for (std::size_t index = 0; index < schema.size(); ++index) {
@@ -189,11 +191,23 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
            "Saving concrete values includes values equal to shipped defaults, preventing default changes from changing saved projects.");
 
     constexpr std::array invalid_values{
-        std::pair{"fsr_quality", "6"},        std::pair{"fsr_quality", "off"},
-        std::pair{"fsr_fallback", "fsr"},     std::pair{"descriptor_binding", "bindless"},
-        std::pair{"fsr_sharpness", "-0.01"},  std::pair{"fsr_sharpness", "1.01"},
-        std::pair{"fsr_sharpness", "nan"},    std::pair{"fsr_sharpness", "inf"},
+        std::pair{"fsr_quality", "6"},
+        std::pair{"fsr_quality", "off"},
+        std::pair{"fsr_fallback", "fsr"},
+        std::pair{"descriptor_binding", "bindless"},
+        std::pair{"fsr_sharpness", "-0.01"},
+        std::pair{"fsr_sharpness", "1.01"},
+        std::pair{"fsr_sharpness", "nan"},
+        std::pair{"fsr_sharpness", "inf"},
         std::pair{"path_max_bounces", "200"},
+        std::pair{"path_sample_limit", "1048577"},
+        std::pair{"path_sample_limit", "4294967296"},
+        std::pair{"path_samples_per_frame", "0"},
+        std::pair{"path_samples_per_frame", "-0.25"},
+        std::pair{"path_samples_per_frame", "0.001"},
+        std::pair{"path_samples_per_frame", "32.5"},
+        std::pair{"path_samples_per_frame", "nan"},
+        std::pair{"path_samples_per_frame", "1e100"},
     };
     for (auto const& [key, value] : invalid_values) {
         auto const before = settings;
@@ -201,11 +215,15 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                        "Unsupported methods and invalid numeric values must fail before a concrete settings edit.");
         expect(settings == before, "Rejected settings edits must be atomic.");
     }
-    for (auto const invalid : {R"({"fsr_quality":3})", R"({"ao_enabled":1})", R"({"primary_visibility":"mesh_shader"})",
-                               R"({"path_max_bounces":1.5})", R"({"fsr_sharpness":1.01})", R"({"future_unknown":false})"}) {
+    for (auto const invalid :
+         {R"({"fsr_quality":3})", R"({"ao_enabled":1})", R"({"primary_visibility":"mesh_shader"})", R"({"path_max_bounces":1.5})",
+          R"({"fsr_sharpness":1.01})", R"({"future_unknown":false})", R"({"path_sample_limit":4294967296})",
+          R"({"path_samples_per_frame":1e100})", R"({"path_samples_per_frame":"0.25"})", R"({"path_samples_per_frame":0})"}) {
         expect_invalid([&] { static_cast<void>(scene::decode_render_settings(invalid)); },
                        "Native settings must reject incompatible types, unknown keys and unsupported methods.");
     }
+    expect(scene::decode_render_settings(R"({"path_samples_per_frame":16})").path_samples_per_frame == 16.F,
+           "Current-schema projects written before fractional rates must keep their integer cadence.");
 }
 
 void check_legacy_migration(std::filesystem::path const& root) {

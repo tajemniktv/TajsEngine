@@ -124,7 +124,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << std::format(
         "        {{\"output\": {}, \"technique\": {},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
-        "         \"exposure_ev\": {}, \"path_samples_per_frame\": {}, \"path_denoising\": {}, \"path_integrator\": {},\n"
+        "         \"exposure_ev\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
+        "         \"path_denoising\": {}, \"path_integrator\": {},\n"
         "         \"camera\": {{\"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
@@ -137,6 +138,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
+        samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise),
         plan.path_transport ? json_string(plan.complex_path_transport ? "optical_media" : "opaque_vacuum") : "null", camera.position.x,
         camera.position.y, camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m,
