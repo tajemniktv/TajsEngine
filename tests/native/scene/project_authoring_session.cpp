@@ -450,6 +450,12 @@ void refresh_external_documents(fs::path const& root) {
                local.find_level(first)->document->record_at(0).name == "Camera changed externally" &&
                std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
            "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
+
+    fs::remove(moved);
+    auto const removed_startup = local.refresh();
+    expect(removed_startup.documents == std::vector{level(first)} && !local.find_level(first) && !local.project()->find_startup_level() &&
+               local.project()->descriptor().startup_level == first,
+           "Refresh reports a deleted startup Level and keeps the configured startup identity.");
 }
 
 void concurrent_save(fs::path const& root) {

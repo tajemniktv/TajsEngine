@@ -5,28 +5,37 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
+from native_editor import submit_fixture_path, wait_for
 
 
 def read(path):
     return json.loads(path.read_bytes())
 
 
-def execute(phase, steps):
+def execute(phase, steps, intervene=None):
     script = run / f"{phase}.tsv"
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run(
-            [args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
-            env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=70,
-        )
+        command = [args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script]
+        with subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
+            try:
+                if intervene:
+                    intervene(process, output)
+                returncode = process.wait(timeout=70)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
     trace = output.read_text(encoding="utf-8", errors="replace")
-    if result.returncode:
+    if returncode:
         print(trace[-6500:], flush=True)
-        result.check_returncode()
+        raise subprocess.CalledProcessError(returncode, command)
     assert any(line.startswith('{"op":"complete"') for line in trace.splitlines()), output
 
 
@@ -99,8 +108,41 @@ print("PASS: Startup selection changed only the descriptor; the real editor reop
 
 warning = "assert\tstatus.message\tlabel\tStartup Level missing. Choose a saved Level in Content."
 
-second_path.unlink()
 missing_descriptor = project.read_bytes()
+delete_ack = run / "startup-level-deleted"
+
+
+def remove_startup_during_open_project(process, output):
+    def observed():
+        if process.poll() is not None:
+            raise RuntimeError("The editor exited before the external Level deletion")
+        for line in output.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+            if line.startswith('{"op":"snapshot"') and line.endswith("\n"):
+                event = json.loads(line)
+                if event.get("label") == "before-external-delete":
+                    return event["window_handle"]
+        return None
+
+    owner = wait_for(observed, "the current editor with its saved startup Level")
+    second_path.unlink()
+    delete_ack.touch()
+    submit_fixture_path(process.pid, owner, project, saving=False)
+
+
+execute("reopen-same-project-after-external-delete", [
+    "assert\tdocument.tab.1\tlabel\tSecond",
+    "snapshot\tbefore-external-delete",
+    f"wait-file\t{delete_ack}",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.108.menu\tactivate",
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Main"),
+    f"assert\t{first_tile}\tvalue\tLevel",
+], remove_startup_during_open_project)
+assert project.read_bytes() == missing_descriptor
+
 execute("missing-with-survivor", [
     warning,
     "assert-missing\tdocument.tab.1",

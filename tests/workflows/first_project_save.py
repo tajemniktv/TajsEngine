@@ -1,8 +1,6 @@
 """Verify that the first project save preserves placement history in the Windows editor."""
 
 import argparse
-import ctypes
-from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -11,7 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
-from native_editor import user32, wait_for, window_callback, window_class, window_pid, windows
+from native_editor import submit_fixture_path, wait_for
 
 
 def perform(widget):
@@ -29,49 +27,6 @@ def snapshot(path, label):
 
 def read(path):
     return json.loads(path.read_bytes())
-
-
-def save_destination(process_id, owner, project):
-    """Submit the fixture path to the common dialog without global keyboard input."""
-    user32.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
-    user32.GetDlgItem.restype = wintypes.HWND
-    user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
-                                           wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
-    user32.SendMessageTimeoutW.restype = wintypes.LPARAM
-    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-    def controls():
-        dialogs = [handle for handle in windows(process_id, "#32770") if user32.GetWindow(handle, 4) == owner]  # GW_OWNER
-        if not dialogs:
-            return None
-        dialog, = dialogs
-        filenames = []
-
-        @window_callback
-        def find_edit(handle, _):
-            # Explorer-style and classic common dialog filename edit controls.
-            if window_class(handle) == "Edit" and user32.GetDlgCtrlID(handle) in (1001, 0x480) and user32.IsWindowVisible(handle):
-                filenames.append(handle)
-            return True
-
-        user32.EnumChildWindows(dialog, find_edit, 0)
-        accept = user32.GetDlgItem(dialog, 1)  # IDOK
-        if not filenames or not accept:
-            return None
-        filename, = filenames
-        assert window_pid(filename) == window_pid(accept) == process_id
-        return dialog, filename, accept
-
-    dialog, filename, accept = wait_for(controls, "the disposable editor's Save dialog")
-    intended = ctypes.create_unicode_buffer(str(project))
-    entered = ctypes.create_unicode_buffer(len(intended) + 1)
-    result = ctypes.c_size_t()
-    abort_if_hung = 2
-    assert user32.SendMessageTimeoutW(filename, 0x000C, 0, intended, abort_if_hung, 2000, ctypes.byref(result))  # WM_SETTEXT
-    assert user32.SendMessageTimeoutW(filename, 0x000D, len(entered), entered, abort_if_hung, 2000, ctypes.byref(result))  # WM_GETTEXT
-    assert entered.value == intended.value, "The Save dialog did not accept the fixture path"
-    assert not project.exists() and user32.GetWindow(dialog, 4) == owner and window_pid(dialog) == process_id
-    assert user32.PostMessageW(dialog, 0x0111, 1, accept)  # WM_COMMAND / IDOK
 
 
 def workflow(exe, run, warp):
@@ -143,7 +98,7 @@ def workflow(exe, run, warp):
                 return wait_for(check, label, timeout=40)
 
             placement = observed("Placement before first save")
-            save_destination(process.pid, placement["window_handle"], project)
+            submit_fixture_path(process.pid, placement["window_handle"], project, saving=True)
             observed("First project save kept the selected placement")
             first_descriptor = project.read_bytes()
             level_id = read(level)["id"]

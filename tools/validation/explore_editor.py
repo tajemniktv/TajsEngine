@@ -388,9 +388,16 @@ class Exploration:
         self.close()
 
 
+def engine_executable(value):
+    path = Path(value).resolve()
+    if path.suffix.lower() != ".exe" or not path.is_file():
+        raise argparse.ArgumentTypeError("Select the built TajsEngine .exe file")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("exe", type=engine_executable)
     parser.add_argument("--artifacts", type=lambda value: Path(value).resolve(), required=True, help="New evidence directory")
     parser.add_argument("--warp", action="store_true")
     parser.add_argument("--driver", choices=["uia", "native", "both"], default="both")

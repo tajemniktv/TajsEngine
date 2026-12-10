@@ -1485,8 +1485,11 @@ bool Workspace::input(InputEvent const& event) {
         auto const  id = focused ? std::string_view(focused->id) : std::string_view{};
         bool const  text = focused && focused->role == Role::TextField;
         bool const  composing_key = text && !event.control && !event.alt && (event.key < VK_F1 || event.key > VK_F24);
-        auto const  scope = id.starts_with("outliner.") || (!focused && s.graph_input_focus == State::GraphInputFocus::Outliner)
-                                ? ShortcutScope::Outliner
+        bool const  outliner = id == "outliner.entities" || id.starts_with("outliner.entity.") || id.starts_with("outliner.component.") ||
+                               id.starts_with("outliner.disclosure.") || id.starts_with("outliner.visibility.") ||
+                               (!focused && s.graph_input_focus == State::GraphInputFocus::Outliner);
+        auto const  scope = text                         ? ShortcutScope::Workspace
+                            : outliner                   ? ShortcutScope::Outliner
                             : id.starts_with("content.") ? ShortcutScope::Content
                             : id == "asset_document.preview" || (!focused && s.graph_input_focus == State::GraphInputFocus::Viewport)
                                 ? ShortcutScope::Viewport

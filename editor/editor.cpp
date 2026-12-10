@@ -1421,10 +1421,13 @@ private:
         auto const opened = project_.open(path);
         if (opened.changed_project) {
             reset_project_views();
+        } else if (opened.missing_startup) {
+            auto const changed = project_.session().dirty() ? scene::SessionChange{} : project_.refresh();
+            sync_project_content(changed);
         }
         if (opened.level) {
             open_document({DocumentKind::Level, opened.level});
-        } else {
+        } else if (opened.changed_project) {
             sync_document();
         }
         if (remember_projects_ && native_project() && (opened.changed_project || opened.project_file))
@@ -2415,17 +2418,21 @@ private:
         sync_view();
     }
 
+    void sync_project_content(scene::SessionChange const& changed) {
+        list_native_levels();
+        reconcile_views(changed, false);
+        invalidate_level_views(changed);
+        set_asset_catalog();
+        sync_active_document();
+    }
+
     void edit_content_file(AssetEvent const& event) {
         using scene::ContentFileAction;
         using enum scene::ContentFileOutcome;
         if (event.action == AssetAction::BrowseRefresh) {
             finish_open_gestures();
             auto const changed = native_project() ? project_.refresh() : scene::SessionChange{};
-            list_native_levels();
-            reconcile_views(changed, false);
-            invalidate_level_views(changed);
-            set_asset_catalog();
-            sync_active_document();
+            sync_project_content(changed);
             context_workspace().set_status(changed.documents.empty() ? L"Content refreshed."
                                                                      : L"Project refreshed from disk. Undo history was reset.");
             return;

@@ -18,6 +18,14 @@ user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
 user32.GetAncestor.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetDlgCtrlID.argtypes = (wintypes.HWND,)
+user32.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
+user32.GetDlgItem.restype = wintypes.HWND
+user32.IsChild.argtypes = (wintypes.HWND, wintypes.HWND)
+user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
+                                       wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                 ctypes.c_int, ctypes.c_int, wintypes.UINT)
 window_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -259,16 +267,89 @@ def type_text(handle, value):
         raise ctypes.WinError()
 
 
+def is_filename_edit(dialog, edit):
+    if window_class(edit) != "Edit":
+        return False
+    filename_box = user32.GetDlgItem(dialog, 0x47C)  # cmb13
+    return (edit == filename_box or user32.IsChild(filename_box, edit)) if filename_box else user32.GetDlgCtrlID(edit) in (1001, 0x480)
+
+
+def submit_fixture_path(process_id, owner, path, *, saving):
+    """Submit an exact path to a verified process-owned Windows file picker."""
+    if path.exists() == saving:
+        raise ValueError(f"Unexpected fixture path state: {path}")
+    def controls():
+        dialogs = [handle for handle in windows(process_id, "#32770") if user32.GetWindow(handle, 4) == owner]  # GW_OWNER
+        if not dialogs:
+            return None
+        dialog, = dialogs
+        filenames = []
+
+        @window_callback
+        def find_edit(handle, _):
+            if is_filename_edit(dialog, handle) and user32.IsWindowVisible(handle):
+                filenames.append(handle)
+            return True
+
+        user32.EnumChildWindows(dialog, find_edit, 0)
+        accept = user32.GetDlgItem(dialog, 1)  # IDOK
+        if not filenames or not accept:
+            return None
+        filename, = filenames
+        if window_pid(filename) != process_id or window_pid(accept) != process_id:
+            raise RuntimeError("The file picker controls changed owner")
+        return dialog, filename, accept
+
+    try:
+        dialog, filename, accept = wait_for(controls, "the disposable editor's file picker")
+    except AssertionError as error:
+        observed = [(window_text(handle), user32.GetWindow(handle, 4)) for handle in windows(process_id, "#32770")]
+        raise RuntimeError(f"No file picker controls found for owner {owner}. Observed dialogs: {observed}") from error
+    intended = ctypes.create_unicode_buffer(str(path))
+    entered = ctypes.create_unicode_buffer(len(intended) + 1)
+    result = ctypes.c_size_t()
+    abort_if_hung = 2
+    if not user32.SendMessageTimeoutW(filename, 0x000C, 0, intended, abort_if_hung, 2000, ctypes.byref(result)):  # WM_SETTEXT
+        raise RuntimeError("The file picker filename field did not respond")
+    if (not user32.SendMessageTimeoutW(filename, 0x000D, len(entered), entered, abort_if_hung, 2000, ctypes.byref(result))
+            or entered.value != intended.value):
+        raise RuntimeError("The file picker did not accept the fixture path")
+    if path.exists() == saving or user32.GetWindow(dialog, 4) != owner or window_pid(dialog) != process_id:
+        raise RuntimeError("The fixture path or file picker ownership changed before submission")
+    if not user32.PostMessageW(dialog, 0x0111, 1, accept):  # WM_COMMAND / IDOK
+        raise RuntimeError("The file picker could not be submitted")
+
+
 def choose_file(dialog, process_id, path, owner=None):
     """Enter a fixture path into the foreground file dialog owned by the test editor."""
     if dialog != foreground(process_id) or dialog not in windows(process_id, "#32770") or (
         owner is not None and user32.GetAncestor(dialog, 3) != owner
     ):
         raise RuntimeError("Expected the disposable editor's foreground Windows file dialog")
+
+    def focused_filename():
+        require_foreground(dialog)
+        edit = gui_state(dialog).focus
+        if edit and user32.GetAncestor(edit, 2) == dialog and is_filename_edit(dialog, edit):
+            return edit
+        return None
+
     press_keys(dialog, 0x12, ord("N"))
-    time.sleep(0.10)
+    edit = wait_for(focused_filename, "the native file picker filename field to receive focus", timeout=4)
     press_keys(dialog, 0x11, ord("A"))
-    type_text(dialog, str(path))
+    expected = str(path)
+    type_text(dialog, expected)
+
+    def fixture_filename():
+        if focused_filename() != edit:
+            raise RuntimeError("The native file picker filename field lost focus")
+        # Cross-process edit text requires WM_GETTEXT. Allow room to detect a suffix.
+        actual = ctypes.create_unicode_buffer(len(expected.encode("utf-16-le")) // 2 + 2)
+        copied = ctypes.c_size_t()
+        return (user32.SendMessageTimeoutW(edit, 0x000D, len(actual), actual, 2, 500, ctypes.byref(copied))
+                and actual.value == expected)
+
+    wait_for(fixture_filename, "the native file picker to contain the exact fixture path", timeout=4)
     press_keys(dialog, 0x0D)
 
 

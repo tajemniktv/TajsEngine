@@ -29,11 +29,11 @@ def main():
     descriptor = project.read_bytes()
     before_bytes = level.read_bytes()
     before = json.loads(before_bytes)
-    entity = before["graph"]["entities"][0]["id"]
+    entity = before["graph"]["entities"][0]
     number = "details.field.1"
     rotation = "details.field.11"
     scale = "details.field.16"
-    row = f"outliner.entity.{entity}"
+    row = f"outliner.entity.{entity['id']}"
 
     def execute(name, steps):
         script = run / f"{name}.tsv"
@@ -171,6 +171,21 @@ def main():
     validation = execute("clear-reset-and-text-priority", [
         step("perform", row, "activate"),
         step("assert", number, "value", "-3 m"),
+        step("perform", "outliner.search", "set-value", entity["name"]),
+        step("perform", "outliner.search", "focus"),
+        step("key", "F2", "", "unhandled"),
+        step("key", "D", "ctrl", "unhandled"),
+        step("assert", "outliner.search", "focused", "true"),
+        step("assert", "outliner.search", "value", entity["name"]),
+        step("assert", "status.save", "label", "Saved"),
+        step("key", "Escape"),
+        step("perform", "outliner.search", "set-value", ""),
+        step("perform", row, "focus"),
+        step("key", "D", "ctrl"),
+        step("assert", "status.save", "label", "Unsaved (1)"),
+        step("key", "Z", "ctrl"),
+        step("assert", "status.save", "label", "Saved"),
+        step("perform", row, "activate"),
         step("perform", "title.preferences", "activate"),
         step("perform", "settings.editor.keybinds", "activate"),
         step("perform", "keybinds.search", "set-value", "Save All"),
