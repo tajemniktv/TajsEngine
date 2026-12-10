@@ -155,7 +155,7 @@ Levels and imported glTF geometry use meters and a Y-up coordinate system. Camer
 
 The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
 
-Levels and reusable Compositions serialize authored graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. Graph schema 3 adds Composition source links and overrides and still reads schema 2. A Level's `settings` object holds its active camera, light, and environment selections; render defaults belong to Project Settings. Shading parameters are authored in Material and Material Instance assets. [Example level](../projects/Lab/Content/Levels/Cornell.tlevel)
+Levels and reusable Compositions serialize authored graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. Graph schema 3 adds Composition source links and overrides and still reads schema 2. A Level's `settings` object holds its active camera, light, and environment selections; render defaults belong to Project Settings. Shading parameters are authored in Material and Material Instance assets. [Tracked example Level](../tests/fixtures/rendering/Content/Levels/Cornell.tlevel)
 
 ### Content and memory lifetimes
 
