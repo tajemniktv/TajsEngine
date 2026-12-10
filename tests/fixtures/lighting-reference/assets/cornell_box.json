@@ -1,0 +1,639 @@
+{
+  "fixture": "cornell_box",
+  "asset": "cornell_box.glb",
+  "provenance": {
+    "source_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/cornell_box.tscn",
+    "source_revision": "85c1f14eb0cc9d916f5d2f28605a88efa9508d33",
+    "source_blob_sha1": "c1cb78dcdd1d02640e5f5c972276d98e13c6982a",
+    "calibration_script_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/lighting_fixture.gd",
+    "calibration_script_blob_sha1": "8882115170ffa68d81524d4ffb4208c7bd14fbd0"
+  },
+  "coordinates": {
+    "handedness": "right",
+    "up": "+Y",
+    "camera_forward": "-Z",
+    "mesh_front_winding": "CCW",
+    "length_unit": "m"
+  },
+  "environment": {
+    "background_rgb_linear": [
+      0,
+      0,
+      0
+    ],
+    "ambient": "none",
+    "environment_reflection": "none",
+    "source_tonemapper": "AgX"
+  },
+  "emitter": {
+    "node": "Luminaire",
+    "model": "one-sided uniform Lambertian rectangle",
+    "width_m": 0.62,
+    "height_m": 0.53,
+    "area_m2": 0.3286,
+    "front_hemisphere_flux_lm": 1350.0,
+    "luminance_cd_m2": 1307.7247302133821,
+    "source_serialized_emission_energy": 1307.7247302,
+    "emission_rgb_linear": [
+      1,
+      1,
+      1
+    ],
+    "local_front_normal": [
+      0,
+      0,
+      1
+    ],
+    "world_front_normal": [
+      0.0,
+      -0.9999999999999997,
+      2.6794896468285145e-08
+    ],
+    "intensity_on_axis_cd": 429.71834634811745,
+    "formula": "flux_lm / (pi * width_m * height_m)",
+    "do_not_double_count_emission": true
+  },
+  "camera": {
+    "node": "PreviewCamera",
+    "translation_m": [
+      0.0,
+      1.375,
+      5.15
+    ],
+    "rotation_xyzw": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "source_euler_rad": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "projection": "perspective",
+    "sensor_mm": [
+      36,
+      24
+    ],
+    "vertical_fov_rad": 0.7610127542247298,
+    "focal_length_mm": 30.0,
+    "focus_distance_m": 5.1,
+    "near_m": 0.05,
+    "far_m": 30.0,
+    "iso": 1600.0,
+    "f_number": 5.6,
+    "shutter_seconds": 0.03333333333333333,
+    "ev100": 5.877744249949002,
+    "exposure_multiplier": 1,
+    "source_exposure_normalization": 0.014172335600907032,
+    "auto_exposure": false,
+    "eye_adaptation": false,
+    "reference_resolution_px": [
+      1280,
+      720
+    ]
+  },
+  "objects": [
+    {
+      "name": "Floor",
+      "translation_m": [
+        0.0,
+        -0.06,
+        -0.06
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.0,
+          0.12,
+          2.88
+        ]
+      },
+      "material_id": "Neutral",
+      "is_emitter": false
+    },
+    {
+      "name": "Ceiling",
+      "translation_m": [
+        0.0,
+        2.81,
+        -0.06
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.0,
+          0.12,
+          2.88
+        ]
+      },
+      "material_id": "Neutral",
+      "is_emitter": false
+    },
+    {
+      "name": "Back",
+      "translation_m": [
+        0.0,
+        1.375,
+        -1.44
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          2.76,
+          2.75,
+          0.12
+        ]
+      },
+      "material_id": "Neutral",
+      "is_emitter": false
+    },
+    {
+      "name": "Left",
+      "translation_m": [
+        -1.44,
+        1.375,
+        0.0
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.12,
+          2.75,
+          2.76
+        ]
+      },
+      "material_id": "Red",
+      "is_emitter": false
+    },
+    {
+      "name": "Right",
+      "translation_m": [
+        1.44,
+        1.375,
+        0.0
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.12,
+          2.75,
+          2.76
+        ]
+      },
+      "material_id": "Green",
+      "is_emitter": false
+    },
+    {
+      "name": "TallBlock",
+      "translation_m": [
+        -0.54,
+        0.77,
+        -0.62
+      ],
+      "rotation_xyzw": [
+        0.0,
+        -0.14780942456092272,
+        0.0,
+        0.9890158613545937
+      ],
+      "source_euler_rad": [
+        0.0,
+        -0.296706,
+        0.0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.78,
+          1.54,
+          0.78
+        ]
+      },
+      "material_id": "Neutral",
+      "is_emitter": false
+    },
+    {
+      "name": "ShortBlock",
+      "translation_m": [
+        0.55,
+        0.385,
+        0.32
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.14780942456092272,
+        0.0,
+        0.9890158613545937
+      ],
+      "source_euler_rad": [
+        0.0,
+        0.296706,
+        0.0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.78,
+          0.77,
+          0.78
+        ]
+      },
+      "material_id": "Neutral",
+      "is_emitter": false
+    },
+    {
+      "name": "Luminaire",
+      "translation_m": [
+        0.0,
+        2.748,
+        -0.075
+      ],
+      "rotation_xyzw": [
+        0.707106771713121,
+        0.0,
+        0.0,
+        0.707106790659974
+      ],
+      "source_euler_rad": [
+        1.5707963,
+        0.0,
+        0.0
+      ],
+      "primitive": {
+        "type": "rectangle",
+        "size_m": [
+          0.62,
+          0.53
+        ]
+      },
+      "material_id": "PanelMaterial",
+      "is_emitter": true
+    }
+  ],
+  "materials": {
+    "Neutral": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.84,
+          0.83,
+          0.8,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.88,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Warm white painted plaster"
+      },
+      "gltf_index": 0,
+      "render_linear_values": {
+        "name": "Warm white painted plaster",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.6738595407338318,
+            0.6559306827469925,
+            0.6038273388553378,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.88
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Neutral"
+        }
+      }
+    },
+    "Red": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.79,
+          0.235,
+          0.177,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.87,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Red painted plaster"
+      },
+      "gltf_index": 1,
+      "render_linear_values": {
+        "name": "Red painted plaster",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.5870163508936885,
+            0.045076407031846795,
+            0.026385495882746874,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.87
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Red"
+        }
+      }
+    },
+    "Green": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.285,
+          0.625,
+          0.305,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.87,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Green painted plaster"
+      },
+      "gltf_index": 2,
+      "render_linear_values": {
+        "name": "Green painted plaster",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.06603033456533301,
+            0.34851019523975124,
+            0.07573909277690338,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.87
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Green"
+        }
+      }
+    },
+    "PanelMaterial": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.5,
+        "index_of_refraction": 1.5,
+        "specular_factor": 1,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_energy": 1307.7247302,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Lambertian LED panel"
+      },
+      "gltf_index": 3,
+      "render_linear_values": {
+        "name": "Lambertian LED panel",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.5
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "emissiveFactor": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "extensions": {
+          "KHR_materials_emissive_strength": {
+            "emissiveStrength": 1307.7247302133821
+          }
+        },
+        "extras": {
+          "source_material_id": "PanelMaterial"
+        }
+      }
+    }
+  },
+  "source_collision_boxes": [
+    {
+      "node": "Floor",
+      "box_size_m": [
+        3.0,
+        0.12,
+        2.88
+      ]
+    },
+    {
+      "node": "Ceiling",
+      "box_size_m": [
+        3.0,
+        0.12,
+        2.88
+      ]
+    },
+    {
+      "node": "Back",
+      "box_size_m": [
+        2.76,
+        2.75,
+        0.12
+      ]
+    },
+    {
+      "node": "Left",
+      "box_size_m": [
+        0.12,
+        2.75,
+        2.76
+      ]
+    },
+    {
+      "node": "Right",
+      "box_size_m": [
+        0.12,
+        2.75,
+        2.76
+      ]
+    },
+    {
+      "node": "TallBlock",
+      "box_size_m": [
+        0.78,
+        1.54,
+        0.78
+      ]
+    },
+    {
+      "node": "ShortBlock",
+      "box_size_m": [
+        0.78,
+        0.77,
+        0.78
+      ]
+    }
+  ],
+  "source_preview": {
+    "accumulate": true,
+    "sample_limit": 256,
+    "bounce_limit": 6,
+    "diffuse": true,
+    "reflections": true,
+    "denoise": true
+  }
+}

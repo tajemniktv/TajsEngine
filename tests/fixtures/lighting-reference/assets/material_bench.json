@@ -1,0 +1,942 @@
+{
+  "fixture": "material_bench",
+  "asset": "material_bench.glb",
+  "provenance": {
+    "source_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/material_bench.tscn",
+    "source_revision": "85c1f14eb0cc9d916f5d2f28605a88efa9508d33",
+    "source_blob_sha1": "ee57a22cd5bbd13618fd12dd0c20eb90ad856b2e",
+    "calibration_script_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/lighting_fixture.gd",
+    "calibration_script_blob_sha1": "8882115170ffa68d81524d4ffb4208c7bd14fbd0"
+  },
+  "coordinates": {
+    "handedness": "right",
+    "up": "+Y",
+    "camera_forward": "-Z",
+    "mesh_front_winding": "CCW",
+    "length_unit": "m"
+  },
+  "environment": {
+    "background_rgb_linear": [
+      0,
+      0,
+      0
+    ],
+    "ambient": "none",
+    "environment_reflection": "none",
+    "source_tonemapper": "AgX"
+  },
+  "emitter": {
+    "node": "Luminaire",
+    "model": "one-sided uniform Lambertian rectangle",
+    "width_m": 2.45,
+    "height_m": 0.58,
+    "area_m2": 1.421,
+    "front_hemisphere_flux_lm": 2350.0,
+    "luminance_cd_m2": 526.4097343644673,
+    "source_serialized_emission_energy": 526.4097344,
+    "emission_rgb_linear": [
+      1,
+      1,
+      1
+    ],
+    "local_front_normal": [
+      0,
+      0,
+      1
+    ],
+    "world_front_normal": [
+      0.0,
+      -0.9396926129857155,
+      -0.3420201647565219
+    ],
+    "intensity_on_axis_cd": 748.0282325319081,
+    "formula": "flux_lm / (pi * width_m * height_m)",
+    "do_not_double_count_emission": true
+  },
+  "camera": {
+    "node": "PreviewCamera",
+    "translation_m": [
+      0.0,
+      1.75,
+      3.8
+    ],
+    "rotation_xyzw": [
+      -0.10452845817603973,
+      0.0,
+      0.0,
+      0.9945218959034235
+    ],
+    "source_euler_rad": [
+      -0.2094395,
+      0.0,
+      0.0
+    ],
+    "projection": "perspective",
+    "sensor_mm": [
+      36,
+      24
+    ],
+    "vertical_fov_rad": 0.5829135889557342,
+    "focal_length_mm": 40.0,
+    "focus_distance_m": 3.8,
+    "near_m": 0.05,
+    "far_m": 30.0,
+    "iso": 1250.0,
+    "f_number": 5.6,
+    "shutter_seconds": 0.03333333333333333,
+    "ev100": 6.233888060174277,
+    "exposure_multiplier": 1,
+    "source_exposure_normalization": 0.011072137188208615,
+    "auto_exposure": false,
+    "eye_adaptation": false,
+    "reference_resolution_px": [
+      1280,
+      720
+    ]
+  },
+  "objects": [
+    {
+      "name": "Table",
+      "translation_m": [
+        0.0,
+        0.38,
+        -0.1
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.65,
+          0.76,
+          1.65
+        ]
+      },
+      "material_id": "Bench",
+      "is_emitter": false
+    },
+    {
+      "name": "Backdrop",
+      "translation_m": [
+        0.0,
+        1.485,
+        -0.985
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.65,
+          1.45,
+          0.12
+        ]
+      },
+      "material_id": "Backdrop",
+      "is_emitter": false
+    },
+    {
+      "name": "RefractionStripeLower",
+      "translation_m": [
+        0.0,
+        0.975,
+        -0.919
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.65,
+          0.023,
+          0.012
+        ]
+      },
+      "material_id": "Stripe",
+      "is_emitter": false
+    },
+    {
+      "name": "RefractionStripeUpper",
+      "translation_m": [
+        0.0,
+        1.125,
+        -0.919
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.65,
+          0.023,
+          0.012
+        ]
+      },
+      "material_id": "Stripe",
+      "is_emitter": false
+    },
+    {
+      "name": "MattePorcelain",
+      "translation_m": [
+        -1.22,
+        0.96,
+        0.12
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "sphere",
+        "radius_m": 0.2,
+        "height_m": 0.4,
+        "radial_segments": 64,
+        "rings": 32,
+        "latitude_bands": 33
+      },
+      "material_id": "Porcelain",
+      "is_emitter": false
+    },
+    {
+      "name": "PolishedCopper",
+      "translation_m": [
+        -0.61,
+        0.96,
+        0.12
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "sphere",
+        "radius_m": 0.2,
+        "height_m": 0.4,
+        "radial_segments": 64,
+        "rings": 32,
+        "latitude_bands": 33
+      },
+      "material_id": "Copper",
+      "is_emitter": false
+    },
+    {
+      "name": "RoughCopper",
+      "translation_m": [
+        0.0,
+        0.96,
+        0.12
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "sphere",
+        "radius_m": 0.2,
+        "height_m": 0.4,
+        "radial_segments": 64,
+        "rings": 32,
+        "latitude_bands": 33
+      },
+      "material_id": "CopperRough",
+      "is_emitter": false
+    },
+    {
+      "name": "GlazedCeramic",
+      "translation_m": [
+        0.61,
+        0.96,
+        0.12
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "sphere",
+        "radius_m": 0.2,
+        "height_m": 0.4,
+        "radial_segments": 64,
+        "rings": 32,
+        "latitude_bands": 33
+      },
+      "material_id": "Glaze",
+      "is_emitter": false
+    },
+    {
+      "name": "TintedGlass",
+      "translation_m": [
+        1.22,
+        0.96,
+        0.12
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "sphere",
+        "radius_m": 0.2,
+        "height_m": 0.4,
+        "radial_segments": 64,
+        "rings": 32,
+        "latitude_bands": 33
+      },
+      "material_id": "Glass",
+      "is_emitter": false
+    },
+    {
+      "name": "Luminaire",
+      "translation_m": [
+        0.0,
+        2.45,
+        0.64
+      ],
+      "rotation_xyzw": [
+        0.819152050829552,
+        0.0,
+        0.0,
+        0.573576427010158
+      ],
+      "source_euler_rad": [
+        1.9198622,
+        0.0,
+        0.0
+      ],
+      "primitive": {
+        "type": "rectangle",
+        "size_m": [
+          2.45,
+          0.58
+        ]
+      },
+      "material_id": "PanelMaterial",
+      "is_emitter": true
+    }
+  ],
+  "materials": {
+    "Bench": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.3,
+          0.315,
+          0.33,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.71,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Charcoal powder coat"
+      },
+      "gltf_index": 0,
+      "render_linear_values": {
+        "name": "Charcoal powder coat",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.07323895587840543,
+            0.08088690806308922,
+            0.08898152563840141,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.71
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Bench"
+        }
+      }
+    },
+    "Backdrop": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.365,
+          0.405,
+          0.45,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.86,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Blue-gray painted plaster"
+      },
+      "gltf_index": 1,
+      "render_linear_values": {
+        "name": "Blue-gray painted plaster",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.10964589927629173,
+            0.13639953598816457,
+            0.17064493581555268,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.86
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Backdrop"
+        }
+      }
+    },
+    "Stripe": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.82,
+          0.82,
+          0.78,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.86,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Warm white reference stripe"
+      },
+      "gltf_index": 2,
+      "render_linear_values": {
+        "name": "Warm white reference stripe",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.6382832153523972,
+            0.6382832153523972,
+            0.5704815954749093,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.86
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Stripe"
+        }
+      }
+    },
+    "Porcelain": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.77,
+          0.74,
+          0.66,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.78,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Matte porcelain"
+      },
+      "gltf_index": 3,
+      "render_linear_values": {
+        "name": "Matte porcelain",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.5542217602988447,
+            0.5070785101492276,
+            0.3931231302267222,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.78
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Porcelain"
+        }
+      }
+    },
+    "Copper": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.97,
+          0.74,
+          0.63,
+          1.0
+        ],
+        "metallic": 1.0,
+        "roughness": 0.11,
+        "index_of_refraction": 1.5,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Polished copper"
+      },
+      "gltf_index": 4,
+      "render_linear_values": {
+        "name": "Polished copper",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.9331068418238677,
+            0.5070785101492276,
+            0.3546920614940455,
+            1.0
+          ],
+          "metallicFactor": 1.0,
+          "roughnessFactor": 0.11
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extras": {
+          "source_material_id": "Copper"
+        }
+      }
+    },
+    "CopperRough": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.97,
+          0.74,
+          0.63,
+          1.0
+        ],
+        "metallic": 1.0,
+        "roughness": 0.43,
+        "index_of_refraction": 1.5,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Rough copper",
+        "inherited_from": "Copper"
+      },
+      "gltf_index": 5,
+      "render_linear_values": {
+        "name": "Rough copper",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.9331068418238677,
+            0.5070785101492276,
+            0.3546920614940455,
+            1.0
+          ],
+          "metallicFactor": 1.0,
+          "roughnessFactor": 0.43
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extras": {
+          "source_material_id": "CopperRough"
+        }
+      }
+    },
+    "Glaze": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.095,
+          0.345,
+          0.55,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.45,
+        "index_of_refraction": 1.52,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 1.0,
+        "coat_roughness": 0.12,
+        "two_sided": false,
+        "resource_name": "Glazed blue ceramic"
+      },
+      "gltf_index": 6,
+      "render_linear_values": {
+        "name": "Glazed blue ceramic",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.00926431084760073,
+            0.0975299667298864,
+            0.26327340845612224,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.45
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.52
+          },
+          "KHR_materials_clearcoat": {
+            "clearcoatFactor": 1.0,
+            "clearcoatRoughnessFactor": 0.12
+          }
+        },
+        "extras": {
+          "source_material_id": "Glaze"
+        }
+      }
+    },
+    "Glass": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.045,
+        "index_of_refraction": 1.52,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 1.0,
+        "thin_walled": false,
+        "thickness": 0.4,
+        "attenuation_color": [
+          0.55,
+          0.87,
+          0.76,
+          1.0
+        ],
+        "attenuation_distance": 0.4,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Tinted solid glass"
+      },
+      "gltf_index": 7,
+      "render_linear_values": {
+        "name": "Tinted solid glass",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.045
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.52
+          },
+          "KHR_materials_transmission": {
+            "transmissionFactor": 1.0
+          },
+          "KHR_materials_volume": {
+            "thicknessFactor": 0.4,
+            "attenuationColor": [
+              0.26327340845612224,
+              0.7293470915734015,
+              0.5382355236010181
+            ],
+            "attenuationDistance": 0.4
+          }
+        },
+        "extras": {
+          "source_material_id": "Glass"
+        }
+      }
+    },
+    "PanelMaterial": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.5,
+        "index_of_refraction": 1.5,
+        "specular_factor": 1,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_energy": 526.4097344,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Lambertian LED panel"
+      },
+      "gltf_index": 8,
+      "render_linear_values": {
+        "name": "Lambertian LED panel",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.5
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "emissiveFactor": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "extensions": {
+          "KHR_materials_emissive_strength": {
+            "emissiveStrength": 526.4097343644673
+          }
+        },
+        "extras": {
+          "source_material_id": "PanelMaterial"
+        }
+      }
+    }
+  },
+  "source_collision_boxes": [],
+  "source_preview": {
+    "accumulate": true,
+    "sample_limit": 256,
+    "bounce_limit": 6,
+    "diffuse": true,
+    "reflections": true,
+    "denoise": true
+  }
+}

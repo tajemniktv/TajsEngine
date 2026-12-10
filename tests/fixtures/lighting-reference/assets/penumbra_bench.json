@@ -1,0 +1,523 @@
+{
+  "fixture": "penumbra_bench",
+  "asset": "penumbra_bench.glb",
+  "provenance": {
+    "source_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/penumbra_bench.tscn",
+    "source_revision": "85c1f14eb0cc9d916f5d2f28605a88efa9508d33",
+    "source_blob_sha1": "c112fb9babb75708d573ac385cd6449a25ddbcc8",
+    "calibration_script_url": "https://github.com/tajemniktv/TajsGodot/blob/85c1f14eb0cc9d916f5d2f28605a88efa9508d33/TajsEngineLab/assets/lighting_fixtures/lighting_fixture.gd",
+    "calibration_script_blob_sha1": "8882115170ffa68d81524d4ffb4208c7bd14fbd0"
+  },
+  "coordinates": {
+    "handedness": "right",
+    "up": "+Y",
+    "camera_forward": "-Z",
+    "mesh_front_winding": "CCW",
+    "length_unit": "m"
+  },
+  "environment": {
+    "background_rgb_linear": [
+      0,
+      0,
+      0
+    ],
+    "ambient": "none",
+    "environment_reflection": "none",
+    "source_tonemapper": "AgX"
+  },
+  "emitter": {
+    "node": "Luminaire",
+    "model": "one-sided uniform Lambertian rectangle",
+    "width_m": 0.7,
+    "height_m": 0.44,
+    "area_m2": 0.308,
+    "front_hemisphere_flux_lm": 1800.0,
+    "luminance_cd_m2": 1860.252581593582,
+    "source_serialized_emission_energy": 1860.2525816,
+    "emission_rgb_linear": [
+      1,
+      1,
+      1
+    ],
+    "local_front_normal": [
+      0,
+      0,
+      1
+    ],
+    "world_front_normal": [
+      0.0,
+      -0.9999999999999997,
+      2.6794896468285145e-08
+    ],
+    "intensity_on_axis_cd": 572.9577951308232,
+    "formula": "flux_lm / (pi * width_m * height_m)",
+    "do_not_double_count_emission": true
+  },
+  "camera": {
+    "node": "PreviewCamera",
+    "translation_m": [
+      0.0,
+      2.58,
+      3.85
+    ],
+    "rotation_xyzw": [
+      -0.28401536716037784,
+      0.0,
+      0.0,
+      0.9588197282162877
+    ],
+    "source_euler_rad": [
+      -0.5759587,
+      0.0,
+      0.0
+    ],
+    "projection": "perspective",
+    "sensor_mm": [
+      36,
+      24
+    ],
+    "vertical_fov_rad": 0.6785852289080894,
+    "focal_length_mm": 34.0,
+    "focus_distance_m": 3.8,
+    "near_m": 0.05,
+    "far_m": 30.0,
+    "iso": 1600.0,
+    "f_number": 5.6,
+    "shutter_seconds": 0.03333333333333333,
+    "ev100": 5.877744249949002,
+    "exposure_multiplier": 1,
+    "source_exposure_normalization": 0.014172335600907032,
+    "auto_exposure": false,
+    "eye_adaptation": false,
+    "reference_resolution_px": [
+      1280,
+      720
+    ]
+  },
+  "objects": [
+    {
+      "name": "Receiver",
+      "translation_m": [
+        0.0,
+        -0.05,
+        0.16
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          3.6,
+          0.1,
+          2.9
+        ]
+      },
+      "material_id": "Receiver",
+      "is_emitter": false
+    },
+    {
+      "name": "NearBlocker",
+      "translation_m": [
+        -0.88,
+        0.238,
+        -0.22
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.38,
+          0.036,
+          0.38
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "NearSupport",
+      "translation_m": [
+        -1.035,
+        0.11,
+        -0.375
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.035,
+          0.22,
+          0.035
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "MiddleBlocker",
+      "translation_m": [
+        0.0,
+        0.538,
+        -0.22
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.38,
+          0.036,
+          0.38
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "MiddleSupport",
+      "translation_m": [
+        -0.155,
+        0.26,
+        -0.375
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.035,
+          0.52,
+          0.035
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "FarBlocker",
+      "translation_m": [
+        0.88,
+        0.838,
+        -0.22
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.38,
+          0.036,
+          0.38
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "FarSupport",
+      "translation_m": [
+        0.725,
+        0.41,
+        -0.375
+      ],
+      "rotation_xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "source_euler_rad": [
+        0,
+        0,
+        0
+      ],
+      "primitive": {
+        "type": "box",
+        "size_m": [
+          0.035,
+          0.82,
+          0.035
+        ]
+      },
+      "material_id": "Blocker",
+      "is_emitter": false
+    },
+    {
+      "name": "Luminaire",
+      "translation_m": [
+        0.0,
+        2.26,
+        -0.72
+      ],
+      "rotation_xyzw": [
+        0.707106771713121,
+        0.0,
+        0.0,
+        0.707106790659974
+      ],
+      "source_euler_rad": [
+        1.5707963,
+        0.0,
+        0.0
+      ],
+      "primitive": {
+        "type": "rectangle",
+        "size_m": [
+          0.7,
+          0.44
+        ]
+      },
+      "material_id": "PanelMaterial",
+      "is_emitter": true
+    }
+  ],
+  "materials": {
+    "Receiver": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.68,
+          0.68,
+          0.68,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.92,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Neutral gray matte receiver"
+      },
+      "gltf_index": 0,
+      "render_linear_values": {
+        "name": "Neutral gray matte receiver",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.4200332886842154,
+            0.4200332886842154,
+            0.4200332886842154,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.92
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Receiver"
+        }
+      }
+    },
+    "Blocker": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.24,
+          0.25,
+          0.26,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.74,
+        "index_of_refraction": 1.46,
+        "specular_factor": 1,
+        "emission_color": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "emission_energy": 1,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Charcoal powder-coated steel"
+      },
+      "gltf_index": 1,
+      "render_linear_values": {
+        "name": "Charcoal powder-coated steel",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.04696420068912289,
+            0.05087608817155679,
+            0.0549717326875717,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.74
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "extensions": {
+          "KHR_materials_ior": {
+            "ior": 1.46
+          }
+        },
+        "extras": {
+          "source_material_id": "Blocker"
+        }
+      }
+    },
+    "PanelMaterial": {
+      "authored_srgb_and_scalar_values": {
+        "base_color": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "metallic": 0,
+        "roughness": 0.5,
+        "index_of_refraction": 1.5,
+        "specular_factor": 1,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_energy": 1860.2525816,
+        "transmission": 0,
+        "thin_walled": true,
+        "thickness": 0,
+        "attenuation_color": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "attenuation_distance": 0,
+        "coat": 0,
+        "coat_roughness": 0.1,
+        "two_sided": false,
+        "resource_name": "Lambertian LED panel"
+      },
+      "gltf_index": 2,
+      "render_linear_values": {
+        "name": "Lambertian LED panel",
+        "pbrMetallicRoughness": {
+          "baseColorFactor": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "metallicFactor": 0,
+          "roughnessFactor": 0.5
+        },
+        "doubleSided": false,
+        "alphaMode": "OPAQUE",
+        "emissiveFactor": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "extensions": {
+          "KHR_materials_emissive_strength": {
+            "emissiveStrength": 1860.252581593582
+          }
+        },
+        "extras": {
+          "source_material_id": "PanelMaterial"
+        }
+      }
+    }
+  },
+  "source_collision_boxes": [],
+  "source_preview": {
+    "accumulate": true,
+    "sample_limit": 256,
+    "bounce_limit": 6,
+    "diffuse": true,
+    "reflections": true,
+    "denoise": true
+  }
+}
