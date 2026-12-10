@@ -1,5 +1,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
+#include "engine/project/native_project.h"
+#include "engine/scene/authoring.h"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -37,44 +40,43 @@ scene::RenderWorldSnapshot light_tree_world() {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.environment.strength = 0;
-    world.sun.illuminance = 0;
-    world.sun.shadows = false;
+    world.lights.clear();
     auto receiver = test::section(1);
     test::set_scale(receiver, {4, 4, 0.2F});
     receiver.material.base_color = {0.6F, 0.5F, 0.4F};
     receiver.material.roughness = 0.7F;
     world.sections.push_back(receiver);
 
-    scene::EvaluatedLocalLight near_light;
+    scene::EvaluatedLight near_light;
     near_light.entity = 42;
     near_light.position = {0, 0, -3};
     near_light.properties.intensity = 40;
     near_light.properties.range = 10;
     near_light.properties.shadows = false;
-    world.local_lights.push_back(near_light);
+    world.lights.push_back(near_light);
     return world;
 }
 
 void verify_light_tree(renderer::Renderer& viewer) {
     auto const single = light_tree_world();
     auto       dark = single;
-    dark.local_lights.clear();
+    dark.lights.clear();
     auto populated = dark;
     // The contributing emitter lies beyond the linear fallback's eight-row threshold.
     // Finite, disjoint ranges exercise subtree skips without involving shadow providers.
     for (unsigned index = 0; index < 24U; ++index) {
-        scene::EvaluatedLocalLight distant;
+        scene::EvaluatedLight distant;
         distant.entity = 1000U + index;
         float const sign = (index & 1U) == 0U ? 1.0F : -1.0F;
         distant.position = {sign * (80.0F + static_cast<float>(index) * 3.0F), static_cast<float>(index % 3U) * 8.0F, 20};
         distant.properties.range = 1;
         distant.properties.intensity = 1000;
         distant.properties.shadows = false;
-        populated.local_lights.push_back(distant);
+        populated.lights.push_back(distant);
     }
-    populated.local_lights.push_back(single.local_lights.front());
+    populated.lights.push_back(single.lights.front());
     auto reordered = populated;
-    std::ranges::reverse(reordered.local_lights);
+    std::ranges::reverse(reordered.lights);
 
     struct Mode {
         char const*      label;
@@ -126,15 +128,14 @@ void verify_unoccluded_local_receiver(renderer::Renderer& viewer) {
     world.camera.position = {0, 0, -4};
     world.camera.far_distance_m = 15;
     world.environment.strength = 0;
-    world.sun.illuminance = 0;
-    world.sun.shadows = false;
+    world.lights.clear();
     auto receiver = test::section(1);
     test::set_scale(receiver, {6, 4, 0.1F});
     receiver.material.base_color = {0.6F, 0.5F, 0.4F};
     receiver.material.roughness = 0.7F;
     world.sections.push_back(receiver);
 
-    scene::EvaluatedLocalLight light;
+    scene::EvaluatedLight light;
     light.entity = 42;
     light.position = {2.2F, 1.6F, -0.5F};
     light.properties.intensity = 40;
@@ -143,12 +144,12 @@ void verify_unoccluded_local_receiver(renderer::Renderer& viewer) {
     light.properties.direction = {-2.2F, -1.6F, 0.5F};
     light.properties.inner_degrees = 65;
     light.properties.outer_degrees = 70;
-    world.local_lights.push_back(light);
+    world.lights.push_back(light);
 
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
     for (auto const kind : {scene::LightKind::Point, scene::LightKind::Spot}) {
-        world.local_lights.front().kind = kind;
+        world.lights.front().kind = kind;
         for (auto const technique : {renderer::Technique::Hard, renderer::Technique::Filtered}) {
             frame.technique = technique;
             world.sections.front().casts_shadows = false;
@@ -193,10 +194,10 @@ scene::RenderWorldSnapshot cascade_world() {
     world.camera.pitch = -0.28F;
     world.camera.far_distance_m = 30;
     world.environment.strength = 0;
-    world.sun.direction_to_light = {-0.7F, 1, -0.4F};
-    world.sun.color = {1, 1, 1};
-    world.sun.illuminance = 12;
-    world.sun.shadows = true;
+    world.lights.front().properties.direction = {-0.7F, 1, -0.4F};
+    world.lights.front().properties.color = {1, 1, 1};
+    world.lights.front().properties.intensity = 12;
+    world.lights.front().properties.shadows = true;
     auto floor = test::section(1);
     test::set_scale(floor, {9, 0.15F, 9});
     test::set_translation(floor, {0, -0.075F, 1});
@@ -296,14 +297,14 @@ void verify_imported_light_boundaries(graphics::Device& device, std::filesystem:
     world.sections.front().mesh = assets::primitive_mesh(assets::PrimitiveKind::Plane);
     test::set_translation(world.sections.front(), {0, 0, 1});
     world.sections.front().casts_shadows = false;
-    scene::EvaluatedLocalLight emitter;
+    scene::EvaluatedLight emitter;
     emitter.entity = 20;
     emitter.kind = scene::LightKind::Directional;
-    emitter.properties.direction = world.sun.direction_to_light;
-    emitter.properties.intensity = world.sun.illuminance;
-    world.sun.illuminance = 0;
-    world.sun.shadows = false;
-    world.local_lights = {emitter};
+    emitter.properties.direction = world.lights.front().properties.direction;
+    emitter.properties.intensity = world.lights.front().properties.intensity;
+    world.lights.front().properties.intensity = 0;
+    world.lights.front().properties.shadows = false;
+    world.lights.push_back(emitter);
     renderer::Renderer warm(device, shaders);
     warm.resize(width, height);
     for (bool software : {false, true}) {
@@ -311,7 +312,7 @@ void verify_imported_light_boundaries(graphics::Device& device, std::filesystem:
         frame.ambient_occlusion = false;
         frame.software_primary = software;
         for (auto kind : {scene::LightKind::Directional, scene::LightKind::Spot}) {
-            auto& light = world.local_lights.front();
+            auto& light = world.lights.back();
             light.kind = kind;
             light.properties.shadows = true;
             if (kind == scene::LightKind::Spot) {
@@ -345,10 +346,10 @@ void verify_imported_light_boundaries(graphics::Device& device, std::filesystem:
 
 void verify_sun_shadow_case(graphics::Device& device, std::filesystem::path const& asset_directory, renderer::Renderer& warm,
                             scene::RenderWorldSnapshot world, renderer::FrameOptions frame, std::string const& context, bool diagnostic) {
-    world.sun.shadows = true;
+    world.lights.front().properties.shadows = true;
     auto const shadowed = lighting_image(warm, world, frame);
     auto const ids = warm.capture_surface_ids().pixels;
-    world.sun.shadows = false;
+    world.lights.front().properties.shadows = false;
     auto const disabled = lighting_image(warm, world, frame);
     require(warm.capture_surface_ids().pixels == ids, "Toggling sun shadows must preserve every visible surface identity.");
     require_receiver_shadow(disabled, shadowed, ids, context);
@@ -356,7 +357,7 @@ void verify_sun_shadow_case(graphics::Device& device, std::filesystem::path cons
     renderer::Renderer fresh(device, asset_directory);
     fresh.resize(width, height);
     require_same_radiance(disabled, lighting_image(fresh, world, frame), context + " warm versus fresh disabled sun shadows");
-    world.sun.shadows = true;
+    world.lights.front().properties.shadows = true;
     require_same_radiance(lighting_image(warm, world, frame), shadowed, context + " reenabled sun shadows");
 
     auto no_casters = world;
@@ -375,7 +376,7 @@ void verify_sun_shadow_case(graphics::Device& device, std::filesystem::path cons
         return warm.capture();
     };
     auto const occluded = visibility(world);
-    world.sun.shadows = false;
+    world.lights.front().properties.shadows = false;
     auto const unoccluded = visibility(world);
     auto const baseline = visibility(no_casters);
     unsigned   changed = 0;
@@ -419,9 +420,9 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
     backlit.camera.position = {0, 0, -4};
     backlit.camera.far_distance_m = 15;
     backlit.environment.strength = 0;
-    backlit.sun.direction_to_light = {0.5F, 0.3F, 1};
-    backlit.sun.color = {1, 1, 1};
-    backlit.sun.illuminance = 12;
+    backlit.lights.front().properties.direction = {0.5F, 0.3F, 1};
+    backlit.lights.front().properties.color = {1, 1, 1};
+    backlit.lights.front().properties.intensity = 12;
     auto receiver = test::section(1, assets::PrimitiveKind::Plane);
     DirectX::XMStoreFloat4x4(&receiver.transform, DirectX::XMMatrixScaling(3, 1, 3) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
     receiver.casts_shadows = false;
@@ -441,33 +442,139 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
                                software ? "Software primary backlit transmission" : "Raster primary backlit transmission", false);
     }
 
-    world.sun.illuminance = 0;
-    world.sun.shadows = false;
-    scene::EvaluatedLocalLight local;
+    world.lights.front().properties.intensity = 0;
+    world.lights.front().properties.shadows = false;
+    scene::EvaluatedLight local;
     local.entity = 42;
     local.position = {-2, 3, -1};
     local.properties.intensity = 90;
     local.properties.range = 15;
     local.properties.shadows = true;
-    world.local_lights.push_back(local);
+    world.lights.push_back(local);
     for (bool software : {false, true}) {
         for (auto technique : {renderer::Technique::Filtered, renderer::Technique::RayTraced}) {
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
             frame.software_primary = software;
             frame.technique = technique;
-            world.sun.shadows = false;
-            world.local_lights.front().properties.shadows = true;
+            world.lights.front().properties.shadows = false;
+            world.lights.back().properties.shadows = true;
             auto const local_shadow = lighting_image(warm, world, frame);
             auto const ids = warm.capture_surface_ids().pixels;
-            world.sun.shadows = true;
+            world.lights.front().properties.shadows = true;
             require_same_radiance(lighting_image(warm, world, frame), local_shadow, "Sun flag must not alter local-light shadows");
-            world.sun.shadows = false;
-            world.local_lights.front().properties.shadows = false;
+            world.lights.back().properties.shadows = false;
+            world.lights.front().properties.shadows = false;
             auto const no_local_shadow = lighting_image(warm, world, frame);
             require_receiver_shadow(no_local_shadow, local_shadow, ids, "Independent local-light shadow flag");
         }
     }
+}
+
+void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp) {
+    using namespace DirectX;
+    graphics::Device   device(warp, test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    assets::AssetDatabase assets;
+    auto                  document = scene::create_default_level(cascade_world().camera);
+    auto const            red = document.active_sun;
+    auto const            blue = scene::create_entity(document, assets, scene::EntityTemplate::DirectionalLight, {});
+    auto const            floor = scene::create_entity(document, assets, scene::EntityTemplate::Plane, {0, 0, 1});
+    auto const            caster = scene::create_entity(document, assets, scene::EntityTemplate::Box, {0, .65F, 1});
+    document.active_environment = scene::create_entity(document, assets, scene::EntityTemplate::Environment, {});
+    document.patch<scene::Environment>(document.active_environment, [](auto& environment) { environment.strength = 0; });
+    document.patch<scene::StaticMeshComponent>(floor, [](auto& mesh) { mesh.casts_shadows = false; });
+    document.patch<scene::TransformComponent>(floor, [](auto& pose) { XMStoreFloat4x4(&pose.local_basis, XMMatrixScaling(9, 1, 9)); });
+    document.patch<scene::TransformComponent>(caster,
+                                              [](auto& pose) { XMStoreFloat4x4(&pose.local_basis, XMMatrixScaling(1.3F, 1.3F, 1.3F)); });
+    auto const set_light = [&](scene::EntityId id, XMFLOAT3 color, float intensity, FXMVECTOR forward) {
+        document.patch<scene::TransformComponent>(
+            id, [&](auto& pose) { XMStoreFloat4x4(&pose.local_basis, scene::forward_rotation(forward)); });
+        document.patch<scene::LightComponent>(id, [&](auto& light) {
+            light.properties.color = color;
+            light.properties.intensity = intensity;
+            light.properties.shadows = true;
+        });
+    };
+    set_light(red, {1, 0, 0}, 6, XMVectorSet(.7F, -1, .4F, 0));
+    set_light(blue, {0, 0, 1}, 8, XMVectorSet(-.8F, -1, .5F, 0));
+    // Choose the second light for the atmosphere to protect the independent
+    // ordering used by raster cascades and the shadow atlas.
+    document.active_sun = blue;
+
+    auto const capture = [&](scene::LevelDocument const& level) {
+        auto world = scene::extract_render_world(level, assets);
+        test::publish(viewer, world, true);
+        viewer.draw(world.camera, frame);
+        return viewer.capture_linear(frame.output);
+    };
+    auto const                authored = capture(document);
+    test::TestDirectory const directory;
+    auto const                path = directory.path() / "Lighting.tproject";
+    scene::create_native_project(path, "Lighting", {.id = assets::new_asset_id(), .name = "Two directional lights", .document = document},
+                                 assets);
+    auto reopened = scene::open_level(path);
+    document = std::move(reopened.document);
+    assets = std::move(reopened.assets);
+    require(document.active_sun == blue, "Reopening must preserve the atmosphere selection.");
+    auto const shadowed = capture(document);
+    require_same_radiance(shadowed, authored, "Saved and reopened directional lighting");
+    if (frame.output == renderer::Output::PathReference) {
+        require(viewer.frame_plan().output_producer.effective == renderer::FrameProvider::SoftwarePath,
+                "The reference image must trace independent primary rays.");
+    } else {
+        auto const expected =
+            frame.visibility_buffer ? renderer::FrameProvider::VisibilityBufferSurfaces : renderer::FrameProvider::CameraSurfaces;
+        require(viewer.frame_plan().primary.effective == expected, "The requested raster surface provider must be active.");
+    }
+    document.active_sun = red;
+    require_same_radiance(capture(document), shadowed, "Changing the atmosphere selection must preserve direct lighting and shadow maps");
+
+    for (auto const [entity, channel] : {std::pair{red, 0U}, std::pair{blue, 2U}}) {
+        auto const other_channel = 2U - channel;
+        document.patch<scene::LightComponent>(entity, [](auto& light) { light.properties.shadows = false; });
+        auto const unshadowed = capture(document);
+        double     shadow_effect = 0.0;
+        double     unchanged_channel_error = 0.0;
+        for (std::size_t offset = 0; offset < shadowed.pixels.size(); offset += 4U) {
+            shadow_effect += unshadowed.pixels[offset + channel] - shadowed.pixels[offset + channel];
+            unchanged_channel_error += std::abs(unshadowed.pixels[offset + other_channel] - shadowed.pixels[offset + other_channel]);
+        }
+        require(std::isfinite(shadow_effect) && shadow_effect > 0.1 && unchanged_channel_error < 0.01,
+                "Each directional shadow flag must affect its own color, including when the first light disables shadows.");
+        document.patch<scene::LightComponent>(entity, [](auto& light) { light.properties.shadows = true; });
+    }
+
+    auto const blue_pose = document.get<scene::TransformComponent>(blue);
+    document.patch<scene::TransformComponent>(
+        blue, [](auto& pose) { XMStoreFloat4x4(&pose.local_basis, scene::forward_rotation(XMVectorSet(.6F, -.5F, .8F, 0))); });
+    auto const redirected = capture(document);
+    document.set(blue, blue_pose);
+    document.patch<scene::LightComponent>(blue, [](auto& light) { light.properties.intensity *= 2; });
+    auto const brighter = capture(document);
+    document.patch<scene::LightComponent>(blue, [](auto& light) { light.properties.intensity = 0; });
+    auto const zero_blue = capture(document);
+    document.patch<scene::LightComponent>(blue, [](auto& light) { light.properties.intensity = 8; });
+    scene::apply_property_edit(document, {blue, "visibility.visible", "false"});
+    auto const hidden = capture(document);
+    require_same_radiance(hidden, zero_blue, "Hiding the second directional must remove its entire contribution");
+    double blue_radiance = 0.0;
+    double blue_direction_effect = 0.0;
+    for (std::size_t offset = 0; offset < shadowed.pixels.size(); offset += 4U) {
+        auto const original = shadowed.pixels[offset + 2U];
+        auto const background = hidden.pixels[offset + 2U];
+        blue_radiance += original - background;
+        blue_direction_effect += std::abs(redirected.pixels[offset + 2U] - original);
+        require(std::abs((brighter.pixels[offset + 2U] - background) - 2.0F * (original - background)) < .001F &&
+                    std::abs(brighter.pixels[offset] - shadowed.pixels[offset]) < .001F &&
+                    std::abs(hidden.pixels[offset] - shadowed.pixels[offset]) < .001F &&
+                    std::abs(redirected.pixels[offset] - shadowed.pixels[offset]) < .001F,
+                "Directional intensity, visibility and rotation must affect only that light.");
+    }
+    require(std::isfinite(blue_radiance) && blue_radiance > 1.0, "Both lights must contribute visible radiance.");
+    require(std::isfinite(blue_direction_effect) && blue_direction_effect > 0.1, "Rotating the second directional must move its lighting.");
+    device.wait_idle();
 }
 } // namespace
 
@@ -485,4 +592,27 @@ TEST(RendererLightVisibilityGpu, Contracts) {
     verify_sun_shadow_flag(device, tajs::test::shader_assets());
     verify_imported_light_boundaries(device, tajs::test::shader_assets());
     device.wait_idle();
+}
+
+TEST(RendererLightVisibilityGpu, DirectionalLightsForward) {
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.technique = renderer::Technique::Filtered;
+    verify_multiple_directionals(frame, test::use_warp());
+}
+
+TEST(RendererLightVisibilityHardware, DirectionalLightsVisibilityBuffer) {
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.technique = renderer::Technique::Filtered;
+    frame.visibility_buffer = true;
+    verify_multiple_directionals(frame, false);
+}
+
+TEST(RendererLightVisibilityGpu, DirectionalLightsPathReference) {
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::PathReference;
+    frame.ambient_occlusion = false;
+    frame.reference_bounces = frame.reference_samples = 1U;
+    verify_multiple_directionals(frame, test::use_warp());
 }

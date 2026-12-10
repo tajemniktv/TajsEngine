@@ -14,8 +14,8 @@ using tajs::test::require;
 void verify_reconstruction(renderer::Renderer& renderer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
-    world.sun.direction_to_light = {0, 0, -1};
-    world.sun.illuminance = 0.3F;
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.intensity = 0.3F;
     auto receiver = test::section(1);
     test::set_scale(receiver, {4, 4, 0.2F});
     receiver.material.roughness = 0.8F;

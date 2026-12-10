@@ -143,7 +143,7 @@ void gpu(std::filesystem::path const& shaders, bool hardware, graphics::Validati
     float const factor = std::sqrt(4 * std::numbers::pi_v<float>) * std::numbers::pi_v<float>;
     environment->irradiance[0] = {2 * factor, 3 * factor, 4 * factor};
     auto world = test::world();
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     world.camera.position = {0, 0, -6};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;

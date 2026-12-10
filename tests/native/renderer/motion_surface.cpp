@@ -56,7 +56,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     viewer.resize(width, height);
     auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     auto offscreen = test::section(81);
     test::set_translation(offscreen, {50, 0, 0});
     auto box = test::section(visible_id);

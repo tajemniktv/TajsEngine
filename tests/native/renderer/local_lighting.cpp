@@ -5,6 +5,7 @@
 #include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -125,6 +126,17 @@ void check_local_shadow_budget(graphics::Device& device) {
     auto const hemisphere = renderer::plan_local_shadow_matrices(wide_spot, 6);
     require(hemisphere.size() == 6 && spot.shadow_slice == 0,
             "The full six-face shadow projection must support an unbounded hemispherical spotlight.");
+
+    std::array directionals{
+        renderer::AnalyticLight{.direction = {0, 1, 0}, .radiance = {1, 0, 0}, .shadows = 1U},
+        renderer::AnalyticLight{.direction = {1, 1, 0}, .radiance = {0, 0, 1}, .shadows = 1U},
+    };
+    scene::Bounds const bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
+    auto const          directional_plan = renderer::plan_local_shadow_matrices(directionals, 1, &bounds);
+    require(directional_plan.size() == 1 && directionals.front().shadow_slice == 0 &&
+                directionals.back().shadow_slice == renderer::no_local_shadow_slice && directionals.back().radiance.z == 1 &&
+                directionals.back().shadows == 1U,
+            "An overflow directional loses only its raster map and retains radiance and ray shadows.");
 }
 
 void check_nonblocking_submissions(graphics::Device& device) {
@@ -180,7 +192,7 @@ void check_submission_ring(renderer::Renderer& viewer, scene::RenderWorldSnapsho
     require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
 
     viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
-    for (auto& light : document.local_lights) {
+    for (auto& light : document.lights) {
         light.properties.intensity = 0;
     }
     test::publish(viewer, document, true);
@@ -262,7 +274,8 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
     const auto  doc = scene::extract_render_world(level.document, level.assets);
     const auto& settings = level.render_settings;
-    require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0, "Cornell fixture must exercise both local light kinds.");
+    require(doc.lights.size() == 2 && scene::is_local_light(doc.lights.front().kind) && scene::is_local_light(doc.lights.back().kind),
+            "Cornell fixture must exercise both local light kinds.");
 
     graphics::Device device(warp, validate);
     check_probe_grid_validation(device);
@@ -280,11 +293,11 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     };
 
     auto unlit = doc;
-    for (auto& light : unlit.local_lights) {
+    for (auto& light : unlit.lights) {
         light.properties.intensity = 0;
     }
     auto no_shadows = doc;
-    for (auto& light : no_shadows.local_lights) {
+    for (auto& light : no_shadows.lights) {
         light.properties.shadows = false;
     }
 

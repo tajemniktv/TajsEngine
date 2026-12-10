@@ -42,21 +42,21 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     }
 
     LightIterator iterator = light_iterator(input.world);
-    const float3 sun_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
+    const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
-    const bool sun_shadows = directional_shadows_enabled();
-    float directional_visibility = sun_shadows ? visibility : 1.0;
-    if (sun_shadows && (material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0)) && dot(geometric_normal,
+    const bool primary_shadows = directional_shadows_enabled();
+    float directional_visibility = primary_shadows ? visibility : 1.0;
+    if (primary_shadows && (material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0)) && dot(geometric_normal,
                     direction_to_light.xyz) < 0.0)
     {
         directional_visibility = trace_local_shadows == 0u ||
         !ray_shadowed(input.world +(direction_to_light.xyz - geometric_normal) * bias,
                 direction_to_light.xyz, 0.0, 3.402823e38) ? 1.0 : 0.0;
     }
-    const float3 sun_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
+    const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
     material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
     float3 direct = pbr_evaluate(material.pbr, view,
-            direction_to_light.xyz) * sun_radiance * directional_visibility * sun_filter;
+            direction_to_light.xyz) * primary_radiance * directional_visibility * primary_filter;
     uint index;
     [loop] while (next_light(iterator, index))
     {

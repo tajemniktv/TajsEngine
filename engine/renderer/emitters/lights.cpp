@@ -22,18 +22,12 @@ XMFLOAT3 photometric_rgb(XMFLOAT3 const& color, float const magnitude) {
 
 std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world) {
     std::vector<AnalyticLight> lights;
-    lights.reserve(1U + world.local_lights.size());
-    auto&       sun = lights.emplace_back();
-    auto const& directional = world.sun;
-    sun.direction = directional.direction_to_light;
-    sun.radiance = photometric_rgb(directional.color, directional.illuminance);
-    sun.shadows = directional.shadows ? 1U : 0U;
-
-    for (auto const& evaluated : world.local_lights) {
+    lights.reserve(world.lights.size());
+    for (auto const& evaluated : world.lights) {
         auto const& source = evaluated.properties;
         auto&       light = lights.emplace_back();
         light.position = evaluated.position;
-        light.range = source.range;
+        light.range = evaluated.kind == scene::LightKind::Directional ? 0.0F : source.range;
         light.radiance = photometric_rgb(source.color, source.intensity);
         light.shadows = source.shadows ? 1U : 0U;
         light.kind = evaluated.kind == scene::LightKind::Directional ? 0U : evaluated.kind == scene::LightKind::Spot ? 2U : 1U;

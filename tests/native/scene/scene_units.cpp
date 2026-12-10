@@ -119,11 +119,12 @@ void check_scene_units(const std::filesystem::path& folder) {
     const auto serialized = encode_native_level({tajs::assets::new_asset_id(), "Metric", 1, document});
     const auto reopened = decode_native_level(serialized);
     const auto evaluated = extract_render_world(reopened.document, {});
-    require(evaluated.sun.illuminance == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
+    require(evaluated.lights.size() == 2 && evaluated.lights.front().entity == document.active_sun &&
+                evaluated.lights.front().properties.intensity == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
                 evaluated.camera.far_distance_m == camera.far_distance_m,
             "Reopening preserves lux and camera clip distances.");
-    require(evaluated.local_lights.size() == 1 && evaluated.local_lights.front().properties.intensity == 0.25f &&
-                evaluated.local_lights.front().properties.range == 0.003f,
+    require(evaluated.lights.back().entity == point.id && evaluated.lights.back().properties.intensity == 0.25f &&
+                evaluated.lights.back().properties.range == 0.003f,
             "Local lights preserve candela and meter values.");
 
     for (const float scale : {0.001f, 1.0f, 1000.0f}) {

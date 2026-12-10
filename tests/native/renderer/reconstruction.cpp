@@ -17,7 +17,7 @@ constexpr unsigned height = 67;
 void verify_reflections(renderer::Renderer& renderer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
 
     auto mirror = test::section(document.sections.size() + 1);
     test::set_scale(mirror, {4, 3, 0.1f});
@@ -56,7 +56,7 @@ void verify_reflections(renderer::Renderer& renderer) {
 void verify_temporal(renderer::Renderer& renderer) {
     const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
     auto       document = scene::extract_render_world(level.document, level.assets);
-    require(document.sections.size() == 7 && document.local_lights.size() == 2,
+    require(document.sections.size() == 7 && document.lights.size() == 2,
             "Opening the Lab project must resolve the Cornell startup Level.");
     test::publish(renderer, document, false);
     auto frame = renderer::frame_options(level.render_settings);

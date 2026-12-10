@@ -30,7 +30,7 @@ std::vector<std::pair<EntityId, unsigned>> sections(RenderWorldSnapshot const& w
 
 std::vector<EntityId> lights(RenderWorldSnapshot const& world) {
     std::vector<EntityId> result;
-    for (auto const& light : world.local_lights) {
+    for (auto const& light : world.lights) {
         result.push_back(light.entity);
     }
     return result;
@@ -58,8 +58,9 @@ void publication_order_survives_pool_relocation() {
     Fixture    fixture;
     auto&      document = fixture.document;
     auto const original = extract_render_world(document, fixture.database);
-    require(original.sections.size() == fixture.meshes.size() && original.local_lights.size() == fixture.lights.size(),
-            "The integration fixture requires one section per primitive and three local lights.");
+    require(original.sections.size() == fixture.meshes.size() && original.lights.size() == 1U + fixture.lights.size() &&
+                original.lights.front().entity == document.active_sun,
+            "The fixture publishes one section per primitive, three point lights, and the directional atmosphere source.");
 
     auto const first_mesh = document.get<StaticMeshComponent>(fixture.meshes.front());
     auto const first_light = document.get<LightComponent>(fixture.lights.front());
@@ -68,7 +69,7 @@ void publication_order_survives_pool_relocation() {
     document.remove<StaticMeshComponent>(fixture.meshes.front());
     document.remove<LightComponent>(fixture.lights.front());
     auto const removed = extract_render_world(document, fixture.database);
-    require(removed.sections.size() == 2 && removed.local_lights.size() == 2,
+    require(removed.sections.size() == 2 && removed.lights.size() == 3,
             "Removed components must disappear from renderer publication immediately.");
     document.set(fixture.meshes.front(), first_mesh);
     document.set(fixture.lights.front(), first_light);
@@ -87,8 +88,10 @@ void publication_order_survives_pool_relocation() {
     require(!reopened.registry().valid(mesh_handle) && reopened.handle(fixture.meshes.front()).world != mesh_handle.world,
             "Persistence must retain durable entity IDs while creating a distinct runtime world lifetime.");
     for (std::size_t index = 0; index < fixture.meshes.size(); ++index) {
+        auto const& restored_light = restored.lights[index + 1U];
         require(near(restored.sections[index].transform._41, static_cast<float>(index + 1U)) &&
-                    near(restored.local_lights[index].properties.intensity, static_cast<float>(100U + index)),
+                    restored_light.entity == fixture.lights[index] &&
+                    near(restored_light.properties.intensity, static_cast<float>(100U + index)),
                 "Pool relocation and reopening must not associate a component with another entity's data.");
     }
 
@@ -119,10 +122,13 @@ void independent_world_publications() {
     auto const simulated = extract_render_world(simulation, fixture.database);
     auto const previewed = extract_render_world(preview, fixture.database);
     auto const authored = extract_render_world(fixture.document, fixture.database);
-    require(near(simulated.sections.front().transform._41, 27) && near(simulated.local_lights.front().properties.intensity, 333),
+    require(near(simulated.sections.front().transform._41, 27) && simulated.lights.size() == 4 &&
+                simulated.lights[1].entity == fixture.lights.front() && near(simulated.lights[1].properties.intensity, 333),
             "Simulation component edits must reach its own renderer snapshot.");
-    require(near(authored.sections.front().transform._41, 1) && near(authored.local_lights.front().properties.intensity, 100) &&
-                authored.local_lights.size() == 3 && previewed.local_lights.size() == 2,
+    require(near(authored.sections.front().transform._41, 1) && authored.lights.size() == 4 &&
+                authored.lights[1].entity == fixture.lights.front() && near(authored.lights[1].properties.intensity, 100) &&
+                previewed.lights.size() == 3 && previewed.lights.front().entity == fixture.document.active_sun &&
+                previewed.lights[1].entity == fixture.lights[1],
             "Simulation and preview edits must not leak into the authored ECS world.");
     require(!fixture.document.registry().changed_since(source_cursor),
             "Read-only publication and cloning must not mark authored data dirty.");

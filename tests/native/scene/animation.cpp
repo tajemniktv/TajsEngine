@@ -377,7 +377,7 @@ void collapsed_poses() {
         require(!XMMatrixIsNaN(optics.view()) && !XMMatrixIsInfinite(optics.view()),
                 "A fully collapsed camera needs a finite deterministic optical frame.");
         near(optics.position, {4, 5, 6}, "An optical fallback cannot alter the exact collapsed position.");
-        require(collapsed.local_lights.size() == 1 && std::isfinite(collapsed.local_lights[0].properties.direction.z),
+        require(collapsed.lights.size() == 1 && std::isfinite(collapsed.lights[0].properties.direction.z),
                 "A collapsed spotlight must retain a finite direction and position.");
         auto                      blas = renderer::build_ray_blas(result.mesh->vertices, result.mesh->indices);
         renderer::RayAcceleration rays;
@@ -484,11 +484,11 @@ void optical_and_material_tracks() {
     auto world = extract_render_world(authored, database, &system);
     near(world.camera.position, {0, 0, 1}, "Animated camera transforms must reach the active runtime camera.");
     near(world.camera.vertical_fov_degrees, XMConvertToDegrees(1.F), "Camera pointer angles must convert radians to native degrees.");
-    require(world.local_lights.size() == 1, "Animated light placement must remain present.");
-    near(world.local_lights[0].properties.color, {.5F, .25F, .125F}, "Animated light color must retain independent RGB channels.");
-    near(world.local_lights[0].properties.intensity, 100 * rec709_luminance({.5F, .25F, .125F}),
+    require(world.lights.size() == 1, "Animated light placement must remain present.");
+    near(world.lights[0].properties.color, {.5F, .25F, .125F}, "Animated light color must retain independent RGB channels.");
+    near(world.lights[0].properties.intensity, 100 * rec709_luminance({.5F, .25F, .125F}),
          "Animating from black must retain the source candela before native luminance normalization.");
-    near(world.local_lights[0].properties.range, 6, "Animated range must retain meters.");
+    near(world.lights[0].properties.range, 6, "Animated range must retain meters.");
     auto const& shaded = section(world, mesh).material;
     near(shaded.base_color, {.5F, .5F, .5F}, "Material animation pointers must affect the placed material copy.");
     near(shaded.opacity, .75F, "baseColorFactor animation includes alpha.");
@@ -499,7 +499,7 @@ void optical_and_material_tracks() {
             "Animation must never modify a shared authored material asset.");
     system.seek(root, 2);
     auto hidden = extract_render_world(authored, database, &system);
-    require(hidden.sections.empty() && hidden.local_lights.empty(),
+    require(hidden.sections.empty() && hidden.lights.empty(),
             "STEP visibility must hide the animated mesh and descendant lights at the key boundary.");
     near(hidden.camera.position, {0, 0, 2}, "Visual visibility must not suppress an unrelated active camera.");
 }

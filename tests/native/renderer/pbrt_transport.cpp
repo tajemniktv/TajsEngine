@@ -124,9 +124,9 @@ scene::RenderWorldSnapshot base_world() {
     world.camera.position = {0, 0, -4};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = world.camera.orthographic_height_m = .1F;
-    world.sun.illuminance = 0;
-    world.sun.color = {1, 1, 1};
-    world.sun.direction_to_light = {0, 0, -1};
+    world.lights.front().properties.intensity = 0;
+    world.lights.front().properties.color = {1, 1, 1};
+    world.lights.front().properties.direction = {0, 0, -1};
     return world;
 }
 Rgb reference(renderer::Renderer& viewer, scene::RenderWorldSnapshot const& world, unsigned samples = 1, unsigned bounces = 1) {
@@ -165,7 +165,7 @@ void boundaries(renderer::Renderer& viewer) {
     world.sections[1] = slab_face(2, 1, true, medium);
     world.environment.encoded.reset();
     world.environment.strength = 0;
-    world.sun.illuminance = 10;
+    world.lights.front().properties.intensity = 10;
     assets::SurfaceMaterial diffuse;
     diffuse.base_color = {1, 1, 1};
     diffuse.specular_factor = 0;
@@ -194,7 +194,7 @@ void boundaries(renderer::Renderer& viewer) {
 void scattering(renderer::Renderer& viewer) {
     auto world = base_world();
     world.environment.strength = 0;
-    world.sun.illuminance = 1;
+    world.lights.front().properties.intensity = 1;
     assets::SurfaceMaterial medium;
     medium.null_interface = medium.medium_interface = true;
     medium.medium_inside_absorption = {.2F, .2F, .2F};
@@ -222,7 +222,7 @@ void light_connections(renderer::Renderer& viewer) {
         world.camera.vertical_fov_degrees = .01F;
         world.camera.near_distance_m = 3.75F;
         world.camera.far_distance_m = 6.F;
-        world.sun.illuminance = 10;
+        world.lights.front().properties.intensity = 10;
         world.sections = {slab_face(1, 0, false, diffuse)};
         if (complex) {
             // An off-axis interface selects the full medium-aware implementation
@@ -238,10 +238,10 @@ void light_connections(renderer::Renderer& viewer) {
             world.sections.push_back(slab_face(100 + i, -3.5F + .075F * static_cast<float>(i), false, diffuse));
         // These faces precede the camera near plane, but lie along the surface's
         // connection to the sun. They exceed the medium crossing budget.
-        world.sun.shadows = false;
+        world.lights.front().properties.shadows = false;
         expect(reference(viewer, world), lit, .00002,
                "Disabling light shadows must skip ordinary surfaces without exhausting medium boundary crossings");
-        world.sun.shadows = true;
+        world.lights.front().properties.shadows = true;
         for (auto& face : std::span(world.sections).subspan(first_occluder))
             face.casts_shadows = false;
         expect(reference(viewer, world), lit, .00002,
@@ -300,7 +300,7 @@ void camera_medium(renderer::Renderer& viewer) {
     world.environment.strength = 0;
     world.camera.medium_absorption = {.1F, .1F, .1F};
     world.camera.medium_scattering = {.2F, .2F, .2F};
-    scene::EvaluatedLocalLight light;
+    scene::EvaluatedLight light;
     light.entity = 1;
     light.kind = scene::LightKind::Point;
     light.position = {1, 0, -4};
@@ -308,7 +308,7 @@ void camera_medium(renderer::Renderer& viewer) {
     light.properties.intensity = 10;
     light.properties.range = 0;
     light.properties.shadows = true;
-    world.local_lights.push_back(light);
+    world.lights.push_back(light);
     auto const lit_gas = reference(viewer, world, 32, 1);
     require(lit_gas[0] > 0 && lit_gas[1] > 0 && lit_gas[2] > 0,
             "An unbounded camera medium must scatter a finite local light with no ray geometry published.");

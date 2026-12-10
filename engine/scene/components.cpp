@@ -112,17 +112,6 @@ Environment const& scene_environment(LevelDocument const& document) {
     return environment != nullptr ? *environment : empty;
 }
 
-DirectionalLight evaluate_scene_sun(LevelDocument const& document, EntityTransforms const& transforms) {
-    if (document.active_sun == 0U) {
-        return {.direction_to_light = {0.0F, 1.0F, 0.0F}, .color = {}, .illuminance = 0.0F, .shadows = false};
-    }
-    auto const&      light = document.get<LightComponent>(document.active_sun).properties;
-    auto const       world = transforms.world(require_transform(transforms, document.active_sun));
-    DirectionalLight result{.direction_to_light = {}, .color = light.color, .illuminance = light.intensity, .shadows = light.shadows};
-    XMStoreFloat3(&result.direction_to_light, -direction_orientation(world).r[2]);
-    return result;
-}
-
 assets::CompositionAsset capture_composition(EntityWorld const& document, EntityId const root) {
     return {.graph = capture_subgraph(document, root)};
 }

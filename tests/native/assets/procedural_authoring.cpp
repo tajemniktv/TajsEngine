@@ -97,15 +97,19 @@ void composition_sky() {
                     *world.environment.encoded == *reference.environment.encoded &&
                     *preview.environment.encoded == *reference.environment.encoded,
                 "Linked Composition and source-preview skies must agree with the same authored sun in a Level.");
-        require(world.sun.illuminance == 0.0F && world.local_lights.size() == light_count && preview.sun.illuminance == 0.0F &&
-                    preview.local_lights.size() == light_count,
-                "Selecting a Composition atmosphere source must not duplicate or remove its direct lights.");
+        require(world.lights.size() == light_count && preview.lights.size() == light_count && reference.lights.size() == light_count,
+                "Selecting an atmosphere source must not duplicate or remove direct lights.");
         float total = 0.0F;
-        for (auto const& light : world.local_lights) {
+        for (auto const& light : world.lights) {
             require(light.kind == LightKind::Directional, "The Composition fixture must publish its directional lights unchanged.");
             total += light.properties.intensity;
         }
         require(total == intensity, "Atmospheric source selection must preserve the direct-light intensity exactly once.");
+        for (std::size_t i = 0; i < reference.lights.size(); ++i) {
+            require(reference.lights[i].entity == preview.lights[i].entity &&
+                        reference.lights[i].properties.intensity == preview.lights[i].properties.intensity,
+                    "A Level atmosphere selection must preserve the identity, order, and intensity of its lights.");
+        }
         auto const image = platform::decode_radiance_hdr(*world.environment.encoded);
         bool       any_light = false;
         for (std::size_t index = 0; index < image.pixels.size(); ++index) {
@@ -119,6 +123,21 @@ void composition_sky() {
     };
 
     verify(sun, 2U, 14.0F, true);
+    {
+        LevelDocument level;
+        static_cast<EntityWorld&>(level) = graph;
+        level.active_environment = environment;
+        level.active_sun = sun;
+        auto const first = extract_render_world(level, database);
+        level.active_sun = alternate;
+        auto const second = extract_render_world(level, database);
+        require(first.environment.encoded && second.environment.encoded && *first.environment.encoded != *second.environment.encoded,
+                "A different visible atmosphere sun must regenerate the Level's procedural sky.");
+        require(first.lights.size() == 2U && second.lights.size() == 2U && first.lights[0].entity == second.lights[0].entity &&
+                    first.lights[1].entity == second.lights[1].entity && second.lights[0].properties.intensity == 9.0F &&
+                    second.lights[1].properties.intensity == 5.0F,
+                "Switching the atmosphere sun must preserve both authored lights in stable order.");
+    }
     auto const saved_sun = graph.get<LightComponent>(sun);
     graph.remove<LightComponent>(sun);
     graph.set(sun, saved_sun);

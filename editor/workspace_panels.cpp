@@ -1017,7 +1017,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             light_row(Field::SpotOuter, L"Outer cone (\u00b0)");
         }
         if (level && directional) {
-            activation("directional-light", L"Active Level sun", L"Set as Level sun", active_sun_entity == entity);
+            activation("directional-light", L"Atmosphere sun", L"Set as atmosphere sun", active_sun_entity == entity);
         }
     }
     if (parts.camera && section(3U, L"Camera", "camera")) {

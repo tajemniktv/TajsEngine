@@ -345,7 +345,7 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
                      : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height),
                  section.primitive);
     }
-    for (auto const& light : world.local_lights) {
+    for (auto const& light : world.lights) {
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};
         float                distance = 0.0F;
         if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {

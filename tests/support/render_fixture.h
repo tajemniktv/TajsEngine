@@ -15,7 +15,9 @@ namespace tajs::test {
 
 inline scene::RenderWorldSnapshot world() {
     scene::RenderWorldSnapshot world;
-    world.sun = {{-0.62f, 0.95f, -0.48f}, scene::default_directional_color, scene::default_directional_intensity, true};
+    world.lights.push_back({.kind = scene::LightKind::Directional,
+                            .properties = {{.color = scene::default_directional_color, .intensity = scene::default_directional_intensity},
+                                           {-0.62F, 0.95F, -0.48F}}});
     return world;
 }
 
@@ -46,7 +48,11 @@ inline scene::Bounds bounds(const scene::EvaluatedStaticMeshSection& section) {
 
 inline auto publish(renderer::Renderer& renderer, scene::RenderWorldSnapshot world, bool rays) {
     using namespace DirectX;
-    XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
+    for (auto& light : world.lights) {
+        if (light.kind == scene::LightKind::Directional) {
+            XMStoreFloat3(&light.properties.direction, XMVector3Normalize(XMLoadFloat3(&light.properties.direction)));
+        }
+    }
     for (auto& section : world.sections)
         section.bounds = bounds(section);
     if (!world.sections.empty()) {

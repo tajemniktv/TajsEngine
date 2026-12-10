@@ -87,9 +87,9 @@ void verify_direct(renderer::Renderer& viewer) {
     constexpr double pi = std::numbers::pi_v<double>;
     auto             document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.direction_to_light = {0, 0, -1};
-    document.sun.color = {1, 1, 1};
-    document.sun.illuminance = 10;
+    document.lights.front().properties.direction = {0, 0, -1};
+    document.lights.front().properties.color = {1, 1, 1};
+    document.lights.front().properties.intensity = 10;
     auto& patch = add_patch(document);
     patch.material.base_color = {1, 1, 1};
     patch.material.roughness = 1;
@@ -109,8 +109,8 @@ void verify_direct(renderer::Renderer& viewer) {
     const auto perpendicular = static_cast<float>(10 / (4 * pi));
     check_center(perpendicular, 0.001f);
 
-    document.sun.illuminance = 0;
-    auto& point = document.local_lights.emplace_back();
+    document.lights.front().properties.intensity = 0;
+    auto& point = document.lights.emplace_back();
     point.entity = 2;
     point.position = {2, 0, -2.05f};
     point.properties.range = 20;
@@ -127,13 +127,13 @@ void verify_direct(renderer::Renderer& viewer) {
     test::set_translation(blocker, {1, 0, -1.05f});
     test::set_scale(blocker, {0.35f, 0.5f, 0.35f});
     check_center(0, 0.0001f);
-    document.local_lights.front().properties.shadows = false;
+    document.lights.back().properties.shadows = false;
     check_center(point_expected / 4, 0.008f);
 }
 
 void verify_primary_projection(renderer::Renderer& viewer, const std::filesystem::path& environment) {
     auto document = test::world();
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     document.environment.encoded = read_environment(environment);
     document.environment.strength = 0;
     document.camera.position = {10'000, -10'000, -6};
@@ -163,9 +163,9 @@ void verify_shading_normal(renderer::Renderer& viewer) {
     constexpr double pi = std::numbers::pi_v<double>;
     auto             document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.direction_to_light = {1, 0, -1};
-    document.sun.color = {1, 1, 1};
-    document.sun.illuminance = 10;
+    document.lights.front().properties.direction = {1, 0, -1};
+    document.lights.front().properties.color = {1, 1, 1};
+    document.lights.front().properties.intensity = 10;
     auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->vertices = {{{-10, -10, 0}, {0.8f, 0, -0.6f}}, {{0, 10, 0}, {0, 0, -1}}, {{10, -10, 0}, {0.8f, 0, -0.6f}}};
     mesh->indices = {0, 1, 2};
@@ -192,7 +192,7 @@ void verify_shading_normal(renderer::Renderer& viewer) {
 void verify_volume_attenuation(renderer::Renderer& viewer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     auto& emitter = add_patch(document);
     emitter.transform._43 = 5.0f;
     test::set_scale(emitter, {12.0f, 12.0f, 0.1f});
@@ -246,7 +246,7 @@ void verify_volume_attenuation(renderer::Renderer& viewer) {
 void verify_diffuse_volume(renderer::Renderer& viewer, const std::filesystem::path& environment) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     document.environment.encoded = read_environment(environment);
     document.environment.strength = 0.5f;
 
@@ -299,7 +299,7 @@ void verify_indirect(renderer::Renderer& viewer, const std::filesystem::path& en
     viewer.resize(size, size);
     auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     document.environment.encoded = read_environment(environment);
     document.environment.strength = 0.5f;
     for (unsigned metal = 0; metal < 2; ++metal) {
@@ -395,7 +395,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     viewer.resize(width, height);
 
     auto document = test::world();
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     document.camera.position = {0, 0, -6};
     auto& patch = add_patch(document);
     patch.material.emission = {2.5f, 0.5f, 0.125f};

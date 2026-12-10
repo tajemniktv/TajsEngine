@@ -69,13 +69,14 @@ void authored_components() {
     auto const     q = XMLoadFloat4(&quaternion);
     require(XMVector3NearEqual(XMVector3Rotate(rotation.r[1], q), XMVectorSet(0, 1, 0, 0), XMVectorReplicate(.0001F)),
             "Environment sampling must include the complete owning entity orientation.");
-    require(world.sections.size() == 1 && world.local_lights.size() == 1 && world.sun.illuminance > 0,
+    require(world.sections.size() == 1 && world.lights.size() == 2 && world.lights.back().entity == sun &&
+                world.lights.back().properties.intensity > 0,
             "The visibility fixture must contain geometry and both light categories.");
     scene::apply_property_edit(document, {group, "visibility.visible", "false"});
     auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Camera visibility", 1, document});
     auto       restored = scene::decode_native_level(encoded).document;
     auto       hidden = scene::extract_render_world(restored, assets);
-    require(hidden.sections.empty() && hidden.local_lights.empty() && hidden.sun.illuminance == 0 && hidden.environment.strength == 0,
+    require(hidden.sections.empty() && hidden.lights.empty() && hidden.environment.strength == 0,
             "Saved parent visibility must suppress descendant geometry, lights and environment illumination.");
     auto const& optics = restored.get<scene::CameraComponent>(camera_id);
     require(optics.far_distance_m == 0 && optics.aspect_ratio == 1.25F,

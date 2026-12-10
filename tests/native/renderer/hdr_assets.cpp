@@ -87,7 +87,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
     renderer.resize(48, 32);
     scene::RenderWorldSnapshot world;
     world.environment.strength = 0;
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     world.camera.position = {0, 0, -3};
     world.camera.yaw = 0;
     world.camera.pitch = 0;

@@ -114,10 +114,10 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     same_image(viewer.capture_linear(frame.output), fresh_image(device, assets, world, world.camera, frame),
                "Bounded warm geometry invalidation must match a fresh renderer.");
 
-    world.sun.color = {1.0F, 1.0F, 1.0F};
-    world.sun.illuminance = 4.0F;
-    world.sun.direction_to_light = {-0.2F, 0.4F, -1.0F};
-    world.sun.shadows = true;
+    world.lights.front().properties.color = {1.0F, 1.0F, 1.0F};
+    world.lights.front().properties.intensity = 4.0F;
+    world.lights.front().properties.direction = {-0.2F, 0.4F, -1.0F};
+    world.lights.front().properties.shadows = true;
     world.sections[1U].casts_shadows = true;
     check_full("Changing light and caster settings must match a fresh renderer.");
     test::set_translation(world.sections[1U], {0.25F, 0.0F, -1.5F});

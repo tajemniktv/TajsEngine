@@ -86,7 +86,7 @@ void verify_publication() {
     near(published.bounds.min, {-2, 20, 25}, "The published minimum must bound transformed primitive geometry.");
     near(published.bounds.max, {14, 26, 27}, "The published maximum must bound transformed primitive geometry.");
     const auto lights = build_lights(published);
-    require(lights.size() == 2, "The group contributes no analytic lights.");
+    require(lights.size() == 1, "Only the spotlight contributes to the analytic light table.");
     near(lights.back().position, {6, 26, 26}, "Lights inherit the parent transform independently of sibling mesh dimensions.");
     near(lights.back().direction, {1, 0, 0}, "Spot directions use the inherited world rotation.");
     require(lights.back().range == 8.25f, "Hierarchy scaling must preserve the authored photometric range.");

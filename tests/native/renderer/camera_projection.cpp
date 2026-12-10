@@ -68,7 +68,7 @@ std::shared_ptr<assets::MeshAsset const> plane(bool front) {
 scene::RenderWorldSnapshot geometry_world() {
     auto world = test::world();
     world.camera.position = {0, 0, -4};
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     world.environment.encoded = environment(false);
     auto normal = std::make_shared<assets::ImageAsset>();
     normal->encoded = platform::encode_pfm({.width = 1, .height = 1, .pixels = {.5F, .75F, 1.F, 1.F}});
@@ -175,7 +175,7 @@ void geometry(renderer::Renderer& viewer) {
 
 void sky(renderer::Renderer& viewer) {
     auto world = test::world();
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     world.environment.encoded = environment(true);
     world.camera.position = {1'000'000.F, -2'000'000.F, 3'000'000.F};
     static_cast<void>(test::publish(viewer, world, true));

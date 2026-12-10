@@ -93,8 +93,10 @@ Use **New sky** in the Content browser, then assign it to the Level's Environmen
 component using the existing environment asset action. The asset inspector
 exposes air density, aerosol density and directionality, ozone density,
 multiple scattering, observer altitude, ground RGB albedo and bake resolution. Preview images use a neutral default sun;
-the Level's generated image uses its active directional sun, including intensity
-and color. Changing the sun or recipe regenerates the cached HDR environment.
+the Level's generated image uses its atmosphere sun, including intensity and
+color. Changing this selection or the recipe regenerates the cached HDR
+environment. Every visible directional light contributes its own direct
+illumination independently of the atmosphere selection.
 
 Reusable Compositions have no active-sun selector, so their procedural sky uses
 the first visible directional light in document order, including inherited

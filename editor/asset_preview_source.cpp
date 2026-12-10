@@ -154,10 +154,10 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
                     .far_distance_m = radius * 6.0F};
     XMStoreFloat3(&world.camera.position, center - direction * (radius * 2.65F));
     scene::validate_camera_clip(world.camera);
-    if (!world.environment.texture && world.local_lights.empty()) {
-        world.sun = {.direction_to_light = {.35F, .8F, -.48F}, .color = {1.F, 1.F, 1.F}, .illuminance = 4.F, .shadows = false};
+    if (!world.environment.texture && world.lights.empty()) {
+        world.lights.push_back({.kind = scene::LightKind::Directional, .properties = {{.intensity = 4.F}, {.35F, .8F, -.48F}}});
     }
-    for (auto& light : world.local_lights) {
+    for (auto& light : world.lights) {
         light.properties.shadows = false;
     }
 }

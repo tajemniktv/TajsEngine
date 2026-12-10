@@ -277,31 +277,32 @@ metadata and stable indexing. Directional and exceptional unbounded lights remai
 uncullable. The shader uses a complete linear scan for tables of eight lights or
 fewer, or when spatial publication is unavailable.
 
-The tree reduces candidate visits; it does not cap the number of lights or replace
-the exact point/spot range and cone tests. Composable lighting, shared ray surface
-lighting, and Path Reference use the same iterator. The authored scene still has a
-selected directional sun plus point and spot lights; this port does not introduce
-multiple authored directional-light groups or source light-layer masks.
+The tree reduces candidate visits while retaining every light and each point or
+spot light's exact range and cone tests. Composable lighting, shared ray surface
+lighting, and Path Reference use the same iterator. Every visible directional
+light contributes its own illuminance and can cast shadows. A Level's atmosphere
+sun selection only controls its procedural sky.
 
 ### Directional cascades
 
-Four 1024-square directional cascades cover camera-depth intervals. Their XY fits
+Four 1024-square cascades for the first visible directional light cover camera-depth intervals. Their XY fits
 are snapped to shadow texels, include a guard band, and overlap for transition
 blending. The light-space depth interval includes scene caster bounds, including
 casters outside the camera slice. Camera-dependent matrices and caster changes
 invalidate the appropriate cached depth. Hard, filtered, and contact-hardening
 sampling share the cascade implementation.
 
-The existing scene-bounds directional map remains the **Shadow map** diagnostic.
-It is not a visualization of all four cascade layers. Cached point/spot maps and
-software-ray shadow visibility remain available. Fine directional pages and
-distance-based near-ray/far-raster hybrid shadows are not implemented by these
-cascades.
+The **Shadow map** diagnostic displays the first visible directional light's
+scene-bounds depth. **Visibility** displays the same light's screen-space
+visibility. Additional directional lights can each reserve one bounds-fitted
+512-square slice from the shared raster shadow atlas. For budget and overflow
+behavior, see [the rendering architecture](architecture.md#the-editor-frame).
 
-The selected sun's **Shadows** setting gates directional visibility in all four
-shadow techniques, both primary modes, ordered layers, and backside diffuse
-transmission. Disabling it leaves the sun's illumination and local-light shadow
-controls intact. Shadow-map scheduling remains independent of that shading flag.
+Each directional light's **Shadows** setting independently gates its own
+visibility in raster and ray lighting. Ray-traced shadows and Path Reference
+can test every shadow-casting directional light without consulting the atlas.
+Shadow-map scheduling for the first visible directional remains independent of
+its shading flag.
 Point and spot maps use a projected receiver-plane depth correction for each
 comparison tap, with the actual triangle normal, to avoid false self-shadowing on
 sloped surfaces. Smooth and normal-mapped shading retains its material normals.

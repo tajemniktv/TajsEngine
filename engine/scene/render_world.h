@@ -17,15 +17,15 @@ struct EvaluatedStaticMeshSection {
     float                                               terrain_lod_error_pixels = 0;
 };
 
-struct LocalLight : LightProperties {
+struct EvaluatedLightProperties : LightProperties {
     DirectX::XMFLOAT3 direction{0.0F, 0.0F, 1.0F};
 };
 
-struct EvaluatedLocalLight {
-    EntityId          entity = 0;
-    LightKind         kind = LightKind::Point;
-    DirectX::XMFLOAT3 position{};
-    LocalLight        properties;
+struct EvaluatedLight {
+    EntityId                 entity = 0;
+    LightKind                kind = LightKind::Point;
+    DirectX::XMFLOAT3        position{};
+    EvaluatedLightProperties properties;
 };
 
 struct EvaluatedEnvironment {
@@ -42,10 +42,9 @@ struct EvaluatedEnvironment {
 
 struct RenderWorldSnapshot {
     std::vector<EvaluatedStaticMeshSection> sections;
-    std::vector<EvaluatedLocalLight>        local_lights;
+    std::vector<EvaluatedLight>             lights;
     Camera                                  camera;
     EvaluatedEnvironment                    environment;
-    DirectionalLight                        sun{.direction_to_light = {0, 1, 0}, .color = {}, .illuminance = 0, .shadows = false};
     Bounds                                  bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
 };
 

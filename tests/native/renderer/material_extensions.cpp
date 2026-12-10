@@ -102,7 +102,7 @@ std::array<renderer::FrameOptions, 5U> modes() {
 Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, renderer::FrameOptions frame) {
     auto const capture = [&](float lux) {
         progress(std::format("{} {} lux: publish", provider(frame), lux));
-        world.sun.illuminance = lux;
+        world.lights.front().properties.intensity = lux;
         static_cast<void>(test::publish(viewer, world, true));
         progress("draw");
         viewer.draw(world.camera, frame);
@@ -127,9 +127,9 @@ void verify_materials(renderer::Renderer& viewer) {
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = 4;
     world.camera.orthographic_height_m = 4;
-    world.sun.direction_to_light = {0, 0, -1};
-    world.sun.color = {1, 1, 1};
-    world.sun.shadows = false;
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.color = {1, 1, 1};
+    world.lights.front().properties.shadows = false;
     auto distractor = test::section(11U);
     test::set_translation(distractor, {10, 0, 0});
     distractor.material.specular_glossiness = true;
@@ -219,7 +219,7 @@ void verify_materials(renderer::Renderer& viewer) {
     material.roughness = .35F;
     material.anisotropy = .8F;
     double const angle = 35 * pi / 180, nl = std::cos(angle), hx = std::sin(angle / 2), nh = std::cos(angle / 2);
-    world.sun.direction_to_light = {static_cast<float>(std::sin(angle)), 0, static_cast<float>(-nl)};
+    world.lights.front().properties.direction = {static_cast<float>(std::sin(angle)), 0, static_cast<float>(-nl)};
     double const a = .35 * .35, at = std::lerp(a, 1.0, .8 * .8), ab = a;
     for (bool rotated : {false, true}) {
         progress(rotated ? "anisotropy rotated" : "anisotropy along tangent");

@@ -27,9 +27,9 @@ float luminance(const platform::LinearImage& image) {
 void verify_photometry(renderer::Renderer& renderer) {
     auto scene = test::world();
     scene.camera.position = {0, 0, -6};
-    scene.sun.direction_to_light = {0, 0, -1};
-    scene.sun.color = {1, 1, 1};
-    scene.sun.illuminance = 0;
+    scene.lights.front().properties.direction = {0, 0, -1};
+    scene.lights.front().properties.color = {1, 1, 1};
+    scene.lights.front().properties.intensity = 0;
 
     auto receiver = test::section(1);
     test::set_scale(receiver, {3, 3, 0.1f});
@@ -44,35 +44,35 @@ void verify_photometry(renderer::Renderer& renderer) {
         return luminance(renderer.capture_linear());
     };
     const auto dark = capture();
-    scene.sun.illuminance = 5;
+    scene.lights.front().properties.intensity = 5;
     const auto five_lux = capture() - dark;
-    scene.sun.illuminance = 10;
+    scene.lights.front().properties.intensity = 10;
     const auto ten_lux = capture() - dark;
     require(five_lux > 0.5f && std::abs(ten_lux / five_lux - 2.0f) < 0.02f,
             "Directional illuminance in lux must scale the linear receiver response.");
 
-    scene.sun.illuminance = 0;
-    scene::EvaluatedLocalLight point;
+    scene.lights.front().properties.intensity = 0;
+    scene::EvaluatedLight point;
     point.entity = 2;
     point.position = {0, 0, -2.05f};
     point.properties.intensity = 20;
     point.properties.range = 10;
     point.properties.shadows = false;
-    scene.local_lights.push_back(point);
+    scene.lights.push_back(point);
     const auto at_two_meters = capture() - dark;
-    scene.local_lights.back().position.z = -4.05f;
+    scene.lights.back().position.z = -4.05f;
     const auto at_four_meters = capture() - dark;
     require(std::abs(at_two_meters / five_lux - 1.0f) < 0.02f,
             "20 candela at two meters must produce the same normal incidence response as five lux.");
     require(std::abs(at_two_meters / at_four_meters - 4.0f) < 0.04f,
             "Doubling the distance to a point light should divide illuminance by four.");
 
-    scene.local_lights.back().properties.color = {1, 0, 0};
+    scene.lights.back().properties.color = {1, 0, 0};
     const auto red = capture() - dark;
     require(std::abs(red / at_four_meters - 1.0f) < 0.02f, "Tinting a point light must preserve the authored photometric luminance.");
 
-    scene.local_lights.pop_back();
-    scene.sun.illuminance = 100'000;
+    scene.lights.pop_back();
+    scene.lights.front().properties.intensity = 100'000;
     scene.sections.front().material.metallic = 1;
     scene.sections.front().material.roughness = 0.05f;
     const auto daylight = capture();
@@ -112,7 +112,7 @@ void verify_probes(renderer::Renderer& renderer) {
     for (auto& object : scene.sections) {
         object.transform._41 += 50.0f;
     }
-    for (auto& light : scene.local_lights) {
+    for (auto& light : scene.lights) {
         light.position.x += 50.0f;
     }
     scene.camera.position.x += 50.0f;

@@ -126,7 +126,7 @@ void check_textured_primitives(renderer::Renderer& viewer) {
     viewer.resize(side, side);
     auto document = test::world();
     document.camera.position = {0, 0, -5};
-    document.sun.illuminance = 0;
+    document.lights.front().properties.intensity = 0;
     auto& object = document.sections.emplace_back(test::section(document.sections.size() + 1));
     object.material.base_color = {0, 0, 0};
     object.material.emission = {4, 4, 4};
@@ -205,9 +205,9 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
     viewer.resize(side, side);
     auto document = test::world();
     document.camera.position = {0, 0, -4};
-    document.sun.direction_to_light = {0, 0, -1};
-    document.sun.color = {1, 1, 1};
-    document.sun.illuminance = 10;
+    document.lights.front().properties.direction = {0, 0, -1};
+    document.lights.front().properties.color = {1, 1, 1};
+    document.lights.front().properties.intensity = 10;
     auto& object = document.sections.emplace_back(test::section(document.sections.size() + 1));
     test::set_scale(object, {2, 2, 1});
     object.material.base_color = {1, 1, 1};
@@ -347,8 +347,8 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 
     // Angle the light so the left panel's hole projects onto a visible area of the receiver,
     // outside both panels' camera footprints. The receiver stays visible in both cases.
-    const auto original_direction = document.sun.direction_to_light;
-    document.sun.direction_to_light = {-0.8f, 0, -1};
+    const auto original_direction = document.lights.front().properties.direction;
+    document.lights.front().properties.direction = {-0.8f, 0, -1};
     auto receiver = test::section(imported.document.next_entity_id);
     test::set_translation(receiver, {0, 0, 2});
     test::set_scale(receiver, {8, 4, 0.2f});
@@ -372,7 +372,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
             "The raster shadow map must preserve the same hole as software rays.");
     frame.technique = renderer::Technique::Hard;
     document.sections.pop_back();
-    document.sun.direction_to_light = original_direction;
+    document.lights.front().properties.direction = original_direction;
     document.sections[0].material.alpha_cutoff = original_cutoff;
     document.sections[0].material.roughness = 0.25f;
     test::publish(viewer, document, true);

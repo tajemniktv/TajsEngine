@@ -24,7 +24,7 @@ public bool directional_shadows_enabled()
     {
         return false;
     }
-    // The selected directional sun always occupies the first published light row.
+    // Row zero represents the first directional light, or an inert placeholder.
     return scene_lights[0].shadows != 0u;
 }
 

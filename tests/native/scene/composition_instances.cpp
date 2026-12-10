@@ -102,7 +102,7 @@ void source_updates_and_local_overrides() {
     expect(first != second && first_bulb != second_bulb && level.size() == 2 && before.graph.size() == 6,
            "Two linked placements retain independent identities while storing only their authored roots.");
     auto const world = extract_render_world(level, lamp.database);
-    expect(world.sections.size() == 2 && world.local_lights.size() == 2 && world.sections[0].mesh == world.sections[1].mesh,
+    expect(world.sections.size() == 2 && world.lights.size() == 2 && world.sections[0].mesh == world.sections[1].mesh,
            "The renderer resolves linked members while keeping the mesh geometry shared.");
 
     edit_instance(level, lamp.database, {first_bulb, "light.intensity", "250"});

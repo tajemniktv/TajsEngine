@@ -15,15 +15,6 @@ LightComponent const* authored_sun(LevelDocument const& document);
 Environment const* authored_environment(LevelDocument const& document);
 Environment const& scene_environment(LevelDocument const& document);
 
-struct DirectionalLight {
-    DirectX::XMFLOAT3 direction_to_light;
-    DirectX::XMFLOAT3 color;
-    float             illuminance;
-    bool              shadows;
-};
-
-DirectionalLight evaluate_scene_sun(LevelDocument const& document, EntityTransforms const& transforms);
-
 assets::CompositionAsset capture_composition(EntityWorld const& document, EntityId root);
 std::vector<EntityId> instantiate_composition(EntityWorld& document, assets::CompositionAsset const& composition,
                                               assets::AssetDatabase const& database, EntityId parent = 0, DirectX::XMFLOAT3 offset = {});

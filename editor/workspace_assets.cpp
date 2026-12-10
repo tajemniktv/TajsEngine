@@ -1614,7 +1614,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             auto const& sky = *environment_asset->sky;
             label(list, "asset_inspector.sky.title", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Atmosphere", text, true);
             y += row;
-            readout("asset_inspector.sky.sun", L"Illumination", L"Active directional sun");
+            readout("asset_inspector.sky.sun", L"Illumination", L"Atmosphere sun");
             procedural_parameter(AssetAction::SetSkyParameter, "rayleigh_density", L"Air density",
                                  std::format(L"{:.6g}", sky.rayleigh_density));
             procedural_parameter(AssetAction::SetSkyParameter, "mie_density", L"Aerosol density", std::format(L"{:.6g}", sky.mie_density));

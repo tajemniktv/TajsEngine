@@ -62,9 +62,9 @@ scene::RenderWorldSnapshot base_world() {
     world.camera.position = {0, 0, -6};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = world.camera.orthographic_height_m = .2F;
-    world.sun.shadows = false;
-    world.sun.illuminance = 0;
-    world.sun.color = {1, 1, 1};
+    world.lights.front().properties.shadows = false;
+    world.lights.front().properties.intensity = 0;
+    world.lights.front().properties.color = {1, 1, 1};
     return world;
 }
 
@@ -83,7 +83,7 @@ std::array<renderer::FrameOptions, 4U> modes() {
 
 Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, renderer::FrameOptions options) {
     auto const capture = [&](float lux) {
-        world.sun.illuminance = lux;
+        world.lights.front().properties.intensity = lux;
         static_cast<void>(test::publish(viewer, world, true));
         viewer.draw(world.camera, options);
         return center(
@@ -108,7 +108,7 @@ void verify_surface_models(renderer::Renderer& viewer) {
     for (float g : {-.8F, 0.F, .8F}) {
         material.scatter_anisotropy = g;
         for (bool back : {false, true}) {
-            world.sun.direction_to_light = {0, 0, back ? 1.F : -1.F};
+            world.lights.front().properties.direction = {0, 0, back ? 1.F : -1.F};
             double const fraction = (1 + (back ? g : -g)) * .5;
             double const response = 10 * .6 * fraction / pi;
             for (auto mode : modes()) {
@@ -125,7 +125,7 @@ void verify_surface_models(renderer::Renderer& viewer) {
     double const     nv = std::cos(angle), tangent = std::sin(angle), alpha = .35 * .35;
     world.camera.position = {static_cast<float>(6 * tangent), 0, static_cast<float>(-6 * nv)};
     world.camera.yaw = static_cast<float>(-angle);
-    world.sun.direction_to_light = {static_cast<float>(tangent), 0, static_cast<float>(-nv)};
+    world.lights.front().properties.direction = {static_cast<float>(tangent), 0, static_cast<float>(-nv)};
     double const visibility = 1 / (4 * nv * std::sqrt(alpha * alpha * tangent * tangent + nv * nv));
     double const ordinary_denom = alpha * alpha * nv * nv + tangent * tangent;
     double const ordinary = 10 * nv * visibility * alpha * alpha / (pi * ordinary_denom * ordinary_denom);

@@ -273,7 +273,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
 
     // The identity pass remains the coverage authority while the lighting
     // resolve samples the same full material without replaying indexed triangles.
-    scene::EvaluatedLocalLight local;
+    scene::EvaluatedLight local;
     local.entity = 17U;
     // At y=1.30 the rear-box receiver at (66,50) projects to shadow row
     // 356.999845: valid raster/analytic interpolation rounding can select
@@ -284,17 +284,17 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     local.properties.intensity = 35.0F;
     local.properties.range = 15.0F;
     local.properties.shadows = true;
-    world.local_lights = {local};
+    world.lights.push_back(local);
     reference.output = options.output = renderer::Output::Lighting;
     // Separate smooth material/light evaluation from the discontinuous nearest
     // shadow texel decision. Keep both controls on the same authored geometry.
-    world.local_lights.front().properties.shadows = false;
+    world.lights.back().properties.shadows = false;
     static_cast<void>(test::publish(direct, world, true));
     static_cast<void>(test::publish(tested, world, true));
     direct.draw(world.camera, reference);
     tested.draw(world.camera, options);
     compare_lighting(direct, tested, "perspective-lighting-unshadowed");
-    world.local_lights.front().properties.shadows = true;
+    world.lights.back().properties.shadows = true;
     static_cast<void>(test::publish(direct, world, true));
     static_cast<void>(test::publish(tested, world, true));
     bool lighting_matches = true;
@@ -315,7 +315,7 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     reference.technique = options.technique = renderer::Technique::Hard;
     reference.ambient_occlusion = options.ambient_occlusion = false;
     reference.ray_ambient_occlusion = options.ray_ambient_occlusion = false;
-    world.local_lights.clear();
+    world.lights.pop_back();
     publish();
 
     // Independent views carry the same previous publication. Motion must survive

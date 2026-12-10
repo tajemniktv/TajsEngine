@@ -118,7 +118,7 @@ Json summarize(scene::RenderWorldSnapshot const& world) {
             }
         }
     }
-    for (auto const& light : world.local_lights) {
+    for (auto const& light : world.lights) {
         finite(light.position);
         finite(light.properties.direction);
         finite(light.properties.color);
@@ -137,7 +137,7 @@ Json summarize(scene::RenderWorldSnapshot const& world) {
             {"vertices", vertices},
             {"indices", indices},
             {"deformed_sections", deformed},
-            {"local_lights", world.local_lights.size()},
+            {"local_lights", world.lights.size()},
             {"geometry_fingerprint", geometry.text()},
             {"material_fingerprint", materials.text()},
             {"light_fingerprint", lighting.text()}};

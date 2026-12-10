@@ -56,7 +56,7 @@ void require_color(renderer::Renderer& renderer, std::array<float, 3> const expe
 void verify_ordered_layers(renderer::Renderer& renderer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     auto const mesh = quad();
     // Deliberately publish nearest first. Draw order follows camera depth, not document order.
     world.sections = {layer(3, mesh, -2, {0, 1, 0}, 0.25F, true), layer(1, mesh, 0, {1, 0, 0}, 1, false),
@@ -109,7 +109,7 @@ void verify_ordered_layers(renderer::Renderer& renderer) {
 void verify_screen_transmission(renderer::Renderer& renderer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     auto const mesh = quad();
     auto       glass = layer(2, mesh, -1, {1, 1, 1}, 1, false);
     glass.material.unlit = false;
@@ -130,7 +130,7 @@ void verify_screen_transmission(renderer::Renderer& renderer) {
 void verify_closed_transmission(renderer::Renderer& renderer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
-    world.sun.illuminance = 0;
+    world.lights.front().properties.intensity = 0;
     auto const      backdrop = quad();
     auto            closed = std::make_shared<assets::MeshAsset>(*assets::primitive_mesh(assets::PrimitiveKind::Box));
     constexpr float thickness = 0.71F;

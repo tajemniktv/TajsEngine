@@ -278,7 +278,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
     }
     MaterialTextures::validate_bindings(sections);
-    auto       lights = build_lights(world);
+    auto lights = build_lights(world);
+    // The visibility buffer and shadow diagnostics describe the first visible
+    // directional in Level order. Atmosphere selection never changes this order.
+    auto const primary_directional = std::ranges::find(lights, 0U, &AnalyticLight::kind);
+    if (primary_directional == lights.end()) {
+        lights.insert(lights.begin(), AnalyticLight{.direction = {0, 1, 0}});
+    } else {
+        std::rotate(lights.begin(), primary_directional, primary_directional + 1);
+    }
     auto const direction_to_light = lights.front().direction;
     auto       pending_environment = std::move(world.environment);
     scene::validate_environment(
@@ -294,7 +302,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (environment_source_changed && pending_environment.encoded) {
         next_environment = resources_.environment(pending_environment.encoded, pending_environment.image_based);
     }
-    lights.front().shadow_slice = no_local_shadow_slice; // The selected sun has dedicated cascades.
+    lights.front().shadow_slice = no_local_shadow_slice; // The first directional has dedicated cascades.
     auto       local_shadow_views = plan_local_shadow_matrices(std::span(lights).subspan(1), shadows.layer_budget(), &world.bounds);
     auto&      local_shadows = shadows.local_maps();
     bool const local_views_changed =
@@ -674,6 +682,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
     if (lights_changed) {
+        auto const unshadowed_directionals = std::ranges::count_if(std::span(lights).subspan(1), [](AnalyticLight const& light) {
+            return light.kind == 0U && light.shadows != 0U && light.shadow_slice == no_local_shadow_slice;
+        });
+        if (unshadowed_directionals != 0) {
+            core::log_format(core::LogLevel::Warning, "renderer",
+                             "{} directional lights exceed the raster shadow atlas capacity ({} layers); direct lighting remains enabled",
+                             unshadowed_directionals, shadows.layer_budget());
+        }
         if (pending_atlas) {
             local_shadows.swap_storage(*pending_atlas);
         } else {

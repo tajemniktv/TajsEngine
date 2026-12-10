@@ -88,21 +88,21 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
 
 void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent const& component, EntityTransforms const& transforms,
                    std::size_t const index) {
-    auto const kind = component.kind;
-    LocalLight light{component.properties};
+    auto const               kind = component.kind;
+    EvaluatedLightProperties light{component.properties};
     if (kind == LightKind::Spot || kind == LightKind::Directional) {
         auto const direction = direction_orientation(transforms.world(index)).r[2];
-        XMStoreFloat3(&light.direction, direction * (kind == LightKind::Directional ? -1.0F : 1.0F));
+        XMStoreFloat3(&light.direction, XMVector3Normalize(direction) * (kind == LightKind::Directional ? -1.0F : 1.0F));
     }
-    world.local_lights.push_back({.entity = entity, .kind = kind, .position = transforms.position(index), .properties = light});
+    world.lights.push_back({.entity = entity, .kind = kind, .position = transforms.position(index), .properties = light});
 }
 } // namespace
 
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
-                   assets::AssetDatabase const& database, EntityId const selected_sun = 0, AnimationSystem* animation = nullptr) {
+                   assets::AssetDatabase const& database, AnimationSystem* animation) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>());
-    world.local_lights.reserve(document.registry().count<LightComponent>());
+    world.lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) {
@@ -122,7 +122,7 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
         }
     });
     document.each<LightComponent>([&](EntityId entity, LightComponent const& component) {
-        if (entity == selected_sun || !entity_visible(document, entity)) {
+        if (!entity_visible(document, entity)) {
             return;
         }
         extract_light(world, entity, component, transforms, transforms.index(entity).value());
@@ -132,12 +132,12 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
     auto const section_order = [&](EvaluatedStaticMeshSection const& section) {
         return std::pair{document.index(section.id).value(), section.primitive};
     };
-    auto const light_order = [&](EvaluatedLocalLight const& light) { return document.index(light.entity).value(); };
+    auto const light_order = [&](EvaluatedLight const& light) { return document.index(light.entity).value(); };
     if (!std::ranges::is_sorted(world.sections, {}, section_order)) {
         std::ranges::sort(world.sections, {}, section_order);
     }
-    if (!std::ranges::is_sorted(world.local_lights, {}, light_order)) {
-        std::ranges::sort(world.local_lights, {}, light_order);
+    if (!std::ranges::is_sorted(world.lights, {}, light_order)) {
+        std::ranges::sort(world.lights, {}, light_order);
     }
     for (auto const id : document.entities()) {
         validate_entity_asset_types(document, id, database);
@@ -148,7 +148,7 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
 namespace {
 void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                          Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
-                         DirectionalLight const& atmosphere_sun) {
+                         EvaluatedLight const* atmosphere_sun) {
     world.environment = {.strength = active_environment.strength,
                          .yaw_degrees = active_environment.yaw_degrees,
                          .texture = active_environment.texture,
@@ -173,14 +173,16 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
         if (texture->sky) {
             // Use the same orientation and yaw as environment_uv so the sky's
             // forward-scattering lobe stays aligned with the active world sun.
-            XMFLOAT3 direction{};
-            XMStoreFloat3(&direction, XMVector3Rotate(XMLoadFloat3(&atmosphere_sun.direction_to_light), XMLoadFloat4(&orientation)));
+            auto const sun_direction = atmosphere_sun ? XMLoadFloat3(&atmosphere_sun->properties.direction) : XMVectorSet(0, 1, 0, 0);
+            auto const color = atmosphere_sun ? atmosphere_sun->properties.color : XMFLOAT3{};
+            XMFLOAT3   direction{};
+            XMStoreFloat3(&direction, XMVector3Rotate(sun_direction, XMLoadFloat4(&orientation)));
             float const                    angle = XMConvertToRadians(active_environment.yaw_degrees);
             float const                    cosine = std::cos(angle), sine = std::sin(angle);
             assets::ProceduralSkySun const sun{
                 .direction = {cosine * direction.x - sine * direction.z, direction.y, sine * direction.x + cosine * direction.z},
-                .color = {atmosphere_sun.color.x, atmosphere_sun.color.y, atmosphere_sun.color.z},
-                .illuminance = atmosphere_sun.illuminance};
+                .color = {color.x, color.y, color.z},
+                .illuminance = atmosphere_sun ? atmosphere_sun->properties.intensity : 0.0F};
             world.environment.encoded = assets::procedural_sky_environment(*texture->sky, sun);
         } else {
             world.environment.encoded = {record->payload_data(), &texture->encoded};
@@ -221,15 +223,10 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     auto const  transforms = validate_level(document, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
-    auto const& active_environment = scene_environment(document);
-    world.sun = evaluate_scene_sun(document, transforms);
-    XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
-    if (document.active_sun != 0U && !entity_visible(document, document.active_sun)) {
-        world.sun.illuminance = 0;
-        world.sun.shadows = false;
-    }
-    extract_environment(world, document, transforms, active_environment, document.active_environment, database, world.sun);
-    extract_graph(world, document, transforms, database, document.active_sun, animation);
+    extract_graph(world, document, transforms, database, animation);
+    auto const atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
+    extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database,
+                        atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);
     return world;
 }
 
@@ -255,27 +252,16 @@ RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::As
     auto const&         graph = resolved ? *resolved : authored;
     auto const          transforms = validate_graph(graph, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
-    // A reusable world has no active-sun selector. Its first visible directional
-    // light drives the atmosphere; direct illumination stays in local_lights.
-    // Document order remains stable when sparse component pools relocate rows.
-    auto atmosphere_sun = world.sun;
-    for (auto const entity : graph.entities()) {
-        auto const* light = graph.try_get<LightComponent>(entity);
-        if (light && light->kind == LightKind::Directional && entity_visible(graph, entity)) {
-            auto const direction = -direction_orientation(transforms.world(*transforms.index(entity))).r[2];
-            XMStoreFloat3(&atmosphere_sun.direction_to_light, XMVector3Normalize(direction));
-            atmosphere_sun.color = light->properties.color;
-            atmosphere_sun.illuminance = light->properties.intensity;
-            break;
-        }
-    }
+    extract_graph(world, graph, transforms, database, animation);
+    // Reusable graphs retain their first visible directional light as their atmosphere source.
+    auto const atmosphere_sun = std::ranges::find(world.lights, LightKind::Directional, &EvaluatedLight::kind);
     for (auto const entity : graph.entities()) {
         if (auto const* environment = graph.try_get<Environment>(entity)) {
-            extract_environment(world, graph, transforms, *environment, entity, database, atmosphere_sun);
+            extract_environment(world, graph, transforms, *environment, entity, database,
+                                atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);
             break;
         }
     }
-    extract_graph(world, graph, transforms, database, 0, animation);
     return world;
 }
 

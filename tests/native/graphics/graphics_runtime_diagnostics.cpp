@@ -70,11 +70,11 @@ scene::RenderWorldSnapshot fixture() {
     world.camera.vertical_fov_degrees = 35;
     world.sections.push_back(test::section(1));
     world.sections.front().material.base_color = {.7F, .4F, .2F};
-    world.sun.direction_to_light = {-.5F, .7F, -1.F};
+    world.lights.front().properties.direction = {-.5F, .7F, -1.F};
     // The optical case has an unbounded absorbing camera medium, which
     // correctly extinguishes a directional light at infinity. A finite source
     // keeps both transport variants nonblack without changing that contract.
-    scene::EvaluatedLocalLight light;
+    scene::EvaluatedLight light;
     light.entity = 2;
     light.kind = scene::LightKind::Point;
     light.position = {-1, 1, -2};
@@ -82,7 +82,7 @@ scene::RenderWorldSnapshot fixture() {
     light.properties.intensity = 10;
     light.properties.range = 0;
     light.properties.shadows = true;
-    world.local_lights.push_back(light);
+    world.lights.push_back(light);
     return world;
 }
 
@@ -351,7 +351,8 @@ void ray_equivalence(Device& device, std::filesystem::path const& assets, scene:
     auto const requested_binding = binding == scene::DescriptorBinding::Bounded ? "bounded" : "automatic";
     auto const transport = optical ? "optical_media" : "opaque_vacuum";
     std::cout << "ray_case_begin binding=" << requested_binding << " transport=" << transport << " extent=" << width << 'x' << height
-              << " samples=4 bounces=2 finite_point_lights=" << world.local_lights.size() << std::endl;
+              << " samples=4 bounces=2 finite_point_lights="
+              << std::ranges::count(world.lights, scene::LightKind::Point, &scene::EvaluatedLight::kind) << std::endl;
     renderer::Renderer viewer(device, assets, {}, binding);
     viewer.resize(width, height);
     test::publish(viewer, world, true);
