@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/renderer/frame/frame_pipelines.h"
 
 #include <d3d12.h>
 #include <DirectXMath.h>
@@ -37,6 +38,8 @@ public:
     };
 
     FrustumCulling(graphics::Device& device, std::filesystem::path const& assets, unsigned instance_stride);
+    PipelinePreparation poll_pipeline(FramePipelineWorker* worker, bool required, bool wait);
+    void retry_pipeline() { pipeline_job_.retry(); }
 
     // Publish contiguous ranges covering the instance stream before beginning a frame.
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch const> batches);
@@ -52,7 +55,10 @@ public:
     [[nodiscard]] std::vector<unsigned> capture_counts();
 
 private:
+    using NativePipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
     graphics::Device&                              device_;
+    std::filesystem::path                          shader_;
+    PipelineJob<NativePipeline>                    pipeline_job_;
     graphics::DescriptorHeap                       null_depth_;
     unsigned                                       instance_stride_;
     unsigned                                       stream_bytes_ = 0;

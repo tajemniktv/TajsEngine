@@ -134,7 +134,7 @@ bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding
             }
         }
     }
-    if (prepared_ && device.submission_complete(device.last_submission())) {
+    if (!draw_ && prepared_ && device.submission_complete(device.last_submission())) {
         auto prepared = std::move(*prepared_);
         prepared_.reset();
         if (find(prepared.request) != nullptr) {
@@ -143,6 +143,7 @@ bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding
                     renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_, descriptor_binding_);
                     renderer_->resize(extent, extent);
                 }
+                renderer_->retry_pipelines();
                 auto const camera = prepared.world.camera;
                 static_cast<void>(renderer_->set_world(std::move(prepared.world), false));
                 draw_.emplace(Draw{.request = prepared.request, .camera = camera});
@@ -150,6 +151,17 @@ bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding
             } catch (std::exception const& error) {
                 fail(prepared.request, error.what());
             }
+        }
+    }
+    if (draw_ && !draw_->pipelines_ready) {
+        auto const preparation = renderer_->poll_pipelines(
+            draw_->camera, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
+        if (preparation.state == renderer::PipelinePreparation::State::Failed) {
+            fail(draw_->request, std::string(preparation.detail));
+            draw_.reset();
+        } else if (preparation.state == renderer::PipelinePreparation::State::Ready) {
+            draw_->pipelines_ready = true;
+            changed_ = true;
         }
     }
     return std::exchange(changed_, false);
@@ -191,7 +203,7 @@ void AssetThumbnails::start(assets::AssetId id) {
 
 void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList& list) {
     TAJS_PROFILE_SCOPE_CATEGORY("Thumbnail rendering", diagnostics::Category::Render);
-    if (!draw_) {
+    if (!draw_ || !draw_->pipelines_ready) {
         return;
     }
     auto const draw = std::exchange(draw_, {}).value();

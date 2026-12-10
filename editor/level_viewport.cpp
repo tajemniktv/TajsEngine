@@ -186,9 +186,18 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
         !ready || changed || animation_pending_ || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
+    auto       pipelines = renderer::PipelinePreparation{};
+    if (can_record && scene_pending) {
+        resize(viewport);
+        pipelines = renderer_->poll_pipelines(world_.camera, frame_);
+        if (pipelines.state != renderer::PipelinePreparation::State::Ready) {
+            return {.pipelines = pipelines, .pending = pipelines.state == renderer::PipelinePreparation::State::Pending};
+        }
+    }
     return {.render = can_record && scene_pending && (!ready || urgent || !ui_pending),
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
             .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_),
+            .pipelines = pipelines,
             .pending = scene_pending || overlay_dirty_};
 }
 

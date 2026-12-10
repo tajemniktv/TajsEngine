@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/renderer/frame/frame_pipelines.h"
 
 #include <filesystem>
 
@@ -14,6 +15,8 @@ namespace tajs::renderer {
 class DepthPyramid {
 public:
     DepthPyramid(graphics::Device& graphics, std::filesystem::path const& assets);
+    PipelinePreparation poll_pipelines(FramePipelineWorker* worker, bool required, bool wait);
+    void retry_pipelines() { pipelines_.retry(); }
     void prepare(ID3D12Resource& depth, unsigned width, unsigned height);
     // Input enters/leaves DEPTH_READ | PIXEL_SHADER_RESOURCE. Rebuilt from this
     // frame's coverage; no previous-camera reprojection or temporal holes.
@@ -27,7 +30,10 @@ public:
     [[nodiscard]] unsigned mip_count() const { return mip_count_; }
 
 private:
+    using NativePipelines = std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 2>;
     graphics::Device&                           graphics_;
+    std::filesystem::path                       assets_;
+    PipelineJob<NativePipelines>                pipelines_;
     graphics::DescriptorHeap                    views_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> copy_, reduce_;

@@ -10,9 +10,23 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tajs::platform {
+std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename = {});
+
+// Standard Win32 dialog controls and dialog-unit layout used by CPU-only hosts.
+enum class DialogControlClass : WORD { Button = 0x80, Edit = 0x81, Static = 0x82, ListBox = 0x83 };
+struct DialogControl {
+    DialogControlClass type;
+    WORD               id;
+    DWORD              style;
+    WORD               x, y, width, height;
+    std::wstring_view  title;
+};
+std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height, std::span<DialogControl const> controls);
+
 enum class PointerPhase { Press, Drag, Release, Cancel };
 
 struct PointerEvent {

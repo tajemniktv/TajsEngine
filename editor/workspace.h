@@ -117,6 +117,7 @@ public:
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value);
+    void set_pipeline_status(std::wstring detail, bool failed);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);
     void set_presentation_rate(double fps);

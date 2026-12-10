@@ -327,6 +327,7 @@ bool has_capture_options(capture::CaptureOptions const& capture) {
 }
 
 void write_usage() {
+    std::cout << "TajsEngine  (project launcher)\n";
     std::cout << "TajsEngine --editor [--open FILE] [--warp] [--validate]\n";
     std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--warp] [--validate]\n";
     std::cout << "TajsEngine --diagnostics {inspect|compare|export|recover} ...\n"

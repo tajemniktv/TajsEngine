@@ -287,6 +287,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
+        case Action::RetryViewportPipelines:
+            return level && pipeline_failed;
         case Action::SaveAs:
         case Action::ViewModeMenu:
         case Action::SetOutput:
@@ -679,7 +681,22 @@ void Workspace::State::build_viewport(Item& root) {
     float const fallback_top = stack_fallback ? performance_top + 43.0F + gap : tools_top + band + gap;
     float const fallback_space = available - (performance_on_top || stack_fallback ? 0.0F : performance_width + gap);
     float const fallback_width = std::min(375.0F, fallback_space);
-    auto&       fallback_chip =
+    if (!pipeline_status.empty()) {
+        float const width = std::min(430.F, available);
+        auto&       pipeline = group("viewport.pipeline", {.x = left, .y = v.bottom() - band - inset, .width = width, .height = band},
+                                     L"Viewport pipeline preparation");
+        auto const  message = pipeline_failed ? L"Viewport pipeline failed" : L"Preparing viewport pipelines…";
+        label(pipeline, "viewport.pipeline.status", {.x = 9.F, .y = 0.F, .width = width - (pipeline_failed ? 78.F : 18.F), .height = band},
+              message, pipeline_failed ? warning : live);
+        tooltips["viewport.pipeline.status"] = pipeline_status;
+        if (pipeline_failed) {
+            auto& retry = command(pipeline, {.x = width - 63.F, .y = 3.F, .width = 60.F, .height = band - 6.F}, L"Retry",
+                                  Action::RetryViewportPipelines);
+            style_button(retry, Icon::None, false, false, true);
+            tooltips[retry.id] = pipeline_status;
+        }
+    }
+    auto& fallback_chip =
         label(root, "viewport.fallback", {.x = left, .y = fallback_top, .width = fallback_width, .height = 29.0F}, fallback, warning);
     fallback_chip.on_paint = [](Item const& self, DrawList& out) {
         if (self.label.empty()) {
@@ -1377,6 +1394,15 @@ void Workspace::set_status(std::wstring value) {
         readout->label = s.status;
     }
     s.request(false);
+}
+
+void Workspace::set_pipeline_status(std::wstring detail, bool failed) {
+    auto& s = *state_;
+    if (s.pipeline_status != detail || s.pipeline_failed != failed) {
+        s.pipeline_status = std::move(detail);
+        s.pipeline_failed = failed;
+        s.request();
+    }
 }
 
 void Workspace::set_unsaved_actions(std::size_t count) {

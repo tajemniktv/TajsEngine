@@ -45,6 +45,14 @@ public:
     void resize(unsigned width, unsigned height);
     // Resolve internal rendering size and reconstruction resources before opening a list.
     void prepare(scene::Camera const& camera, FrameOptions const& requested);
+    // Interactive callers poll between command lists. Synchronous hosts resolve
+    // the same frame's required recipes in record().
+    PipelinePreparation poll_pipelines(scene::Camera const& camera, FrameOptions const& requested);
+    void retry_pipelines() {
+        pipelines_.retry();
+        depth_pyramid_.retry_pipelines();
+        scene_.retry_culling_pipeline();
+    }
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
     // Scene publication and resizes take place between lists.
     void record(scene::Camera const& camera, FrameOptions requested, scene::Bounds const* selection = nullptr,
@@ -88,6 +96,8 @@ public:
     [[nodiscard]] std::uint64_t last_recorded_frame_id() const { return last_recorded_frame_id_; }
 
 private:
+    [[nodiscard]] FrameAvailability availability(scene::Camera const& camera) const;
+    PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
     SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);

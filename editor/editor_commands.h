@@ -52,6 +52,7 @@ enum class Action : unsigned {
     DuplicateObject = 651,
     RenameObject = 652,
     UiGallery,
+    RetryViewportPipelines,
 };
 
 struct EditorCommand {

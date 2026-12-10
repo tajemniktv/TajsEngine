@@ -1,5 +1,6 @@
 #include "engine/renderer/visibility/frustum_culling.h"
 
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
@@ -68,8 +69,9 @@ bool valid_bounds(CullingBounds const& box) {
 } // namespace
 
 FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& assets, unsigned const instance_stride)
-    : device_(device), null_depth_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                                   L"Culling fallback depth"),
+    : device_(device), shader_(assets / (device.capabilities().wave_operations ? "CullInstances-wave.dxil" : "CullInstances.dxil")),
+      null_depth_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                  L"Culling fallback depth"),
       instance_stride_(instance_stride) {
     if (constexpr auto max_element_stride = graphics::d3d_uint<D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES>();
         instance_stride_ == 0U || instance_stride_ % 4U != 0U || instance_stride_ > max_element_stride) {
@@ -125,18 +127,35 @@ FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& asse
     auto& native = device_.native();
     check(native.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frustum culling root signature");
-    auto const shader =
-        graphics::load_shader(assets / (device.capabilities().wave_operations ? "CullInstances-wave.dxil" : "CullInstances.dxil"));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
-    pipeline.pRootSignature = root_.Get();
-    pipeline.CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader.size()};
-    check(native.CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)), "Create frustum culling pipeline");
-
     D3D12_INDIRECT_ARGUMENT_DESC command{};
     command.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
     D3D12_COMMAND_SIGNATURE_DESC const signature{
         .ByteStride = argument_stride, .NumArgumentDescs = 1U, .pArgumentDescs = &command, .NodeMask = 0U};
     check(native.CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
+}
+
+PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
+    if (!required) {
+        pipeline_job_.cancel();
+        return {};
+    }
+    if (pipeline_)
+        return {};
+    return pipeline_job_.poll(
+        worker, wait, "Create frustum culling pipeline",
+        [file = shader_, root = root_, device = ComPtr<ID3D12Device>(&device_.native())](std::stop_token cancel) {
+            NativePipeline result;
+            auto const     shader = graphics::load_shader(file);
+            if (!cancel.stop_requested()) {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+                pipeline.pRootSignature = root.Get();
+                pipeline.CS = {shader.data(), shader.size()};
+                TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
+                check(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&result)), "Create frustum culling pipeline");
+            }
+            return result;
+        },
+        [&](NativePipeline result) { pipeline_ = std::move(result); });
 }
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> const bounds,

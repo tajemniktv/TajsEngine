@@ -14,6 +14,7 @@
 #include "editor/editor_commands.h"
 #include "editor/editor_shortcuts.h"
 #include "editor/render_preferences.h"
+#include "editor/recent_projects.h"
 #include "editor/scene_tools.h"
 #include "editor/transform_gizmo.h"
 #include "editor/ui_script.h"
@@ -106,16 +107,25 @@ std::filesystem::path diagnostics_capture_root() {
     }
 }
 
+graphics::Device& compositor_device(graphics::Device& device, StartupProgress const& startup) {
+    if (startup)
+        startup(L"Preparing editor graphics…");
+    return device;
+}
+
 class Editor {
 public:
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-           bool const ambient_occlusion, std::function<void()> launch_gallery)
+           bool const ambient_occlusion, bool scripted, std::function<void()> launch_gallery, StartupProgress const& startup)
         : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
-          render_resources_(std::make_shared<RenderResources>(graphics_)), compositor_(graphics_, assets),
-          thumbnails_(assets, render_resources_), diagnostics_(graphics_, diagnostics_capture_root(), assets),
-          no_ao_override_(!ambient_occlusion), launch_gallery_(std::move(launch_gallery)) {
+          render_resources_(std::make_shared<RenderResources>(graphics_, scripted ? nullptr : std::make_shared<FramePipelineWorker>())),
+          compositor_(compositor_device(graphics_, startup), assets), thumbnails_(assets, render_resources_),
+          diagnostics_(graphics_, diagnostics_capture_root(), assets), no_ao_override_(!ambient_occlusion), remember_projects_(!scripted),
+          launch_gallery_(std::move(launch_gallery)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
+        if (startup)
+            startup(L"Opening project…");
         bind_host(main_window());
         std::wstring preference_issue;
         try {
@@ -149,7 +159,7 @@ public:
         }
     }
 
-    void run(std::filesystem::path const& script_path) {
+    void run(std::filesystem::path const& script_path, StartupProgress const& startup) {
         std::optional<UiScript> script;
         if (!script_path.empty()) {
             script.emplace(script_path);
@@ -158,6 +168,9 @@ public:
         UiScriptState script_state;
         activate_tool_windows_ = !script;
         main_window().window.show(!script);
+        if (startup)
+            startup(nullptr);
+        diagnostics::instant("Editor window shown", diagnostics::Category::Startup);
         platform::MessageTimer timer;
         auto                   previous_tick = Clock::now();
         Clock::time_point      next_load_update{};
@@ -213,6 +226,7 @@ public:
             bool const prioritize_ui = preferences_.frame_limit == 0U && main_window().dirty;
             auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
                                                             main_window().viewport_waits_for_ui);
+            update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
             if (auto* commands = try_begin_main_frame(input, work, timer, tick, frame_start, script_delay)) {
@@ -220,6 +234,11 @@ public:
                 script_state.scene_frames += work.render ? 1 : 0;
                 ++script_state.presented;
             }
+        }
+        if (closed_) {
+            main_window().window.hide();
+            for (auto& tool : windows_.secondary())
+                tool->window.hide();
         }
         graphics_.wait_idle();
         collect_diagnostics();
@@ -799,6 +818,7 @@ private:
             return !window->closing && window->viewport_pending && !IsIconic(window->window.handle());
         });
         bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending ||
+                                     work.pipelines.state == PipelinePreparation::State::Pending ||
                                      std::ranges::any_of(windows_.secondary(), [](auto const& window) {
                                          return window->closing || (window->dirty && !IsIconic(window->window.handle()));
                                      });
@@ -843,7 +863,7 @@ private:
                 return nullptr;
             }
         }
-        auto* commands = begin_host_frame(input.extent.viewport, work);
+        auto* commands = graphics_.try_begin_frame();
         if (!commands) {
             platform::Window::wait_for_events(4UL);
         }
@@ -863,11 +883,9 @@ private:
         return true;
     }
 
-    ID3D12GraphicsCommandList* begin_host_frame(SIZE viewport, ViewportWork const& work) {
-        if (work.render) {
-            level_runtime().viewport.resize(viewport);
-        }
-        return graphics_.try_begin_frame();
+    static void update_pipeline_status(EditorWindow& host, ViewportWork const& work) {
+        host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed);
+        host.dirty |= host.workspace.consume_present_dirty();
     }
 
     void record_level_frame(SIZE size, ViewportWork const& work, std::vector<ui::ImageBinding>& images) {
@@ -1173,6 +1191,7 @@ private:
             auto&      level = level_runtime().viewport;
             bool const prioritize_ui = preferences_.frame_limit == 0U && host->dirty;
             auto       work = level.plan(graphics_, viewport, input.moving_camera, prioritize_ui, host->viewport_waits_for_ui);
+            update_pipeline_status(*host, work);
             host->viewport_pending = work.pending;
             host->set_frame_limit(preferences_.frame_limit);
             auto const start = Clock::now();
@@ -1186,7 +1205,7 @@ private:
                 }
                 host->ready_event = event;
             }
-            if (auto* commands = begin_host_frame(viewport, work)) {
+            if (auto* commands = graphics_.try_begin_frame()) {
                 record_host_frame(*host, *commands, input.extent, work, preview, start);
             }
         }
@@ -1341,6 +1360,8 @@ private:
             reset_project_views();
         }
         open_document({DocumentKind::Level, opened.level});
+        if (remember_projects_ && native_project() && (opened.changed_project || opened.project_file))
+            remember_project(native_project()->path(), project_name());
         context_workspace().set_status((opened.project_file ? L"Opened project " : L"Opened Level ") +
                                        (opened.project_file ? project_name() : level_name()));
     }
@@ -1411,6 +1432,8 @@ private:
             return false;
         }
         auto const id = project_.save_as_project(destination, startup ? startup : active_level_id());
+        if (remember_projects_)
+            remember_project(native_project()->path(), project_name());
         if (auto const* settings = views_.find(DocumentKey{DocumentKind::ProjectSettings, {}})) {
             close_document(settings->id);
         }
@@ -3046,6 +3069,9 @@ private:
             case Action::ViewModeMenu:
                 context_workspace().show_view_picker();
                 break;
+            case Action::RetryViewportPipelines:
+                level_runtime().viewport.retry_pipelines();
+                break;
             case Action::ToggleViewportFocus:
                 context_workspace().toggle_viewport_focus();
                 break;
@@ -3533,12 +3559,17 @@ private:
     std::uint64_t                                                     asset_drag_revision_ = 0;
     bool                                                              closed_ = false;
     bool                                                              no_ao_override_ = false;
+    bool                                                              remember_projects_ = true;
     std::function<void()>                                             launch_gallery_;
 };
 } // namespace
 
 void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery) {
-    Editor(assets, scene, warp, validation, ambient_occlusion, std::move(launch_gallery)).run(ui_script);
+         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery,
+         StartupProgress startup) {
+    if (startup)
+        startup(L"Initializing graphics device…");
+    Editor(assets, scene, warp, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), startup)
+        .run(ui_script, startup);
 }
 } // namespace tajs::editor

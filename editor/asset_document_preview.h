@@ -81,5 +81,6 @@ private:
     bool                                         overlay_dirty_ = false;
     bool                                         has_frame_ = false;
     std::string                                  diagnostic_;
+    bool                                         pipelines_ready_ = false;
 };
 } // namespace tajs::editor

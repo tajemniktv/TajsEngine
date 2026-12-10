@@ -14,4 +14,12 @@ and UI-only presentation can reuse a completed scene image without advancing
 scene history. Offscreen capture renders a finite workload and is not a
 generated presentation frame.
 
+The frame plan also determines which pipeline recipes are needed. Interactive
+views poll preparation on a worker shared by the device's render resources.
+Only the render thread publishes completed pipelines to a view. Changing the
+requested product cancels obsolete queued work, and replacing a view releases
+its requests without joining the worker. A driver call already in progress may
+finish after cancellation. Explicit captures and scripted editor runs prepare
+their required recipes synchronously for deterministic output.
+
 [Current frame implementation](../../reference/implementation-notes.md#the-editor-frame)

@@ -54,6 +54,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
     native/renderer/capture_report.cpp
+    native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
     native/renderer/directional_cascades.cpp
     native/renderer/frame_plan.cpp

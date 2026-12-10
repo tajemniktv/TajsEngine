@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -21,6 +22,7 @@
 
 namespace tajs::platform {
 namespace {
+std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename);
 constexpr auto class_name = L"TajsEngineEditor";
 constexpr auto native_level_filter = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
 constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
@@ -320,7 +322,7 @@ std::filesystem::path Window::select_level_destination(std::wstring const& filen
 }
 
 std::filesystem::path Window::select_project_destination(std::wstring const& filename) const {
-    return file_dialog(true, native_project_filter, L"tproject", filename);
+    return select_project_descriptor(window_, true, filename);
 }
 
 std::filesystem::path Window::select_environment() const { return file_dialog(false, environment_filter, L"hdr", {}); }
@@ -343,11 +345,53 @@ void Window::set_file_drop_handler(FileDrop handler) {
 
 std::filesystem::path Window::file_dialog(bool const save, wchar_t const* filter, wchar_t const* extension,
                                           std::wstring const& filename) const {
+    return pick_file(window_, save, filter, extension, filename);
+}
+
+std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename) {
+    return pick_file(owner, save, native_project_filter, L"tproject", filename);
+}
+
+std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height, std::span<DialogControl const> controls) {
+    std::vector<WORD> words;
+    auto const        append_dword = [&](DWORD value) {
+        words.push_back(LOWORD(value));
+        words.push_back(HIWORD(value));
+    };
+    auto const append_text = [&](std::wstring_view text) {
+        words.insert(words.end(), text.begin(), text.end());
+        words.push_back(0);
+    };
+    // DLGTEMPLATE header, then menu, predefined dialog class, title and font.
+    append_dword(style | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION);
+    append_dword(0);
+    words.insert(words.end(), {static_cast<WORD>(controls.size()), 0, 0, width, height, 0, 0});
+    append_text(title);
+    words.push_back(9);
+    append_text(L"Segoe UI");
+    for (auto const& control : controls) {
+        if (words.size() % 2 != 0)
+            words.push_back(0);
+        append_dword(control.style | WS_CHILD | WS_VISIBLE);
+        append_dword(0);
+        words.insert(words.end(),
+                     {control.x, control.y, control.width, control.height, control.id, 0xFFFF, static_cast<WORD>(control.type)});
+        append_text(control.title);
+        words.push_back(0);
+    }
+    // Each DLGITEMTEMPLATE and the buffer itself must be DWORD-aligned.
+    std::vector<DWORD> bytes((words.size() + 1) / 2);
+    std::memcpy(bytes.data(), words.data(), words.size() * sizeof(WORD));
+    return bytes;
+}
+
+namespace {
+std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) {
     std::array<wchar_t, 32'768U> buffer{};
     static_cast<void>(std::copy_n(filename.begin(), std::min(filename.size(), buffer.size() - 1U), buffer.begin()));
     OPENFILENAMEW options{};
     options.lStructSize = static_cast<DWORD>(sizeof(options));
-    options.hwndOwner = window_;
+    options.hwndOwner = owner;
     options.lpstrFilter = filter;
     options.nFilterIndex = 1U;
     options.lpstrFile = buffer.data();
@@ -363,6 +407,7 @@ std::filesystem::path Window::file_dialog(bool const save, wchar_t const* filter
     }
     return {};
 }
+} // namespace
 
 LRESULT CALLBACK Window::procedure(HWND hwnd, UINT const message, WPARAM const wparam, LPARAM const lparam) {
     if (message == WM_NCCREATE) {

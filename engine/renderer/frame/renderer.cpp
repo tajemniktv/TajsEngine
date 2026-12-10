@@ -355,9 +355,9 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
       scene_(*resources_, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
-      pipelines_(graphics, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
-      depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
-      fsr_(graphics, assets, srvs_, fsr_output_srv) {
+      pipelines_(graphics, assets, material_capacity_, material_samplers_, resources_->pipeline_worker()),
+      targets_{graphics, rtvs_, dsvs_, srvs_}, depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_},
+      history_(graphics, rtvs_, srvs_), fsr_(graphics, assets, srvs_, fsr_output_srv) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Initialize", diagnostics::Category::Startup);
     auto& device = graphics.native();
     frame_slots_.reserve(graphics::CommandQueue::slot_count);
@@ -514,8 +514,6 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
-    if (graphics::graphics_diagnostics_options().ray_counters && frame_uses_path_transport(requested))
-        pipelines_.prepare_ray_diagnostics(graphics_);
     if (terrain_source_) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
@@ -541,12 +539,59 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         targets_.prepare_presentation();
 }
 
+FrameAvailability Renderer::availability(Camera const& camera) const {
+    auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
+                           : scene_.has_ray_geometry() ? RaySceneStatus::Populated
+                                                       : RaySceneStatus::Empty;
+    return {.ray_scene = ray_scene,
+            .has_instances = scene_.has_instances(),
+            .has_local_shadow_views = shadows_.has_local_views(),
+            .directional_shadow_cached = shadows_.directional_ready(),
+            .local_shadows_cached = shadows_.local_ready(),
+            .has_view_layers = scene_.has_view_layers(),
+            .fsr_available = fsr_.active(),
+            .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
+            .presentation_inputs = fsr_.inputs_ready(),
+            .has_nontriangles = scene_.has_nontriangles(),
+            .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
+                                     camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
+                                     camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
+                                     camera.medium_scattering.z > 0.F,
+            .has_complex_path_transport = scene_.has_complex_path_transport()};
+}
+
+PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
+    auto* const worker = resources_->pipeline_worker();
+    auto const  graphics =
+        pipelines_.prepare(plan, scene_.has_environment(), scene_.has_nontriangles(), scene_.has_refractive_layers(),
+                           scene_.has_blended_refractive_layers(), graphics::graphics_diagnostics_options().ray_counters, wait);
+    auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
+    auto const culling =
+        scene_.poll_culling_pipeline(worker, plan.pass(Stage::Culling).required || plan.pass(Stage::OcclusionCulling).required, wait);
+    for (auto const preparation : {graphics, depth, culling})
+        if (preparation.state == PipelinePreparation::State::Failed)
+            return preparation;
+    for (auto const preparation : {graphics, depth, culling})
+        if (preparation.state == PipelinePreparation::State::Pending)
+            return preparation;
+    return {};
+}
+
+PipelinePreparation Renderer::poll_pipelines(Camera const& camera, FrameOptions const& requested) {
+    return prepare_pipelines(make_frame_plan(requested, availability(camera)), resources_->pipeline_worker() == nullptr);
+}
+
 void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution const execution, Bounds const* selection,
                     std::span<OverlayTriangle const> const overlay) {
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
     prepare(camera, requested);
+    if (resources_->pipeline_worker()) {
+        auto const preparation = prepare_pipelines(make_frame_plan(requested, availability(camera)), true);
+        if (preparation.state == PipelinePreparation::State::Failed)
+            throw std::runtime_error(std::string(preparation.detail));
+    }
     static_cast<void>(graphics_.begin());
     try {
         record(camera, requested, selection, overlay);
@@ -602,36 +647,22 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     recorded->display_width = targets_.display_width_;
     recorded->display_height = targets_.display_height_;
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
-    auto const              ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
-                                        : scene_.has_ray_geometry() ? RaySceneStatus::Populated
-                                                                    : RaySceneStatus::Empty;
-    FrameAvailability       availability{.ray_scene = ray_scene,
-                                         .has_instances = scene_.has_instances(),
-                                         .has_local_shadow_views = shadows_.has_local_views(),
-                                         .directional_shadow_cached = shadows_.directional_ready(),
-                                         .local_shadows_cached = shadows_.local_ready(),
-                                         .has_view_layers = scene_.has_view_layers(),
-                                         .fsr_available = fsr_.active(),
-                                         .perspective_camera = camera.projection_kind == scene::CameraProjection::Perspective,
-                                         .presentation_inputs = fsr_.inputs_ready(),
-                                         .has_nontriangles = scene_.has_nontriangles(),
-                                         .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
-                                                                  camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
-                                                                  camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
-                                                                  camera.medium_scattering.z > 0.F,
-                                         .has_complex_path_transport = scene_.has_complex_path_transport()};
-    auto                    plan = make_frame_plan(requested, availability);
+    auto                    frame_availability = availability(camera);
+    auto                    plan = make_frame_plan(requested, frame_availability);
     if (plan.pass(Stage::Shadow).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
-        availability.directional_shadow_cached = shadows_.directional_ready();
-        plan = make_frame_plan(requested, availability);
+        frame_availability.directional_shadow_cached = shadows_.directional_ready();
+        plan = make_frame_plan(requested, frame_availability);
     }
     if (plan.uses_probes &&
         (!std::isfinite(requested.probe_strength) || requested.probe_strength < 0.0F ||
          !probes_.prepare(camera.position, requested.probe_spacing, requested.probe_radius, requested.probe_updates_per_frame))) {
-        availability.probe_grid_valid = false;
-        plan = make_frame_plan(requested, availability);
+        frame_availability.probe_grid_valid = false;
+        plan = make_frame_plan(requested, frame_availability);
     }
+    auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr);
+    if (preparation.state != PipelinePreparation::State::Ready)
+        throw std::runtime_error(std::string(preparation.detail));
     if (plan.uses_probes && probes_.needs_update()) {
         history_.lighting_changed();
     }
@@ -741,7 +772,6 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     recorded->render_settings_identity = settings_identity(plan, instrument_rays);
     std::shared_ptr<RayCounters> counters;
     if (instrument_rays) {
-        pipelines_.prepare_ray_diagnostics(graphics_);
         if (!slot.ray_counters)
             slot.ray_counters = std::make_shared<RayCounters>(graphics_);
         counters = slot.ray_counters;
@@ -1161,7 +1191,8 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     bool const ray_traced = technique == Technique::RayTraced;
     list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || options.software_primary ? nullptr : &depth);
     list.ClearRenderTargetView(target, visibility_background.data(), 0U, nullptr);
-    list.SetPipelineState(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get());
+    if (!options.software_primary)
+        list.SetPipelineState(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get());
     if (options.software_primary) {
         std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U,
                                                                         technique == Technique::Soft       ? 2U

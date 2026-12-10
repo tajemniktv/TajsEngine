@@ -298,6 +298,8 @@ struct Workspace::State {
     bool                               meters = false, assets_busy = false;
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
+    std::wstring                       pipeline_status;
+    bool                               pipeline_failed = false;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;
     scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;

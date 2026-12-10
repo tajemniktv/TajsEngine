@@ -44,6 +44,10 @@ public:
                 unsigned material_capacity);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
     void prepare_visibility(ID3D12GraphicsCommandList& list);
+    PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
+        return culling_.poll_pipeline(worker, required, wait);
+    }
+    void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, DepthPyramid const* depth = nullptr,
               bool frustum = true);
     // Prepare after the command slot's fence has completed.
