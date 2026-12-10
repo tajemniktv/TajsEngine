@@ -7,7 +7,7 @@ of project authoring or rendering.
 
 ## System documentation
 
-Use the major system names from the [development board Area taxonomy](development-workflow.md#using-the-board)
+Use the major system names from the [Area field on Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
 as a starting point for folders. Each migrated system has an overview linking to
 its subsystem specs. Keep each contract in one place, link existing references
 until they move, and distinguish implemented behavior from intended design and

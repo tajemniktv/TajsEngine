@@ -14,12 +14,18 @@ copying or editing the source for every placement.
   authored IDs survive serialization; process-local ECS handles do not.
 - An authored Level stores local entities and linked placements with source IDs
   and sparse property overrides. Link resolution creates a transient view.
-  Resolved member identity comes from the owning instance and nested source path;
-  the editor writes edits back through authored operations, not by saving the
-  resolved graph.
+  With one source root, that root resolves to the local placement ID. With
+  multiple roots, the local placement remains a wrapper; resolved source members
+  use IDs derived from the placement and nested source path. Do not rely on the
+  same resolved root ID across a change in source root count. The editor writes
+  edits through authored operations, not by saving the resolved graph.
 - Source structure stays authoritative while linked. A local override affects
   its placement; reverting restores the source value. Detachment deliberately
   converts the placement into local authored entities.
+- Identity and transform belong to the entity, not its component sections. In the
+  Outliner, blank-space Add creates a local root; Add child creates a local
+  entity at its parent's origin where local structure is editable. Inherited
+  members retain source-owned structure.
 - Project authoring owns undo, validation, and revision-checked saves. The
   renderer receives an evaluated snapshot and does not maintain a second
   authored graph. A Level's identity and placement are independent of any open

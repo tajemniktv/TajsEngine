@@ -17,9 +17,10 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 
 ## Using the board
 
-- Use native Priority and Status. Type is optional: assign Feature, Bug, Refactor, Research, Decision or
-  Verification (tests, measurement or audit) when one fits the expected outcome; otherwise leave Type unset.
-  Tickets describe finite work. Priority: Parked means unscheduled.
+- Use Status to show whether work is unscheduled (Backlog) or ready to pick up (Todo).
+  Type is optional. Use Feature for implementation work, including prototypes, and Research for investigation.
+  Keep validation in the owning issue or PR rather than opening a separate Verification ticket. Tickets
+  describe finite work.
 - Area is a project-specific field in Project #8, not an account-wide issue field. Add the ticket to the project
   when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
@@ -27,7 +28,7 @@ changes before editing; do not overwrite another person's or agent's work. Recon
   independently trackable pieces of a finite outcome, and dependencies only for genuine blockers. Split distant
   work when its implementation needs it, not in advance. Use native Duplicate with its canonical issue.
   Status sync can close or reopen issues; change state intentionally. Archived items are existing records.
-- Milestones describe achievable development outcomes. Keep wanted but unscheduled work open with Priority: Parked.
+- Milestones describe achievable development outcomes. Keep wanted but unscheduled work in Backlog.
   Close delivered scopes as Done and scopes no longer planned (including superseded work) as Not planned, or use
   Duplicate where appropriate. Historical evidence in closed tickets is scoped to its recorded revision, not proof
   of current functionality. Do not maintain a separate permanent capability inventory in Issues.

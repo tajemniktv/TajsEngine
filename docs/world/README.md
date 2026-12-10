@@ -1,12 +1,12 @@
 # World
 
-[Architecture](../architecture.md) · [Terminology](../terminology.md)
+[Architecture](../architecture.md)
 
 **Owns:** authored entities and hierarchy, transform evaluation, Level and
 Composition graph semantics, and the boundary between those graphs and
-their consumers. Project owns durable publication; Assets owns reusable
-asset records and bulk data; Renderer consumes an evaluated snapshot rather
-than editing the World.
+their consumers. Assets owns reusable asset records and derived-data caching.
+Project owns durable publication, including authoritative `Bulk/` payloads.
+Renderer consumes an evaluated snapshot rather than editing the World.
 
 ## Subsystems
 
