@@ -63,6 +63,8 @@ def main():
         perform("content.actions", "focus"),
         "key\tEnter",
         "assert\tmenu.browser\trole\tmenu",
+        focused("browser.open"),
+        "assert\tbrowser.rename\tenabled\ttrue",
         "key\tEscape",
         focused("content.actions"),
         perform(level_tile, "focus"),

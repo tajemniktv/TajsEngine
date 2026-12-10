@@ -111,26 +111,31 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         label(dock, "content.title", {.x = 9.F, .y = 3.F, .width = b.width - 20.F, .height = 28.F}, L"Project assets", text, true);
     }
 
-    auto const* mount = content.mount_for(content.folder());
-    float       start = 8.F;
-    if (mount && b.width >= 300.F) {
-        float const sidebar_width = std::clamp(b.width * .26F, 94.F, 170.F);
-        build_content_folders(dock,
-                              {.x = start, .y = toolbar_y, .width = sidebar_width, .height = std::max(0.F, b.height - toolbar_y - 7.F)});
-        start += sidebar_width + 7.F;
-    }
-    auto const  entries = content.entries(native_assets());
-    auto const* selected_entry = content.single_selection();
-    auto const  action_entry =
-        selected_entry
-            ? std::ranges::find_if(entries, [selected_entry](ContentEntry const& entry) { return entry.selection() == *selected_entry; })
-            : entries.end();
     constexpr float options_width = 26.F;
     constexpr float actions_width = 60.F;
+    constexpr float folder_gap = 7.F;
+    constexpr float field_gap = 5.F;
+    constexpr float mounted_search_share = .44F;
+    constexpr float minimum_search_with_sidebar = 92.F;
     auto const      options_x = b.width - options_width - 8.F;
-    auto const      actions_x = options_x - actions_width - 5.F;
-    auto const      search_width = std::min(244.F, std::max(0.F, actions_x - start - 5.F) * (mount ? .44F : 1.F));
-    auto const      search_x = actions_x - search_width - 5.F;
+    auto const      actions_x = options_x - actions_width - field_gap;
+    auto const*     mount = content.mount_for(content.folder());
+    float           start = 8.F;
+    auto const      sidebar_width = std::clamp(b.width * .26F, 94.F, 170.F);
+    auto const      sidebar_end = start + sidebar_width + folder_gap;
+    if (mount && (actions_x - sidebar_end - field_gap) * mounted_search_share >= minimum_search_with_sidebar) {
+        build_content_folders(dock,
+                              {.x = start, .y = toolbar_y, .width = sidebar_width, .height = std::max(0.F, b.height - toolbar_y - 7.F)});
+        start = sidebar_end;
+    }
+    auto const entries = content.entries(native_assets());
+    auto const selected_entry = content.single_selection();
+    auto const action_entry =
+        selected_entry
+            ? std::ranges::find_if(entries, [&selected_entry](ContentEntry const& entry) { return entry.selection() == *selected_entry; })
+            : entries.end();
+    auto const search_width = std::min(244.F, std::max(0.F, actions_x - start - field_gap) * (mount ? mounted_search_share : 1.F));
+    auto const search_x = actions_x - search_width - field_gap;
     if (mount) {
         build_content_navigation(dock, {.x = start, .y = toolbar_y, .width = std::max(0.F, search_x - start - 5.F), .height = 25.F},
                                  *mount);
