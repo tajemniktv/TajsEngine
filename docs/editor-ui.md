@@ -102,7 +102,7 @@ Choose **Refresh content** in the **…** menu to pick up changes written by ano
 
 Save drafts before renaming or moving a folder that contains native documents. Open Levels and native asset references follow the move. Use the individual asset and Level commands to duplicate or delete native documents. A source file moved with its folder may need **Relink source** before reimport.
 
-In Content, right-click an entry or focus it and press **Shift+F10** or the **Menu** key to open its actions. **Space** selects the focused entry; the toolbar's **Actions** button opens the same menu for the selected item. **Escape** closes the menu and returns focus to the control that opened it.
+In Content, right-click an entry or focus it and press **Shift+F10** or the **Menu** key to open its actions. **Space** selects the focused entry; the toolbar's **Actions** button opens the same menu for a single selected item in the current results. Filtering the item out disables Actions until it is visible again. **Escape** closes the menu and returns focus to the control that opened it.
 
 Drag an asset from Content to see its thumbnail and the drop action. A mesh or Composition shows a placement outline in the Level viewport. Materials preview on the hovered mesh surface or material slot. Textures preview on compatible bindings, and environment textures preview in the Level viewport or an environment slot. Drop to apply the edit, or press Escape to cancel. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB, OBJ, static FBX, and supported images.
 

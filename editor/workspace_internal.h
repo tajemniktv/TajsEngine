@@ -226,6 +226,9 @@ struct Workspace::State {
     void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries);
     void open_content_entry(ContentEntry const& entry);
     void open_content_item_actions(ContentEntry const& entry, Box anchor);
+    [[nodiscard]] std::vector<ui::MenuItem> content_file_actions(ContentEntry const& entry);
+    void append_content_removal_actions(std::vector<ui::MenuItem>& actions, ContentEntry const& entry);
+    void confirm_content_removal(ContentEntry const& entry, assets::AssetId replacement = {});
     void open_content_options(Box anchor, bool grid);
     void open_content_create(Box anchor);
     struct AssetDropTarget {

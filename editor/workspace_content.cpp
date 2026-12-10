@@ -326,17 +326,19 @@ void Workspace::State::open_content_entry(ContentEntry const& entry) {
 }
 
 void Workspace::State::open_content_item_actions(ContentEntry const& entry, Box anchor) {
-    auto const open = [this, entry] { open_content_entry(entry); };
-    bool const mounted = content.mount_for(content.folder()) != nullptr;
-    if (entry.kind == ContentEntryKind::Asset) {
-        if (auto const* record = native_assets().find(entry.id)) {
-            open_asset_actions(*record, anchor);
-        }
+    if (entry.kind != ContentEntryKind::Asset) {
+        open_menu("menu.browser", anchor, content_file_actions(entry));
         return;
     }
-    if (!mounted) {
-        open_menu("menu.browser", anchor, {{.id = "browser.open", .label = L"Open", .choose = open}});
-        return;
+    if (auto const* record = native_assets().find(entry.id)) {
+        open_asset_actions(*record, anchor);
+    }
+}
+
+std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry const& entry) {
+    auto const open = [this, entry] { open_content_entry(entry); };
+    if (!content.mount_for(content.folder())) {
+        return {{.id = "browser.open", .label = L"Open", .choose = open}};
     }
     bool const level = entry.kind == ContentEntryKind::Level;
     auto const prompt = [this, entry](std::wstring title, std::wstring initial, AssetAction action, std::string property = {}) {
@@ -364,33 +366,39 @@ void Workspace::State::open_content_item_actions(ContentEntry const& entry, Box 
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                               level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                                    }}};
-    auto const            confirm = [this, entry, level](assets::AssetId replacement = {}) {
-        auto& prompt = modal.emplace();
-        prompt.title = L"Delete project content";
-        prompt.message = L"Delete \u201C" + entry.name + L"\u201D from the project?";
-        prompt.confirm_button = L"Delete";
-        prompt.respond = [this, entry, level, replacement](unsigned choice) {
-            if (choice == 0U) {
-                send_asset({.action = level ? AssetAction::DeleteLevel : AssetAction::BrowseDelete,
-                            .asset = entry.id,
-                            .reference = replacement,
-                            .path = entry.path});
-            }
-        };
-        request();
-    };
-    if (level && entry.id == content.startup()) {
-        for (auto const& other : content.levels()) {
-            if (other.metadata.id != entry.id && other.metadata.revision != 0ULL) {
-                actions.push_back({.id = "browser.replace_startup." + assets::asset_id_string(other.metadata.id),
-                                   .label = L"Delete and start in " + wide(other.metadata.name),
-                                   .choose = [confirm, id = other.metadata.id] { confirm(id); }});
-            }
-        }
-    } else {
-        actions.push_back({.id = "browser.delete", .label = L"Delete…", .choose = [confirm] { confirm(); }});
+    append_content_removal_actions(actions, entry);
+    return actions;
+}
+
+void Workspace::State::append_content_removal_actions(std::vector<ui::MenuItem>& actions, ContentEntry const& entry) {
+    if (entry.kind != ContentEntryKind::Level || entry.id != content.startup()) {
+        actions.push_back({.id = "browser.delete", .label = L"Delete…", .choose = [this, entry] { confirm_content_removal(entry); }});
+        return;
     }
-    open_menu("menu.browser", anchor, std::move(actions));
+    for (auto const& other : content.levels()) {
+        if (other.metadata.id == entry.id || other.metadata.revision == 0ULL) {
+            continue;
+        }
+        actions.push_back({.id = "browser.replace_startup." + assets::asset_id_string(other.metadata.id),
+                           .label = L"Delete and start in " + wide(other.metadata.name),
+                           .choose = [this, entry, id = other.metadata.id] { confirm_content_removal(entry, id); }});
+    }
+}
+
+void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets::AssetId replacement) {
+    auto& prompt = modal.emplace();
+    prompt.title = L"Delete project content";
+    prompt.message = L"Delete \u201C" + entry.name + L"\u201D from the project?";
+    prompt.confirm_button = L"Delete";
+    prompt.respond = [this, entry, replacement](unsigned choice) {
+        if (choice == 0U) {
+            send_asset({.action = entry.kind == ContentEntryKind::Level ? AssetAction::DeleteLevel : AssetAction::BrowseDelete,
+                        .asset = entry.id,
+                        .reference = replacement,
+                        .path = entry.path});
+        }
+    };
+    request();
 }
 
 void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries) {
