@@ -285,14 +285,16 @@ private:
     };
 
     struct LevelRuntime {
-        LevelViewport                 viewport;
-        LevelTransformGesture         gesture;
-        std::optional<Bounds>         selection_bounds;
-        std::optional<XMFLOAT4X4>     selection_world;
-        std::vector<OverlayTriangle>  overlay;
-        std::optional<TerrainGesture> terrain_gesture;
-        std::optional<XMFLOAT2>       terrain_cursor;
-        std::uint64_t                 terrain_preview_revision = 0;
+        LevelViewport                                viewport;
+        LevelTransformGesture                        gesture;
+        std::optional<Bounds>                        selection_bounds;
+        std::optional<XMFLOAT4X4>                    selection_world;
+        std::vector<OverlayTriangle>                 overlay;
+        std::optional<TerrainGesture>                terrain_gesture;
+        std::optional<XMFLOAT2>                      terrain_cursor;
+        std::uint64_t                                terrain_preview_revision = 0;
+        std::shared_ptr<assets::TerrainSource const> terrain_fill_source{};
+        std::shared_ptr<assets::MeshAsset const>     terrain_fill_mesh{};
     };
 
     struct GraphProjection {
@@ -961,8 +963,9 @@ private:
                 if (auto const target = terrain_target()) {
                     auto const& stroke = runtime.terrain_gesture;
                     auto const& source = stroke && stroke->preview ? stroke->preview : target->source;
-                    draw_terrain_brush(*source, target->transform, *runtime.terrain_cursor,
-                                       stroke ? stroke->brush.radius_m : level_view().terrain_brush.radius_m, stroke.has_value(),
+                    auto const& brush = stroke ? stroke->brush : level_view().terrain_brush;
+                    draw_terrain_brush(*source, target->transform, *runtime.terrain_cursor, brush.radius_m, stroke.has_value(),
+                                       brush.mode == assets::TerrainBrushMode::Cut || brush.mode == assets::TerrainBrushMode::Fill,
                                        level_view().camera, extent, overlay);
                 }
             }
@@ -2806,7 +2809,22 @@ private:
             level_runtime().selection_bounds =
                 entity_bounds(level_runtime().viewport.world(), level_document(), transforms, static_cast<std::size_t>(index));
             XMStoreFloat4x4(&level_runtime().selection_world.emplace(), world);
-            level_view().terrain_sculpt_available = terrain_target().has_value();
+            if (auto const terrain = terrain_target()) {
+                level_view().terrain_sculpt_available = true;
+                if (!terrain->source->cutout_cells.empty() &&
+                    std::ranges::none_of(level_runtime().viewport.world().sections,
+                                         [&](auto const& section) { return section.id == terrain->entity; })) {
+                    // A fully cut terrain is still selectable and frameable in the Outliner.
+                    auto const* mesh = project_.session().database()->find(terrain->asset)->get<assets::StaticMeshAsset>();
+                    auto        bounds = scene::mesh_bounds(*mesh->primitives.front().mesh, world);
+                    for (auto const& primitive : mesh->primitives) {
+                        auto const chunk = scene::mesh_bounds(*primitive.mesh, world);
+                        XMStoreFloat3(&bounds.min, XMVectorMin(XMLoadFloat3(&bounds.min), XMLoadFloat3(&chunk.min)));
+                        XMStoreFloat3(&bounds.max, XMVectorMax(XMLoadFloat3(&bounds.max), XMLoadFloat3(&chunk.max)));
+                    }
+                    level_runtime().selection_bounds = bounds;
+                }
+            }
         }
     }
 
@@ -3305,6 +3323,50 @@ private:
             runtime.terrain_gesture.reset();
             runtime.viewport.invalidate_overlay();
         }
+        runtime.terrain_fill_source.reset();
+        runtime.terrain_fill_mesh.reset();
+    }
+
+    std::optional<XMFLOAT3> terrain_hit(TerrainTarget const& target, assets::TerrainBrushMode mode, ui::Point point, ui::Rect bounds) {
+        if (!bounds.contains(point)) {
+            return std::nullopt;
+        }
+        auto&                                            runtime = level_runtime();
+        std::optional<scene::EvaluatedStaticMeshSection> edit_surface;
+        if (mode == assets::TerrainBrushMode::Fill && !target.source->cutout_cells.empty()) {
+            if (runtime.terrain_fill_source != target.source) {
+                auto backing = *target.source;
+                backing.cutout_cells.clear();
+                runtime.terrain_fill_mesh = assets::build_terrain_mesh(backing);
+                runtime.terrain_fill_source = target.source;
+            }
+            edit_surface.emplace(scene::EvaluatedStaticMeshSection{
+                .mesh = runtime.terrain_fill_mesh, .transform = target.transform, .material = {}, .bounds = {}, .id = target.entity});
+        }
+        XMFLOAT3 world{};
+        // The renderer-only preview leaves the fine picking surface frozen for the gesture.
+        if (pick_object(runtime.viewport.world(), level_view().camera, point.x - bounds.x - .5F, point.y - bounds.y - .5F, bounds.width,
+                        bounds.height, nullptr, &world, edit_surface ? &*edit_surface : nullptr) != target.entity) {
+            return std::nullopt;
+        }
+        auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&target.transform));
+        XMFLOAT3   hit{};
+        XMStoreFloat3(&hit, XMVector3TransformCoord(XMLoadFloat3(&world), inverse));
+        return std::isfinite(hit.x) && std::isfinite(hit.y) && std::isfinite(hit.z) ? std::optional{hit} : std::nullopt;
+    }
+
+    static assets::TerrainBrushMode terrain_brush_mode(assets::TerrainBrushMode mode, ui::InputEvent const& event) {
+        using enum assets::TerrainBrushMode;
+        if (mode == Cut || mode == Fill) {
+            return !event.control ? mode : mode == Cut ? Fill : Cut;
+        }
+        if (event.shift) {
+            return Smooth;
+        }
+        if (event.control && (mode == Raise || mode == Lower)) {
+            return mode == Raise ? Lower : Raise;
+        }
+        return mode;
     }
 
     void update_terrain_preview() {
@@ -3371,20 +3433,17 @@ private:
             cancel_terrain_gesture();
             return Release;
         }
-        auto const&             camera = level_view().camera;
+        auto brush = stroke ? stroke->brush : level_view().terrain_brush;
+        if (!stroke) {
+            brush.mode = terrain_brush_mode(brush.mode, event);
+        }
         std::optional<XMFLOAT3> local;
-        if (bounds.contains(event.position)) {
-            XMFLOAT3 world{};
-            // The renderer-only preview leaves the fine picking surface frozen for the gesture.
-            if (pick_object(runtime.viewport.world(), camera, event.position.x - bounds.x - .5F, event.position.y - bounds.y - .5F,
-                            bounds.width, bounds.height, nullptr, &world) == placement.entity) {
-                auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&placement.transform));
-                XMFLOAT3   hit{};
-                XMStoreFloat3(&hit, XMVector3TransformCoord(XMLoadFloat3(&world), inverse));
-                if (std::isfinite(hit.x) && std::isfinite(hit.y) && std::isfinite(hit.z)) {
-                    local = hit;
-                }
-            }
+        try {
+            local = terrain_hit(placement, brush.mode, event.position, bounds);
+        } catch (std::exception const& error) {
+            cancel_terrain_gesture();
+            context_workspace().set_status(wide(error.what()));
+            return Release;
         }
         auto const cursor = local ? std::optional{XMFLOAT2{local->x, local->z}} : std::nullopt;
         if (cursor || runtime.terrain_cursor) {
@@ -3395,16 +3454,9 @@ private:
             if (!local) {
                 return Handled;
             }
-            auto brush = level_view().terrain_brush;
-            if (event.control && brush.mode == assets::TerrainBrushMode::Flatten) {
+            if (event.control && level_view().terrain_brush.mode == assets::TerrainBrushMode::Flatten) {
                 level_view().terrain_brush.target_height_m = local->y;
                 return Handled;
-            }
-            if (event.shift) {
-                brush.mode = assets::TerrainBrushMode::Smooth;
-            } else if (event.control && (brush.mode == assets::TerrainBrushMode::Raise || brush.mode == assets::TerrainBrushMode::Lower)) {
-                brush.mode =
-                    brush.mode == assets::TerrainBrushMode::Raise ? assets::TerrainBrushMode::Lower : assets::TerrainBrushMode::Raise;
             }
             stroke.emplace(*target, brush);
         }

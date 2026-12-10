@@ -226,6 +226,29 @@ def main():
         label(terrain_tab, terrain_saved["name"]), "snapshot\tSculpted terrain and placement reopen",
     ])
     assert terrain_path.read_bytes() == reopened
+    execute("cut-viewport-terrain", [
+        *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.4"), value("viewport.terrain.mode.4", "On"),
+        perform("viewport.terrain.radius", "set-value", "3 m"),
+        pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+    ])
+    cutout_source = read(terrain_path)["payload"]["terrain"]
+    cutout_bulk = project.parent / "Bulk" / (cutout_source["cutout_cells_u8"]["sha256"] + ".bin")
+    assert cutout_source["version"] == 3 and cutout_source["heights_f32le"] == viewport_source["heights_f32le"]
+    assert sha256(cutout_bulk) == cutout_source["cutout_cells_u8"]["sha256"]
+    cutouts = cutout_bulk.read_bytes()
+    assert len(cutouts) == 32 * 24 and 10 < sum(cutouts) < len(cutouts) and set(cutouts) == {0, 1}
+    execute("fill-reopened-cutout", [
+        *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.5"), value("viewport.terrain.mode.5", "On"),
+        perform("viewport.terrain.radius", "set-value", "5 m"),
+        pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+    ])
+    assert read(terrain_path)["payload"]["terrain"] == viewport_source, "Fill must restore the surface without modifying heights"
     assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Level"
     assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
@@ -233,12 +256,13 @@ def main():
               "project": str(project), "phases": phases,
               "terrain": {"id": terrain_saved["id"], "chunks": 12, "source": source,
                           "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)],
-                          "viewport_source": viewport_source, "viewport_changed_samples": changed},
+                          "viewport_source": viewport_source, "viewport_changed_samples": changed, "cut_cells": sum(cutouts)},
               "sky": {"id": sky["id"], "source": sky_saved},
               "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged": True}
     (run / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("PASS terrain: captured preview across frames, outside capture, one Undo/Redo, Escape/cancel, chunk/LOD edits, native reopen.", flush=True)
     print("PASS viewport terrain: live preview, gap capture, one Undo/Redo, Escape/cancel, Level and asset reopen.", flush=True)
+    print("PASS terrain cutouts: live preview, one Undo/Redo, native save and fill after reopen.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
 
 

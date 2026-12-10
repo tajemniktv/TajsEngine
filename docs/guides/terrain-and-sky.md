@@ -48,6 +48,14 @@ gesture. The preview affects every placement of the asset in that viewport.
 Undo and Redo change the shared heightfield in one step. Save the project to
 keep the stroke when reopening the Level.
 
+Use **Cut** to open holes for cave meshes, entrances or trenches. **Fill**
+restores the original height surface through a cutout. Control temporarily swaps
+Cut and Fill. The brush acts on the cells it overlaps and keeps their height
+samples. Terrain with cut cells keeps full detail in the affected chunks so the
+same opening reaches picking, raster, rays and mesh-triangle collision.
+When changing the grid resolution, the new cell centers sample the old cutout
+map. For a completely cut terrain, select it in the Outliner before filling.
+
 Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
 quarter of the radius along the pointer polyline, with both endpoints included,
 so extra pointer events on the same path do not change the result. Smooth reads
@@ -189,6 +197,10 @@ Version-one terrain reopens as one full-resolution chunk with LOD disabled, so
 loading existing content preserves its original section layout and detail.
 Derived LODs are regenerated from the source and are not independent authoring
 data.
+
+Terrain with cutouts uses recipe version three. A hashed row-major byte map
+records the cut cells. An entirely filled terrain uses version two again,
+including the same height data.
 
 `assets.terrain_geometry` checks partial and thin grids, upward winding, complete
 area coverage, mixed-LOD seam segments, finite derivative frames, conservative

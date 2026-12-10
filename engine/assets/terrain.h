@@ -23,11 +23,14 @@ struct TerrainSource {
     // sample grid. Zero screen error explicitly selects full geometry.
     unsigned chunk_cells = 64U;
     float    lod_error_pixels = 2.0F;
+    // Empty denotes a continuous surface. A value of one removes both
+    // triangles of the corresponding cell in row-major order.
+    std::vector<std::uint8_t> cutout_cells{};
 
     bool operator==(TerrainSource const&) const = default;
 };
 
-enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten };
+enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill };
 
 struct TerrainBrush {
     TerrainBrushMode mode = TerrainBrushMode::Raise;
@@ -56,8 +59,11 @@ struct TerrainChunkGeometry {
 struct StaticMeshAsset;
 
 void validate_terrain(TerrainSource const& source);
+[[nodiscard]] inline bool terrain_cell_cutout(TerrainSource const& source, unsigned column, unsigned row) {
+    return !source.cutout_cells.empty() && source.cutout_cells[static_cast<std::size_t>(row) * (source.columns - 1U) + column] != 0;
+}
 // The height of the authored fine triangles in local metres for a validated source.
-std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m);
+std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m, bool include_cutouts = false);
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source);
 std::vector<std::shared_ptr<TerrainChunkGeometry const>>
 build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_source = nullptr,

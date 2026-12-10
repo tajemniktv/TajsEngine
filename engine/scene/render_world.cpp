@@ -71,14 +71,18 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
     unsigned section = 0U;
     for (auto const& resolved : primitives) {
         auto const& primitive = *resolved.primitive;
-        auto        mesh = animation ? animation->mesh(entity, section, primitive.mesh, transforms, world_space) : primitive.mesh;
+        auto const  index = section++;
+        if (primitive.terrain_lods && primitive.mesh->indices.empty()) {
+            continue;
+        }
+        auto        mesh = animation ? animation->mesh(entity, index, primitive.mesh, transforms, world_space) : primitive.mesh;
         auto const& material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
         add_section(world, {.mesh = mesh,
                             .transform = placement,
                             .material = material,
                             .bounds = mesh_bounds(*mesh, transform, mesh == primitive.mesh && primitive.cylindrical_bounds),
                             .id = entity,
-                            .primitive = section++,
+                            .primitive = index,
                             .authored_outward_normals = primitive.authored_outward_normals,
                             .casts_shadows = component.casts_shadows,
                             .terrain_lods = mesh == primitive.mesh ? primitive.terrain_lods : nullptr,

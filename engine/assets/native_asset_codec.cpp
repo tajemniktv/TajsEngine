@@ -484,7 +484,7 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
 
 Json write_terrain(TerrainSource const& source, std::filesystem::path const& project_root) {
     validate_terrain(source);
-    Json result{{"version", 2U},
+    Json result{{"version", source.cutout_cells.empty() ? 2U : 3U},
                 {"columns", source.columns},
                 {"rows", source.rows},
                 {"width_m", source.width_m},
@@ -503,12 +503,15 @@ Json write_terrain(TerrainSource const& source, std::filesystem::path const& pro
         }
         result["heights_f32le"] = publish_bulk(project_root, bytes);
     }
+    if (!source.cutout_cells.empty()) {
+        result["cutout_cells_u8"] = publish_bulk(project_root, source.cutout_cells);
+    }
     return result;
 }
 
 TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& project_root) {
-    auto const version = read_unsigned(recipe.at("version"), 2U);
-    if (version != 1U && version != 2U) {
+    auto const version = read_unsigned(recipe.at("version"), 3U);
+    if (version == 0U) {
         throw std::runtime_error("Unsupported native terrain recipe version.");
     }
     TerrainSource source{.columns = static_cast<unsigned>(read_unsigned(recipe.at("columns"), 1025U)),
@@ -535,8 +538,14 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
             }
             source.heights[index] = std::bit_cast<float>(bits);
         }
-        validate_terrain(source);
     }
+    if (version == 3U) {
+        source.cutout_cells = load_bulk(project_root, recipe.at("cutout_cells_u8"));
+        if (source.cutout_cells.empty()) {
+            throw std::runtime_error("A version-three terrain recipe requires its cell map.");
+        }
+    }
+    validate_terrain(source);
     return source;
 }
 
@@ -646,9 +655,11 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
     if (asset.slots.empty() || section_data.empty()) {
         throw std::runtime_error("A native mesh needs geometry and material slots.");
     }
+    auto const       recipe = payload.find("terrain");
+    auto             source = recipe != payload.end() ? std::optional{read_terrain(*recipe, project_root)} : std::nullopt;
     auto             bytes = load_bulk(project_root, payload.at("geometry"));
     std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
-    auto             geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version));
+    auto geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version), source && !source->cutout_cells.empty());
     if (geometry.size() != section_data.size()) {
         throw std::runtime_error("Native mesh geometry and section counts disagree.");
     }
@@ -669,17 +680,16 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
                                         .cylindrical_bounds = section.value("unit_cylinder_bounds", false)});
         }
     }
-    if (auto const recipe = payload.find("terrain"); recipe != payload.end()) {
-        auto       source = read_terrain(*recipe, project_root);
-        auto const columns = (source.columns - 2U) / source.chunk_cells + 1U;
-        auto const rows = (source.rows - 2U) / source.chunk_cells + 1U;
+    if (source) {
+        auto const columns = (source->columns - 2U) / source->chunk_cells + 1U;
+        auto const rows = (source->rows - 2U) / source->chunk_cells + 1U;
         if (asset.slots.size() != 1U || asset.primitives.size() != static_cast<std::size_t>(columns) * rows ||
             std::ranges::any_of(asset.primitives, [](auto const& primitive) { return primitive.slot != 0U; })) {
             throw std::runtime_error("A native terrain must retain its complete chunk grid and one shared material slot.");
         }
         // The recipe is authoritative. Regeneration prevents stale cached mesh
         // data from silently disagreeing with the editable heightfield.
-        rebuild_terrain_geometry(asset, std::move(source));
+        rebuild_terrain_geometry(asset, std::move(*source));
     }
     return asset;
 }

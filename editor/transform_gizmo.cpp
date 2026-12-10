@@ -367,10 +367,11 @@ void draw_view_orientation(scene::Camera const& camera, XMFLOAT2 viewport, std::
 }
 
 void draw_terrain_brush(assets::TerrainSource const& source, XMFLOAT4X4 const& transform, XMFLOAT2 center, float radius, bool stroking,
-                        scene::Camera const& camera, XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles) {
+                        bool cutout_tool, scene::Camera const& camera, XMFLOAT2 viewport,
+                        std::vector<renderer::OverlayTriangle>& triangles) {
     auto const local_to_clip = XMLoadFloat4x4(&transform) * camera.view() * camera.projection(viewport.x / viewport.y);
     auto const project_point = [&](float x, float z) -> std::optional<XMFLOAT2> {
-        auto const height = assets::terrain_surface_height(source, x, z);
+        auto const height = assets::terrain_surface_height(source, x, z, cutout_tool);
         return height ? project(XMVectorSet(x, *height, z, 1.F), local_to_clip, viewport) : std::nullopt;
     };
     auto const   color = stroking ? highlight : center_color;

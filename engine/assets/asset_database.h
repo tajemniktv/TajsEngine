@@ -243,5 +243,6 @@ private:
 };
 
 void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset);
-std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size, unsigned version = 3U);
+std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size, unsigned version = 3U,
+                                                                    bool allow_terrain_cutouts = false);
 } // namespace tajs::assets

@@ -85,10 +85,11 @@ template <class V> bool finite_vector(V const& value) {
     return true;
 }
 
-void check_mesh(MeshAsset const& mesh) {
+void check_mesh(MeshAsset const& mesh, bool allow_terrain_cutouts = false) {
     validate_mesh_deformation(mesh);
     auto const primitive_size = vertices_per_primitive(mesh.topology);
-    if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() || mesh.indices.empty() ||
+    if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() ||
+        (mesh.indices.empty() && (!allow_terrain_cutouts || mesh.topology != MeshTopology::Triangles)) ||
         mesh.indices.size() % primitive_size != 0U || mesh.texcoord_mask > 3 || mesh.tangent_texcoord > 1U || !finite_vector(mesh.min) ||
         !finite_vector(mesh.max) || mesh.min.x > mesh.max.x || mesh.min.y > mesh.max.y || mesh.min.z > mesh.max.z ||
         std::ranges::any_of(mesh.indices, [&](auto const index) { return index >= mesh.vertices.size(); }) ||
@@ -151,10 +152,24 @@ void check_payload(AssetPayload const& payload) {
                             throw std::invalid_argument(
                                 "Terrain geometry must retain its full-resolution source and stable chunk identity.");
                         }
+                        if (!source.cutout_cells.empty()) {
+                            std::size_t active_cells = 0;
+                            for (unsigned row = chunk->first_row; row < chunk->first_row + chunk->cell_rows; ++row) {
+                                for (unsigned col = chunk->first_column; col < chunk->first_column + chunk->cell_columns; ++col) {
+                                    active_cells += !terrain_cell_cutout(source, col, row);
+                                }
+                            }
+                            if (!primitive.mesh || primitive.mesh->indices.size() != active_cells * 6U ||
+                                (active_cells != static_cast<std::size_t>(chunk->cell_columns) * chunk->cell_rows &&
+                                 chunk->levels.size() != 1U)) {
+                                throw std::invalid_argument("Terrain cutouts must use the matching fine cell topology.");
+                            }
+                        }
                         float previous_error = 0;
                         for (auto const& level : chunk->levels) {
-                            if (!level.mesh || level.mesh->topology != MeshTopology::Triangles || level.mesh->indices.empty() ||
-                                !std::isfinite(level.maximum_error_m) || level.maximum_error_m < previous_error) {
+                            if (!level.mesh || level.mesh->topology != MeshTopology::Triangles ||
+                                (level.mesh->indices.empty() && source.cutout_cells.empty()) || !std::isfinite(level.maximum_error_m) ||
+                                level.maximum_error_m < previous_error) {
                                 throw std::invalid_argument("Terrain LODs need triangle geometry and finite conservative error bounds.");
                             }
                             previous_error = level.maximum_error_m;
@@ -182,7 +197,7 @@ void check_payload(AssetPayload const& payload) {
                     if (!primitive.mesh || primitive.slot >= asset.slots.size()) {
                         throw std::invalid_argument("A static mesh primitive references an invalid material slot.");
                     }
-                    check_mesh(*primitive.mesh);
+                    check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
                 }
                 std::unordered_set<std::string_view> variants;
                 for (auto const& variant : asset.variants) {
@@ -434,7 +449,12 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
         maximum = {std::max(maximum.x, mesh.max.x), std::max(maximum.y, mesh.max.y), std::max(maximum.z, mesh.max.z)};
     }
     if (asset.collision == SharedCollision::MeshTriangles) {
-        return SharedCollisionGeometry{.minimum = minimum, .maximum = maximum, .triangles = asset.primitives};
+        auto triangles = asset.primitives;
+        std::erase_if(triangles, [](auto const& primitive) { return primitive.mesh->indices.empty(); });
+        if (triangles.empty()) {
+            return std::nullopt;
+        }
+        return SharedCollisionGeometry{.minimum = minimum, .maximum = maximum, .triangles = std::move(triangles)};
     }
     auto const padding = asset.collision_padding_m;
     return SharedCollisionGeometry{.minimum = {minimum.x - padding, minimum.y - padding, minimum.z - padding},
@@ -1149,12 +1169,13 @@ void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset) 
         if (!primitive.mesh) {
             throw std::invalid_argument("A static mesh primitive is missing geometry.");
         }
-        check_mesh(*primitive.mesh);
+        check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
         write_mesh_geometry(writer, *primitive.mesh);
     }
 }
 
-std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version) {
+std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version,
+                                                                    bool allow_terrain_cutouts) {
     if (version != 1U && version != 2U && version != 3U) {
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
@@ -1162,7 +1183,7 @@ std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream
     std::vector<std::shared_ptr<MeshAsset const>> meshes(reader.count(43U));
     for (auto& mesh : meshes) {
         mesh = read_mesh_geometry(reader, version);
-        check_mesh(*mesh);
+        check_mesh(*mesh, allow_terrain_cutouts);
     }
     if (!reader.at_end()) {
         throw std::runtime_error("Unexpected trailing data in static mesh geometry.");

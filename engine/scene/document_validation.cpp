@@ -36,7 +36,7 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
         }
         auto const placement = resolve_static_mesh_placement(id, *component, database);
         for (auto const& primitive : placement.mesh.primitives) {
-            if (!primitive.mesh || primitive.mesh->indices.empty()) {
+            if (!primitive.mesh || (primitive.mesh->indices.empty() && !placement.mesh.terrain)) {
                 throw std::invalid_argument("A mesh placement needs triangle geometry.");
             }
             auto const id = placement.materials.at(primitive.slot);

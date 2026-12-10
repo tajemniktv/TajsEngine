@@ -701,6 +701,8 @@ void Workspace::State::build_viewport(Item& root) {
     if (level && level->terrain_sculpt_available) {
         float const width = sculpt ? std::min(300.F, available) : 90.F;
         bool const  flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
+        bool const  cutout =
+            level->terrain_brush.mode == assets::TerrainBrushMode::Cut || level->terrain_brush.mode == assets::TerrainBrushMode::Fill;
         float const height = sculpt ? (flatten ? 134.F : 98.F) : band;
         float const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
         auto& terrain = group("viewport.terrain", {.x = left, .y = bottom - height, .width = width, .height = height}, L"Terrain sculpt");
@@ -717,7 +719,7 @@ void Workspace::State::build_viewport(Item& root) {
         style_button(toggle, Icon::None, sculpt);
         tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
         if (sculpt) {
-            constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};
+            constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill"};
             float const          mode_width = (width - 6.F) / static_cast<float>(modes.size());
             for (std::size_t index = 0; index < modes.size(); ++index) {
                 auto const mode = static_cast<assets::TerrainBrushMode>(index);
@@ -731,6 +733,11 @@ void Workspace::State::build_viewport(Item& root) {
                     },
                     true, false, Role::Toggle, active ? L"On" : L"Off");
                 style_button(mode_button, Icon::None, active);
+                if (mode == assets::TerrainBrushMode::Cut || mode == assets::TerrainBrushMode::Fill) {
+                    tooltips[mode_button.id] = mode == assets::TerrainBrushMode::Cut
+                                                   ? L"Cut holes through the terrain. Control-drag fills them."
+                                                   : L"Fill terrain cutouts. Control-drag cuts new holes.";
+                }
             }
             auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
                 auto const key = "viewport.terrain." + id;
@@ -750,8 +757,10 @@ void Workspace::State::build_viewport(Item& root) {
             };
             float const field_width = (width - 12.F) * .5F;
             field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = 60.F, .width = field_width});
-            field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
-                  {.x = 9.F + field_width, .y = 60.F, .width = field_width});
+            if (!cutout) {
+                field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
+                      {.x = 9.F + field_width, .y = 60.F, .width = field_width});
+            }
             if (flatten) {
                 field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = 96.F, .width = field_width});
                 tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";

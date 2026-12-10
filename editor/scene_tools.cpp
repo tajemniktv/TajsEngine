@@ -317,7 +317,8 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 }
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                            float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position) {
+                            float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
+                            scene::EvaluatedStaticMeshSection const* edit_surface) {
     if (primitive) {
         primitive->reset();
     }
@@ -338,7 +339,13 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
             }
         }
     };
+    if (edit_surface) {
+        consider(edit_surface->id, section_hit(ray, *edit_surface, coverage), std::nullopt);
+    }
     for (auto const& section : world.sections) {
+        if (edit_surface && section.id == edit_surface->id) {
+            continue;
+        }
         consider(section.id,
                  section.mesh->topology == assets::MeshTopology::Triangles
                      ? section_hit(ray, section, coverage)

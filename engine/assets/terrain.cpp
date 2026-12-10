@@ -58,6 +58,10 @@ void validate_terrain(TerrainSource const& source) {
         !std::ranges::all_of(source.heights, [](float value) { return std::isfinite(value) && std::abs(value) <= 10'000.0F; })) {
         throw std::invalid_argument("Terrain dimensions and heights must be finite and within supported scene ranges.");
     }
+    if (!source.cutout_cells.empty() && (source.cutout_cells.size() != static_cast<std::size_t>(source.columns - 1U) * (source.rows - 1U) ||
+                                         !std::ranges::all_of(source.cutout_cells, [](auto cell) { return cell <= 1U; }))) {
+        throw std::invalid_argument("A terrain cutout map needs one binary value per cell.");
+    }
 }
 
 TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsigned rows) {
@@ -66,7 +70,23 @@ TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsi
     result.columns = columns;
     result.rows = rows;
     result.heights.clear();
+    result.cutout_cells.clear();
     validate_terrain(result);
+    if (!source.cutout_cells.empty()) {
+        auto const index = [](unsigned cell, unsigned cells, unsigned source_cells) {
+            return ((2U * cell + 1U) * source_cells) / (2U * cells);
+        };
+        for (unsigned z = 0; z + 1U < rows; ++z) {
+            for (unsigned x = 0; x + 1U < columns; ++x) {
+                if (terrain_cell_cutout(source, index(x, columns - 1U, source.columns - 1U), index(z, rows - 1U, source.rows - 1U))) {
+                    if (result.cutout_cells.empty()) {
+                        result.cutout_cells.resize(static_cast<std::size_t>(columns - 1U) * (rows - 1U));
+                    }
+                    result.cutout_cells[static_cast<std::size_t>(z) * (columns - 1U) + x] = 1U;
+                }
+            }
+        }
+    }
     if (source.heights.empty()) {
         return result;
     }
@@ -99,7 +119,7 @@ namespace {
 void validate_brush(TerrainBrush const& brush) {
     if (!std::isfinite(brush.x_m) || !std::isfinite(brush.z_m) || !std::isfinite(brush.radius_m) || brush.radius_m <= 0.0F ||
         !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m) ||
-        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Flatten) {
+        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Fill) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
     }
 }
@@ -125,9 +145,42 @@ BrushBounds brush_bounds(TerrainSource const& source, TerrainBrush const& brush)
     return result;
 }
 
+bool apply_cutout_dab(TerrainSource& source, TerrainBrush const& brush, BrushBounds const& bounds) {
+    auto const cut = brush.mode == TerrainBrushMode::Cut;
+    auto const columns = source.columns - 1U;
+    auto const rows = source.rows - 1U;
+    auto const step_x = static_cast<double>(source.width_m) / columns;
+    auto const step_z = static_cast<double>(source.depth_m) / rows;
+    bool       changed = false;
+    for (unsigned z = bounds.first_z; z < std::min(bounds.end_z, rows); ++z) {
+        for (unsigned x = bounds.first_x; x < std::min(bounds.end_x, columns); ++x) {
+            auto const dx = (x + .5) * step_x - source.width_m * .5 - brush.x_m;
+            auto const dz = (z + .5) * step_z - source.depth_m * .5 - brush.z_m;
+            // Brush overlap with the cell rectangle also permits editing with a brush
+            // smaller than a cell. Touching only its boundary leaves the cell intact.
+            if (std::hypot(std::max(0.0, std::abs(dx) - step_x * .5), std::max(0.0, std::abs(dz) - step_z * .5)) >= brush.radius_m ||
+                terrain_cell_cutout(source, x, z) == cut) {
+                continue;
+            }
+            if (source.cutout_cells.empty()) {
+                source.cutout_cells.resize(static_cast<std::size_t>(columns) * rows);
+            }
+            source.cutout_cells[static_cast<std::size_t>(z) * columns + x] = static_cast<std::uint8_t>(cut);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
     auto const bounds = brush_bounds(source, brush);
-    if (bounds.samples == 0U || brush.strength_m == 0.0F) {
+    if (bounds.samples == 0U) {
+        return false;
+    }
+    if (brush.mode == TerrainBrushMode::Cut || brush.mode == TerrainBrushMode::Fill) {
+        return apply_cutout_dab(source, brush, bounds);
+    }
+    if (brush.strength_m == 0.0F) {
         return false;
     }
     struct Update {
@@ -242,6 +295,9 @@ bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
     if (!apply_dab(next, brush)) {
         return false;
     }
+    if (brush.mode == TerrainBrushMode::Fill && std::ranges::none_of(next.cutout_cells, [](auto cell) { return cell != 0; })) {
+        next.cutout_cells.clear();
+    }
     validate_terrain(next);
     source = std::move(next);
     return true;
@@ -291,6 +347,9 @@ bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std
         changed |= apply_dab(next, dab);
     }
     if (changed) {
+        if (brush.mode == TerrainBrushMode::Fill && std::ranges::none_of(next.cutout_cells, [](auto cell) { return cell != 0; })) {
+            next.cutout_cells.clear();
+        }
         validate_terrain(next);
         source = std::move(next);
     }

@@ -15,13 +15,16 @@ constexpr scene::EntityId first_id = 0xAABC'0000'0000'0100ULL;
 
 using tajs::test::require;
 
-scene::RenderWorldSnapshot fixture() {
+scene::RenderWorldSnapshot fixture(bool cutout = false) {
     assets::TerrainSource source{.columns = 33U, .rows = 25U, .width_m = 32, .depth_m = 24, .height_scale_m = 2, .chunk_cells = 8};
     source.heights.resize(source.columns * source.rows);
     for (unsigned z = 0U; z < source.rows; ++z) {
         for (unsigned x = 0U; x < source.columns; ++x) {
             source.heights[z * source.columns + x] = .2F * std::sin(float(x) * .73F) * std::cos(float(z) * .67F);
         }
+    }
+    if (cutout) {
+        require(sculpt_terrain(source, {.mode = assets::TerrainBrushMode::Cut, .radius_m = 2.F}), "The cutout fixture must cut cells.");
     }
     auto world = test::world();
     world.camera = {.position = {0, 25, -32}, .pitch = -.65F};
@@ -165,6 +168,25 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
     }
     actual.draw(world.camera, motion);
     require(actual.terrain_lods().coarsened_chunks == 12U, "Returning from reference rendering must restore the authored live LOD policy.");
+
+    auto cut = fixture(true);
+    auto camera = cut.camera;
+    camera.position = {0, 20, 0};
+    camera.pitch = -1.55F;
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 20;
+    camera.orthographic_height_m = 15;
+    static_cast<void>(test::publish(actual, std::move(cut), true));
+    for (unsigned provider = 0U; provider < 3U; ++provider) {
+        renderer::FrameOptions frame{.output = renderer::Output::Lighting, .ambient_occlusion = false, .gpu_frustum_culling = false};
+        frame.visibility_buffer = provider == 1U;
+        frame.software_primary = provider == 2U;
+        actual.draw(camera, frame);
+        auto const ids = actual.capture_surface_ids();
+        auto const pixel = static_cast<std::size_t>(ids.height / 2U) * ids.width + ids.width / 2U;
+        require(ids.pixels[pixel] == 0 && ids.pixels[pixel + 29U] >= first_id && ids.pixels[pixel + 29U] < first_id + 12U,
+                "Raster, VisBuffer and software primary must all see the same opening with preserved terrain beside it.");
+    }
     std::cout << "Terrain GPU publication: near " << near_triangles << ", far " << far_triangles
               << ", reference 1536 triangles; raster/visibility/ray, resize and history passed.\n";
 }

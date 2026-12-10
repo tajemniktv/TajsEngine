@@ -242,6 +242,42 @@ void native_and_history(std::filesystem::path const& root) {
         rejects([&] { static_cast<void>(decode_native_asset(malformed.dump(), directory)); },
                 "Native v2 load must reject invalid chunk dimensions and error budgets before publishing geometry.");
     }
+
+    auto cutouts = *saved.terrain;
+    cutouts.cutout_cells.resize(16U * 12U);
+    for (unsigned row = 0; row < 8; ++row) {
+        std::fill_n(cutouts.cutout_cells.begin() + row * 16U, 8, 1U);
+    }
+    cutouts.cutout_cells[8U] = 1U;
+    auto cut_mesh = saved;
+    rebuild_terrain_geometry(cut_mesh, cutouts);
+    auto cut_catalog = *reopened.database();
+    cut_catalog.replace(id, std::move(cut_mesh));
+    auto const  cut_record = decode_native_asset(encode_native_asset(*cut_catalog.find(id), directory), directory);
+    auto const& cut_asset = *cut_record.get<StaticMeshAsset>();
+    require(cut_asset.terrain == cutouts && cut_asset.primitives.size() == 4U && cut_asset.primitives[0].mesh->indices.empty() &&
+                cut_asset.primitives[1].terrain_lods->levels.size() == 1U,
+            "Version-three reopen must preserve empty chunk identity and retain fine topology next to cutouts.");
+    require(!terrain_surface_height(cutouts, -7.5F, -5.5F) && terrain_surface_height(cutouts, -7.5F, -5.5F, true) &&
+                terrain_surface_height(cutouts, 2.F, 2.F),
+            "Surface queries must miss cutouts while the fill tool can sample the underlying grid.");
+    auto const resized = resize_terrain(cutouts, 33, 25);
+    require(terrain_cell_cutout(resized, 15, 15) && !terrain_cell_cutout(resized, 17, 15),
+            "Resizing the terrain grid must preserve existing openings in local space.");
+    auto const cut_collision = shared_collision_geometry(cut_asset);
+    require(cut_collision && cut_collision->triangles.size() == 3U && cut_collision->triangles.front().mesh->indices.size() == 63U * 6U,
+            "Mesh-triangle collision must omit both triangles of each cut cell and skip erased chunks.");
+    auto const cut_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    require(cut_world.sections.size() == 3U && cut_world.sections.front().primitive == 1U &&
+                cut_world.sections.front().mesh->indices.size() == 63U * 6U,
+            "Render extraction must skip fully cut chunks while retaining the other section ordinals.");
+    std::ranges::fill(cutouts.cutout_cells, 1U);
+    cut_mesh = cut_asset;
+    rebuild_terrain_geometry(cut_mesh, std::move(cutouts));
+    require(!shared_collision_geometry(cut_mesh), "A completely cut terrain contributes no triangle colliders.");
+    cut_catalog.replace(id, std::move(cut_mesh));
+    require(extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog).sections.empty(),
+            "A completely cut terrain contributes no render sections.");
     std::cout << "Terrain native/undo fixture: " << directory.string() << '\n';
 }
 } // namespace
