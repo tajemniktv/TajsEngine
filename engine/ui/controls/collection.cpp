@@ -95,11 +95,13 @@ void bind_collection_navigation(Widget& container, Tree& tree, CollectionView co
 
 void bind_virtual_items(Widget& container, CollectionView const& model, IndexRange realized,
                         std::function<SemanticNode(std::size_t)> inspect, std::function<bool(std::size_t, Action)> act) {
-    container.append_virtual_semantics = [&model, realized, inspect = std::move(inspect)](Widget const&, std::vector<SemanticNode>& out) {
-        for (std::size_t i = 0; i < model.items().size(); ++i) {
-            if (i < realized.begin || i >= realized.end) {
-                out.push_back(inspect(i));
-            }
+    container.append_virtual_semantics = [&model, realized, bound_count = model.items().size(),
+                                          inspect = std::move(inspect)](VirtualItems position, std::vector<SemanticNode>& out) {
+        auto const after = position == VirtualItems::AfterRealized;
+        auto const count = std::min(bound_count, model.items().size());
+        auto const range = after ? IndexRange{realized.end, count} : IndexRange{0, std::min(realized.begin, count)};
+        for (auto i = range.begin; i < range.end; ++i) {
+            out.push_back(inspect(i));
         }
     };
     container.on_virtual_action = [&model, act = std::move(act)](std::string_view id, Action action, std::wstring_view) {

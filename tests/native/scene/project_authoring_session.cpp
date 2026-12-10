@@ -286,7 +286,7 @@ void shared_save_history(fs::path const& root) {
 void first_project_save_history(fs::path const& root) {
     Fixture                 occupied(root);
     ProjectAuthoringSession session;
-    auto const              id = session.add_level({}, "Untitled", {}, {}, true);
+    auto const              id = session.add_level({}, "Opening scene", {}, {}, true);
     auto                    catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     EntityWorld             source;
     create_entity(source, *catalog, EntityTemplate::Group, {});
@@ -301,6 +301,9 @@ void first_project_save_history(fs::path const& root) {
     auto const destination = root / L"First save" / L"Documents.tproject";
     expect(session.publish_new_project(destination, "First save", id) == id && !session.dirty(),
            "First save preserves the Level identity and establishes a clean baseline.");
+    expect(session.find_level(id)->name == "Opening scene" &&
+               session.project()->read_level(session.project()->startup_level()).level.name == "Opening scene",
+           "First save preserves an authored Level name.");
     session.restore(HistoryDirection::Undo);
     expect(session.find_level(id)->document->entities().empty() && session.database()->find(imported) && !session.dirty(asset(imported)) &&
                session.unsaved_actions() == 1,

@@ -53,8 +53,23 @@ void content_entries(fs::path const& root) {
     require(browser.navigate_history(false) && browser.folder() == root && browser.navigate_history(true) && browser.folder() == nested,
             "history traverses visited folders in both directions");
 
-    auto const identity = entries.front().selection();
+    auto const                     identity = entries.front().selection();
+    editor::ContentSelection const folder = nested;
+    editor::ContentSelection const file = note;
+    auto const                     order = std::array{folder, identity, file};
+    browser.select(folder, order, false, false);
+    browser.select(file, order, true, false);
+    EXPECT_EQ(browser.selected_entries(order), (std::vector<bool>{true, false, true}));
     browser.select(identity, {}, false, false);
+    browser.scroll() = 25.F;
+    browser.set_search(L"surface");
+    EXPECT_FLOAT_EQ(browser.scroll(), 0.F);
+    EXPECT_TRUE(browser.selected(identity));
+    browser.set_search({});
+    browser.scroll() = 25.F;
+    browser.set_filter(editor::ContentFilter::All);
+    EXPECT_FLOAT_EQ(browser.scroll(), 0.F);
+    EXPECT_TRUE(browser.selected(identity));
     browser.scroll() = 12.F;
     auto const moved = root / "Moved";
     fs::rename(nested, moved);

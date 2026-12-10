@@ -2,6 +2,10 @@
 
 #include "engine/scene/document.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 namespace tajs::assets {
 class AssetDatabase;
 }
@@ -25,6 +29,8 @@ public:
 
 private:
     friend NavigationSurface bake_navigation(LevelDocument const&, assets::AssetDatabase const&, NavigationSettings const&);
+
+    NavigationSurface() = default;
 
     struct Sample {
         std::uint32_t column;

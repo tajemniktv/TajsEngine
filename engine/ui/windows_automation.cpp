@@ -1128,10 +1128,11 @@ void UiAutomation::publish(ui::Tree const& tree) {
             UiaRaiseAutomationEvent(provider.Get(), UIA_AutomationFocusChangedEventId);
         }
     }
-    bool structure = next->nodes.size() != previous->nodes.size();
+    bool const structure = !std::ranges::equal(next->nodes, previous->nodes, [](SemanticNode const& current, SemanticNode const& old) {
+        return current.id == old.id && current.parent_id == old.parent_id && current.role == old.role;
+    });
     for (auto const& node : next->nodes) {
         auto const* old = previous->find(node.id);
-        structure = structure || !old || old->parent_id != node.parent_id || old->role != node.role;
         if (!old || (old->enabled == node.enabled && old->value == node.value && old->label == node.label &&
                      old->capabilities == node.capabilities)) {
             continue;

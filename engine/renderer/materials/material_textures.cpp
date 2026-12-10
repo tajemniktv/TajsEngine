@@ -206,12 +206,16 @@ void MaterialTextures::validate_bindings(std::span<SceneInstance const> const in
         visit_material_bindings(instance.material, [](auto const& binding, auto, bool) { validate_sampler(binding); });
         if (auto const& layer = instance.material.masked_layer) {
             auto const unit = [](float value) { return value >= 0.F && value <= 1.F; };
-            if (!layer->mask.image || layer->mask.color_space == TextureColorSpace::SRgb || !unit(layer->roughness) ||
-                !unit(layer->metallic) || !std::isfinite(layer->normal_scale) || !unit(layer->color.x) || !unit(layer->color.y) ||
-                !unit(layer->color.z) || instance.material.specular_glossiness || instance.material.alpha_blend ||
-                instance.material.alpha_cutoff > 0.F) {
+            if (!layer->mask.image || !unit(layer->roughness) || !unit(layer->metallic) || !std::isfinite(layer->normal_scale) ||
+                !unit(layer->color.x) || !unit(layer->color.y) || !unit(layer->color.z) || instance.material.specular_glossiness ||
+                instance.material.alpha_blend || instance.material.alpha_cutoff > 0.F) {
                 throw std::invalid_argument(
-                    "A masked overlay needs a linear mask and unit-range color and factors on an opaque metallic-roughness surface.");
+                    "A masked overlay needs a mask and unit-range color and factors on an opaque metallic-roughness surface.");
+            }
+            for (auto const* binding : {&layer->mask, &layer->metallic_roughness_map, &layer->normal_map}) {
+                if (binding->image && binding->color_space == TextureColorSpace::SRgb) {
+                    throw std::invalid_argument("A masked overlay requires linear mask, metallic-roughness, and normal maps.");
+                }
             }
             for (auto const* binding : {&layer->mask, &layer->color_map, &layer->metallic_roughness_map, &layer->normal_map}) {
                 if (binding->image && (instance.mesh->texcoord_mask & (1U << binding->texcoord)) == 0) {

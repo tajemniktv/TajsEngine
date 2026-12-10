@@ -196,6 +196,7 @@ using core::PointerButton;
 using core::Cursor;
 
 enum class InputReply { Ignored, Handled, Capture, Release };
+enum class VirtualItems { BeforeRealized, AfterRealized };
 
 struct SemanticNode;
 
@@ -248,7 +249,7 @@ struct Widget {
     std::function<float(Widget&, Axis, float)>                       on_scroll;
     std::function<void(Widget const&, Semantics&, std::wstring&)>    on_inspect;
     std::function<bool(Widget const&, Rect)>                         on_reveal;
-    std::function<void(Widget const&, std::vector<SemanticNode>&)>   append_virtual_semantics;
+    std::function<void(VirtualItems, std::vector<SemanticNode>&)>    append_virtual_semantics;
     std::function<bool(std::string_view, Action, std::wstring_view)> on_virtual_action;
     Semantics                                                        semantics;
     std::vector<std::unique_ptr<Widget>>                             children;

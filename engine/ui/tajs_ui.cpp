@@ -464,18 +464,23 @@ void inspect_widget(Widget const& widget, std::string_view parent, Rect clip, bo
                           .capabilities = std::move(capabilities)});
         parent = widget.id;
     }
+    auto const append_virtual = [&](VirtualItems position) {
+        if (!widget.append_virtual_semantics) {
+            return;
+        }
+        auto const start = output.size();
+        widget.append_virtual_semantics(position, output);
+        for (auto& virtual_item : std::span(output).subspan(start)) {
+            virtual_item.enabled = enabled && virtual_item.enabled;
+        }
+    };
     auto const child_clip = clips_children(widget) ? intersect(clip, inset(widget.bounds, widget.padding)) : clip;
+    append_virtual(VirtualItems::BeforeRealized);
     for (auto const& child : widget.children) {
         inspect_widget(*child, parent, child_clip, enabled, scroll_ancestor || widget.layout == Layout::ScrollView || widget.on_reveal,
                        output);
     }
-    if (widget.append_virtual_semantics) {
-        auto const start = output.size();
-        widget.append_virtual_semantics(widget, output);
-        for (auto& virtual_item : std::span(output).subspan(start)) {
-            virtual_item.enabled = enabled && virtual_item.enabled;
-        }
-    }
+    append_virtual(VirtualItems::AfterRealized);
 }
 
 InputReply send(Widget* widget, InputEvent const& event) {

@@ -80,7 +80,7 @@ A scripted run opens its own editor session without taking foreground focus and 
 | `assert-state` | Telemetry field, comparison, expected integer or `$variable` |
 | `wait` | Milliseconds before the next command |
 
-Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported actions. Semantic assertions accept `role`, `label`, `value`, `enabled`, or `focused`. Actions use the names reported in the snapshot, such as `activate`, `focus`, `set-value`, and `scroll-into-view`. An action queues the same editor operation as the corresponding widget interaction.
+Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported actions. Semantic assertions accept `role`, `label`, `value`, `enabled`, `focused`, `offscreen`, and `selected`. The `selected` field applies to items that expose selection semantics. Actions use the names reported in the snapshot, such as `activate`, `focus`, `set-value`, and `scroll-into-view`. An action queues the same editor operation as the corresponding widget interaction.
 
 `click` and `drag` route pointer input through the retained tree using the centers of visible widget bounds. These operations exercise widget hit testing and drag handlers. Operating system capture and focus behavior still require native-window checks.
 

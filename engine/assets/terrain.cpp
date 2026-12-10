@@ -126,9 +126,11 @@ bool finite_point(TerrainStrokePoint const& point) { return std::isfinite(point[
 
 void validate_brush(TerrainBrush const& brush) {
     if (!std::isfinite(brush.x_m) || !std::isfinite(brush.z_m) || !std::isfinite(brush.radius_m) || brush.radius_m <= 0.0F ||
-        !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m) ||
-        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::ErasePaint) {
+        !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m)) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
+    }
+    if (brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::EraseFoliage) {
+        throw std::invalid_argument("Unknown terrain brush mode.");
     }
     if (brush.mask && (brush.mask->width == 0U || brush.mask->height == 0U || brush.mask->width > 1024U || brush.mask->height > 1024U ||
                        brush.mask->pixels.size() != static_cast<std::size_t>(brush.mask->width) * brush.mask->height * 4U)) {
@@ -409,8 +411,10 @@ bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std
 
 bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source, TerrainBrush const& brush,
                           std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks) {
-    if (!(brush.paint_strength >= 0.F && brush.paint_strength <= 1.F) ||
-        (brush.mode != TerrainBrushMode::Paint && brush.mode != TerrainBrushMode::ErasePaint)) {
+    if (brush.mode != TerrainBrushMode::Paint && brush.mode != TerrainBrushMode::ErasePaint) {
+        throw std::invalid_argument("Choose a paint or erase paint brush for terrain weights.");
+    }
+    if (!(brush.paint_strength >= 0.F && brush.paint_strength <= 1.F)) {
         throw std::invalid_argument("Terrain paint strength must be between zero and one.");
     }
     TerrainSource const grid{

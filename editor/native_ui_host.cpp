@@ -3,6 +3,8 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/clipboard.h"
 
+#include <UIAutomation.h>
+
 namespace tajs::editor {
 NativeUiHost::NativeUiHost(graphics::Device& device, HWND owner, std::optional<SIZE> initial_size)
     : window(nullptr, owner, initial_size), automation(window.handle()), surface(device.create_presentation_surface(window.handle())) {}
@@ -16,7 +18,7 @@ void NativeUiHost::bind_ui(TreeQuery tree, platform::Window::UiHandler input, pl
                            platform::Window::Handler handler) {
     tree_ = std::move(tree);
     window.set_handler([this, handler = std::move(handler)](UINT msg, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
-        if (msg == WM_GETOBJECT) {
+        if (msg == WM_GETOBJECT && static_cast<LONG>(lparam) == UiaRootObjectId) {
             return automation.object(wparam, lparam, tree_());
         }
         if (msg == ui::UiAutomation::action_message) {

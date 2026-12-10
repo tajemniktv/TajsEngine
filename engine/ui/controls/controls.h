@@ -29,14 +29,18 @@ public:
     using SetText = std::function<void(std::wstring)>;
     using SetNumber = std::function<void(float)>;
 
+    // Live edits commit each valid change. Discarding restores their original value
+    // before notifying cancel. Invalid text also cancels when editing ends.
     struct EditPolicy {
         std::function<bool(std::wstring_view)> validate;
         std::function<void(std::wstring_view)> preview;
         std::function<void()>                  cancel;
         bool                                   live = false;
-        bool                                   commit_on_blur = true;
+        bool                                   commit_on_blur = true; // Clearing this discards edits when focus leaves.
     };
 
+    // Bounds apply to both valid text and pointer adjustment. The step is per DIP;
+    // the threshold separates a scrub from a click for text entry.
     struct NumericOptions {
         double                                                  minimum = -std::numeric_limits<float>::max();
         double                                                  maximum = std::numeric_limits<float>::max();
@@ -58,6 +62,8 @@ public:
 
     void bind_text(Widget& item, std::wstring value, SetText commit, bool live = false);
     void bind_text(Widget& item, std::wstring value, SetText commit, EditPolicy policy);
+    // Scrubs preview formatted values and commit once on release. A null preview
+    // clears the transient value on either release or cancellation.
     void bind_numeric(Widget& item, std::wstring value, NumericOptions options, SetText commit,
                       std::function<void(std::optional<std::wstring>)> preview = {});
     void bind_slider(Widget& item, float value, SetNumber commit);

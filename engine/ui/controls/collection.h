@@ -118,6 +118,9 @@ struct TableColumn {
 struct TableLayout {
     std::vector<float> positions;
     [[nodiscard]] Rect cell(std::size_t index, float y, float height) const {
+        if (positions.empty() || index >= positions.size() - 1) {
+            return {};
+        }
         return {positions[index], y, positions[index + 1] - positions[index], height};
     }
 };

@@ -584,6 +584,167 @@ void Workspace::State::build_document_tabs(Item& root) {
     ui::bind_tabs(tabs, tree, index ? key("document.tab", active_view) : std::string{});
 }
 
+void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area) {
+    constexpr float      band = 35.F;
+    bool const           sculpt = level.terrain_sculpt;
+    constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint", L"Foliage"};
+    float const          width = sculpt ? std::min(370.F, area.width) : 90.F;
+    bool const           flatten = level.terrain_brush.mode == assets::TerrainBrushMode::Flatten;
+    bool const           cutout =
+        level.terrain_brush.mode == assets::TerrainBrushMode::Cut || level.terrain_brush.mode == assets::TerrainBrushMode::Fill;
+    bool const  painting = level.terrain_brush.mode == assets::TerrainBrushMode::Paint;
+    bool const  foliage = level.terrain_brush.mode == assets::TerrainBrushMode::Foliage;
+    auto const  max_columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
+    auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
+    auto const  columns = (modes.size() + rows - 1U) / rows;
+    float const field_top = 35.F + 25.F * static_cast<float>(rows);
+    float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
+    auto&       terrain =
+        region(root, "viewport.terrain", Role::Group, {.x = area.x, .y = area.bottom() - height, .width = width, .height = height},
+               L"Terrain sculpt", viewport_overlay);
+    terrain.block_input = true;
+    terrain.clip_children = true;
+    auto& toggle = button(
+        terrain, "viewport.terrain.toggle", {.x = 3.F, .y = 3.F, .width = 84.F, .height = 29.F}, L"Sculpt",
+        [this, &level] {
+            level.terrain_sculpt = !level.terrain_sculpt;
+            if (terrain_input) {
+                terrain_input({.type = InputType::PointerLeave}, {});
+            }
+            request();
+        },
+        true, false, Role::Toggle, sculpt ? L"On" : L"Off");
+    style_button(toggle, Icon::None, sculpt);
+    tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
+    if (!sculpt) {
+        return;
+    }
+    if (foliage) {
+        auto const* mesh = native_assets().find(level.foliage_mesh);
+        auto&       picker = button(terrain, "viewport.terrain.foliage_mesh", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                                    mesh ? wide(mesh->name) : L"Choose mesh…", [this, &level] {
+                                  open_asset_choices(
+                                      "menu.terrain.foliage_mesh", "viewport.terrain.foliage_mesh",
+                                      [](assets::AssetRecord const& record) {
+                                          auto const* mesh = record.get<assets::StaticMeshAsset>();
+                                          return mesh && !mesh->terrain;
+                                      },
+                                      [this, &level](assets::AssetId id) {
+                                          level.foliage_mesh = id;
+                                          request();
+                                      });
+                                    });
+        picker.value = mesh ? wide(mesh->name) : L"None";
+    } else if (!cutout) {
+        auto const* texture = native_assets().find(level.terrain_brush_texture);
+        auto&       picker = button(terrain, "viewport.terrain.brush_mask", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                                    texture ? wide(texture->name) : L"Round brush", [this, &level] {
+                                  open_asset_choices(
+                                      "menu.terrain.brush_mask", "viewport.terrain.brush_mask",
+                                      [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::Texture2D; },
+                                      [this, &level](assets::AssetId id) {
+                                          try {
+                                              auto const* record = native_assets().find(id);
+                                              auto const* texture = record ? record->get<assets::Texture2DAsset>() : nullptr;
+                                              if (!texture || !texture->image) {
+                                                  throw std::invalid_argument("Choose a texture with image data.");
+                                              }
+                                              level.terrain_brush.mask = std::make_shared<core::RgbaImage>(
+                                                  assets::decoded_texture(texture->image->encoded, 1024U));
+                                              level.terrain_brush_texture = id;
+                                          } catch (std::exception const& error) {
+                                              status = wide(error.what());
+                                          }
+                                          request();
+                                      },
+                                      {{.id = "asset.choice.round_brush", .label = L"Round brush", .choose = [this, &level] {
+                                            level.terrain_brush.mask.reset();
+                                            level.terrain_brush_texture = {};
+                                            request();
+                                        }}});
+                                    });
+        picker.value = texture ? wide(texture->name) : L"Round brush";
+        tooltips[picker.id] = L"Choose a texture to shape the brush. White applies the brush and black or transparent pixels mask it.";
+    }
+    float const mode_width = (width - 6.F) / static_cast<float>(columns);
+    for (std::size_t index = 0; index < modes.size(); ++index) {
+        auto const mode = static_cast<assets::TerrainBrushMode>(index);
+        bool const active = mode == level.terrain_brush.mode;
+        auto&      mode_button = button(
+            terrain, "viewport.terrain.mode." + std::to_string(index),
+            {.x = 3.F + mode_width * static_cast<float>(index % columns),
+             .y = 34.F + 25.F * static_cast<float>(index / columns),
+             .width = mode_width,
+             .height = 25.F},
+            modes[index],
+            [this, &level, mode] {
+                level.terrain_brush.mode = mode;
+                request();
+            },
+            true, false, Role::Toggle, active ? L"On" : L"Off");
+        style_button(mode_button, Icon::None, active);
+        if (mode == assets::TerrainBrushMode::Cut || mode == assets::TerrainBrushMode::Fill) {
+            tooltips[mode_button.id] = mode == assets::TerrainBrushMode::Cut ? L"Cut holes through the terrain. Control-drag fills them."
+                                                                             : L"Fill terrain cutouts. Control-drag cuts new holes.";
+        }
+        if (mode == assets::TerrainBrushMode::Slope) {
+            tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
+        }
+        if (mode == assets::TerrainBrushMode::Paint) {
+            tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
+        }
+        if (mode == assets::TerrainBrushMode::Foliage) {
+            tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
+        }
+    }
+    auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
+        auto const key = "viewport.terrain." + id;
+        label(terrain, key + ".label", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 13.F}, name);
+        bounds.y += 14.F;
+        bounds.height = 21.F;
+        bool const weight = member == &assets::TerrainBrush::paint_strength;
+        edit_field(terrain, key, bounds, name,
+                   weight ? number(level.terrain_brush.*member) : scene::format_distance_meters(level.terrain_brush.*member, meters),
+                   [this, &level, member, weight](std::wstring next) {
+                       float const value = weight ? scene::parse_finite_number(utf8(next)) : scene::parse_distance_meters(utf8(next));
+                       if (weight && (value < 0.F || value > 1.F)) {
+                           throw std::invalid_argument("Enter a paint weight between zero and one.");
+                       }
+                       if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
+                           (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
+                           throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+                       }
+                       level.terrain_brush.*member = value;
+                       request();
+                   });
+    };
+    float const field_width = (width - 12.F) * .5F;
+    field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
+    if (painting) {
+        field("paint_strength", L"Paint weight", &assets::TerrainBrush::paint_strength,
+              {.x = 9.F + field_width, .y = field_top, .width = field_width});
+    } else if (foliage) {
+        Box const box{.x = 9.F + field_width, .y = field_top, .width = field_width, .height = 13.F};
+        label(terrain, "viewport.terrain.foliage_spacing.label", box, L"Spacing");
+        edit_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
+                   L"Foliage spacing", scene::format_distance_meters(level.foliage_spacing_m, meters), [this, &level](std::wstring next) {
+                       auto const spacing = scene::parse_distance_meters(utf8(next));
+                       if (spacing < .25F || spacing > 100'000.F) {
+                           throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+                       }
+                       level.foliage_spacing_m = spacing;
+                       request();
+                   });
+    } else if (!cutout) {
+        field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
+              {.x = 9.F + field_width, .y = field_top, .width = field_width});
+    }
+    if (flatten) {
+        field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = field_top + 36.F, .width = field_width});
+        tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";
+    }
+}
+
 void Workspace::State::build_viewport(Item& root) {
     auto const v = box(regions_.viewport);
     if (v.width <= 0.0F || v.height <= 0.0F) {
@@ -698,165 +859,8 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     if (level && level->terrain_sculpt_available) {
-        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint", L"Foliage"};
-        float const          width = sculpt ? std::min(370.F, available) : 90.F;
-        bool const           flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
-        bool const           cutout =
-            level->terrain_brush.mode == assets::TerrainBrushMode::Cut || level->terrain_brush.mode == assets::TerrainBrushMode::Fill;
-        bool const  painting = level->terrain_brush.mode == assets::TerrainBrushMode::Paint;
-        bool const  foliage = level->terrain_brush.mode == assets::TerrainBrushMode::Foliage;
-        auto const  max_columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
-        auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
-        auto const  columns = (modes.size() + rows - 1U) / rows;
-        float const field_top = 35.F + 25.F * static_cast<float>(rows);
-        float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
-        float const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
-        auto& terrain = group("viewport.terrain", {.x = left, .y = bottom - height, .width = width, .height = height}, L"Terrain sculpt");
-        auto& toggle = button(
-            terrain, "viewport.terrain.toggle", {.x = 3.F, .y = 3.F, .width = 84.F, .height = 29.F}, L"Sculpt",
-            [this, level] {
-                level->terrain_sculpt = !level->terrain_sculpt;
-                if (terrain_input) {
-                    terrain_input({.type = InputType::PointerLeave}, {});
-                }
-                request();
-            },
-            true, false, Role::Toggle, sculpt ? L"On" : L"Off");
-        style_button(toggle, Icon::None, sculpt);
-        tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
-        if (sculpt) {
-            if (foliage) {
-                auto const* mesh = native_assets().find(level->foliage_mesh);
-                auto&       picker =
-                    button(terrain, "viewport.terrain.foliage_mesh", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
-                           mesh ? wide(mesh->name) : L"Choose mesh…", [this, level] {
-                               open_asset_choices(
-                                   "menu.terrain.foliage_mesh", "viewport.terrain.foliage_mesh",
-                                   [](assets::AssetRecord const& record) {
-                                       auto const* mesh = record.get<assets::StaticMeshAsset>();
-                                       return mesh && !mesh->terrain;
-                                   },
-                                   [this, level](assets::AssetId id) {
-                                       level->foliage_mesh = id;
-                                       request();
-                                   });
-                           });
-                picker.value = mesh ? wide(mesh->name) : L"None";
-            } else if (!cutout) {
-                auto const* texture = native_assets().find(level->terrain_brush_texture);
-                auto&       picker =
-                    button(terrain, "viewport.terrain.brush_mask", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
-                           texture ? wide(texture->name) : L"Round brush", [this, level] {
-                               open_asset_choices(
-                                   "menu.terrain.brush_mask", "viewport.terrain.brush_mask",
-                                   [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::Texture2D; },
-                                   [this, level](assets::AssetId id) {
-                                       try {
-                                           auto const* record = native_assets().find(id);
-                                           auto const* texture = record ? record->get<assets::Texture2DAsset>() : nullptr;
-                                           if (!texture || !texture->image) {
-                                               throw std::invalid_argument("Choose a texture with image data.");
-                                           }
-                                           level->terrain_brush.mask =
-                                               std::make_shared<core::RgbaImage>(assets::decoded_texture(texture->image->encoded, 1024U));
-                                           level->terrain_brush_texture = id;
-                                       } catch (std::exception const& error) {
-                                           status = wide(error.what());
-                                       }
-                                       request();
-                                   },
-                                   {{.id = "asset.choice.round_brush", .label = L"Round brush", .choose = [this, level] {
-                                         level->terrain_brush.mask.reset();
-                                         level->terrain_brush_texture = {};
-                                         request();
-                                     }}});
-                           });
-                picker.value = texture ? wide(texture->name) : L"Round brush";
-                tooltips[picker.id] =
-                    L"Choose a texture to shape the brush. White applies the brush and black or transparent pixels mask it.";
-            }
-            float const mode_width = (width - 6.F) / static_cast<float>(columns);
-            for (std::size_t index = 0; index < modes.size(); ++index) {
-                auto const mode = static_cast<assets::TerrainBrushMode>(index);
-                bool const active = mode == level->terrain_brush.mode;
-                auto&      mode_button = button(
-                    terrain, "viewport.terrain.mode." + std::to_string(index),
-                    {.x = 3.F + mode_width * static_cast<float>(index % columns),
-                     .y = 34.F + 25.F * static_cast<float>(index / columns),
-                     .width = mode_width,
-                     .height = 25.F},
-                    modes[index],
-                    [this, level, mode] {
-                        level->terrain_brush.mode = mode;
-                        request();
-                    },
-                    true, false, Role::Toggle, active ? L"On" : L"Off");
-                style_button(mode_button, Icon::None, active);
-                if (mode == assets::TerrainBrushMode::Cut || mode == assets::TerrainBrushMode::Fill) {
-                    tooltips[mode_button.id] = mode == assets::TerrainBrushMode::Cut
-                                                   ? L"Cut holes through the terrain. Control-drag fills them."
-                                                   : L"Fill terrain cutouts. Control-drag cuts new holes.";
-                }
-                if (mode == assets::TerrainBrushMode::Slope) {
-                    tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
-                }
-                if (mode == assets::TerrainBrushMode::Paint) {
-                    tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
-                }
-                if (mode == assets::TerrainBrushMode::Foliage) {
-                    tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
-                }
-            }
-            auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
-                auto const key = "viewport.terrain." + id;
-                label(terrain, key + ".label", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 13.F}, name);
-                bounds.y += 14.F;
-                bounds.height = 21.F;
-                bool const weight = member == &assets::TerrainBrush::paint_strength;
-                edit_field(
-                    terrain, key, bounds, name,
-                    weight ? number(level->terrain_brush.*member) : scene::format_distance_meters(level->terrain_brush.*member, meters),
-                    [this, level, member, weight](std::wstring next) {
-                        float const value = weight ? scene::parse_finite_number(utf8(next)) : scene::parse_distance_meters(utf8(next));
-                        if (weight && (value < 0.F || value > 1.F)) {
-                            throw std::invalid_argument("Enter a paint weight between zero and one.");
-                        }
-                        if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
-                            (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
-                            throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
-                        }
-                        level->terrain_brush.*member = value;
-                        request();
-                    });
-            };
-            float const field_width = (width - 12.F) * .5F;
-            field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
-            if (painting) {
-                field("paint_strength", L"Paint weight", &assets::TerrainBrush::paint_strength,
-                      {.x = 9.F + field_width, .y = field_top, .width = field_width});
-            } else if (foliage) {
-                Box const box{.x = 9.F + field_width, .y = field_top, .width = field_width, .height = 13.F};
-                label(terrain, "viewport.terrain.foliage_spacing.label", box, L"Spacing");
-                edit_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
-                           L"Foliage spacing", scene::format_distance_meters(level->foliage_spacing_m, meters),
-                           [this, level](std::wstring next) {
-                               auto const spacing = scene::parse_distance_meters(utf8(next));
-                               if (spacing < .25F || spacing > 100'000.F) {
-                                   throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
-                               }
-                               level->foliage_spacing_m = spacing;
-                               request();
-                           });
-            } else if (!cutout) {
-                field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
-                      {.x = 9.F + field_width, .y = field_top, .width = field_width});
-            }
-            if (flatten) {
-                field("height", L"Flatten height", &assets::TerrainBrush::target_height_m,
-                      {.x = 3.F, .y = field_top + 36.F, .width = field_width});
-                tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";
-            }
-        }
+        auto const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
+        build_terrain_toolbar(root, *level, {.x = left, .y = top_row, .width = available, .height = bottom - top_row});
     }
 
     auto badge =

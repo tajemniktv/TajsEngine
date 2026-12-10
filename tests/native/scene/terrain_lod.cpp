@@ -1,8 +1,10 @@
 #include "tests/support/environment.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/assets/native_asset_codec.h"
+#include "engine/platform/tga_image.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/document_validation.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/procedural_authoring.h"
 #include "thirdparty/nlohmann/json.hpp"
@@ -236,6 +238,11 @@ void native_and_history(std::filesystem::path const& root) {
                 old.primitives.front().mesh->indices.size() == 64U * 64U * 6U,
             "Legacy v1 terrain must keep its original one-section, full-resolution publication without automatic LOD changes.");
     auto const encoded = nlohmann::json::parse(encode_native_asset(*session.database()->find(id), directory));
+    for (unsigned const unsupported : {0U, 4U}) {
+        auto malformed = encoded;
+        malformed["payload"]["terrain"]["version"] = unsupported;
+        EXPECT_THROW(static_cast<void>(decode_native_asset(malformed.dump(), directory)), std::runtime_error);
+    }
     for (auto const& [property, value] :
          std::array{std::pair{"chunk_cells", 12.0}, std::pair{"lod_error_pixels", -1.0}, std::pair{"lod_error_pixels", 65.0}}) {
         auto malformed = encoded;
@@ -246,6 +253,7 @@ void native_and_history(std::filesystem::path const& root) {
 
     auto cutouts = *saved.terrain;
     cutouts.cutout_cells.resize(16U * 12U);
+    cutouts.heights.front() = -100.F; // Only the completely cut chunk owns this sample.
     for (unsigned row = 0; row < 8; ++row) {
         std::fill_n(cutouts.cutout_cells.begin() + row * 16U, 8, 1U);
     }
@@ -267,9 +275,19 @@ void native_and_history(std::filesystem::path const& root) {
             "Resizing the terrain grid must preserve existing openings in local space.");
     auto       collision_source = cut_asset;
     auto const cut_collision = shared_collision_geometry(collision_source);
+    require(cut_collision && cut_collision->minimum.y > cut_asset.primitives.front().mesh->min.y,
+            "An empty chunk cannot contribute to triangle collision bounds.");
     collision_source.primitives = {};
     require(cut_collision && cut_collision->triangles.size() == 3U && cut_collision->triangles.front().mesh->indices.size() == 63U * 6U,
             "Mesh-triangle collision must omit both triangles of each cut cell and skip erased chunks.");
+    auto  invalid_lod = cut_asset;
+    auto& intact = invalid_lod.primitives.back();
+    auto  lods = std::make_shared<TerrainChunkGeometry>(*intact.terrain_lods);
+    auto  empty = std::make_shared<MeshAsset>(*intact.mesh);
+    empty->indices.clear();
+    lods->levels.push_back({std::move(empty), lods->levels.back().maximum_error_m});
+    intact.terrain_lods = std::move(lods);
+    EXPECT_THROW(cut_catalog.replace(id, std::move(invalid_lod)), std::invalid_argument);
     auto const cut_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
     require(cut_world.sections.size() == 3U && cut_world.sections.front().primitive == 1U &&
                 cut_world.sections.front().mesh->indices.size() == 63U * 6U,
@@ -328,11 +346,28 @@ void native_and_history(std::filesystem::path const& root) {
                 !edit_terrain_foliage(foliage_level, cut_catalog, scatter),
             "The same foliage stroke must produce deterministic positions and avoid duplicates.");
     auto const foliage_bytes = encode_native_level({.id = level, .name = "Foliage", .document = foliage_level});
+    auto       malformed_foliage = nlohmann::json::parse(foliage_bytes);
+    malformed_foliage["settings"]["foliage"].front().erase("yaw");
+    EXPECT_THROW(static_cast<void>(inspect_native_level(malformed_foliage.dump())), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(decode_native_level(malformed_foliage.dump())), std::invalid_argument);
     auto const foliage_metadata = inspect_native_level(foliage_bytes);
     auto const persisted = decode_native_level(foliage_bytes).document;
     require(std::ranges::contains(foliage_metadata.dependencies, plant) && persisted.foliage == foliage_level.foliage &&
                 persisted.next_entity_id == foliage_level.next_entity_id,
             "Only the Level owns the placed foliage and must retain its mesh references and identities on reopen.");
+    auto       invalid_foliage_catalog = cut_catalog;
+    auto       flora = *invalid_foliage_catalog.find(plant)->get<StaticMeshAsset>();
+    auto const uv0_only = std::make_shared<MeshAsset>(*flora.primitives.front().mesh);
+    uv0_only->texcoord_mask = 1U;
+    flora.primitives.front().mesh = uv0_only;
+    auto const texture = invalid_foliage_catalog.create(
+        "Test plant texture", Texture2DAsset{.image = std::make_shared<ImageAsset const>(
+                                                 ImageAsset{platform::encode_grayscale_tga({1, 1}, std::array<std::uint8_t, 1>{255})})});
+    auto const material = invalid_foliage_catalog.create("Test plant material", MaterialAsset{});
+    invalid_foliage_catalog.set_material_texture(material, "base_color_texture", AssetTextureBinding{texture, 1});
+    flora.slots.front().material = material;
+    invalid_foliage_catalog.replace(plant, std::move(flora));
+    EXPECT_THROW(validate_authored_level(foliage_level, invalid_foliage_catalog), std::runtime_error);
     reopened.commit({.level = reopened_level, .document = foliage_level, .database = std::make_shared<AssetDatabase>(cut_catalog)});
     reopened.save({DocumentKind::Level, reopened_level});
     NativeProject foliage_project(path);

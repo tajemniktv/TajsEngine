@@ -264,6 +264,9 @@ void strokes() {
     textured.mode = TerrainBrushMode::Paint;
     textured.paint_strength = 1;
     std::array<TerrainStrokePoint, 1> const dab{{{0, 0}}};
+    EXPECT_FALSE(terrain_stroke_dabs(masked, {.mode = TerrainBrushMode::EraseFoliage}, dab).empty());
+    EXPECT_THROW(static_cast<void>(paint_terrain_stroke(painted, masked, {.mode = TerrainBrushMode::EraseFoliage}, dab)),
+                 std::invalid_argument);
     require(paint_terrain_stroke(painted, masked, textured, dab) && painted.weights[4U * 9U + 2U] == 0U &&
                 painted.weights[4U * 9U + 6U] > 127U,
             "The material brush must apply the same textured weight as sculpting.");

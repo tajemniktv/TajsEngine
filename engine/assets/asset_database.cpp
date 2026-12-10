@@ -7,6 +7,7 @@
 #include <cmath>
 #include <concepts>
 #include <istream>
+#include <iterator>
 #include <ostream>
 #include <format>
 #include <limits>
@@ -164,23 +165,23 @@ void check_payload(AssetPayload const& payload) {
                             throw std::invalid_argument(
                                 "Terrain geometry must retain its full-resolution source and stable chunk identity.");
                         }
+                        auto const total_cells = static_cast<std::size_t>(chunk->cell_columns) * chunk->cell_rows;
+                        auto       active_cells = total_cells;
                         if (!source.cutout_cells.empty()) {
-                            std::size_t active_cells = 0;
                             for (unsigned row = chunk->first_row; row < chunk->first_row + chunk->cell_rows; ++row) {
                                 for (unsigned col = chunk->first_column; col < chunk->first_column + chunk->cell_columns; ++col) {
-                                    active_cells += !terrain_cell_cutout(source, col, row);
+                                    active_cells -= terrain_cell_cutout(source, col, row);
                                 }
                             }
-                            if (!primitive.mesh || primitive.mesh->indices.size() != active_cells * 6U ||
-                                (active_cells != static_cast<std::size_t>(chunk->cell_columns) * chunk->cell_rows &&
-                                 chunk->levels.size() != 1U)) {
-                                throw std::invalid_argument("Terrain cutouts must use the matching fine cell topology.");
-                            }
+                        }
+                        if (!primitive.mesh || primitive.mesh->indices.size() != active_cells * 6U ||
+                            (active_cells != total_cells && chunk->levels.size() != 1U)) {
+                            throw std::invalid_argument("Terrain chunks must use the matching fine cell topology.");
                         }
                         float previous_error = 0;
                         for (auto const& level : chunk->levels) {
                             if (!level.mesh || level.mesh->topology != MeshTopology::Triangles ||
-                                (level.mesh->indices.empty() && source.cutout_cells.empty()) || !std::isfinite(level.maximum_error_m) ||
+                                (level.mesh->indices.empty() != (active_cells == 0U)) || !std::isfinite(level.maximum_error_m) ||
                                 level.maximum_error_m < previous_error) {
                                 throw std::invalid_argument("Terrain LODs need triangle geometry and finite conservative error bounds.");
                             }
@@ -465,25 +466,28 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
     if (asset.collision == SharedCollision::None || asset.primitives.empty()) {
         return std::nullopt;
     }
-    auto minimum = asset.primitives.front().mesh->min;
-    auto maximum = asset.primitives.front().mesh->max;
-    for (auto const& primitive : asset.primitives) {
+    std::vector<StaticMeshPrimitive>     triangles;
+    std::span<StaticMeshPrimitive const> primitives = asset.primitives;
+    if (asset.collision == SharedCollision::MeshTriangles) {
+        std::ranges::copy_if(primitives, std::back_inserter(triangles), [](auto const& primitive) {
+            return primitive.mesh->topology == MeshTopology::Triangles && !primitive.mesh->indices.empty();
+        });
+        if (triangles.empty()) {
+            return std::nullopt;
+        }
+        primitives = triangles;
+    }
+    auto minimum = primitives.front().mesh->min;
+    auto maximum = primitives.front().mesh->max;
+    for (auto const& primitive : primitives.subspan(1)) {
         auto const& mesh = *primitive.mesh;
         minimum = {std::min(minimum.x, mesh.min.x), std::min(minimum.y, mesh.min.y), std::min(minimum.z, mesh.min.z)};
         maximum = {std::max(maximum.x, mesh.max.x), std::max(maximum.y, mesh.max.y), std::max(maximum.z, mesh.max.z)};
     }
-    if (asset.collision == SharedCollision::MeshTriangles) {
-        auto triangles = asset.primitives;
-        std::erase_if(triangles, [](auto const& primitive) { return primitive.mesh->indices.empty(); });
-        if (triangles.empty()) {
-            return std::nullopt;
-        }
-        return SharedCollisionGeometry{.minimum = minimum, .maximum = maximum, .triangles = std::move(triangles)};
-    }
-    auto const padding = asset.collision_padding_m;
+    auto const padding = asset.collision == SharedCollision::Bounds ? asset.collision_padding_m : 0.F;
     return SharedCollisionGeometry{.minimum = {minimum.x - padding, minimum.y - padding, minimum.z - padding},
                                    .maximum = {maximum.x + padding, maximum.y + padding, maximum.z + padding},
-                                   .triangles = {}};
+                                   .triangles = std::move(triangles)};
 }
 
 std::string_view asset_kind_name(AssetKind kind) {

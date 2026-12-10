@@ -2,7 +2,10 @@
 #include "tests/support/render_fixture.h"
 
 #include <chrono>
+#include <filesystem>
 #include <future>
+#include <memory>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -42,9 +45,9 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     static_cast<void>(original->set_world(world, false));
 
     std::promise<void> release;
-    // Let the test hold the worker long enough to switch requests deterministically.
-    // The timeout also releases it if an assertion fails before release.set_value().
-    worker->enqueue({}, [blocked = release.get_future()] { static_cast<void>(blocked.wait_for(5s)); });
+    // Keep pipeline work queued through the Pending assertions. On failure,
+    // destroying the promise wakes the worker before its owning locals unwind.
+    worker->enqueue({}, [blocked = release.get_future()] { blocked.wait(); });
     renderer::FrameOptions const material{.output = renderer::Output::BaseColor};
     renderer::FrameOptions const lighting{};
     EXPECT_EQ(original->poll_pipelines(camera, material).state, PipelineState::Pending);

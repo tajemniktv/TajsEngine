@@ -21,6 +21,21 @@ std::shared_ptr<assets::MeshAsset const> floor_mesh() {
     return mesh;
 }
 
+std::shared_ptr<assets::MeshAsset const> wall_mesh() {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {0, -.15F, -6};
+    mesh->max = {0, 1.65F, 0};
+    mesh->vertices = {{{0, -.15F, -6}}, {{0, 1.65F, -6}}, {{0, -.15F, 0}}, {{0, 1.65F, 0}}};
+    mesh->indices = {0, 2, 1, 1, 2, 3};
+    return mesh;
+}
+
+assets::AssetId collision_mesh(assets::AssetDatabase& database, std::string name, std::shared_ptr<assets::MeshAsset const> mesh) {
+    return database.create(std::move(name), assets::StaticMeshAsset{.primitives = {{.mesh = std::move(mesh)}},
+                                                                    .slots = {{.name = "Surface", .material = {}}},
+                                                                    .collision = assets::SharedCollision::MeshTriangles});
+}
+
 scene::EntityId box(scene::LevelDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
     auto entity = scene::EntityRecord{.name = "Navigation obstruction", .position = center};
     entity.components.collider = scene::ColliderComponent{.dimensions_m = size};
@@ -71,7 +86,9 @@ TEST(SceneNavigation, TerrainCaveSeam) {
     EXPECT_TRUE(crossed);
     EXPECT_TRUE(detoured);
     scene::remove_entity(level, obstructed);
-    EXPECT_LT(scene::bake_navigation(level, database, settings).path(start, goal).size(), route.size());
+    auto const direct = scene::bake_navigation(level, database, settings).path(start, goal);
+    ASSERT_FALSE(direct.empty());
+    EXPECT_LT(direct.size(), route.size());
 
     auto steep_step = settings;
     steep_step.step_m = .05F;
@@ -79,4 +96,31 @@ TEST(SceneNavigation, TerrainCaveSeam) {
     constexpr XMFLOAT3 low_roof{0, 1.2F, -3};
     box(level, low_roof, {4.5F, .2F, 1.F});
     EXPECT_TRUE(scene::bake_navigation(level, database, settings).path(start, goal).empty());
+}
+
+TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
+    assets::AssetDatabase database;
+    scene::LevelDocument  level;
+    auto const            floor = collision_mesh(database, "Floor", floor_mesh());
+    auto const            wall = collision_mesh(database, "Wall", wall_mesh());
+    scene::place_asset(level, database, floor);
+    constexpr scene::NavigationSettings settings{.bounds = {{-2, -1, -6}, {2, 3, 0}}, .agent_radius_m = 0};
+    constexpr XMFLOAT3                  start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
+    auto const                          route = [&] { return scene::bake_navigation(level, database, settings).path(start, goal); };
+    ASSERT_FALSE(route().empty());
+
+    auto const thin = box(level, {0, .75F, -3.F}, {.04F, 1.5F, 6.F});
+    EXPECT_TRUE(route().empty()) << "A collider between cell centers must still block the crossed footprints.";
+    scene::remove_entity(level, thin);
+
+    auto const wall_placement = scene::place_asset(level, database, wall);
+    EXPECT_TRUE(route().empty()) << "Vertical mesh walls block navigation even at a cell boundary.";
+    level.set<scene::StaticMeshComponent>(wall_placement, {.mesh = wall, .collision_enabled = false});
+    EXPECT_FALSE(route().empty());
+    level.set<scene::ColliderComponent>(wall_placement, {.kind = scene::ColliderComponent::Kind::Mesh, .mesh = wall});
+    EXPECT_TRUE(route().empty()) << "An explicit mesh Collider is independent of the static-mesh collision flag.";
+    scene::remove_entity(level, wall_placement);
+
+    scene::place_asset(level, database, wall, {0, 2.F, 0});
+    EXPECT_FALSE(route().empty()) << "A vertical surface above the agent leaves the lower floor walkable.";
 }

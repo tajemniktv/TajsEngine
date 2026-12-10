@@ -265,8 +265,9 @@ AssetId ProjectAuthoringSession::publish_new_project(fs::path const& path, std::
         }
     }
     auto const* level = startup ? &require_level(startup) : nullptr;
+    auto const  level_name = level && level->name != "Untitled" ? level->name : "Main";
     auto [project, snapshot] = NativeProject::create(
-        path, std::move(name), {.id = startup, .name = "Main", .document = level ? *level->document : LevelDocument{}}, *database_, {});
+        path, std::move(name), {.id = startup, .name = level_name, .document = level ? *level->document : LevelDocument{}}, *database_, {});
     if (!startup) {
         startup = add_level(snapshot.level.document, snapshot.level.name, snapshot.path, snapshot.level.id, true);
     }

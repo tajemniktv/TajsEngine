@@ -4,9 +4,11 @@
 #include "engine/scene/composition.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <queue>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -22,16 +24,31 @@ constexpr auto floor_tolerance = .0001F;
 
 bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
 
+struct Footprint {
+    double left, right, front, back;
+};
+
 struct Grid {
     NavigationSettings const& settings;
     unsigned                  columns, rows;
 
-    XMFLOAT2 center(unsigned x, unsigned z) const {
+    Footprint footprint(unsigned x, unsigned z) const {
         auto const&  bounds = settings.bounds;
         double const left = bounds.min.x + static_cast<double>(x) * settings.cell_m;
         double const front = bounds.min.z + static_cast<double>(z) * settings.cell_m;
-        return {static_cast<float>(.5 * (left + std::min(static_cast<double>(bounds.max.x), left + settings.cell_m))),
-                static_cast<float>(.5 * (front + std::min(static_cast<double>(bounds.max.z), front + settings.cell_m)))};
+        return {left, std::min(static_cast<double>(bounds.max.x), left + settings.cell_m), front,
+                std::min(static_cast<double>(bounds.max.z), front + settings.cell_m)};
+    }
+
+    XMFLOAT2 center(unsigned x, unsigned z) const {
+        auto const [left, right, front, back] = footprint(x, z);
+        return {static_cast<float>(.5 * (left + right)), static_cast<float>(.5 * (front + back))};
+    }
+
+    std::array<unsigned, 4> neighbors(unsigned column) const {
+        auto const x = column % columns, z = column / columns;
+        return {x > 0U ? column - 1U : no_sample, x + 1U < columns ? column + 1U : no_sample, z > 0U ? column - columns : no_sample,
+                z + 1U < rows ? column + columns : no_sample};
     }
 
     unsigned column(unsigned x, unsigned z) const { return z * columns + x; }
@@ -90,6 +107,55 @@ struct Column {
     std::vector<HeightRange> blocks;
 };
 
+// A vertical triangle projects to a line in XZ. Clip to the padded footprint
+// so diagonal walls block their covered columns and keep local height limits.
+std::optional<HeightRange> wall_range(XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c, Footprint footprint, float radius) {
+    std::array<XMFLOAT3, 8> points{a, b, c}, clipped{};
+    std::size_t             count = 3;
+    auto const              clip_axis = [&](float XMFLOAT3::* coordinate, double boundary, double sign) {
+        if (count == 0) {
+            return;
+        }
+        std::size_t kept = 0;
+        auto        previous = points[count - 1U];
+        auto        distance = sign * (previous.*coordinate - boundary);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const current = points[i];
+            auto const next_distance = sign * (current.*coordinate - boundary);
+            if ((distance < 0 && next_distance > 0) || (distance > 0 && next_distance < 0)) {
+                auto const t = static_cast<float>(distance / (distance - next_distance));
+                clipped[kept++] = {std::lerp(previous.x, current.x, t), std::lerp(previous.y, current.y, t),
+                                   std::lerp(previous.z, current.z, t)};
+            }
+            if (next_distance >= 0) {
+                clipped[kept++] = current;
+            }
+            previous = current;
+            distance = next_distance;
+        }
+        points.swap(clipped);
+        count = kept;
+    };
+    clip_axis(&XMFLOAT3::x, footprint.left - radius, 1);
+    clip_axis(&XMFLOAT3::x, footprint.right + radius, -1);
+    clip_axis(&XMFLOAT3::z, footprint.front - radius, 1);
+    clip_axis(&XMFLOAT3::z, footprint.back + radius, -1);
+    if (count == 0) {
+        return std::nullopt;
+    }
+    auto const heights = std::span(points).first(count);
+    auto const low = std::ranges::min(heights, {}, &XMFLOAT3::y).y;
+    auto const high = std::ranges::max(heights, {}, &XMFLOAT3::y).y;
+    return HeightRange{low, high};
+}
+
+void add_block(Column& column, HeightRange block) {
+    if (column.blocks.size() >= maximum_column_hits) {
+        throw std::invalid_argument("Too many overlapping obstacles in the navigation bounds.");
+    }
+    column.blocks.push_back(block);
+}
+
 class CollisionRaster {
 public:
     explicit CollisionRaster(Grid grid)
@@ -114,14 +180,8 @@ public:
         bounds.min.z -= radius;
         bounds.max.x += radius;
         bounds.max.z += radius;
-        for_columns(bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z, [&](Column& column, XMFLOAT2 point) {
-            if (point.x >= bounds.min.x && point.x <= bounds.max.x && point.y >= bounds.min.z && point.y <= bounds.max.z) {
-                if (column.blocks.size() >= maximum_column_hits) {
-                    throw std::invalid_argument("Too many overlapping obstacles in the navigation bounds.");
-                }
-                column.blocks.push_back({bounds.min.y, bounds.max.y});
-            }
-        });
+        for_columns(bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z,
+                    [&](Column& column, unsigned, unsigned) { add_block(column, {bounds.min.y, bounds.max.y}); });
     }
 
     std::vector<Column>& columns() { return columns_; }
@@ -143,7 +203,7 @@ private:
         }
         for (unsigned z = top; z <= bottom; ++z) {
             for (unsigned x = left; x <= right; ++x) {
-                visit(columns_[grid_.column(x, z)], grid_.center(x, z));
+                visit(columns_[grid_.column(x, z)], x, z);
             }
         }
     }
@@ -152,13 +212,24 @@ private:
         double const bx = static_cast<double>(b.x) - a.x, bz = static_cast<double>(b.z) - a.z, by = static_cast<double>(b.y) - a.y;
         double const cx = static_cast<double>(c.x) - a.x, cz = static_cast<double>(c.z) - a.z, cy = static_cast<double>(c.y) - a.y;
         double const normal_y = bz * cx - bx * cz;
-        if (std::abs(normal_y) <= 1e-10) {
+        double const length = std::hypot(by * cz - bz * cy, normal_y, bx * cy - by * cx);
+        if (length <= 1e-10) {
             return;
         }
-        double const length = std::hypot(by * cz - bz * cy, normal_y, bx * cy - by * cx);
-        bool const   walkable = (reverse ? -normal_y : normal_y) >= slope_cos_ * length - 1e-10;
+        if (std::abs(normal_y) <= 1e-10) {
+            auto const radius = grid_.settings.agent_radius_m;
+            for_columns(std::min({a.x, b.x, c.x}) - radius, std::max({a.x, b.x, c.x}) + radius, std::min({a.z, b.z, c.z}) - radius,
+                        std::max({a.z, b.z, c.z}) + radius, [&](Column& column, unsigned x, unsigned z) {
+                            if (auto const block = wall_range(a, b, c, grid_.footprint(x, z), radius)) {
+                                add_block(column, *block);
+                            }
+                        });
+            return;
+        }
+        bool const walkable = (reverse ? -normal_y : normal_y) >= slope_cos_ * length - 1e-10;
         for_columns(std::min({a.x, b.x, c.x}), std::max({a.x, b.x, c.x}), std::min({a.z, b.z, c.z}), std::max({a.z, b.z, c.z}),
-                    [&](Column& column, XMFLOAT2 point) {
+                    [&](Column& column, unsigned x, unsigned z) {
+                        auto const   point = grid_.center(x, z);
                         double const dx = static_cast<double>(point.x) - a.x, dz = static_cast<double>(point.y) - a.z;
                         double const u = (dz * cx - dx * cz) / normal_y;
                         double const v = (bz * dx - bx * dz) / normal_y;
@@ -180,6 +251,54 @@ private:
     std::vector<Column> columns_;
     std::size_t         work_ = 0;
 };
+
+void raster_entity(CollisionRaster& raster, EntityWorld const& graph, EntityId id, assets::AssetDatabase const& database,
+                   EntityTransforms const& transforms) {
+    auto const* placement = graph.try_get<StaticMeshComponent>(id);
+    auto const* collider = graph.try_get<ColliderComponent>(id);
+    if (!collider && (!placement || !placement->collision_enabled)) {
+        return;
+    }
+    auto const matrix = transforms.world(transforms.index(id).value());
+    if (collider && collider->kind != ColliderComponent::Kind::Mesh) {
+        auto const& size = collider->dimensions_m;
+        raster.obstacle(world_bounds({{-.5F * size.x, -.5F * size.y, -.5F * size.z}, {.5F * size.x, .5F * size.y, .5F * size.z}}, matrix));
+        return;
+    }
+    auto const  asset_id = collider ? collider->mesh : placement->mesh;
+    auto const* record = asset_id ? database.find(asset_id) : nullptr;
+    auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!asset || (!collider && asset->collision == assets::SharedCollision::None)) {
+        return;
+    }
+    if (!collider && asset->collision == assets::SharedCollision::Bounds) {
+        if (auto const collision = assets::shared_collision_geometry(*asset)) {
+            raster.obstacle(world_bounds({collision->minimum, collision->maximum}, matrix));
+        }
+        return;
+    }
+    // Static mesh primitives retain fine authored topology, including terrain cutouts.
+    for (auto const& primitive : asset->primitives) {
+        raster.mesh(*primitive.mesh, matrix);
+    }
+}
+
+template <typename Add> void append_floors(Column& column, NavigationSettings const& settings, Add add) {
+    auto& [hits, blocks] = column;
+    std::ranges::sort(hits, {}, &FloorHit::height);
+    auto next = hits.begin();
+    while (next != hits.end()) {
+        auto const first = next;
+        auto const floor = next->height;
+        next = std::find_if(next, hits.end(), [&](FloorHit hit) { return hit.height - floor > floor_tolerance; });
+        float const head = floor + settings.agent_height_m;
+        if (floor <= settings.bounds.max.y && std::any_of(first, next, [](FloorHit hit) { return hit.walkable; }) &&
+            (next == hits.end() || next->height >= head) &&
+            std::ranges::none_of(blocks, [&](HeightRange block) { return block.low < head && block.high > floor + floor_tolerance; })) {
+            add(floor);
+        }
+    }
+}
 } // namespace
 
 NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings) {
@@ -189,34 +308,7 @@ NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatab
     auto const      transforms = validate_graph(graph);
     CollisionRaster raster(grid);
     for (auto const id : graph.entities()) {
-        auto const* placement = graph.try_get<StaticMeshComponent>(id);
-        auto const* collider = graph.try_get<ColliderComponent>(id);
-        if (!collider && !placement) {
-            continue;
-        }
-        auto const matrix = transforms.world(transforms.index(id).value());
-        if (collider && collider->kind != ColliderComponent::Kind::Mesh) {
-            auto const& size = collider->dimensions_m;
-            raster.obstacle(
-                world_bounds({{-.5F * size.x, -.5F * size.y, -.5F * size.z}, {.5F * size.x, .5F * size.y, .5F * size.z}}, matrix));
-            continue;
-        }
-        auto const  asset_id = collider ? collider->mesh : placement->mesh;
-        auto const* record = asset_id ? database.find(asset_id) : nullptr;
-        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
-        if (!asset || (!collider && asset->collision == assets::SharedCollision::None)) {
-            continue;
-        }
-        if (!collider && asset->collision == assets::SharedCollision::Bounds) {
-            if (auto const collision = assets::shared_collision_geometry(*asset)) {
-                raster.obstacle(world_bounds({collision->minimum, collision->maximum}, matrix));
-            }
-            continue;
-        }
-        // Static mesh primitives retain fine authored topology, including terrain cutouts.
-        for (auto const& primitive : asset->primitives) {
-            raster.mesh(*primitive.mesh, matrix);
-        }
+        raster_entity(raster, graph, id, database, transforms);
     }
 
     NavigationSurface result;
@@ -226,20 +318,8 @@ NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatab
     result.column_starts_.reserve(raster.columns().size() + 1U);
     for (std::size_t i = 0; i < raster.columns().size(); ++i) {
         result.column_starts_.push_back(static_cast<std::uint32_t>(result.samples_.size()));
-        auto& [hits, blocks] = raster.columns()[i];
-        std::ranges::sort(hits, {}, &FloorHit::height);
-        auto next = hits.begin();
-        while (next != hits.end()) {
-            auto const first = next;
-            auto const floor = next->height;
-            next = std::find_if(next, hits.end(), [&](FloorHit hit) { return hit.height - floor > floor_tolerance; });
-            float const head = floor + settings.agent_height_m;
-            if (floor <= settings.bounds.max.y && std::any_of(first, next, [](FloorHit hit) { return hit.walkable; }) &&
-                (next == hits.end() || next->height >= head) &&
-                std::ranges::none_of(blocks, [&](HeightRange block) { return block.low < head && block.high > floor + floor_tolerance; })) {
-                result.samples_.push_back({static_cast<std::uint32_t>(i), floor});
-            }
-        }
+        append_floors(raster.columns()[i], settings,
+                      [&](float floor) { result.samples_.push_back({static_cast<std::uint32_t>(i), floor}); });
     }
     result.column_starts_.push_back(static_cast<std::uint32_t>(result.samples_.size()));
     return result;
@@ -276,22 +356,21 @@ std::vector<XMFLOAT3> NavigationSurface::path(XMFLOAT3 start, XMFLOAT3 goal) con
     std::queue<std::uint32_t>  pending;
     pending.push(first);
     parents[first] = first;
+    auto const visit_column = [&](unsigned adjacent, std::uint32_t id, float height) {
+        for (auto next = column_starts_[adjacent]; next < column_starts_[adjacent + 1U]; ++next) {
+            if (parents[next] == no_sample && std::abs(samples_[next].height - height) <= settings_.step_m + floor_tolerance) {
+                parents[next] = id;
+                pending.push(next);
+            }
+        }
+    };
     while (!pending.empty() && parents[last] == no_sample) {
         auto const id = pending.front();
         pending.pop();
         auto const [column, height] = samples_[id];
-        int const x = static_cast<int>(column % columns_), z = static_cast<int>(column / columns_);
-        for (auto const [dx, dz] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) {
-            int const nx = x + dx, nz = z + dz;
-            if (nx < 0 || nz < 0 || nx >= static_cast<int>(columns_) || nz >= static_cast<int>(rows_)) {
-                continue;
-            }
-            auto const adjacent = grid.column(static_cast<unsigned>(nx), static_cast<unsigned>(nz));
-            for (auto next = column_starts_[adjacent]; next < column_starts_[adjacent + 1U]; ++next) {
-                if (parents[next] == no_sample && std::abs(samples_[next].height - height) <= settings_.step_m + floor_tolerance) {
-                    parents[next] = id;
-                    pending.push(next);
-                }
+        for (auto const adjacent : grid.neighbors(column)) {
+            if (adjacent != no_sample) {
+                visit_column(adjacent, id, height);
             }
         }
     }

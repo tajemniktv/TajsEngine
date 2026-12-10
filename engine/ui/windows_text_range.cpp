@@ -121,7 +121,7 @@ public:
         *result = nullptr;
         return read([&](AutomationText const& view) {
             auto const&         area = view.edit.interior;
-            TextLine const      line(view.text, area.height);
+            TextLine const      line(view.text, area.height, view.edit.font_size);
             std::vector<double> bounds;
             for (auto rect : line.selection(first_, last_)) {
                 rect.x += area.x - view.edit.scroll;

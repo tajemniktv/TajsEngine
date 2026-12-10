@@ -199,6 +199,8 @@ def main():
         pointer("down", .43, .5, viewport), pointer("move", .48, .5, viewport),
         "wait-state\tterrain_preview\teq\t1", "wait-state\tscene_frames\tgt\t$before_stroke",
         label(terrain_tab, terrain_saved["name"]), "snapshot\tPreview renders while the asset stays clean",
+        "key\tS\tctrl\thandled", "assert-state\tterrain_preview\teq\t1",
+        label(terrain_tab, terrain_saved["name"]),
         pointer("move", 1.05, .5, viewport), pointer("move", .57, .5, viewport), pointer("up", .58, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"),
         perform("command.109"), label(terrain_tab, terrain_saved["name"]),

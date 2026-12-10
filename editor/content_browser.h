@@ -67,6 +67,7 @@ public:
     [[nodiscard]] float& folder_scroll() { return folder_scroll_; }
     [[nodiscard]] float& scroll() { return scroll_; }
     [[nodiscard]] bool selected(ContentSelection const& entry) const;
+    [[nodiscard]] std::vector<bool> selected_entries(std::span<ContentSelection const> order) const;
     [[nodiscard]] ui::CollectionView& collection() { return collection_; }
     [[nodiscard]] std::optional<ContentSelection> single_selection() const {
         return selection_.items().size() == 1U ? std::optional{selection_.items().front()} : std::nullopt;

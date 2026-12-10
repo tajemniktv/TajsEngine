@@ -287,6 +287,11 @@ private:
         float                                        foliage_spacing_m = 0.F;
     };
 
+    struct TerrainCursor {
+        XMFLOAT2 position;
+        bool     includes_cutouts;
+    };
+
     struct LevelRuntime {
         LevelViewport                                viewport;
         LevelTransformGesture                        gesture;
@@ -294,7 +299,7 @@ private:
         std::optional<XMFLOAT4X4>                    selection_world;
         std::vector<OverlayTriangle>                 overlay;
         std::optional<TerrainGesture>                terrain_gesture;
-        std::optional<XMFLOAT2>                      terrain_cursor;
+        std::optional<TerrainCursor>                 terrain_cursor;
         std::uint64_t                                terrain_preview_revision = 0;
         std::shared_ptr<assets::TerrainSource const> terrain_fill_source{};
         std::shared_ptr<assets::MeshAsset const>     terrain_fill_mesh{};
@@ -967,9 +972,8 @@ private:
                     auto const& stroke = runtime.terrain_gesture;
                     auto const& source = stroke && stroke->preview ? stroke->preview : target->source;
                     auto const& brush = stroke ? stroke->brush : level_view().terrain_brush;
-                    draw_terrain_brush(*source, target->transform, *runtime.terrain_cursor, brush.radius_m, stroke.has_value(),
-                                       brush.mode == assets::TerrainBrushMode::Cut || brush.mode == assets::TerrainBrushMode::Fill,
-                                       level_view().camera, extent, overlay);
+                    draw_terrain_brush(*source, target->transform, runtime.terrain_cursor->position, brush.radius_m, stroke.has_value(),
+                                       runtime.terrain_cursor->includes_cutouts, level_view().camera, extent, overlay);
                 }
             }
             auto const* selection = runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
@@ -3190,7 +3194,9 @@ private:
         if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
             return;
         }
-        finish_move(false);
+        if (event.action != Action::Save) {
+            finish_move(false);
+        }
         switch (event.action) {
             case Action::Open:
                 context_workspace().show_open_menu();
@@ -3487,9 +3493,96 @@ private:
         }
     }
 
+    bool begin_terrain_stroke(TerrainTarget const& target, assets::TerrainBrush brush, XMFLOAT3 local, bool sample_height) {
+        using enum assets::TerrainBrushMode;
+        if (sample_height) {
+            level_view().terrain_brush.target_height_m = local.y;
+            return false;
+        }
+        if (brush.mode == Slope) {
+            assets::TerrainStrokePoint const anchor{local.x, local.z};
+            brush.slope = assets::TerrainSlope{.start = anchor, .end = anchor, .start_height_m = local.y, .end_height_m = local.y};
+        }
+        bool const foliage = brush.mode == Foliage || brush.mode == EraseFoliage;
+        if (foliage && !level_document().try_get<scene::StaticMeshComponent>(target.entity)) {
+            context_workspace().set_status(L"Choose a terrain placed directly in this Level to paint foliage.");
+            return false;
+        }
+        if (foliage && !level_view().foliage_mesh) {
+            context_workspace().set_status(L"Choose a foliage mesh before painting.");
+            return false;
+        }
+        auto& captured = level_runtime().terrain_gesture.emplace(target, brush);
+        if (foliage) {
+            captured.foliage_mesh = level_view().foliage_mesh;
+            captured.foliage_spacing_m = level_view().foliage_spacing_m;
+        }
+        return true;
+    }
+
+    static void append_terrain_sample(TerrainGesture& stroke, std::optional<XMFLOAT3> local) {
+        if (!local) {
+            stroke.gap = true;
+            return;
+        }
+        assets::TerrainStrokePoint const point{local->x, local->z};
+        if (auto& slope = stroke.brush.slope) {
+            if (slope->end != point) {
+                slope->end = point;
+                slope->end_height_m = local->y;
+                stroke.points.clear();
+                if (slope->start != point) {
+                    stroke.points.assign({slope->start, point});
+                }
+                stroke.pending = true;
+            }
+            return;
+        }
+        if (stroke.points.empty() || stroke.gap || stroke.points.back() != point) {
+            if (std::exchange(stroke.gap, false)) {
+                stroke.breaks.push_back(stroke.points.size());
+            }
+            stroke.points.push_back(point);
+            stroke.pending = true;
+        }
+    }
+
+    void queue_terrain_stroke(TerrainGesture completed) {
+        if (completed.points.empty()) {
+            return;
+        }
+        auto const view = views_.active(context_host_);
+        if (completed.foliage_mesh) {
+            actions_.push(context_host_, project_.generation(), Continuation{[this, view, completed = std::move(completed)] {
+                              if (!accepts_source(view, context_host_)) {
+                                  return;
+                              }
+                              auto const target = terrain_target();
+                              if (!target || target->entity != completed.target.entity || target->source != completed.target.source) {
+                                  return;
+                              }
+                              auto level = level_document();
+                              if (scene::edit_terrain_foliage(level, *project_.session().database(), terrain_foliage_edit(completed))) {
+                                  change(std::move(level), {target->entity});
+                              }
+                          }},
+                          false);
+            return;
+        }
+        actions_.push(context_host_, project_.generation(),
+                      AssetEvent{.action = AssetAction::SculptTerrain,
+                                 .asset = completed.target.asset,
+                                 .view = view,
+                                 .terrain_brush = completed.brush,
+                                 .terrain_stroke = std::move(completed.points),
+                                 .terrain_stroke_breaks = std::move(completed.breaks),
+                                 .terrain_stroke_source = std::move(completed.target.source)});
+    }
+
     ui::InputReply terrain_pointer(ui::InputEvent const& event, ui::Rect bounds) {
         using enum ui::InputReply;
         using enum ui::InputType;
+        using enum assets::TerrainBrushMode;
         auto& runtime = level_runtime();
         if (event.type == PointerCancel) {
             cancel_terrain_gesture();
@@ -3528,91 +3621,23 @@ private:
             context_workspace().set_status(wide(error.what()));
             return Release;
         }
-        auto const cursor = local ? std::optional{XMFLOAT2{local->x, local->z}} : std::nullopt;
+        bool const includes_cutouts = brush.mode == Cut || brush.mode == Fill || brush.mode == EraseFoliage;
+        auto const cursor = local ? std::optional{TerrainCursor{{local->x, local->z}, includes_cutouts}} : std::nullopt;
         if (cursor || runtime.terrain_cursor) {
             runtime.terrain_cursor = cursor;
             runtime.viewport.invalidate_overlay();
         }
-        if (begin) {
-            if (!local) {
-                return Handled;
-            }
-            if (event.control && level_view().terrain_brush.mode == assets::TerrainBrushMode::Flatten) {
-                level_view().terrain_brush.target_height_m = local->y;
-                return Handled;
-            }
-            if (brush.mode == assets::TerrainBrushMode::Slope) {
-                assets::TerrainStrokePoint const anchor{local->x, local->z};
-                brush.slope = assets::TerrainSlope{.start = anchor, .end = anchor, .start_height_m = local->y, .end_height_m = local->y};
-            }
-            bool const foliage = brush.mode == assets::TerrainBrushMode::Foliage || brush.mode == assets::TerrainBrushMode::EraseFoliage;
-            if (foliage && !level_document().try_get<scene::StaticMeshComponent>(target->entity)) {
-                context_workspace().set_status(L"Choose a terrain placed directly in this Level to paint foliage.");
-                return Handled;
-            }
-            if (foliage && !level_view().foliage_mesh) {
-                context_workspace().set_status(L"Choose a foliage mesh before painting.");
-                return Handled;
-            }
-            auto& captured = stroke.emplace(*target, brush);
-            if (foliage) {
-                captured.foliage_mesh = level_view().foliage_mesh;
-                captured.foliage_spacing_m = level_view().foliage_spacing_m;
-            }
+        bool const sample_height = event.control && level_view().terrain_brush.mode == Flatten;
+        if (begin && (!local || !begin_terrain_stroke(*target, brush, *local, sample_height))) {
+            return Handled;
         }
         if (stroke) {
-            if (local) {
-                assets::TerrainStrokePoint const point{local->x, local->z};
-                if (auto& slope = stroke->brush.slope) {
-                    if (slope->end != point) {
-                        slope->end = point;
-                        slope->end_height_m = local->y;
-                        stroke->points.clear();
-                        if (slope->start != point) {
-                            stroke->points.assign({slope->start, point});
-                        }
-                        stroke->pending = true;
-                    }
-                } else if (stroke->points.empty() || stroke->gap || stroke->points.back() != point) {
-                    if (std::exchange(stroke->gap, false)) {
-                        stroke->breaks.push_back(stroke->points.size());
-                    }
-                    stroke->points.push_back(point);
-                    stroke->pending = true;
-                }
-            } else {
-                stroke->gap = true;
-            }
+            append_terrain_sample(*stroke, local);
         }
         if (end) {
             auto completed = std::move(*stroke);
             stroke.reset();
-            if (completed.foliage_mesh && !completed.points.empty()) {
-                auto const view = views_.active(context_host_);
-                actions_.push(context_host_, project_.generation(), Continuation{[this, view, completed = std::move(completed)] {
-                                  if (!accepts_source(view, context_host_)) {
-                                      return;
-                                  }
-                                  auto const target = terrain_target();
-                                  if (!target || target->entity != completed.target.entity || target->source != completed.target.source) {
-                                      return;
-                                  }
-                                  auto level = level_document();
-                                  if (scene::edit_terrain_foliage(level, *project_.session().database(), terrain_foliage_edit(completed))) {
-                                      change(std::move(level), {target->entity});
-                                  }
-                              }},
-                              false);
-            } else if (!completed.points.empty()) {
-                actions_.push(context_host_, project_.generation(),
-                              AssetEvent{.action = AssetAction::SculptTerrain,
-                                         .asset = completed.target.asset,
-                                         .view = views_.active(context_host_),
-                                         .terrain_brush = completed.brush,
-                                         .terrain_stroke = std::move(completed.points),
-                                         .terrain_stroke_breaks = std::move(completed.breaks),
-                                         .terrain_stroke_source = std::move(completed.target.source)});
-            }
+            queue_terrain_stroke(std::move(completed));
             runtime.viewport.invalidate_overlay();
             return Release;
         }
@@ -3862,7 +3887,9 @@ private:
                 continue;
             }
             HostScope const scope(context_host_, view.host);
-            cancel_terrain_gesture();
+            if (cancel) {
+                cancel_terrain_gesture();
+            }
             auto& gesture = level_runtime().gesture;
             if (!gesture) {
                 continue;

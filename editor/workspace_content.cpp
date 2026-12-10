@@ -302,7 +302,7 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
                 content.set_expanded(path, enabled);
                 request();
             };
-            bind_disclosure(folder, expand);
+            bind_disclosure(folder, open, expand);
             style_button(button(list, id + ".expand", {.x = indent, .y = y, .width = 17.F, .height = row_height - 1.F},
                                 open ? L"Collapse folder" : L"Expand folder", [expand, open] { expand(!open); }),
                          open ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
@@ -446,6 +446,58 @@ void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets
     request();
 }
 
+void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
+                                                    std::shared_ptr<std::vector<ContentSelection> const> order,
+                                                    std::vector<bool>                                    selected) {
+    auto const model = std::make_shared<std::vector<ContentEntry> const>(entries.begin(), entries.end());
+    auto const role = list.role == Role::Grid ? Role::GridItem : Role::ListItem;
+    ui::bind_virtual_items(
+        list, content.collection(), range,
+        [id = list.id, model, selected = std::move(selected), role](std::size_t index) {
+            auto const&   entry = (*model)[index];
+            ui::Semantics capabilities{};
+            capabilities.item = ui::ItemSemantics{id, selected[index]};
+            return ui::SemanticNode{.id = item_id(entry),
+                                    .parent_id = id,
+                                    .role = role,
+                                    .label = entry.name,
+                                    .value = entry.subtitle,
+                                    .bounds = {},
+                                    .enabled = true,
+                                    .focused = false,
+                                    .actions = {ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::AddToSelection,
+                                                ui::Action::RemoveFromSelection, ui::Action::ScrollIntoView},
+                                    .capabilities = std::move(capabilities)};
+        },
+        [this, order = std::move(order), model](std::size_t index, ui::Action action) {
+            auto const& entry = (*model)[index];
+            switch (action) {
+                case ui::Action::Activate:
+                    open_content_entry(entry);
+                    return true;
+                case ui::Action::Focus:
+                    pending_focus = item_id(entry);
+                    [[fallthrough]];
+                case ui::Action::ScrollIntoView:
+                    content.scroll() = content.collection().reveal(index, content.scroll());
+                    request();
+                    return true;
+                case ui::Action::Select:
+                case ui::Action::AddToSelection:
+                case ui::Action::RemoveFromSelection: {
+                    auto const op = action == ui::Action::Select           ? ui::SelectionChange::Replace
+                                    : action == ui::Action::AddToSelection ? ui::SelectionChange::Add
+                                                                           : ui::SelectionChange::Remove;
+                    content.select((*order)[index], *order, op);
+                    request();
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        });
+}
+
 void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries) {
     bool const                      mounted = content.mount_for(content.folder()) != nullptr;
     bool const                      search = !content.search().empty();
@@ -486,8 +538,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
               muted);
     }
 
+    auto const selected_entries = content.selected_entries(*path_order);
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (content.selected((*path_order)[i])) {
+        if (selected_entries[i]) {
             list.semantics.selection->selected.push_back(model.items()[i].id);
         }
     }
@@ -501,46 +554,7 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         request();
     });
     auto const range = model.visible(assets_y);
-    auto const entries_model = std::make_shared<std::vector<ContentEntry> const>(entries.begin(), entries.end());
-    ui::bind_virtual_items(
-        list, model, range,
-        [this, grid, id = list.id, entries_model](std::size_t index) {
-            auto const&   entry = (*entries_model)[index];
-            ui::Semantics capabilities{};
-            capabilities.item = ui::ItemSemantics{id, content.selected(entry.selection())};
-            return ui::SemanticNode{.id = item_id(entry),
-                                    .parent_id = id,
-                                    .role = grid ? Role::GridItem : Role::ListItem,
-                                    .label = entry.name,
-                                    .value = entry.subtitle,
-                                    .bounds = {},
-                                    .enabled = true,
-                                    .focused = false,
-                                    .actions = {ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::AddToSelection,
-                                                ui::Action::RemoveFromSelection, ui::Action::ScrollIntoView},
-                                    .capabilities = std::move(capabilities)};
-        },
-        [this, path_order, entries_model](std::size_t index, ui::Action action) {
-            auto const& entry = (*entries_model)[index];
-            if (action == ui::Action::Activate) {
-                open_content_entry(entry);
-            } else if (action == ui::Action::Focus || action == ui::Action::ScrollIntoView) {
-                content.scroll() = content.collection().reveal(index, content.scroll());
-                if (action == ui::Action::Focus) {
-                    pending_focus = item_id(entry);
-                }
-                request();
-            } else if (action == ui::Action::Select || action == ui::Action::AddToSelection || action == ui::Action::RemoveFromSelection) {
-                auto const op = action == ui::Action::Select           ? ui::SelectionChange::Replace
-                                : action == ui::Action::AddToSelection ? ui::SelectionChange::Add
-                                                                       : ui::SelectionChange::Remove;
-                content.select(entry.selection(), *path_order, op);
-                request();
-            } else {
-                return false;
-            }
-            return true;
-        });
+    bind_virtual_content_entries(list, range, entries, path_order, selected_entries);
     auto const cell = view.width / static_cast<float>(columns);
     for (auto index = range.begin; index < range.end; ++index) {
         auto const& entry = entries[index];
@@ -549,7 +563,7 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
             content.select(entry.selection(), *path_order, control, shift);
             request();
         };
-        auto const selected_path = content.selected(entry.selection());
+        auto const selected_path = selected_entries[index];
         auto&      tile = button(list, item_id(entry),
                                  {.x = static_cast<float>(index % columns) * cell,
                                   .y = static_cast<float>(index / columns) * row - assets_y,

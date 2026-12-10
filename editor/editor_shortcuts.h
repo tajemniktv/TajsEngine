@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/editor_commands.h"
+#include "engine/core/input_event.h"
 
 namespace tajs::editor {
 [[nodiscard]] std::optional<KeyChord> effective_shortcut(EditorCommand const& command, KeyBindings const& overrides);

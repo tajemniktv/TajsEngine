@@ -208,11 +208,12 @@ void Workspace::State::build_reference_results(Item& root) {
                            .capabilities = std::move(semantics)});
         }
     };
-    list.append_virtual_semantics = [this, range, append_cell](Item const&, std::vector<ui::SemanticNode>& out) {
-        for (std::size_t index = 0; index < reference_model.items().size(); ++index) {
-            if (index < range.begin || index >= range.end) {
-                append_cell(out, index);
-            }
+    list.append_virtual_semantics = [this, range, append_cell](ui::VirtualItems position, std::vector<ui::SemanticNode>& out) {
+        auto const after = position == ui::VirtualItems::AfterRealized;
+        auto const count = reference_model.items().size();
+        auto const rows = after ? ui::IndexRange{range.end, count} : ui::IndexRange{0, std::min(range.begin, count)};
+        for (auto index = rows.begin; index < rows.end; ++index) {
+            append_cell(out, index);
         }
     };
     list.on_virtual_action = [this, show](std::string_view id, ui::Action action, std::wstring_view) {

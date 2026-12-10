@@ -2,14 +2,41 @@
 
 #include "engine/platform/window.h"
 #include "engine/ui/gallery_examples.h"
+#include "engine/ui/text_layout.h"
 #include "engine/ui/windows_automation.h"
+#include "engine/ui/windows_text_range.h"
 
 #include <UIAutomation.h>
 #include <wrl/client.h>
 
 #include <chrono>
+#include <cmath>
 #include <future>
+#include <memory>
+#include <string_view>
 #include <thread>
+
+TEST(UiAutomationText, RangeBoundsFollowFieldFontSize) {
+    using namespace tajs::ui;
+    AutomationText const                       view{.text = L"Wide text",
+                                                    .edit = {.interior = {10, 12, 280, 46}, .font_size = 27},
+                                                    .visible = {0, 0, 300, 65},
+                                                    .origin = {50, 80},
+                                                    .dpi = 2};
+    Microsoft::WRL::ComPtr<ITextRangeProvider> range;
+    TextRangeSource source{.host = {}, .id = "test.field", .text = [&view] { return std::optional(view); }, .element = {}, .select = {}};
+    ASSERT_EQ(make_text_range(std::move(source), 0, view.text.size(), range.GetAddressOf()), S_OK);
+    SAFEARRAY* raw = nullptr;
+    ASSERT_EQ(range->GetBoundingRectangles(&raw), S_OK);
+    std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> bounds(raw, &SafeArrayDestroy);
+    ASSERT_TRUE(bounds);
+    LONG   width_index = 2;
+    double width = 0;
+    ASSERT_EQ(SafeArrayGetElement(bounds.get(), &width_index, &width), S_OK);
+    auto const reference = TextLine(view.text, view.edit.interior.height, view.edit.font_size).selection(0, view.text.size());
+    ASSERT_EQ(reference.size(), 1U);
+    EXPECT_NEAR(width, reference.front().width * view.dpi, .01);
+}
 
 namespace {
 using namespace std::chrono_literals;

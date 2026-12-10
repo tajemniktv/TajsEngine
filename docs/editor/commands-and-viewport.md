@@ -19,3 +19,5 @@ A captured gesture owns its starting recipe and displays a render-only draft
 of the shared terrain asset. Release publishes one native asset edit through the
 command path. Cancellation restores the committed viewport, and stale recipes
 are rejected by asset authoring before publication.
+Saving during a captured stroke saves the committed state while leaving the
+stroke active until release or cancellation.

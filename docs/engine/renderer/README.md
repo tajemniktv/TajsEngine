@@ -11,6 +11,7 @@ renderer rather than implementing a second set of shading rules.
 An opaque metallic-roughness surface can carry one ordered masked overlay.
 The shared material evaluator reads its linear red-channel weight and blends
 linear base color, perceptual roughness, metallic, and shading normals.
+The mask, metallic-roughness map, and normal map use linear sampling.
 Raster and ray paths retain the base material's coverage, emission, and optical
 boundary properties. Terrain paint publishes this overlay through the ordinary
 mesh material snapshot.

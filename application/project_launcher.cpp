@@ -70,6 +70,9 @@ struct Launcher {
         auto const path = platform::select_project_descriptor(dialog, true, L"Project.tproject");
         if (path.empty())
             return;
+        if (std::filesystem::exists(path)) {
+            throw std::invalid_argument("A project already uses this file name. Choose a new project file.");
+        }
         scene::create_native_project(path, editor::utf8(path.stem().native()));
         open(dialog, path);
     }

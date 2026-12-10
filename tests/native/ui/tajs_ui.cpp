@@ -613,6 +613,75 @@ TEST(UiRetainedCore, StableSelectionKeepsTheRangeAnchorAcrossOrderingChanges) {
     EXPECT_EQ(selection.items().front(), 1);
 }
 
+TEST(UiRetainedCore, VirtualCollectionPublishesChildrenInModelOrder) {
+    CollectionView model;
+    float          offset = 0;
+    model.update({{"row.0", L"First", {}}, {"row.1", L"Second", {}}, {"row.2", L"Third", {}}}, 1, 25, 25, offset);
+    auto  root = node("root");
+    auto& rows = root.add(node("rows", {0, 0, 100, 25}));
+    rows.add(node("row.1", {0, 0, 100, 25}));
+    bind_virtual_items(
+        rows, model, {.begin = 1, .end = 2},
+        [&](std::size_t index) {
+            return SemanticNode{.id = model.items()[index].id,
+                                .parent_id = "rows",
+                                .role = Role::ListItem,
+                                .label = model.items()[index].label,
+                                .value = {},
+                                .bounds = {},
+                                .enabled = true,
+                                .focused = false,
+                                .actions = {},
+                                .capabilities = {}};
+        },
+        [](std::size_t, Action) { return false; });
+    Tree tree;
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 100, 25});
+    auto const semantic = tree.semantics();
+    ASSERT_EQ(semantic.size(), 5U);
+    EXPECT_EQ(semantic[2].id, "row.0");
+    EXPECT_TRUE(semantic[2].bounds.empty());
+    EXPECT_EQ(semantic[3].id, "row.1");
+    EXPECT_FALSE(semantic[3].bounds.empty());
+    EXPECT_EQ(semantic[4].id, "row.2");
+    EXPECT_TRUE(semantic[4].bounds.empty());
+    model.update({}, 1, 25, 25, offset);
+    EXPECT_EQ(tree.semantics().size(), 3U);
+}
+
+TEST(UiRetainedCore, TableLayoutRejectsUnavailableColumns) {
+    auto             table = node("table");
+    auto             header = node("header");
+    std::array const columns{TableColumn{.id = "empty", .title = L"Empty", .weight = 0}};
+    auto const       layout =
+        bind_table(table, header, columns, 1, 150, [](TableColumn const& column, Rect bounds) { return node(column.id, bounds); });
+    EXPECT_TRUE(layout.cell(0, 0, 25).empty());
+    EXPECT_TRUE(layout.cell(std::numeric_limits<std::size_t>::max(), 0, 25).empty());
+}
+
+TEST(UiRetainedCore, ResizeAtBoundDoesNotCommit) {
+    float         size = 10;
+    unsigned      commits = 0;
+    ResizeGesture resize;
+    Tree          tree;
+    auto          root = node("root");
+    auto&         grip = root.add(node("resize", {0, 0, 25, 25}));
+    bind_resize(
+        grip, resize, {.axis = Axis::Horizontal, .minimum = 10, .maximum = 20, .step = 5}, [&] { return size; },
+        [&](float value) { size = value; }, [&] { ++commits; });
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 100, 25});
+    ASSERT_TRUE(tree.focus("resize"));
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 0x25}));
+    EXPECT_EQ(commits, 0U);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 0x27}));
+    EXPECT_FLOAT_EQ(size, 15);
+    EXPECT_EQ(commits, 1U);
+    EXPECT_TRUE(tree.perform("resize", Action::SetValue, L"15"));
+    EXPECT_EQ(commits, 1U);
+}
+
 TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
     Tree                        tree;
     Controls                    controls(tree, {}, [](bool) {});

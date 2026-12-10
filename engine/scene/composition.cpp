@@ -332,7 +332,7 @@ EntityId place_composition_instance(EntityWorld& graph, assets::AssetDatabase co
 
 bool store_composition_edits(EntityWorld& authored, ResolvedCompositionGraph const& before, EntityWorld const& edited) {
     auto staged = authored;
-    staged.next_entity_id = edited.next_entity_id;
+    staged.next_entity_id = std::max(authored.next_entity_id, edited.next_entity_id);
     staged.composition_projection = false;
     auto const                                        previous_records = before.graph.records();
     auto const                                        edited_records = edited.records();
@@ -430,7 +430,6 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
     staged.active_environment = edited.active_environment;
     staged.active_sun = edited.active_sun;
     staged.foliage = edited.foliage;
-    staged.next_entity_id = std::max(staged.next_entity_id, edited.next_entity_id);
     std::erase_if(staged.foliage, [&](auto const& instance) { return !staged.has<StaticMeshComponent>(instance.terrain); });
     for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
         auto const* origin = composition_origin(before, *active);

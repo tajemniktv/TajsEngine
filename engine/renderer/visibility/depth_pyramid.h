@@ -3,6 +3,7 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 
+#include <array>
 #include <filesystem>
 
 namespace tajs::graphics {

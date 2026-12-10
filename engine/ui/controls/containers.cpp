@@ -125,20 +125,26 @@ void bind_resize(Widget& widget, ResizeGesture& gesture, ResizeOptions options, 
                 commit();
             }
         });
+    auto const set_and_commit = [adjust, read, commit](float size) {
+        auto const before = read();
+        adjust(size);
+        if (read() != before) {
+            commit();
+        }
+    };
     auto binding = std::move(widget.on_input);
-    widget.on_input = [binding = std::move(binding), adjust, read, commit, options](Widget& self, InputEvent const& event) {
+    widget.on_input = [binding = std::move(binding), set_and_commit, read, options](Widget& self, InputEvent const& event) {
         auto const backward = options.axis == Axis::Horizontal ? 0x25U : 0x26U;
         auto const forward = backward + 2U;
         if (event.type == InputType::KeyDown && !self.captured && !event.alt && !event.control &&
             (event.key == backward || event.key == forward)) {
             auto const delta = event.key == backward ? -options.step : options.step;
-            adjust(read() + (options.reverse ? -delta : delta));
-            commit();
+            set_and_commit(read() + (options.reverse ? -delta : delta));
             return InputReply::Handled;
         }
         return binding(self, event);
     };
-    widget.on_action = [options, adjust, read, commit](Widget&, Action action, std::wstring_view value) {
+    widget.on_action = [options, set_and_commit, read](Widget&, Action action, std::wstring_view value) {
         float requested = read();
         if (action == Action::Increment || action == Action::Decrement) {
             requested += action == Action::Increment ? options.step : -options.step;
@@ -153,8 +159,7 @@ void bind_resize(Widget& widget, ResizeGesture& gesture, ResizeOptions options, 
         } else {
             return false;
         }
-        adjust(requested);
-        commit();
+        set_and_commit(requested);
         return true;
     };
 }

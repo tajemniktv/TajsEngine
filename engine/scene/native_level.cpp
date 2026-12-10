@@ -19,6 +19,21 @@ void require_foliage_array(Json const& placements) {
     }
 }
 
+TerrainFoliageInstance read_foliage_instance(Json const& instance) {
+    std::initializer_list<std::string_view> const fields{"id", "terrain", "mesh", "x_m", "z_m", "yaw", "scale"};
+    require_fields(instance, fields);
+    if (instance.size() != fields.size()) {
+        throw std::invalid_argument("A foliage instance is missing required fields.");
+    }
+    return {.id = read_unsigned(instance.at("id")),
+            .terrain = read_unsigned(instance.at("terrain")),
+            .mesh = read_id(instance.at("mesh")),
+            .x_m = read_number(instance.at("x_m")),
+            .z_m = read_number(instance.at("z_m")),
+            .yaw = read_number(instance.at("yaw")),
+            .scale = read_number(instance.at("scale"))};
+}
+
 void require_schema(Json const& object) {
     require_object(object);
     if (read_unsigned(object.at("schema_version")) != schema_version) {
@@ -61,14 +76,7 @@ void read_level_settings(Json const& value, LevelDocument& document) {
     if (auto const record = value.find("foliage"); record != value.end()) {
         require_foliage_array(*record);
         for (auto const& instance : *record) {
-            require_fields(instance, {"id", "terrain", "mesh", "x_m", "z_m", "yaw", "scale"});
-            document.foliage.push_back({.id = read_unsigned(instance.at("id")),
-                                        .terrain = read_unsigned(instance.at("terrain")),
-                                        .mesh = read_id(instance.at("mesh")),
-                                        .x_m = read_number(instance.at("x_m")),
-                                        .z_m = read_number(instance.at("z_m")),
-                                        .yaw = read_number(instance.at("yaw")),
-                                        .scale = read_number(instance.at("scale"))});
+            document.foliage.push_back(read_foliage_instance(instance));
         }
     }
 }
@@ -128,7 +136,7 @@ NativeLevelMetadata inspect_native_level(std::string_view const source) {
     if (auto const placements = settings.find("foliage"); placements != settings.end()) {
         require_foliage_array(*placements);
         for (auto const& instance : *placements) {
-            metadata.dependencies.push_back(read_id(instance.at("mesh")));
+            metadata.dependencies.push_back(read_foliage_instance(instance).mesh);
         }
         std::ranges::sort(metadata.dependencies);
         auto const duplicate = std::ranges::unique(metadata.dependencies);

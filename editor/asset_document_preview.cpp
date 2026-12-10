@@ -92,8 +92,9 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                               return preview_input_changed(database_->find(dependency), database->find(dependency));
                           }));
     if (changed) {
-        if (renderer_)
+        if (renderer_) {
             renderer_->retry_pipelines();
+        }
         if (asset != asset_) {
             animation_.reset();
             animation_pending_ = false;
@@ -147,8 +148,9 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
             renderer_->prepare(camera(), options);
             auto const pipelines = renderer_->poll_pipelines(camera(), options);
             pipelines_ready_ = pipelines.state == renderer::PipelinePreparation::State::Ready;
-            if (pipelines.state == renderer::PipelinePreparation::State::Failed)
+            if (pipelines.state == renderer::PipelinePreparation::State::Failed) {
                 throw std::runtime_error(std::string(pipelines.detail));
+            }
         }
     } catch (std::exception const& error) {
         diagnostic_ = error.what();

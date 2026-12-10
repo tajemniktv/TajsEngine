@@ -225,6 +225,7 @@ struct Workspace::State {
     void finish_modal(unsigned choice);
     void build_header(Item& root);
     void build_document_tabs(Item& root);
+    void build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area);
     void build_viewport(Item& root);
     void build_chrome(Item& root);
     void build_status(Item& root);
@@ -237,6 +238,8 @@ struct Workspace::State {
     void build_content_folders(Item& dock, Box view);
     void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
     void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries);
+    void bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
+                                      std::shared_ptr<std::vector<ContentSelection> const> order, std::vector<bool> selected);
     void open_content_entry(ContentEntry const& entry);
     void open_content_item_actions(ContentEntry const& entry, Box anchor);
     [[nodiscard]] std::vector<ui::MenuItem> content_file_actions(ContentEntry const& entry);

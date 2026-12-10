@@ -128,6 +128,30 @@ void point_and_line_coverage() {
             "A one-pixel line must not acquire world-space thickness during picking.");
 }
 
+void terrain_and_foliage_picking() {
+    scene::RenderWorldSnapshot world;
+    auto                       terrain = section(10, -1);
+    auto                       foliage = section(20, -2);
+    terrain.primitive = 4;
+    foliage.foliage_owner = terrain.id;
+    world.sections = {terrain, foliage};
+
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    DirectX::XMFLOAT3       point{};
+    std::optional<unsigned> primitive;
+    auto const              pick_terrain = [&](scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {
+        return editor::pick_object(world, camera, 32, 24, 65, 49, &primitive, &point, edit_surface, select_foliage);
+    };
+    require(pick_terrain(nullptr, true) == terrain.id && !primitive && std::abs(point.z + 2.F) < .001F,
+            "Clicking foliage selects its owner and returns the foliage hit without a terrain material slot.");
+    require(pick_terrain(nullptr, false) == terrain.id && primitive == terrain.primitive && std::abs(point.z + 1.F) < .001F,
+            "A terrain edit ignores foliage and returns the authored terrain hit.");
+    auto const frozen = section(terrain.id, 1);
+    require(pick_terrain(&frozen, false) == terrain.id && !primitive && std::abs(point.z - 1.F) < .001F,
+            "The frozen edit mesh replaces the currently displayed terrain for picking.");
+}
+
 void reflected_gizmo() {
     using namespace DirectX;
     XMFLOAT2 const viewport{641, 479};
@@ -188,5 +212,7 @@ void reflected_gizmo() {
 TEST(EditorViewportPicking, Coverage) { coverage(); }
 
 TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }
+
+TEST(EditorViewportPicking, TerrainAndFoliage) { terrain_and_foliage_picking(); }
 
 TEST(EditorViewportPicking, ReflectedGizmo) { reflected_gizmo(); }

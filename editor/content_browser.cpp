@@ -16,6 +16,15 @@ bool inside_folder(fs::path const& path, fs::path const& folder) {
     auto const relative = path.lexically_relative(folder);
     return !relative.empty() && !relative.has_root_path() && *relative.begin() != L"..";
 }
+
+struct ContentSelectionHash {
+    std::size_t operator()(ContentSelection const& selection) const {
+        if (auto const* key = std::get_if<scene::DocumentKey>(&selection)) {
+            return assets::AssetIdHash{}(key->id) ^ static_cast<std::size_t>(key->kind);
+        }
+        return fs::hash_value(std::get<fs::path>(selection));
+    }
+};
 }
 
 ContentSelection ContentEntry::selection() const {
@@ -181,8 +190,32 @@ void ContentBrowser::select(ContentSelection const& entry, std::span<ContentSele
 
 bool ContentBrowser::selected(ContentSelection const& entry) const { return selection_.contains(entry); }
 
-void ContentBrowser::set_filter(ContentFilter filter) { filter_ = filter; }
-void ContentBrowser::set_search(std::wstring search) { search_ = std::move(search); }
+std::vector<bool> ContentBrowser::selected_entries(std::span<ContentSelection const> order) const {
+    auto const                                                       picked = selection_.items();
+    std::unordered_set<ContentSelection, ContentSelectionHash> const keys(picked.begin(), picked.end());
+    std::vector<bool>                                                selected;
+    selected.reserve(order.size());
+    for (auto const& entry : order) {
+        selected.push_back(keys.contains(entry));
+    }
+    return selected;
+}
+
+void ContentBrowser::set_filter(ContentFilter filter) {
+    if (filter_ != filter) {
+        filter_ = filter;
+        collection_ = {};
+        scroll_ = 0.F;
+    }
+}
+
+void ContentBrowser::set_search(std::wstring search) {
+    if (search_ != search) {
+        search_ = std::move(search);
+        collection_ = {};
+        scroll_ = 0.F;
+    }
+}
 void ContentBrowser::set_grid(bool grid) { grid_ = grid; }
 void ContentBrowser::set_thumbnail_width(float width) { thumbnail_width_ = width; }
 void ContentBrowser::reverse_sort() { descending_ = !descending_; }

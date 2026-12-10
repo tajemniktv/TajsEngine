@@ -1,7 +1,5 @@
 #pragma once
 
-#include "engine/core/input_event.h"
-
 #include <map>
 #include <optional>
 #include <span>
