@@ -157,6 +157,16 @@ def binary_digest(binary: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def validate_discovered_tests(tests: list[dict], binary: Path) -> None:
+    if not tests:
+        raise ValueError("CTest selected zero tests with both the native and cpu labels.")
+    for test in tests:
+        executable = Path(test["command"][0]).resolve()
+        if executable != binary:
+            raise ValueError(f"CTest CPU test {test['name']!r} launches {executable}; "
+                             f"expected instrumented executable {binary}.")
+
+
 def run_coverage_steps(report: dict, jobs: int, configure_args: list[str], build: Path,
                        run_dir: Path, final_lcov: Path) -> None:
     report["stage"] = "configure"
@@ -168,8 +178,9 @@ def run_coverage_steps(report: dict, jobs: int, configure_args: list[str], build
     profdata, cov = llvm_tools(cache)
     report["stage"] = "build"
     run_command(["cmake", "--build", str(build), "--parallel", str(jobs), "--target", TARGET], run_dir / "build.log")
-    objects = dict(line.split("\t", 1) for line in
-                   (build / "coverage-targets.tsv").read_text(encoding="utf-8").splitlines() if line)
+    manifest = build / "coverage-targets.tsv"
+    shutil.copyfile(manifest, run_dir / manifest.name)
+    objects = dict(line.split("\t", 1) for line in manifest.read_text(encoding="utf-8").splitlines() if line)
     binary = Path(objects[TARGET]).resolve(strict=True)
     digest = binary_digest(binary)
     report["binary"] = {"path": str(binary), "sha256": digest}
@@ -179,9 +190,9 @@ def run_coverage_steps(report: dict, jobs: int, configure_args: list[str], build
     env.pop("TAJS_COVERAGE_PROFILE_DIR", None)
     env["LLVM_PROFILE_FILE"] = str(run_dir / "discovery-%p.profraw")
     command = ctest_command(build, ["native", "cpu"])
-    tests = discover(command, env)
-    if not tests or any(Path(test["command"][0]).resolve() != binary for test in tests):
-        raise ValueError("CTest must select CPU tests from the instrumented TajsEngine executable.")
+    tests = discover(command, env, evidence_dir=run_dir)
+    validate_discovered_tests(tests, binary)
+    print(f"CTest selected {len(tests)} native CPU tests from {binary}.", file=sys.stderr)
 
     report["stage"] = "test"
     raw_dir = run_dir / "profiles"
