@@ -1,4 +1,25 @@
-# Source layout
+# TajsEngine Architecture
+
+Start here for system ownership and the boundaries that changes must preserve.
+TajsEngine is a Windows x64, D3D12-focused engine with one shared engine library:
+the editor, CLI and capture hosts are consumers, not alternative implementations
+of project authoring or rendering.
+
+## System documentation
+
+Use the major system names from the [Area field on Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
+as a starting point for folders. Each migrated system has an overview linking to
+its subsystem specs. Keep each contract in one place, link existing references
+until they move, and distinguish implemented behavior from intended design and
+open decisions.
+
+- [World](world/README.md): the first system folder. Start here for ECS, Level
+  and Composition ownership, and the difference between authoring and Play.
+- Existing references stay in place while other areas are organized:
+  [editor and UI](editor-ui.md), [asset authoring](asset-authoring.md),
+  [renderer](renderer-port.md), and [build and validation](development-validation.md).
+
+## Source layout
 
 | Directory | Owns |
 | --- | --- |
@@ -42,9 +63,7 @@ isolated vendor profiler runtime and its replay jobs. Python remains responsible
 for CMake, CI, corpus and benchmark scheduling, external process control, Blender,
 and analysis. See [development validation](development-validation.md).
 
-Levels and Compositions use the same in-memory `EntityWorld`, backed by TajsECS component pools. Name, local transform, parent, persistent identity, mesh, light, camera, environment, collider, script, and Composition links have separate typed storage. Reads expose const component data; `set`, `patch`, and `remove` track changes. `EntityRecord` is a detached codec/inspection value, never a second live entity store. Levels add active camera, environment, and directional light selections. The native codecs retain the existing JSON schema and durable entity IDs. Process-local generational ECS handles do not enter project files. Assets own Material properties and reusable meshes, textures, and Compositions. Components reference assets by persistent ID. See [TajsECS](tajs-ecs.md) for storage, lifetime, mutation, and extension contracts.
-
-Authored worlds store local entities and linked Composition instances as source IDs plus sparse property overrides. `engine/scene/composition` resolves those links into a transient ECS world for editing, validation, picking, and rendering. Resolved members derive their IDs from the owning instance and complete nested source path. The editor records edits back into the authored world before staging or saving; asset and Level publication reject a resolved projection. Source structure stays authoritative until an instance is detached. The Outliner presents this resolved hierarchy and selectable component sections; a component's transform and identity still belong to its Entity. Blank-space Add creates a local root entity directly; Add child creates a local entity at its parent's origin. An inherited Composition member retains source-owned structure.
+Levels and Compositions share ECS-backed entity storage. The [World overview](world/README.md) leads to the [authored graph and link contract](world/levels-and-compositions.md) and [TajsECS](tajs-ecs.md) storage details.
 
 `TransformSystem` owns a revision-keyed immutable transform snapshot. Local transform, parent, or structural changes invalidate it; name or light-property edits reuse it. Evaluation preserves affine shear and reflection, resolves parents before children, and rejects cycles and invalid transforms. A changed hierarchy currently reevaluates as a whole. Reparenting and parent deletion validate proposed world placements before committing component writes. A world copy receives a fresh ECS identity, so undo snapshots, previews, and independent simulations cannot accidentally reuse each other's handles.
 
@@ -136,7 +155,7 @@ Levels and imported glTF geometry use meters and a Y-up coordinate system. Camer
 
 The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
 
-Levels and reusable Compositions serialize authored graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. Graph schema 3 adds Composition source links and overrides and still reads schema 2. A Level's `settings` object holds its active camera, light, and environment selections; render defaults belong to Project Settings. Shading parameters are authored in Material and Material Instance assets. [Example level](../projects/Lab/Content/Levels/Cornell.tlevel)
+Levels and reusable Compositions serialize authored graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. Graph schema 3 adds Composition source links and overrides and still reads schema 2. A Level's `settings` object holds its active camera, light, and environment selections; render defaults belong to Project Settings. Shading parameters are authored in Material and Material Instance assets. [Tracked example Level](../tests/fixtures/rendering/Content/Levels/Cornell.tlevel)
 
 ### Content and memory lifetimes
 

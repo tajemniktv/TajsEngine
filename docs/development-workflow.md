@@ -5,7 +5,7 @@ help us understand the engine and choose work; they are not prerequisites for ma
 
 ## Everyday development
 
-1. Understand the requested outcome.
+1. Understand the outcome.
 2. Reuse an existing issue or create one when useful. Small fixes and experiments can start without one.
 3. Implement the requested change, respecting existing architecture, dependencies and other active work.
 4. Validate the relevant behavior. Report what passed, what was not tested, and any important limitations.
@@ -17,17 +17,17 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 
 ## Using the board
 
-- Use native Priority and Status. Type is optional: assign Feature, Bug, Refactor, Research, Decision or
-  Verification (tests, measurement or audit) when one fits the expected outcome; otherwise leave Type unset.
-  Tickets describe finite work. Priority: Parked means unscheduled.
+- Use Status to show whether work is unscheduled (Backlog) or ready to pick up (Todo).
+  Type is optional. Use Feature for implementation work, including prototypes, and Research for investigation.
+  Keep validation in the owning issue or PR rather than opening a separate Verification ticket. Tickets
+  describe finite work.
 - Area is a project-specific field in Project #8, not an account-wide issue field. Add the ticket to the project
   when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
-- Consolidate overlapping scopes into one ticket and preserve their evidence. Use sub-issues for substantial
-  independently trackable pieces of a finite outcome, and dependencies only for genuine blockers. Split distant
-  work when its implementation needs it, not in advance. Use native Duplicate with its canonical issue.
+- Consolidate overlapping scopes into one ticket. Use sub-issues for substantial
+  independently trackable pieces of a finite outcome, and dependencies only for genuine blockers.
   Status sync can close or reopen issues; change state intentionally. Archived items are existing records.
-- Milestones describe achievable development outcomes. Keep wanted but unscheduled work open with Priority: Parked.
+- Milestones describe achievable development outcomes. Keep wanted but unscheduled work in Backlog.
   Close delivered scopes as Done and scopes no longer planned (including superseded work) as Not planned, or use
   Duplicate where appropriate. Historical evidence in closed tickets is scoped to its recorded revision, not proof
   of current functionality. Do not maintain a separate permanent capability inventory in Issues.
@@ -39,6 +39,3 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 Use the GitHub UI, native tools or authenticated CLI. For bulk operations, include archived items and follow pagination;
 for issue-field GraphQL requests, use the issue_fields feature header where required. Do not expose credentials.
 If board access is unavailable, report the gap and continue the requested work safely.
-
-No mandatory reservations, coordinator role, work-in-progress quotas, sprint estimates or recurring status reports.
-Add a process only when actual development demonstrates that it solves a problem.

@@ -2181,6 +2181,7 @@ private:
             }
             case RelocateLevel:
             case DuplicateLevel:
+            case SetStartupLevel:
             case DeleteLevel:
                 edit_level_file(event);
                 break;
@@ -2249,6 +2250,12 @@ private:
         auto const level = std::ranges::find_if(project_.levels(), [&](auto const& entry) { return entry.metadata.id == event.asset; });
         if (level == project_.levels().end() || level->metadata.revision == 0ULL) {
             throw std::invalid_argument("Save the Level before changing its file.");
+        }
+        if (event.action == AssetAction::SetStartupLevel) {
+            project_.session().set_startup_level(event.asset);
+            refresh_content_paths();
+            context_workspace().set_status(L"Startup Level updated.");
+            return;
         }
         if (event.action == AssetAction::DeleteLevel) {
             project_.session().delete_level(event.asset, event.reference);

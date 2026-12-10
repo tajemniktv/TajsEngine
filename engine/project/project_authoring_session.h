@@ -80,6 +80,7 @@ public:
     assets::AssetId save_level_as(assets::AssetId id, std::filesystem::path const& destination);
     assets::AssetId relocate_level(assets::AssetId id, std::filesystem::path const& destination, std::optional<std::string> name = {},
                                    bool duplicate = false);
+    void set_startup_level(assets::AssetId id);
     void delete_level(assets::AssetId id, assets::AssetId replacement = {});
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
 

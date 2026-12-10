@@ -30,7 +30,7 @@
 - Understand the requested outcome, reuse or create an issue when useful, implement, validate, and record the result.
   Use the [development board](https://github.com/users/tajemniktv/projects/8/views/1) and
   [lightweight workflow](docs/development-workflow.md) for substantive work. Small fixes need no separate issue.
-- Search relevant issues before substantive changes. Use native Priority and Status; assign native Type only when
+- Search relevant issues before substantive changes. Use Status; assign native Type only when
   one of the defined types fits, otherwise leave it unset. Set Area in Project #8 when useful. Follow the workflow
   for the temporary Work type mirror, consolidation and dependencies. Treat historical evidence as scoped to its
   recorded revision, respect existing work, and do not treat parked ideas or closed tickets as assignments.
