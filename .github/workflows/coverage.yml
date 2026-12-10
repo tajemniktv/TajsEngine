@@ -68,18 +68,17 @@ jobs:
           $version = 'v0.21.0'
           $archive = "sccache-$version-x86_64-pc-windows-msvc.zip"
           $zip = Join-Path $env:RUNNER_TEMP $archive
-          Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/$version/$archive" -OutFile $zip
+          curl.exe --fail --location --silent --show-error --connect-timeout 10 --max-time 45 --output $zip "https://github.com/mozilla/sccache/releases/download/$version/$archive"
+          if ($LASTEXITCODE -ne 0) { throw 'sccache download failed' }
           $expected = '1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34'
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'sccache archive checksum mismatch' }
           $dir = Join-Path $env:RUNNER_TEMP 'tajs-sccache-bin'
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $exe = Get-ChildItem -LiteralPath $dir -Filter 'sccache.exe' -File -Recurse | Select-Object -First 1
           if (-not $exe) { throw 'sccache.exe not found' }
-          $env:SCCACHE_DIR = Join-Path $env:RUNNER_TEMP 'tajs-sccache-objects'
-          $env:SCCACHE_CACHE_SIZE = '512M'
-          "SCCACHE_DIR=$env:SCCACHE_DIR" >> $env:GITHUB_ENV
-          "SCCACHE_CACHE_SIZE=$env:SCCACHE_CACHE_SIZE" >> $env:GITHUB_ENV
-          "CMAKE_CXX_COMPILER_LAUNCHER=$($exe.FullName)" >> $env:GITHUB_ENV
+          "TAJS_SCCACHE_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "SCCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'tajs-sccache-objects')" >> $env:GITHUB_ENV
+          "SCCACHE_CACHE_SIZE=512M" >> $env:GITHUB_ENV
           "ready=true" >> $env:GITHUB_OUTPUT
       - name: Restore compiler objects
         id: restore-compiler-cache
@@ -91,6 +90,7 @@ jobs:
           key: ${{ env.TAJS_COMPILER_CACHE_PREFIX }}${{ github.event.pull_request.head.sha || github.sha }}
           restore-keys: ${{ env.TAJS_COMPILER_CACHE_PREFIX }}
       - name: Build, test and export coverage
+        id: coverage
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -100,6 +100,21 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm 'clang-cl.exe'))) { throw 'Visual Studio clang-cl unavailable' }
           $env:PATH = "$llvm;$env:PATH"
           $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          # Probe after restore: a daemon can listen even if its cache is unusable.
+          if ($env:TAJS_SCCACHE_EXE) {
+            $source = Join-Path $env:RUNNER_TEMP 'tajs-sccache-probe.c'
+            $object = Join-Path $env:RUNNER_TEMP 'tajs-sccache-probe.obj'
+            'int tajs_sccache_probe(void) { return 0; }' | Set-Content -LiteralPath $source -Encoding ascii
+            & $env:TAJS_SCCACHE_EXE (Join-Path $llvm 'clang-cl.exe') /nologo /Z7 /c $source "/Fo$object"
+            if ($LASTEXITCODE -eq 0) {
+              $env:SCCACHE_IGNORE_SERVER_IO_ERROR = '1'
+              $env:CMAKE_C_COMPILER_LAUNCHER = $env:TAJS_SCCACHE_EXE
+              $env:CMAKE_CXX_COMPILER_LAUNCHER = $env:TAJS_SCCACHE_EXE
+              "compiler-cache-enabled=true" >> $env:GITHUB_OUTPUT
+            } else {
+              Write-Warning 'sccache probe failed; building without compiler caching'
+            }
+          }
           $timer = [Diagnostics.Stopwatch]::StartNew()
           cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --jobs 4 --keep-build')
           $coverageExit = $LASTEXITCODE
@@ -107,23 +122,23 @@ jobs:
           "Windows coverage command (configure, build, test and export): $([math]::Round($timer.Elapsed.TotalSeconds, 1)) s" >> $env:GITHUB_STEP_SUMMARY
           if ($coverageExit -ne 0) { exit $coverageExit }
       - name: Report compiler cache statistics
-        if: ${{ !cancelled() && steps.compiler-cache.outputs.ready == 'true' }}
+        if: ${{ !cancelled() && steps.coverage.outputs.compiler-cache-enabled == 'true' }}
         continue-on-error: true
         shell: pwsh
         env:
           CACHE_ARCHIVE_EXACT_HIT: ${{ steps.restore-compiler-cache.outputs.cache-hit }}
         run: |
-          $stats = & $env:CMAKE_CXX_COMPILER_LAUNCHER --show-stats
+          $stats = & $env:TAJS_SCCACHE_EXE --show-stats
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stats | Write-Output
           "Compiler cache (exact archive hit: $env:CACHE_ARCHIVE_EXACT_HIT)" >> $env:GITHUB_STEP_SUMMARY
           '    ' >> $env:GITHUB_STEP_SUMMARY
           $stats | ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
-          & $env:CMAKE_CXX_COMPILER_LAUNCHER --stop-server
+          & $env:TAJS_SCCACHE_EXE --stop-server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Save compiler objects
         if: >-
-          success() && steps.compiler-cache.outputs.ready == 'true' &&
+          success() && steps.coverage.outputs.compiler-cache-enabled == 'true' &&
           steps.restore-compiler-cache.outputs.cache-hit != 'true' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true
