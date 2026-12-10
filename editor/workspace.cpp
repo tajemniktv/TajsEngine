@@ -3,6 +3,7 @@
 #include "editor/editor_shortcuts.h"
 
 #include "editor/scene_tools.h"
+#include "engine/assets/derived_data.h"
 #include "engine/core/units.h"
 #include "engine/platform/clipboard.h"
 #include "engine/scene/authoring.h"
@@ -743,6 +744,38 @@ void Workspace::State::build_viewport(Item& root) {
                                    });
                            });
                 picker.value = mesh ? wide(mesh->name) : L"None";
+            } else if (!cutout) {
+                auto const* texture = native_assets().find(level->terrain_brush_texture);
+                auto&       picker =
+                    button(terrain, "viewport.terrain.brush_mask", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                           texture ? wide(texture->name) : L"Round brush", [this, level] {
+                               open_asset_choices(
+                                   "menu.terrain.brush_mask", "viewport.terrain.brush_mask",
+                                   [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::Texture2D; },
+                                   [this, level](assets::AssetId id) {
+                                       try {
+                                           auto const* record = native_assets().find(id);
+                                           auto const* texture = record ? record->get<assets::Texture2DAsset>() : nullptr;
+                                           if (!texture || !texture->image) {
+                                               throw std::invalid_argument("Choose a texture with image data.");
+                                           }
+                                           level->terrain_brush.mask =
+                                               std::make_shared<core::RgbaImage>(assets::decoded_texture(texture->image->encoded, 1024U));
+                                           level->terrain_brush_texture = id;
+                                       } catch (std::exception const& error) {
+                                           status = wide(error.what());
+                                       }
+                                       request();
+                                   },
+                                   {{.id = "asset.choice.round_brush", .label = L"Round brush", .choose = [this, level] {
+                                         level->terrain_brush.mask.reset();
+                                         level->terrain_brush_texture = {};
+                                         request();
+                                     }}});
+                           });
+                picker.value = texture ? wide(texture->name) : L"Round brush";
+                tooltips[picker.id] =
+                    L"Choose a texture to shape the brush. White applies the brush and black or transparent pixels mask it.";
             }
             float const mode_width = (width - 6.F) / static_cast<float>(columns);
             for (std::size_t index = 0; index < modes.size(); ++index) {

@@ -40,14 +40,15 @@ struct TerrainSlope {
 };
 
 struct TerrainBrush {
-    TerrainBrushMode            mode = TerrainBrushMode::Raise;
-    float                       x_m = 0.0F;
-    float                       z_m = 0.0F;
-    float                       radius_m = 4.0F;
-    float                       strength_m = 0.5F;
-    float                       target_height_m = 0.0F;
-    std::optional<TerrainSlope> slope{};
-    float                       paint_strength = .5F;
+    TerrainBrushMode                       mode = TerrainBrushMode::Raise;
+    float                                  x_m = 0.0F;
+    float                                  z_m = 0.0F;
+    float                                  radius_m = 4.0F;
+    float                                  strength_m = 0.5F;
+    float                                  target_height_m = 0.0F;
+    std::optional<TerrainSlope>            slope{};
+    float                                  paint_strength = .5F;
+    std::shared_ptr<core::RgbaImage const> mask{};
 };
 
 struct TerrainMeshLevel {

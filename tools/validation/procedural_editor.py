@@ -329,6 +329,21 @@ def main():
         label("document.tab.1", "Main"), "snapshot\tRepainting does not duplicate existing foliage",
     ])
     assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
+    blank_source = run / "BlankBrush.tga"
+    blank_source.write_bytes(struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 2, 2, 32, 0x28) + b"\x00\x00\x00\xff" * 4)
+    cli("--project", project, "--import-asset", blank_source)
+    blank = next(item for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "BlankBrush")
+    execute("sculpt-with-brush-mask", [
+        *open_asset(painted, show_content=True), perform("document.tab.1"), *sculpt_view(),
+        value("viewport.terrain.brush_mask", "Round brush"), perform("viewport.terrain.brush_mask"),
+        perform(f"asset.choice.{blank['id']}"), value("viewport.terrain.brush_mask", blank["name"]),
+        pointer("down", .5, .5, viewport), pointer("move", .55, .5, viewport), pointer("up", .55, .5, viewport),
+        label(terrain_tab, terrain_saved["name"]), perform("viewport.terrain.brush_mask"), perform("asset.choice.round_brush"),
+        value("viewport.terrain.brush_mask", "Round brush"), pointer("down", .5, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport), label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+    ])
+    assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
               "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
               "project": str(project), "phases": phases,
@@ -347,6 +362,7 @@ def main():
     print("PASS slope: live preview between sampled heights, one Undo/Redo and native save.", flush=True)
     print("PASS material painting: live preview, one Undo/Redo and material mask save/reopen.", flush=True)
     print("PASS Level foliage: live preview, one Undo/Redo, durable placement and duplicate-free repaint.", flush=True)
+    print("PASS brush masks: project texture blocks sculpting, and selecting the round brush restores sculpting.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
 
 

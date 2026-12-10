@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
 
 #include <algorithm>
@@ -252,6 +253,20 @@ void strokes() {
     require(sculpt_terrain(source, {.mode = TerrainBrushMode::Lower, .radius_m = 2, .strength_m = 1}) &&
                 source.heights[16U * source.columns + 16U] == -.5F,
             "Lowering must preserve signed heights with metre-scaled brush strength.");
+    TerrainSource masked{.columns = 9U, .rows = 9U, .width_m = 8, .depth_m = 8, .height_scale_m = 1, .heights = {}};
+    auto const    image = std::make_shared<tajs::core::RgbaImage>(tajs::core::RgbaImage{
+        .width = 4U, .height = 1U, .pixels = {255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255}});
+    TerrainBrush  textured{.radius_m = 4, .strength_m = 1, .mask = image};
+    require(sculpt_terrain(masked, textured) && terrain_surface_height(masked, -2, 0) == 0 && terrain_surface_height(masked, 2, 0) > .5F &&
+                terrain_surface_height(masked, 4, 0) == 0,
+            "The textured sculpt brush must respect both alpha and luminance without changing the support radius.");
+    PaintedMeshSurface painted{.columns = 9U, .rows = 9U};
+    textured.mode = TerrainBrushMode::Paint;
+    textured.paint_strength = 1;
+    std::array<TerrainStrokePoint, 1> const dab{{{0, 0}}};
+    require(paint_terrain_stroke(painted, masked, textured, dab) && painted.weights[4U * 9U + 2U] == 0U &&
+                painted.weights[4U * 9U + 6U] > 127U,
+            "The material brush must apply the same textured weight as sculpting.");
     TerrainSource      grade{.columns = 9U, .rows = 9U, .width_m = 8, .depth_m = 8, .height_scale_m = 2, .heights = {}};
     TerrainSlope const slope{.start = {-2, 0}, .end = {2, 0}, .start_height_m = -2, .end_height_m = 2};
     TerrainBrush const ramp{.mode = TerrainBrushMode::Slope, .radius_m = 1.1F, .strength_m = 200, .slope = slope};

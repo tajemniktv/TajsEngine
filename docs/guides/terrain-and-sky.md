@@ -80,6 +80,13 @@ Paint is shared by every placement of the terrain, with the same preview,
 Undo, and save behavior as sculpting. The mask keeps its original resolution
 when you resample heights. Baked meshes retain the paint and its material.
 
+For sculpting and material painting, use **Round brush** to choose a project
+texture as the brush shape. The texture's luminance and alpha scale the dab
+inside its radius. Its top edge points toward local negative Z. Pick **Round
+brush** again from the menu to restore the default shape. The current brush
+choice belongs to the editor view, and saved strokes keep their results after
+the texture is changed or removed.
+
 Use **Foliage** to choose a Static Mesh and paint instances on the selected
 terrain. Spacing sets the distance between candidate positions. A given
 placement, mesh, and spacing reproduces the same positions and variations

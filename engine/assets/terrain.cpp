@@ -130,11 +130,29 @@ void validate_brush(TerrainBrush const& brush) {
         brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::ErasePaint) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
     }
+    if (brush.mask && (brush.mask->width == 0U || brush.mask->height == 0U || brush.mask->width > 1024U || brush.mask->height > 1024U ||
+                       brush.mask->pixels.size() != static_cast<std::size_t>(brush.mask->width) * brush.mask->height * 4U)) {
+        throw std::invalid_argument("A terrain brush mask needs a complete RGBA image at most 1024 pixels per axis.");
+    }
     if (brush.mode == TerrainBrushMode::Slope &&
         (!brush.slope || !finite_point(brush.slope->start) || !finite_point(brush.slope->end) || brush.slope->start == brush.slope->end ||
          !std::isfinite(brush.slope->start_height_m) || !std::isfinite(brush.slope->end_height_m))) {
         throw std::invalid_argument("A terrain slope needs two distinct horizontal points with finite heights.");
     }
+}
+
+float brush_mask_weight(TerrainBrush const& brush, double dx, double dz) {
+    if (!brush.mask) {
+        return 1.F;
+    }
+    auto const& image = *brush.mask;
+    auto const  u = static_cast<float>(.5 + .5 * dx / brush.radius_m);
+    auto const  v = static_cast<float>(.5 + .5 * dz / brush.radius_m);
+    return bilinear(image.width, image.height, u, v, [&](unsigned x, unsigned z) {
+        auto const* pixel = image.pixels.data() + (static_cast<std::size_t>(z) * image.width + x) * 4U;
+        auto const  weight = (.2126F * pixel[0] + .7152F * pixel[1] + .0722F * pixel[2]) / 255.F;
+        return weight * (static_cast<float>(pixel[3]) / 255.F);
+    });
 }
 
 struct BrushBounds {
@@ -217,9 +235,10 @@ bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
             if (distance >= 1.0) {
                 continue;
             }
-            double const falloff = (1.0 - distance * distance) * (1.0 - distance * distance);
-            float const  before = height(source, x, z);
-            double       after = before;
+            double const falloff =
+                (1.0 - distance * distance) * (1.0 - distance * distance) * brush_mask_weight(brush, px - brush.x_m, pz - brush.z_m);
+            float const before = height(source, x, z);
+            double      after = before;
             if (brush.mode == TerrainBrushMode::Raise || brush.mode == TerrainBrushMode::Lower) {
                 double const delta = falloff * brush.strength_m / source.height_scale_m;
                 if (delta > 20'000.0) {
@@ -418,7 +437,8 @@ bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source
                 double const dz = (static_cast<double>(z) / (grid.rows - 1U) - .5) * grid.depth_m - dab.z_m;
                 auto const   distance2 = (dx * dx + dz * dz) / (static_cast<double>(brush.radius_m) * brush.radius_m);
                 auto const   falloff = std::max(0.0, 1.0 - distance2);
-                work[static_cast<std::size_t>(z) * grid.columns + x] += amount * static_cast<float>(falloff * falloff);
+                work[static_cast<std::size_t>(z) * grid.columns + x] +=
+                    amount * static_cast<float>(falloff * falloff) * brush_mask_weight(brush, dx, dz);
             }
         }
     }
