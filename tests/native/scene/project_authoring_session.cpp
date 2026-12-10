@@ -219,6 +219,7 @@ void startup_level_selection(fs::path const& root) {
     session.set_startup_level(second);
     session.set_startup_level(second);
     rejects([&] { stale.set_startup_level(second); }, "A stale descriptor cannot publish a startup Level selection.");
+    rejects([&] { stale.set_startup_level(first); }, "Even a same-ID selection must reject a stale descriptor.");
     expect(session.project()->startup_level() == second_path && session.unsaved_actions() == pending_actions &&
                session.dirty(level(first)) && session.can_undo(),
            "Startup selection updates independently of open drafts and undo history.");

@@ -604,6 +604,11 @@ void NativeProject::set_startup_level(assets::AssetId id) {
         throw std::invalid_argument("Choose a saved Level as the startup Level.");
     }
     if (id == descriptor_.startup_level) {
+        assets_.with_read_lock([&] {
+            if (read_document(path_) != descriptor_contents_) {
+                throw std::runtime_error("The project document changed since editing began: " + path_string(path_));
+            }
+        });
         return;
     }
     auto json = Json::parse(descriptor_contents_);
