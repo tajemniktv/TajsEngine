@@ -3,6 +3,7 @@
 #include "engine/assets/native_asset_codec.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/native_level.h"
 #include "engine/scene/procedural_authoring.h"
 #include "thirdparty/nlohmann/json.hpp"
 
@@ -306,13 +307,59 @@ void native_and_history(std::filesystem::path const& root) {
     paint.terrain_brush->paint_strength = 1.F;
     require(apply_asset_edit(cut_catalog, paint).changed && !cut_catalog.find(id)->get<StaticMeshAsset>()->paint->mask,
             "Erasing the painted stroke must restore the unpainted substrate without removing its material choice.");
+
+    auto             foliage_level = *reopened.find_level(reopened_level)->document;
+    auto const       plant = cut_catalog.create("Test plant", StaticMeshAsset{.primitives = {{.mesh = primitive_mesh(PrimitiveKind::Box)}},
+                                                                              .slots = {{.name = "Plant", .material = {}}}});
+    std::array const foliage_points{TerrainStrokePoint{2, 1}, TerrainStrokePoint{4, 2}};
+    TerrainFoliageStroke const scatter{
+        .terrain = entity, .mesh = plant, .radius_m = 2, .spacing_m = 1, .erase = false, .points = foliage_points};
+    require(edit_terrain_foliage(foliage_level, cut_catalog, scatter) && foliage_level.foliage.size() > 5U &&
+                !edit_terrain_foliage(foliage_level, cut_catalog, scatter),
+            "The same foliage stroke must produce deterministic positions and avoid duplicates.");
+    auto const foliage_bytes = encode_native_level({.id = level, .name = "Foliage", .document = foliage_level});
+    auto const foliage_metadata = inspect_native_level(foliage_bytes);
+    auto const persisted = decode_native_level(foliage_bytes).document;
+    require(std::ranges::contains(foliage_metadata.dependencies, plant) && persisted.foliage == foliage_level.foliage &&
+                persisted.next_entity_id == foliage_level.next_entity_id,
+            "Only the Level owns the placed foliage and must retain its mesh references and identities on reopen.");
+    reopened.commit({.level = reopened_level, .document = foliage_level, .database = std::make_shared<AssetDatabase>(cut_catalog)});
+    reopened.save({DocumentKind::Level, reopened_level});
+    NativeProject foliage_project(path);
+    require(foliage_project.read_level(foliage_project.startup_level()).level.document.foliage == persisted.foliage &&
+                foliage_project.asset_store().find(plant),
+            "Saving a Level must publish a new foliage mesh dependency with its placements.");
+    auto const foliage_world = extract_render_world(persisted, cut_catalog);
+    auto const instance = foliage_level.foliage.front();
+    auto const view = std::ranges::find(foliage_world.sections, instance.id, &EvaluatedStaticMeshSection::id);
+    require(view != foliage_world.sections.end() && view->foliage_owner == entity &&
+                view->mesh == cut_catalog.find(plant)->get<StaticMeshAsset>()->primitives.front().mesh,
+            "Published foliage must use shared mesh geometry, a durable instance ID and the correct terrain owner.");
+    auto        lifted_catalog = cut_catalog;
+    auto        lifted_mesh = *lifted_catalog.find(id)->get<StaticMeshAsset>();
+    auto        lifted = *lifted_mesh.terrain;
+    float const elevation = lifted.height_scale_m * .5F;
+    for (auto& sample : lifted.heights) {
+        sample += .5F;
+    }
+    rebuild_terrain_geometry(lifted_mesh, std::move(lifted));
+    lifted_catalog.replace(id, std::move(lifted_mesh));
+    auto const lifted_world = extract_render_world(persisted, lifted_catalog);
+    auto const moved = std::ranges::find(lifted_world.sections, instance.id, &EvaluatedStaticMeshSection::id);
+    require(moved != lifted_world.sections.end() && std::abs(moved->transform._42 - view->transform._42 - elevation) < .0001F,
+            "Foliage must follow edited heights without mutating its saved Level placements.");
+    auto erased = persisted;
+    auto erase = scatter;
+    erase.erase = true;
+    require(edit_terrain_foliage(erased, cut_catalog, erase) && erased.foliage.empty(),
+            "Erasing the same foliage stroke must remove only its placed mesh instances.");
     std::ranges::fill(cutouts.cutout_cells, 1U);
     cut_mesh = cut_asset;
     rebuild_terrain_geometry(cut_mesh, std::move(cutouts));
     require(!shared_collision_geometry(cut_mesh), "A completely cut terrain contributes no triangle colliders.");
     cut_catalog.replace(id, std::move(cut_mesh));
-    require(extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog).sections.empty(),
-            "A completely cut terrain contributes no render sections.");
+    require(extract_render_world(foliage_level, cut_catalog).sections.empty(),
+            "A completely cut terrain contributes no terrain or anchored foliage render sections.");
     std::cout << "Terrain native/undo fixture: " << directory.string() << '\n';
 }
 } // namespace

@@ -60,6 +60,8 @@ struct LevelDocumentViewState {
     bool                                terrain_sculpt = false;
     bool                                terrain_sculpt_available = false;
     assets::TerrainBrush                terrain_brush{};
+    assets::AssetId                     foliage_mesh{};
+    float                               foliage_spacing_m = 2.F;
     renderer::Output                    output = renderer::Output::Lighting;
     bool                                reference_override = false;
     bool                                framed = false;

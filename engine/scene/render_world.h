@@ -15,6 +15,7 @@ struct EvaluatedStaticMeshSection {
     bool                                                casts_shadows = true;
     std::shared_ptr<assets::TerrainChunkGeometry const> terrain_lods{};
     float                                               terrain_lod_error_pixels = 0;
+    EntityId                                            foliage_owner = 0;
 };
 
 struct EvaluatedLightProperties : LightProperties {

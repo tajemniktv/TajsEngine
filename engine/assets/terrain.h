@@ -30,7 +30,7 @@ struct TerrainSource {
     bool operator==(TerrainSource const&) const = default;
 };
 
-enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope, Paint, ErasePaint };
+enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope, Paint, Foliage, ErasePaint, EraseFoliage };
 
 using TerrainStrokePoint = std::array<float, 2U>;
 
@@ -82,6 +82,8 @@ TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsi
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::RgbaImage const& image);
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::LinearImage const& image);
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush);
+std::vector<TerrainStrokePoint> terrain_stroke_dabs(TerrainSource const& source, TerrainBrush const& brush,
+                                                    std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks = {});
 // Resamples the complete polyline at a fixed fraction of brush radius, not at
 // pointer-event frequency. The entire stroke has strong exception safety.
 // Optional offsets start new paths after the pointer has crossed a gap.

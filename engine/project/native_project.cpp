@@ -437,6 +437,9 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
                 }
             }
             auto references = graph_references(level.document);
+            if (!level.document.foliage.empty()) {
+                references.dependencies = graph_asset_references(level.document);
+            }
             batch.levels.push_back({.level = std::move(level), .path = destination, .references = std::move(references)});
             batch.changes_level_set |= !expected || document.copy_source;
         } else {

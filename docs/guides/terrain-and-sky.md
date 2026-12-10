@@ -80,6 +80,15 @@ Paint is shared by every placement of the terrain, with the same preview,
 Undo, and save behavior as sculpting. The mask keeps its original resolution
 when you resample heights. Baked meshes retain the paint and its material.
 
+Use **Foliage** to choose a Static Mesh and paint instances on the selected
+terrain. Spacing sets the distance between candidate positions. A given
+placement, mesh, and spacing reproduces the same positions and variations
+when you repaint an area. Control-drag removes instances of that mesh within
+the brush. Foliage belongs to the Level, so two placements of the same terrain
+can have different vegetation. Instances follow the terrain's height and
+disappear over cutouts until you fill them. Foliage uses shared mesh geometry
+for rendering, shadows and rays. The Level supports up to 16,384 instances.
+
 Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
 quarter of the radius along the pointer polyline, with both endpoints included,
 so extra pointer events on the same path do not change the result. Smooth reads
@@ -131,7 +140,7 @@ All source samples and derived chunk levels remain resident on the CPU. This is
 camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
 rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
 hysteresis. Terrain supports one painted overlay. Additional paint layers,
-automatic slope texturing, erosion and foliage placement remain future work.
+automatic slope texturing, erosion and foliage wind remain future work.
 
 ## Sky workflow
 

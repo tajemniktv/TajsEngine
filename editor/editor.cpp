@@ -283,6 +283,8 @@ private:
         std::shared_ptr<assets::TerrainSource const> preview{};
         bool                                         gap = false;
         bool                                         pending = false;
+        assets::AssetId                              foliage_mesh{};
+        float                                        foliage_spacing_m = 0.F;
     };
 
     struct LevelRuntime {
@@ -3353,7 +3355,8 @@ private:
         }
         auto&                                            runtime = level_runtime();
         std::optional<scene::EvaluatedStaticMeshSection> edit_surface;
-        if (mode == assets::TerrainBrushMode::Fill && !target.source->cutout_cells.empty()) {
+        if ((mode == assets::TerrainBrushMode::Fill || mode == assets::TerrainBrushMode::EraseFoliage) &&
+            !target.source->cutout_cells.empty()) {
             if (runtime.terrain_fill_source != target.source) {
                 auto backing = *target.source;
                 backing.cutout_cells.clear();
@@ -3366,7 +3369,7 @@ private:
         XMFLOAT3 world{};
         // The renderer-only preview leaves the fine picking surface frozen for the gesture.
         if (pick_object(runtime.viewport.world(), level_view().camera, point.x - bounds.x - .5F, point.y - bounds.y - .5F, bounds.width,
-                        bounds.height, nullptr, &world, edit_surface ? &*edit_surface : nullptr) != target.entity) {
+                        bounds.height, nullptr, &world, edit_surface ? &*edit_surface : nullptr, false) != target.entity) {
             return std::nullopt;
         }
         auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&target.transform));
@@ -3383,6 +3386,9 @@ private:
         if (mode == Paint) {
             return event.control ? ErasePaint : Paint;
         }
+        if (mode == Foliage) {
+            return event.control ? EraseFoliage : Foliage;
+        }
         if (event.shift) {
             return Smooth;
         }
@@ -3392,10 +3398,20 @@ private:
         return mode;
     }
 
+    static scene::TerrainFoliageStroke terrain_foliage_edit(TerrainGesture const& stroke) {
+        return {.terrain = stroke.target.entity,
+                .mesh = stroke.foliage_mesh,
+                .radius_m = stroke.brush.radius_m,
+                .spacing_m = stroke.foliage_spacing_m,
+                .erase = stroke.brush.mode == assets::TerrainBrushMode::EraseFoliage,
+                .points = stroke.points,
+                .breaks = stroke.breaks};
+    }
+
     void update_terrain_preview() {
         auto& runtime = level_runtime();
         if (!runtime.terrain_gesture) {
-            runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+            runtime.viewport.clear_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
             return;
         }
         auto& stroke = *runtime.terrain_gesture;
@@ -3404,8 +3420,21 @@ private:
         }
         try {
             if (stroke.points.empty()) {
-                runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+                runtime.viewport.clear_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
                 stroke.preview.reset();
+                return;
+            }
+            if (stroke.foliage_mesh) {
+                auto        level = level_document();
+                auto const& database = *project_.session().database();
+                if (scene::edit_terrain_foliage(level, database, terrain_foliage_edit(stroke))) {
+                    runtime.viewport.set_edit_preview(level, database, level_view().hidden, ++asset_drag_revision_);
+                    runtime.terrain_preview_revision = asset_drag_revision_;
+                    stroke.preview = stroke.target.source;
+                } else {
+                    runtime.viewport.clear_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+                    stroke.preview.reset();
+                }
                 return;
             }
             auto       database = *project_.session().database();
@@ -3418,16 +3447,16 @@ private:
             if (changed.changed) {
                 auto const* record = database.find(stroke.target.asset);
                 auto const& source = *record->get<assets::StaticMeshAsset>()->terrain;
-                runtime.viewport.set_asset_edit_preview(level_document(), database, ++asset_drag_revision_);
+                runtime.viewport.set_edit_preview(level_document(), database, level_view().hidden, ++asset_drag_revision_);
                 runtime.terrain_preview_revision = asset_drag_revision_;
                 stroke.preview = {record->payload_data(), &source};
             } else {
-                runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+                runtime.viewport.clear_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
                 stroke.preview.reset();
             }
         } catch (std::exception const& error) {
             cancel_terrain_gesture();
-            runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+            runtime.viewport.clear_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
             context_workspace().set_status(wide(error.what()));
         }
     }
@@ -3490,7 +3519,20 @@ private:
                 assets::TerrainStrokePoint const anchor{local->x, local->z};
                 brush.slope = assets::TerrainSlope{.start = anchor, .end = anchor, .start_height_m = local->y, .end_height_m = local->y};
             }
-            stroke.emplace(*target, brush);
+            bool const foliage = brush.mode == assets::TerrainBrushMode::Foliage || brush.mode == assets::TerrainBrushMode::EraseFoliage;
+            if (foliage && !level_document().try_get<scene::StaticMeshComponent>(target->entity)) {
+                context_workspace().set_status(L"Choose a terrain placed directly in this Level to paint foliage.");
+                return Handled;
+            }
+            if (foliage && !level_view().foliage_mesh) {
+                context_workspace().set_status(L"Choose a foliage mesh before painting.");
+                return Handled;
+            }
+            auto& captured = stroke.emplace(*target, brush);
+            if (foliage) {
+                captured.foliage_mesh = level_view().foliage_mesh;
+                captured.foliage_spacing_m = level_view().foliage_spacing_m;
+            }
         }
         if (stroke) {
             if (local) {
@@ -3519,7 +3561,23 @@ private:
         if (end) {
             auto completed = std::move(*stroke);
             stroke.reset();
-            if (!completed.points.empty()) {
+            if (completed.foliage_mesh && !completed.points.empty()) {
+                auto const view = views_.active(context_host_);
+                actions_.push(context_host_, project_.generation(), Continuation{[this, view, completed = std::move(completed)] {
+                                  if (!accepts_source(view, context_host_)) {
+                                      return;
+                                  }
+                                  auto const target = terrain_target();
+                                  if (!target || target->entity != completed.target.entity || target->source != completed.target.source) {
+                                      return;
+                                  }
+                                  auto level = level_document();
+                                  if (scene::edit_terrain_foliage(level, *project_.session().database(), terrain_foliage_edit(completed))) {
+                                      change(std::move(level), {target->entity});
+                                  }
+                              }},
+                              false);
+            } else if (!completed.points.empty()) {
                 actions_.push(context_host_, project_.generation(),
                               AssetEvent{.action = AssetAction::SculptTerrain,
                                          .asset = completed.target.asset,

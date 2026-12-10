@@ -133,6 +133,13 @@ public:
         }
     }
 
+    void level(LevelDocument const& document) {
+        for (auto const& instance : document.foliage) {
+            require(instance.mesh);
+        }
+        level(static_cast<EntityWorld const&>(document));
+    }
+
     void level(EntityWorld const& document) {
         for (auto const dependency : graph_asset_references(document)) {
             require(dependency);

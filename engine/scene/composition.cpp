@@ -429,6 +429,9 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
     staged.active_camera = edited.active_camera;
     staged.active_environment = edited.active_environment;
     staged.active_sun = edited.active_sun;
+    staged.foliage = edited.foliage;
+    staged.next_entity_id = std::max(staged.next_entity_id, edited.next_entity_id);
+    std::erase_if(staged.foliage, [&](auto const& instance) { return !staged.has<StaticMeshComponent>(instance.terrain); });
     for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
         auto const* origin = composition_origin(before, *active);
         if (origin != nullptr && !staged.contains(origin->instance)) {
@@ -436,7 +439,8 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
         }
     }
     bool const changed = graph_changed || staged.active_camera != authored.active_camera ||
-                         staged.active_environment != authored.active_environment || staged.active_sun != authored.active_sun;
+                         staged.active_environment != authored.active_environment || staged.active_sun != authored.active_sun ||
+                         staged.foliage != authored.foliage;
     if (changed) {
         authored = std::move(staged);
     }

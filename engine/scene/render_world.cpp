@@ -81,7 +81,8 @@ void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section)
 }
 
 void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshComponent const& component, FXMMATRIX node_transform,
-                      std::vector<ResolvedPrimitive> const& primitives, EntityTransforms const& transforms, AnimationSystem* animation) {
+                      std::vector<ResolvedPrimitive> const& primitives, EntityTransforms const& transforms, AnimationSystem* animation,
+                      EntityId foliage_owner = 0) {
     if (!component.visible) {
         return;
     }
@@ -111,7 +112,38 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
                             .authored_outward_normals = primitive.authored_outward_normals,
                             .casts_shadows = component.casts_shadows,
                             .terrain_lods = mesh == primitive.mesh ? primitive.terrain_lods : nullptr,
-                            .terrain_lod_error_pixels = resolved.terrain_lod_error_pixels});
+                            .terrain_lod_error_pixels = resolved.terrain_lod_error_pixels,
+                            .foliage_owner = foliage_owner});
+    }
+}
+
+void extract_foliage(RenderWorldSnapshot& world, LevelDocument const& document, EntityTransforms const& transforms,
+                     assets::AssetDatabase const& database) {
+    ResolvedMaterials                                                                        materials;
+    std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> meshes;
+    for (auto const& instance : document.foliage) {
+        auto const* placement = document.try_get<StaticMeshComponent>(instance.terrain);
+        if (!placement || !placement->visible || !entity_visible(document, instance.terrain)) {
+            continue;
+        }
+        auto const* record = database.find(placement->mesh);
+        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        if (!asset || !asset->terrain) {
+            continue;
+        }
+        auto const height = terrain_surface_height(*asset->terrain, instance.x_m, instance.z_m);
+        auto const owner = transforms.index(instance.terrain);
+        if (!height || !owner) {
+            continue;
+        }
+        StaticMeshComponent const component{.mesh = instance.mesh, .casts_shadows = placement->casts_shadows, .collision_enabled = false};
+        auto const [mesh, fresh] = meshes.try_emplace(instance.mesh);
+        if (fresh) {
+            mesh->second = resolve_scene_mesh(instance.id, component, database, materials);
+        }
+        auto const transform = XMMatrixScaling(instance.scale, instance.scale, instance.scale) * XMMatrixRotationY(instance.yaw) *
+                               XMMatrixTranslation(instance.x_m, *height, instance.z_m) * transforms.world(*owner);
+        extract_geometry(world, instance.id, component, transform, mesh->second, transforms, nullptr, instance.terrain);
     }
 }
 
@@ -229,7 +261,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
-        resolved.emplace();
+        resolved = authored;
         static_cast<EntityWorld&>(*resolved) = resolve_compositions(authored, database).graph;
         resolved->active_camera = authored.active_camera;
         resolved->active_environment = authored.active_environment;
@@ -253,6 +285,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
     extract_graph(world, document, transforms, database, animation);
+    extract_foliage(world, document, transforms, database);
     auto const atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database,
                         atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);

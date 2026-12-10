@@ -5,7 +5,9 @@
 #include "engine/platform/heightmap_image.h"
 #include "engine/scene/primitive_authoring.h"
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace tajs::scene {
@@ -194,6 +196,103 @@ void export_terrain_heightmap(assets::AssetDatabase const& database, assets::Ass
         source.heights.empty() ? std::vector<float>(static_cast<std::size_t>(source.columns) * source.rows) : std::vector<float>{};
     auto const& samples = source.heights.empty() ? flat : source.heights;
     platform::write_scalar_exr(path, {.width = source.columns, .height = source.rows}, samples);
+}
+
+bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+    auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
+    auto const* terrain_record = placement ? database.find(placement->mesh) : nullptr;
+    auto const* ground = terrain_record ? terrain_record->get<assets::StaticMeshAsset>() : nullptr;
+    auto const* flora_record = database.find(stroke.mesh);
+    auto const* flora = flora_record ? flora_record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!ground || !ground->terrain || !flora || flora->terrain || stroke.terrain >= first_composition_entity_id) {
+        throw std::invalid_argument("Foliage needs a terrain placed in the Level and a regular static mesh to paint.");
+    }
+    if (!(stroke.spacing_m >= .25F && stroke.spacing_m <= 100'000.F)) {
+        throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+    }
+    auto const& source = *ground->terrain;
+    auto const  dabs = assets::terrain_stroke_dabs(source, {.radius_m = stroke.radius_m}, stroke.points, stroke.breaks);
+    auto const  owns = [&](TerrainFoliageInstance const& instance) {
+        return instance.terrain == stroke.terrain && instance.mesh == stroke.mesh;
+    };
+    auto const radius2 = static_cast<double>(stroke.radius_m) * stroke.radius_m;
+    auto const contains = [&](assets::TerrainStrokePoint dab, float x, float z) {
+        double const dx = static_cast<double>(x) - dab[0], dz = static_cast<double>(z) - dab[1];
+        return dx * dx + dz * dz < radius2;
+    };
+    if (stroke.erase) {
+        return std::erase_if(document.foliage, [&](auto const& instance) {
+                   return owns(instance) &&
+                          std::ranges::any_of(dabs, [&](auto const& dab) { return contains(dab, instance.x_m, instance.z_m); });
+               }) != 0;
+    }
+
+    std::set<assets::TerrainStrokePoint> occupied;
+    for (auto const& instance : document.foliage) {
+        if (owns(instance)) {
+            occupied.insert({instance.x_m, instance.z_m});
+        }
+    }
+    // Hash each lattice cell independently so dragging in reverse or painting
+    // the same area later produces the same positions and rotations.
+    auto const random = [](std::uint64_t state) {
+        state = (state ^ (state >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+        state = (state ^ (state >> 27U)) * 0x94D049BB133111EBULL;
+        return static_cast<float>((state ^ (state >> 31U)) >> 40U) / 16'777'216.F;
+    };
+    auto const range = [&](float centre, float extent) -> std::pair<int, int> {
+        double const low = std::max(-.5 * extent, static_cast<double>(centre) - stroke.radius_m);
+        double const high = std::min(.5 * extent, static_cast<double>(centre) + stroke.radius_m);
+        if (low > high) {
+            return {1, 0};
+        }
+        return {static_cast<int>(std::floor(low / stroke.spacing_m - .25)), static_cast<int>(std::ceil(high / stroke.spacing_m + .25))};
+    };
+    std::uint64_t                       work = 0;
+    std::vector<TerrainFoliageInstance> added;
+    for (auto const dab : dabs) {
+        auto const [left, right] = range(dab[0], source.width_m);
+        auto const [top, bottom] = range(dab[1], source.depth_m);
+        work += static_cast<std::uint64_t>(right - left + 1) * static_cast<std::uint64_t>(bottom - top + 1);
+        if (work > 4'000'000U) {
+            throw std::invalid_argument("This foliage stroke covers too many cells. Use shorter strokes or more spacing.");
+        }
+        for (int row = top; row <= bottom; ++row) {
+            for (int column = left; column <= right; ++column) {
+                auto const key =
+                    ((static_cast<std::uint64_t>(static_cast<std::uint32_t>(row)) << 32U) | static_cast<std::uint32_t>(column)) ^
+                    stroke.mesh.low ^ stroke.terrain;
+                float const x = (static_cast<float>(column) + (random(key ^ 1U) - .5F) * .5F) * stroke.spacing_m;
+                float const z = (static_cast<float>(row) + (random(key ^ 2U) - .5F) * .5F) * stroke.spacing_m;
+                if (!contains(dab, x, z) || !assets::terrain_surface_height(source, x, z) || !occupied.insert({x, z}).second) {
+                    continue;
+                }
+                if (document.foliage.size() + added.size() >= maximum_level_foliage) {
+                    throw std::invalid_argument("The Level has reached its foliage instance limit.");
+                }
+                added.push_back({.terrain = stroke.terrain,
+                                 .mesh = stroke.mesh,
+                                 .x_m = x,
+                                 .z_m = z,
+                                 .yaw = random(key ^ 3U) * DirectX::XM_2PI,
+                                 .scale = .8F + .4F * random(key ^ 4U)});
+            }
+        }
+    }
+    if (added.empty()) {
+        return false;
+    }
+    if (added.size() > first_composition_entity_id - document.next_entity_id) {
+        throw std::overflow_error("The Level has exhausted its entity identities.");
+    }
+    std::ranges::sort(added,
+                      [](auto const& left, auto const& right) { return std::pair{left.z_m, left.x_m} < std::pair{right.z_m, right.x_m}; });
+    document.foliage.reserve(document.foliage.size() + added.size());
+    for (auto& instance : added) {
+        instance.id = allocate_entity_id(document);
+        document.foliage.push_back(std::move(instance));
+    }
+    return true;
 }
 
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit) {

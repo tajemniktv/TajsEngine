@@ -191,6 +191,13 @@ void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase con
 }
 
 void validate_authored_level(LevelDocument const& level, assets::AssetDatabase const& database) {
+    validate_level_foliage(level);
+    for (auto const& instance : level.foliage) {
+        auto const* foliage = database.find(instance.mesh);
+        if (!foliage || foliage->kind() != assets::AssetKind::StaticMesh || foliage->get<assets::StaticMeshAsset>()->terrain) {
+            throw std::invalid_argument("Terrain foliage needs an ordinary static mesh asset.");
+        }
+    }
     auto resolved = level;
     static_cast<EntityWorld&>(resolved) = resolve_compositions(level, database).graph;
     static_cast<void>(validate_level(resolved));
@@ -247,6 +254,7 @@ bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
 
 bool same_render_inputs(LevelDocument const& first, LevelDocument const& second) {
     return first.active_camera == second.active_camera && first.active_environment == second.active_environment &&
-           first.active_sun == second.active_sun && same_render_inputs(static_cast<EntityWorld const&>(first), second);
+           first.active_sun == second.active_sun && first.foliage == second.foliage &&
+           same_render_inputs(static_cast<EntityWorld const&>(first), second);
 }
 } // namespace tajs::scene

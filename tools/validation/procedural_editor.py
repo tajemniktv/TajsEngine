@@ -301,6 +301,34 @@ def main():
     assert terrain_path.read_bytes() == painted_bytes
     assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Level"
     assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
+    plant_obj = run / "Plant.obj"
+    plant_obj.write_text("o Plant\nv -0.3 0 0\nv 0.3 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    cli("--project", project, "--import-asset", plant_obj)
+    plant = next(item for path in project.parent.rglob("*.tasset")
+                 if (item := read(path))["name"] == "Plant" and "geometry" in item["payload"])
+    foliage_brush = [
+        *sculpt_view(), perform("viewport.terrain.mode.8"), value("viewport.terrain.mode.8", "On"),
+        perform("viewport.terrain.foliage_mesh"), perform(f"asset.choice.{plant['id']}"),
+        value("viewport.terrain.foliage_mesh", plant["name"]),
+        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.foliage_spacing", "set-value", "2 m"),
+    ]
+    execute("place-level-foliage", [
+        *foliage_brush, pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", label("document.tab.1", "Main"),
+        pointer("up", .58, .5, viewport), label("document.tab.1", "Main *"),
+        perform("command.109"), label("document.tab.1", "Main"),
+        perform("command.110"), label("document.tab.1", "Main *"), perform("command.101"), label("document.tab.1", "Main"),
+    ])
+    foliage_bytes = level_path.read_bytes()
+    foliage = read(level_path)["settings"]["foliage"]
+    assert len(foliage) > 5 and len({placement["id"] for placement in foliage}) == len(foliage)
+    assert all(placement["mesh"] == plant["id"] for placement in foliage)
+    execute("reopen-level-foliage", [
+        *foliage_brush, "wait-state\tscene_frames\tge\t1",
+        pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport), pointer("up", .58, .5, viewport),
+        label("document.tab.1", "Main"), "snapshot\tRepainting does not duplicate existing foliage",
+    ])
+    assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
               "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
               "project": str(project), "phases": phases,
@@ -309,7 +337,8 @@ def main():
                           "viewport_source": viewport_source, "viewport_changed_samples": changed, "cut_cells": sum(cutouts),
                           "slope_heights": sloped["heights_f32le"]["sha256"], "baked_mesh": baked["id"], "paint": paint},
               "sky": {"id": sky["id"], "source": sky_saved},
-              "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged": True}
+              "foliage": {"mesh": plant["id"], "instances": len(foliage), "level_owns_placements": True},
+              "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged_by_asset_edits": True}
     (run / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("PASS terrain: captured preview across frames, outside capture, one Undo/Redo, Escape/cancel, chunk/LOD edits, native reopen.", flush=True)
     print("PASS viewport terrain: live preview, gap capture, one Undo/Redo, Escape/cancel, Level and asset reopen.", flush=True)
@@ -317,6 +346,7 @@ def main():
     print("PASS terrain baking: independent native Static Mesh retains the cutout geometry.", flush=True)
     print("PASS slope: live preview between sampled heights, one Undo/Redo and native save.", flush=True)
     print("PASS material painting: live preview, one Undo/Redo and material mask save/reopen.", flush=True)
+    print("PASS Level foliage: live preview, one Undo/Redo, durable placement and duplicate-free repaint.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
 
 

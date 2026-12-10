@@ -310,8 +310,8 @@ std::vector<TerrainStrokePoint> stroke_dabs(TerrainBrush const& brush, std::span
 } // namespace
 
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
-    if (brush.mode == TerrainBrushMode::Paint || brush.mode == TerrainBrushMode::ErasePaint) {
-        throw std::invalid_argument("Paint strokes require a terrain material layer.");
+    if (brush.mode >= TerrainBrushMode::Paint) {
+        throw std::invalid_argument("Choose a height or cutout brush for terrain geometry.");
     }
     validate_terrain(source);
     validate_brush(brush);
@@ -327,8 +327,7 @@ bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
     return true;
 }
 
-namespace {
-std::vector<TerrainStrokePoint> bounded_stroke_dabs(TerrainSource const& source, TerrainBrush const& brush,
+std::vector<TerrainStrokePoint> terrain_stroke_dabs(TerrainSource const& source, TerrainBrush const& brush,
                                                     std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks) {
     validate_terrain(source);
     validate_brush(brush);
@@ -364,14 +363,13 @@ std::vector<TerrainStrokePoint> bounded_stroke_dabs(TerrainSource const& source,
     }
     return dabs;
 }
-} // namespace
 
 bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
                            std::span<std::size_t const> breaks) {
-    if (brush.mode == TerrainBrushMode::Paint || brush.mode == TerrainBrushMode::ErasePaint) {
-        throw std::invalid_argument("Paint strokes require a terrain material layer.");
+    if (brush.mode >= TerrainBrushMode::Paint) {
+        throw std::invalid_argument("Choose a height or cutout brush for terrain geometry.");
     }
-    auto const dabs = bounded_stroke_dabs(source, brush, points, breaks);
+    auto const dabs = terrain_stroke_dabs(source, brush, points, breaks);
     auto       next = source;
     bool       changed = false;
     for (auto const& point : dabs) {
@@ -398,7 +396,7 @@ bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source
     }
     TerrainSource const grid{
         .columns = paint.columns, .rows = paint.rows, .width_m = source.width_m, .depth_m = source.depth_m, .heights = {}};
-    auto const dabs = bounded_stroke_dabs(grid, brush, points, breaks);
+    auto const dabs = terrain_stroke_dabs(grid, brush, points, breaks);
     auto const count = static_cast<std::size_t>(grid.columns) * grid.rows;
     if (!paint.weights.empty() && paint.weights.size() != count) {
         throw std::invalid_argument("The paint mask does not match its grid.");

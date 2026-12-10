@@ -90,14 +90,15 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     dirty_ = true;
 }
 
-void LevelViewport::set_asset_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
-                                           std::uint64_t revision) {
-    auto preview = scene::extract_render_world(visibility_.document(document), database, &animation_);
+void LevelViewport::set_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                                     std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision) {
+    auto const visibility = viewport_scene(document, hidden);
+    auto       preview = scene::extract_render_world(visibility.document(document), database, &animation_);
     preview.camera = world_.camera;
     set_drag_world(&preview, revision);
 }
 
-void LevelViewport::clear_asset_edit_preview(std::uint64_t revision) {
+void LevelViewport::clear_edit_preview(std::uint64_t revision) {
     if (revision && drag_revision_ == revision) {
         set_drag_world(nullptr, 0);
     }

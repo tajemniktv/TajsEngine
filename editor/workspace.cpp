@@ -699,12 +699,13 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     if (level && level->terrain_sculpt_available) {
-        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint"};
+        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint", L"Foliage"};
         float const          width = sculpt ? std::min(370.F, available) : 90.F;
         bool const           flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
         bool const           cutout =
             level->terrain_brush.mode == assets::TerrainBrushMode::Cut || level->terrain_brush.mode == assets::TerrainBrushMode::Fill;
         bool const  painting = level->terrain_brush.mode == assets::TerrainBrushMode::Paint;
+        bool const  foliage = level->terrain_brush.mode == assets::TerrainBrushMode::Foliage;
         auto const  max_columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
         auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
         auto const  columns = (modes.size() + rows - 1U) / rows;
@@ -725,6 +726,24 @@ void Workspace::State::build_viewport(Item& root) {
         style_button(toggle, Icon::None, sculpt);
         tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
         if (sculpt) {
+            if (foliage) {
+                auto const* mesh = native_assets().find(level->foliage_mesh);
+                auto&       picker =
+                    button(terrain, "viewport.terrain.foliage_mesh", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                           mesh ? wide(mesh->name) : L"Choose mesh…", [this, level] {
+                               open_asset_choices(
+                                   "menu.terrain.foliage_mesh", "viewport.terrain.foliage_mesh",
+                                   [](assets::AssetRecord const& record) {
+                                       auto const* mesh = record.get<assets::StaticMeshAsset>();
+                                       return mesh && !mesh->terrain;
+                                   },
+                                   [this, level](assets::AssetId id) {
+                                       level->foliage_mesh = id;
+                                       request();
+                                   });
+                           });
+                picker.value = mesh ? wide(mesh->name) : L"None";
+            }
             float const mode_width = (width - 6.F) / static_cast<float>(columns);
             for (std::size_t index = 0; index < modes.size(); ++index) {
                 auto const mode = static_cast<assets::TerrainBrushMode>(index);
@@ -752,6 +771,9 @@ void Workspace::State::build_viewport(Item& root) {
                 }
                 if (mode == assets::TerrainBrushMode::Paint) {
                     tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
+                }
+                if (mode == assets::TerrainBrushMode::Foliage) {
+                    tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
                 }
             }
             auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
@@ -781,6 +803,19 @@ void Workspace::State::build_viewport(Item& root) {
             if (painting) {
                 field("paint_strength", L"Paint weight", &assets::TerrainBrush::paint_strength,
                       {.x = 9.F + field_width, .y = field_top, .width = field_width});
+            } else if (foliage) {
+                Box const box{.x = 9.F + field_width, .y = field_top, .width = field_width, .height = 13.F};
+                label(terrain, "viewport.terrain.foliage_spacing.label", box, L"Spacing");
+                edit_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
+                           L"Foliage spacing", scene::format_distance_meters(level->foliage_spacing_m, meters),
+                           [this, level](std::wstring next) {
+                               auto const spacing = scene::parse_distance_meters(utf8(next));
+                               if (spacing < .25F || spacing > 100'000.F) {
+                                   throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+                               }
+                               level->foliage_spacing_m = spacing;
+                               request();
+                           });
             } else if (!cutout) {
                 field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
                       {.x = 9.F + field_width, .y = field_top, .width = field_width});
