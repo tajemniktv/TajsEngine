@@ -371,6 +371,13 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                               level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                                    }}};
+    if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
+            return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
+        })) {
+        actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Level", .choose = [this, id = entry.id] {
+                               send_asset({.action = AssetAction::SetStartupLevel, .asset = id});
+                           }});
+    }
     append_content_removal_actions(actions, entry);
     return actions;
 }
@@ -480,77 +487,6 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
             }
             if (event.type == InputType::KeyDown && event.key == VK_SPACE && !event.control && !event.alt && !event.shift) {
                 select(false, false);
-                if (entry.kind == ContentEntryKind::Asset) {
-                    if (auto const* record = native_assets().find(entry.id)) {
-                        open_asset_actions(*record, item.bounds);
-                    }
-                    return InputReply::Handled;
-                }
-                if (!mounted) {
-                    open_menu("menu.browser", item.bounds, {{.id = "browser.open", .label = L"Open", .choose = open}});
-                    return InputReply::Handled;
-                }
-                bool const level = entry.kind == ContentEntryKind::Level;
-                auto const prompt = [this, entry](std::wstring title, std::wstring initial, AssetAction action, std::string property = {}) {
-                    ask_asset_text(std::move(title), std::move(initial), [this, entry, action, property](std::wstring value) {
-                        send_asset(
-                            {.action = action, .asset = entry.id, .property = property, .value = std::move(value), .path = entry.path});
-                    });
-                };
-                std::vector<MenuItem> actions{
-                    {.id = "browser.open", .label = L"Open", .choose = open},
-                    {.id = "browser.rename",
-                     .label = L"Rename…",
-                     .choose =
-                         [prompt, entry, level] {
-                             prompt(L"Rename", level ? entry.path.stem().wstring() : entry.path.filename().wstring(),
-                                    level ? AssetAction::RelocateLevel : AssetAction::BrowseRename);
-                         }},
-                    {.id = "browser.move",
-                     .label = L"Move to folder…",
-                     .choose =
-                         [prompt, entry, level] {
-                             prompt(L"Move to folder", entry.path.parent_path().wstring(),
-                                    level ? AssetAction::RelocateLevel : AssetAction::BrowseMove, "folder");
-                         }},
-                    {.id = "browser.duplicate", .label = L"Duplicate…", .choose = [prompt, entry, level] {
-                         prompt(L"Duplicate", entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
-                                level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
-                     }}};
-                if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
-                        return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
-                    })) {
-                    actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Level", .choose = [this, id = entry.id] {
-                                           send_asset({.action = AssetAction::SetStartupLevel, .asset = id});
-                                       }});
-                }
-                auto const confirm = [this, entry, level](assets::AssetId replacement = {}) {
-                    auto& prompt = modal.emplace();
-                    prompt.title = L"Delete project content";
-                    prompt.message = L"Delete \u201C" + entry.name + L"\u201D from the project?";
-                    prompt.confirm_button = L"Delete";
-                    prompt.respond = [this, entry, level, replacement](unsigned choice) {
-                        if (choice == 0U) {
-                            send_asset({.action = level ? AssetAction::DeleteLevel : AssetAction::BrowseDelete,
-                                        .asset = entry.id,
-                                        .reference = replacement,
-                                        .path = entry.path});
-                        }
-                    };
-                    request();
-                };
-                if (level && entry.id == content.startup()) {
-                    for (auto const& other : content.levels()) {
-                        if (other.metadata.id != entry.id && other.metadata.revision != 0ULL) {
-                            actions.push_back({.id = "browser.replace_startup." + assets::asset_id_string(other.metadata.id),
-                                               .label = L"Delete and start in " + wide(other.metadata.name),
-                                               .choose = [confirm, id = other.metadata.id] { confirm(id); }});
-                        }
-                    }
-                } else {
-                    actions.push_back({.id = "browser.delete", .label = L"Delete…", .choose = [confirm] { confirm(); }});
-                }
-                open_menu("menu.browser", item.bounds, std::move(actions));
                 return InputReply::Handled;
             }
             if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
