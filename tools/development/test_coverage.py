@@ -13,6 +13,28 @@ from .source_state import capture_source_state
 
 
 class CoverageTests(unittest.TestCase):
+    def test_discovery_rejects_empty_selection(self):
+        with self.assertRaisesRegex(ValueError, "selected zero tests"):
+            coverage.validate_discovered_tests([], Path("TajsEngine.exe").resolve())
+
+    def test_discovery_rejects_wrapped_test_command(self):
+        binary = Path("TajsEngine.exe").resolve()
+        selected = [{"name": "EcsCore.Example", "command": [str(binary), "--test-in-process"]}]
+        coverage.validate_discovered_tests(selected, binary)
+        selected[0]["command"] = ["cmake.exe", "-DTEST_EXECUTABLE=" + str(binary)]
+        with self.assertRaisesRegex(ValueError, r"EcsCore\.Example.*cmake\.exe.*TajsEngine\.exe"):
+            coverage.validate_discovered_tests(selected, binary)
+
+    def test_failed_ctest_discovery_keeps_raw_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            result = subprocess.CompletedProcess(["ctest"], 1, '{"tests": []}', "discovery failed")
+            with (patch.object(native_testing.subprocess, "run", return_value=result),
+                  self.assertRaisesRegex(RuntimeError, "discovery failed")):
+                native_testing.discover(["ctest"], evidence_dir=evidence)
+            self.assertEqual((evidence / "ctest-discovery.json").read_text(encoding="utf-8"), result.stdout)
+            self.assertEqual((evidence / "ctest-discovery.log").read_text(encoding="utf-8"), result.stderr)
+
     def test_coverage_includes_engine_lines_and_excludes_test_implementations(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
