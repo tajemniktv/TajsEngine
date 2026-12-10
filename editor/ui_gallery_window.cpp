@@ -1,5 +1,6 @@
 #include "editor/ui_gallery_window.h"
 
+#include "editor/native_ui_host.h"
 #include "editor/ui_script.h"
 #include "editor/ui_theme.h"
 #include "engine/graphics/d3d12/device.h"
@@ -38,56 +39,39 @@ graphics::SampledTexture make_sample_texture(graphics::Device& device) {
     return std::move(textures.front());
 }
 
-class GalleryWindow {
+class GalleryWindow : public NativeUiHost {
 public:
     GalleryWindow(graphics::Device& device, std::wstring const& title, std::function<void()> close, HWND owner = nullptr)
-        : window(nullptr, owner, owner ? std::optional{SIZE{420, 235}} : std::nullopt), automation(window.handle()),
-          gallery(editor_theme,
-                  {.read = [this] { return platform::read_clipboard_text(window.handle()); },
-                   .write = [this](std::wstring_view value) { return platform::write_clipboard_text(window.handle(), value); }},
-                  owner == nullptr),
-          surface(device.create_presentation_surface(window.handle())) {
+        : NativeUiHost(device, owner, owner ? std::optional{SIZE{420, 235}} : std::nullopt),
+          gallery(editor_theme, clipboard(window), owner == nullptr) {
         window.title(title);
-        window.set_handler([this, close = std::move(close)](UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
-            if (message == WM_GETOBJECT) {
-                return automation.object(wparam, lparam, gallery.tree());
-            }
-            if (message == ui::UiAutomation::action_message) {
-                automation.perform_pending(gallery.tree());
-                return 0;
-            }
-            if (message == WM_CLOSE) {
-                close();
-                return 0;
-            }
-            return std::nullopt;
-        });
-        window.set_ui_input(
-            [this](ui::InputEvent const& event) {
-                bool const handled = gallery.input(event);
-                window.set_ui_capture(gallery.captured());
-                return handled;
-            },
-            {}, [this] { return gallery.controls().text_caret(); });
+        bind_ui([this]() -> ui::Tree& { return gallery.tree(); }, [this](ui::InputEvent const& event) { return gallery.input(event); },
+                [this] { return gallery.controls().text_caret(); }, {},
+                [close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                    if (message == WM_CLOSE) {
+                        close();
+                        return 0;
+                    }
+                    return std::nullopt;
+                });
     }
 
     bool present(graphics::Device& device, ui::D3D12Compositor& compositor, ui::ImageBinding const& image, bool force) {
-        auto const size = window.client_size();
+        auto const view = client();
+        auto const size = view.pixels;
         if (size.cx <= 0 || size.cy <= 0) {
             return false;
         }
         auto const width = static_cast<unsigned>(size.cx);
         auto const height = static_cast<unsigned>(size.cy);
-        auto const dpi = window.dpi_scale();
-        gallery.resize({static_cast<float>(width) / dpi, static_cast<float>(height) / dpi}, dpi);
+        auto const dpi = view.dpi;
+        gallery.resize(view.dips(), dpi);
         bool const redraw = window.take_redraw();
         auto&      tree = gallery.tree();
         if (!force && !redraw && !ui::has(tree.dirty(), ui::Dirty::Present)) {
             return false;
         }
-        if (automation.requested()) {
-            automation.publish(tree);
-        }
+        publish_ui(tree);
         if (!device.try_resize_surface(*surface, width, height)) {
             tree.invalidate(ui::Dirty::Present);
             return false;
@@ -109,10 +93,7 @@ public:
         return true;
     }
 
-    platform::Window                     window;
-    ui::UiAutomation                     automation;
-    ui::Gallery                          gallery;
-    std::unique_ptr<graphics::SwapChain> surface;
+    ui::Gallery gallery;
 };
 
 class GallerySession {

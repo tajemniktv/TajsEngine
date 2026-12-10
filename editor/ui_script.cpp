@@ -16,13 +16,15 @@
 
 namespace tajs::editor {
 namespace {
-constexpr auto action_names =
-    std::to_array<std::string_view>({"activate", "focus", "set-value", "increment", "decrement", "expand", "collapse", "scroll-into-view"});
+constexpr auto action_names = std::to_array<std::string_view>(
+    {"activate", "focus", "set-value", "increment", "decrement", "expand", "collapse", "scroll-into-view", "toggle", "select",
+     "add-to-selection", "remove-from-selection", "scroll", "set-scroll-percent", "select-text", "reveal-text"});
 constexpr auto role_names = std::to_array<std::string_view>(
-    {"none",      "window", "panel",     "group",    "label", "button", "toggle",    "text-field", "slider",     "image",   "tree",
-     "tree-item", "grid",   "grid-item", "tab-list", "tab",   "menu",   "menu-item", "dialog",     "scroll-bar", "splitter"});
-static_assert(action_names.size() == static_cast<std::size_t>(ui::Action::ScrollIntoView) + 1ULL);
-static_assert(role_names.size() == static_cast<std::size_t>(ui::Role::Splitter) + 1ULL);
+    {"none",   "window",     "panel",     "group", "label",     "button",   "toggle", "text-field", "slider",
+     "image",  "tree",       "tree-item", "grid",  "grid-item", "tab-list", "tab",    "menu",       "menu-item",
+     "dialog", "scroll-bar", "splitter",  "list",  "list-item", "table",    "row",    "cell",       "header"});
+static_assert(action_names.size() == static_cast<std::size_t>(ui::Action::RevealText) + 1ULL);
+static_assert(role_names.size() == static_cast<std::size_t>(ui::Role::Header) + 1ULL);
 
 std::string_view role_name(ui::Role role) { return role_names[static_cast<std::size_t>(role)]; }
 std::string_view action_name(ui::Action action) { return action_names[static_cast<std::size_t>(action)]; }
@@ -184,6 +186,12 @@ std::optional<std::string> field_value(ui::SemanticNode const& node, std::string
     }
     if (field == "focused") {
         return std::string(json_bool(node.focused));
+    }
+    if (field == "offscreen") {
+        return std::string(json_bool(node.bounds.empty()));
+    }
+    if (field == "selected" && node.capabilities.item) {
+        return std::string(json_bool(node.capabilities.item->selected));
     }
     return std::nullopt;
 }

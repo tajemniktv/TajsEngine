@@ -99,7 +99,7 @@ add_library(tajs_native_tests OBJECT
     native/ui/ui_composition.cpp
 )
 if(TAJS_INTERACTIVE_EDITOR_TESTS)
-    target_sources(tajs_native_tests PRIVATE native/graphics/frame_generation.cpp)
+    target_sources(tajs_native_tests PRIVATE native/graphics/frame_generation.cpp native/ui/windows_automation.cpp)
 endif()
 target_link_libraries(tajs_native_tests PRIVATE Tajs::Capture GTest::gtest tajs_exr_decoder)
 target_include_directories(tajs_native_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")

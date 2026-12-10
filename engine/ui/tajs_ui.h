@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/input_event.h"
+#include "engine/ui/semantics.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -99,9 +100,16 @@ struct Theme {
     Color accent = rgb(0xca9ee6);
     Color live = rgb(0x81c8be);
     Color warning = rgb(0xef9f76);
+    Color disabled_text = rgb(0x777f9d);
+    Color focus = rgb(0xca9ee6);
+    Color modal_tint = rgb(0x101019, .72F);
     float font_size = 14;
+    float control_font_size = 13;
+    float heading_font_size = 15;
     float spacing = 8;
     float control_height = 28;
+    float control_radius = 7;
+    float panel_radius = 9;
 };
 
 enum class Dirty : std::uint8_t { None = 0, Layout = 1, Paint = 2, Scene = 4, View = 8, Present = 16 };
@@ -137,14 +145,39 @@ enum class Role {
     MenuItem,
     Dialog,
     ScrollBar,
-    Splitter
+    Splitter,
+    List,
+    ListItem,
+    Table,
+    Row,
+    Cell,
+    Header
 };
 
-enum class Action { Activate, Focus, SetValue, Increment, Decrement, Expand, Collapse, ScrollIntoView };
+enum class Action {
+    Activate,
+    Focus,
+    SetValue,
+    Increment,
+    Decrement,
+    Expand,
+    Collapse,
+    ScrollIntoView,
+    Toggle,
+    Select,
+    AddToSelection,
+    RemoveFromSelection,
+    Scroll,
+    SetScrollPercent,
+    SelectText,
+    RevealText
+};
 
 enum class Layout { Absolute, Row, Column, Overlay, Grid, ScrollView, Splitter, DockPanel };
 
 enum class Axis { Horizontal, Vertical };
+[[nodiscard]] std::optional<Point> semantic_pair(std::wstring_view value);
+[[nodiscard]] std::optional<Point> scroll_destination(ScrollSemantics const& scroll, Action action, std::wstring_view value);
 
 enum class Dock { Left, Top, Right, Bottom, Fill };
 
@@ -160,8 +193,11 @@ struct Insets {
 using core::InputEvent;
 using core::InputType;
 using core::PointerButton;
+using core::Cursor;
 
 enum class InputReply { Ignored, Handled, Capture, Release };
+
+struct SemanticNode;
 
 struct Widget {
     std::string         id; // Nonempty IDs must be unique within a tree.
@@ -170,21 +206,29 @@ struct Widget {
     std::wstring        value;
     std::vector<Action> actions;
 
-    bool enabled = true;
-    bool visible = true;
-    bool focusable = false;
-    bool clip_children = false;
-    bool block_input = false;
-    bool preserve_focus_on_pointer_down = false;
-    bool focused = false;
-    bool hovered = false;
-    bool captured = false;
+    bool     enabled = true;
+    bool     visible = true;
+    bool     focusable = false;
+    bool     clip_children = false;
+    bool     block_input = false;
+    bool     preserve_focus_on_pointer_down = false;
+    bool     focused = false;
+    bool     hovered = false;
+    bool     captured = false;
+    bool     tab_stop = true;
+    bool     trap_focus = false;
+    bool     pointer_passthrough = false;
+    bool     pointer_inside = false;
+    bool     effectively_enabled = true;
+    unsigned pressed_clicks = 0;
+    Cursor   cursor = Cursor::Arrow;
 
     Layout   layout = Layout::Absolute;
     Axis     orientation = Axis::Vertical;
     Dock     dock = Dock::Fill;
     Rect     placement;
     Rect     bounds;
+    Rect     visible_bounds;
     Size     min_size;
     Size     preferred_size;
     Size     max_size{.width = std::numeric_limits<float>::infinity(), .height = std::numeric_limits<float>::infinity()};
@@ -197,11 +241,17 @@ struct Widget {
     float    content_extent = 0;
     float    splitter_fraction = 0.5F;
 
-    std::function<Size(Widget const&, Size)>                on_measure;
-    std::function<void(Widget const&, DrawList&)>           on_paint;
-    std::function<InputReply(Widget&, InputEvent const&)>   on_input;
-    std::function<bool(Widget&, Action, std::wstring_view)> on_action;
-    std::vector<std::unique_ptr<Widget>>                    children;
+    std::function<Size(Widget const&, Size)>                         on_measure;
+    std::function<void(Widget const&, DrawList&)>                    on_paint;
+    std::function<InputReply(Widget&, InputEvent const&)>            on_input;
+    std::function<bool(Widget&, Action, std::wstring_view)>          on_action;
+    std::function<float(Widget&, Axis, float)>                       on_scroll;
+    std::function<void(Widget const&, Semantics&, std::wstring&)>    on_inspect;
+    std::function<bool(Widget const&, Rect)>                         on_reveal;
+    std::function<void(Widget const&, std::vector<SemanticNode>&)>   append_virtual_semantics;
+    std::function<bool(std::string_view, Action, std::wstring_view)> on_virtual_action;
+    Semantics                                                        semantics;
+    std::vector<std::unique_ptr<Widget>>                             children;
 
     Widget& add(Widget child);
 };
@@ -216,11 +266,22 @@ struct SemanticNode {
     bool                enabled;
     bool                focused;
     std::vector<Action> actions;
+    Semantics           capabilities;
 };
 
 // Installs standard pointer, keyboard, and semantic activation. The host
 // supplies the widget's label, placement, and painting.
 void bind_button(Widget& widget, std::function<void()> activate);
+
+struct ClickPolicy {
+    PointerButton button = PointerButton::Left;
+    bool          activate_on_press = false;
+    bool          double_on_press = false;
+    bool          keyboard = true;
+    bool          repeat = false;
+};
+using Click = std::function<void(InputEvent const&)>;
+void bind_clickable(Widget& widget, Click activate, ClickPolicy policy = {}, Click double_click = {});
 
 // Extend a clickable widget with a thresholded drag. Keep the gesture state at
 // host scope so replacing the widget tree during the drag preserves capture.
@@ -229,7 +290,8 @@ struct PointerDrag {
     bool                 active = false;
 };
 
-void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop);
+void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop,
+               float threshold = 5.F, Cursor cursor = Cursor::Grab);
 
 // Route input and apply structural changes on the owning thread. Queue tree
 // replacement from callbacks for the next host update, after input dispatch.
@@ -257,6 +319,7 @@ public:
     [[nodiscard]] Widget* hovered() { return find(hover_id_); }
     [[nodiscard]] Widget const* hovered() const { return find(hover_id_); }
     [[nodiscard]] std::vector<SemanticNode> semantics() const;
+    [[nodiscard]] Cursor cursor() const;
     bool perform(std::string_view id, Action action, std::wstring_view value = {});
 
     [[nodiscard]] Dirty dirty() const { return dirty_; }
@@ -277,8 +340,11 @@ private:
     std::string          focus_id_;
     std::string          capture_id_;
     std::string          hover_id_;
+    std::string          restore_focus_id_;
+    std::string          fallback_focus_id_;
     PointerButton        capture_button_ = PointerButton::None;
     std::optional<float> splitter_origin_;
+    unsigned             capture_clicks_ = 0;
     Point                pointer_;
 };
 

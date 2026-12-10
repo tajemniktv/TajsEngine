@@ -6,7 +6,7 @@
 
 namespace tajs::ui {
 struct TextEdit {
-    explicit TextEdit(std::wstring value);
+    explicit TextEdit(std::wstring value, float font_size = 13.F);
 
     std::wstring text;
     std::size_t  caret = 0;
@@ -14,6 +14,7 @@ struct TextEdit {
     std::wstring composition;
     std::size_t  composition_caret = 0;
     float        scroll = 0;
+    float        font_size;
 
     [[nodiscard]] std::size_t first() const { return std::min(caret, anchor); }
     [[nodiscard]] std::size_t last() const { return std::max(caret, anchor); }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/settings.h"
+#include "editor/editor_commands.h"
 
 #include <filesystem>
 
@@ -36,6 +37,7 @@ struct EditorPreferences {
     unsigned                  frame_limit = 0;
     float                     camera_speed_mps = default_camera_speed_mps;
     WorkspacePreferences      workspace;
+    KeyBindings               keybindings;
 };
 
 struct EditorSetting : core::SettingDefinition {

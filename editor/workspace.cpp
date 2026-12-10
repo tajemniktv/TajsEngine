@@ -1,4 +1,6 @@
 #include "editor/workspace_internal.h"
+#include "engine/ui/controls/interactions.h"
+#include "editor/editor_shortcuts.h"
 
 #include "editor/scene_tools.h"
 #include "engine/platform/clipboard.h"
@@ -109,14 +111,15 @@ Workspace::State::Item Workspace::State::node(std::string id, Role role, Box b, 
 void Workspace::State::surface(DrawList& out, Box b, Color color, bool const outline) {
     auto stroke = outline ? border : Color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
     stroke.a *= color.a;
-    out.rectangle(b, color, std::min(9.0F, std::min(b.width, b.height) * .28F), stroke);
+    out.rectangle(b, color, std::min(editor_theme.panel_radius, std::min(b.width, b.height) * .28F), stroke);
 }
 
 void Workspace::State::caption(DrawList& out, Box b, std::wstring_view const value, Color color, bool const heading,
                                TextOverflow overflow) {
     if (b.width > 0.0F && b.height > 0.0F && !value.empty()) {
         out.push_clip(b);
-        out.text(b, value, heading ? 15.0F : 13.0F, color, heading, Font::Interface, overflow);
+        out.text(b, value, heading ? editor_theme.heading_font_size : editor_theme.control_font_size, color, heading, Font::Interface,
+                 overflow);
         out.pop_clip();
     }
 }
@@ -162,8 +165,15 @@ Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, B
     auto item = node(std::move(id), role, b, std::move(title));
     item.enabled = enabled;
     item.value = std::move(value);
+    if (role == Role::Toggle && (item.value == L"On" || item.value == L"Off" || item.value == L"Mixed")) {
+        auto const state = item.value == L"On"      ? ui::ToggleState::On
+                           : item.value == L"Mixed" ? ui::ToggleState::Mixed
+                                                    : ui::ToggleState::Off;
+        ui::bind_toggle(item, state, [activate = std::move(activate)](ui::ToggleState) { activate(); });
+    } else {
+        ui::bind_button(item, std::move(activate));
+    }
     style_button(item, Icon::None, active, false, role == Role::MenuItem);
-    ui::bind_button(item, std::move(activate));
     if (!item.label.empty() && !item.value.empty() && item.role != Role::Toggle) {
         tooltips[item.id] = item.value;
     }
@@ -172,9 +182,16 @@ Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, B
 
 Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstring title, Action action, bool const enabled,
                                                   bool const active) {
-    return button(
+    auto& widget = button(
         parent, action_id(action), b, std::move(title), [this, action] { send({.action = action}); }, enabled && command_available(action),
         active);
+    if (auto const* command = command_descriptor(action)) {
+        if (command->icon) {
+            style_button(widget, static_cast<Icon>(command->icon), active);
+        }
+        tooltips[widget.id] = shortcut_hint(action, std::wstring(command->label));
+    }
+    return widget;
 }
 
 Workspace::State::State(platform::Window& target)
@@ -225,32 +242,21 @@ void Workspace::State::splitter(Item& parent, Box b, Splitter kind) {
             surface(out, self.bounds, selected);
         }
     };
-    ui::bind_splitter_drag(
-        item, splitter_start, [this] { before_split = layout; },
-        [this, kind](Point delta) {
-            auto       target = before_split;
-            auto const dx = static_cast<int>(delta.x);
-            auto const dy = static_cast<int>(delta.y);
-            switch (kind) {
-                case Splitter::LeftDock:
-                    target.left_dock_width = std::clamp(target.left_dock_width + dx, 160, 4096);
-                    break;
-                case Splitter::RightDock:
-                    target.right_dock_width = std::clamp(target.right_dock_width - dx, 160, 4096);
-                    break;
-                case Splitter::Drawer:
-                    target.drawer_height = std::clamp(target.drawer_height - dy, WorkspaceLayout::minimum_drawer, 4096);
-                    break;
-            }
-            apply_layout(target, false);
+    auto const dimension = kind == Splitter::Drawer     ? &WorkspacePreferences::drawer_height
+                           : kind == Splitter::LeftDock ? &WorkspacePreferences::left_dock_width
+                                                        : &WorkspacePreferences::right_dock_width;
+    ui::bind_resize(
+        item, splitter_gesture,
+        {.axis = kind == Splitter::Drawer ? ui::Axis::Vertical : ui::Axis::Horizontal,
+         .minimum = static_cast<float>(kind == Splitter::Drawer ? WorkspaceLayout::minimum_drawer : 160),
+         .reverse = kind != Splitter::LeftDock},
+        [this, dimension] { return static_cast<float>(layout.*dimension); },
+        [this, dimension](float value) {
+            auto next = layout;
+            next.*dimension = static_cast<int>(value);
+            apply_layout(next, false);
         },
-        [this](bool cancel) {
-            if (cancel) {
-                apply_layout(before_split, false);
-            } else if (before_split != layout) {
-                send({.action = Action::SaveWorkspaceLayout});
-            }
-        });
+        [this] { send({.action = Action::SaveWorkspaceLayout}); });
     parent.add(std::move(item));
 }
 
@@ -287,6 +293,12 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
+        case Action::ContentActions:
+            return content_action_available;
+        case Action::DetachDocument:
+            return tab && !detached_document && !detached_panel;
+        case Action::RedockDocument:
+            return tab && detached_document && !detached_panel;
         case Action::RetryViewportPipelines:
             return level && pipeline_failed;
         case Action::SaveAs:
@@ -351,6 +363,8 @@ void Workspace::State::send(Event event) {
     switch (event.action) {
         case Action::SaveAs:
         case Action::Save:
+        case Action::DetachDocument:
+        case Action::RedockDocument:
         case Action::Close:
         case Action::NewLevel:
         case Action::OpenFile:
@@ -527,6 +541,11 @@ void Workspace::State::build_document_tabs(Item& root) {
             Role::Tab);
         style_button(handle, Icon::None, active, false, true);
         bind_document_tab_drag(handle, tab);
+        ui::bind_context(handle, [this, view = tab.view, document = tab.document](Box anchor) {
+            open_menu("menu.document.tab", anchor, {{.id = "document.detach", .label = L"Detach window", .choose = [this, view, document] {
+                                                         send_document({DocumentAction::Detach, view, document});
+                                                     }}});
+        });
         style_button(button(tabs, key("document.close", tab.view),
                             {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
                             L"Close " + tab.title,
@@ -562,6 +581,7 @@ void Workspace::State::build_document_tabs(Item& root) {
     }
     style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Level", Action::NewLevel),
                  Icon::Plus, false, true, true);
+    ui::bind_tabs(tabs, tree, index ? key("document.tab", active_view) : std::string{});
 }
 
 void Workspace::State::build_viewport(Item& root) {
@@ -613,7 +633,7 @@ void Workspace::State::build_viewport(Item& root) {
                                  bool const enabled = true, bool const active = false) {
         auto& widget = command(parent, bounds, std::move(name), action, enabled, active);
         style_button(widget, icon, active, true, true);
-        tooltips[widget.id] = std::move(hint);
+        tooltips[widget.id] = shortcut_hint(action, std::move(hint));
     };
 
     auto& output_group = group("viewport.output", {.x = left, .y = top_row, .width = output_width, .height = band}, L"Viewport output");
@@ -621,7 +641,8 @@ void Workspace::State::build_viewport(Item& root) {
     auto&      output_button = command(output_group, {.x = 3.0F, .y = 3.0F, .width = output_width - 6.0F, .height = band - 6.0F},
                                        std::wstring(L"Output: ") + output, Action::ViewModeMenu);
     output_button.value = output;
-    tooltips[output_button.id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame.output).legend);
+    tooltips[output_button.id] =
+        shortcut_hint(Action::ViewModeMenu, L"Choose viewport output. " + std::wstring(view_catalog::hint(frame.output).legend));
     output_button.on_paint = [](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
@@ -636,16 +657,16 @@ void Workspace::State::build_viewport(Item& root) {
 
     auto& tools =
         group("viewport.toolbar", {.x = tools_left, .y = tools_top, .width = tools_width, .height = tools_height}, L"Transform tools");
-    icon_button(tools, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::SelectTool, Icon::Select, L"Select",
-                L"Select tool (V)", true, transform_tool == TransformTool::Select);
-    icon_button(tools, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)",
-                true, transform_tool == TransformTool::Move);
-    icon_button(tools, {.x = 69.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::RotateTool, Icon::Reset, L"Rotate",
-                L"Rotate tool (R)", true, transform_tool == TransformTool::Rotate);
-    icon_button(tools, {.x = 102.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::ScaleTool, Icon::Frame, L"Scale",
-                L"Scale tool (T)", true, transform_tool == TransformTool::Scale);
+    icon_button(tools, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::SelectTool, Icon::Select, L"Select", L"Select tool",
+                true, transform_tool == TransformTool::Select);
+    icon_button(tools, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::MoveTool, Icon::Move, L"Move", L"Move tool", true,
+                transform_tool == TransformTool::Move);
+    icon_button(tools, {.x = 69.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::RotateTool, Icon::Reset, L"Rotate", L"Rotate tool",
+                true, transform_tool == TransformTool::Rotate);
+    icon_button(tools, {.x = 102.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::ScaleTool, Icon::Frame, L"Scale", L"Scale tool",
+                true, transform_tool == TransformTool::Scale);
     icon_button(tools, {.x = 135.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CombinedTool, Icon::Hierarchy,
-                L"Combined transform", L"Combined transform (U). Drag lines to move, rings to rotate, or endpoint handles to scale.", true,
+                L"Combined transform", L"Combined transform. Drag lines to move, rings to rotate, or endpoint handles to scale.", true,
                 transform_tool == TransformTool::Combined);
     if (transforming) {
         float const x = stacked_tools ? 3.0F : 171.0F;
@@ -653,12 +674,12 @@ void Workspace::State::build_viewport(Item& root) {
         auto&       space =
             command(tools, {.x = x, .y = y, .width = 74.0F, .height = 29.0F}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
         style_button(space, Icon::Globe, false, false, true);
-        tooltips[space.id] = L"Switch between local and world transform axes (L)";
+        tooltips[space.id] = shortcut_hint(Action::ToggleTransformSpace, L"Switch between local and world transform axes");
         auto& snapping =
             command(tools, {.x = x + 77.0F, .y = y, .width = 51.0F, .height = 29.0F}, L"Snap", Action::ToggleTransformSnap, true, snap);
         style_button(snapping, Icon::None, snap, false, true);
         snapping.value = snap ? L"On" : L"Off";
-        tooltips[snapping.id] = L"Snap in 0.25 m, 15°, and 10% steps (X)";
+        tooltips[snapping.id] = shortcut_hint(Action::ToggleTransformSnap, L"Snap in 0.25 m, 15°, and 10% steps");
     }
 
     auto badge =
@@ -861,6 +882,11 @@ void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side
 }
 
 void Workspace::State::dock_drag(Item& item, DockPanel panel) {
+    ui::bind_context(item, [this, panel](Box anchor) {
+        open_menu("menu.dock.tab", anchor, {{.id = "dock.detach_pane", .label = L"Detach panel", .choose = [this, panel] {
+                                                 send_panel({PanelAction::Detach, panel});
+                                             }}});
+    });
     auto const id = item.id;
     docking_drag.bind(
         item, [this, panel](Point position) { return dock_target(panel, position); }, [this] { request(false); },
@@ -908,6 +934,7 @@ void Workspace::State::build_chrome(Item& root) {
             style_button(tab, Icon::None, dock->active == pane, false, true);
             dock_drag(tab, pane);
         }
+        ui::bind_tabs(tabs, tree, key("dock.pane", static_cast<unsigned>(dock->active)));
     }
     splitter(root, box(regions_.left_dock.splitter), Splitter::LeftDock);
     splitter(root, box(regions_.right_dock.splitter), Splitter::RightDock);
@@ -938,6 +965,10 @@ void Workspace::State::build_chrome(Item& root) {
         add_tab(0U, DockPanel::Content, Action::ShowAssets, Icon::Folder, layout.assets_visible);
         add_tab(1U, DockPanel::OutputLog, Action::ToggleOutputLog, Icon::Log, layout.output_log_visible);
         add_tab(2U, DockPanel::Diagnostics, Action::ToggleDiagnostics, Icon::Diagnostics, diagnostics_visible);
+        auto const active = diagnostics_visible         ? Action::ToggleDiagnostics
+                            : layout.output_log_visible ? Action::ToggleOutputLog
+                                                        : Action::ShowAssets;
+        ui::bind_tabs(drawer, tree, action_id(active));
     }
 }
 
@@ -960,6 +991,7 @@ void Workspace::State::build_document_commands(Item& root) {
     style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
     style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
     style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
+    command(toolbar, {369.F, 5.F, 123.F, 26.F}, L"Redock document", Action::RedockDocument);
     if (auto const* tab = active_tab()) {
         auto const title = tab->title + (tab->dirty ? L" *" : L"");
         auto&      handle = button(
@@ -1035,6 +1067,7 @@ void Workspace::State::arrange_workspace() {
     auto const begin = std::chrono::steady_clock::now();
     rebuild = false;
     tooltips.clear();
+    content_action_available = false;
     asset_drop_targets.clear();
     asset_drop_folders.clear();
     RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
@@ -1044,7 +1077,9 @@ void Workspace::State::arrange_workspace() {
     auto const* tab = active_tab();
     if (detached_panel) {
         regions_ = {};
-        Box const area{3.F, 3.F, width - 6.F, height - 33.F};
+        button(root, "dock.return_panel", {8.F, 4.F, 131.F, 28.F}, L"Redock panel",
+               [this] { send_panel({PanelAction::Dock, *detached_panel}); });
+        Box const area{3.F, 38.F, width - 6.F, height - 68.F};
         switch (*detached_panel) {
             case DockPanel::Outliner:
                 build_outliner(root, area);
@@ -1053,7 +1088,7 @@ void Workspace::State::arrange_workspace() {
                 build_details(root, area);
                 break;
             case DockPanel::Content:
-                regions_.assets = {3, 3, client.right - 3, client.bottom - 30};
+                regions_.assets = {3, 38, client.right - 3, client.bottom - 30};
                 build_content(root, area);
                 build_reference_results(root);
                 break;
@@ -1121,6 +1156,17 @@ void Workspace::State::arrange_workspace() {
     build_status(root);
     build_modal(root);
     build_menu(root);
+    auto const publish_help = [this](auto&& visit, Item& widget) -> void {
+        if (widget.semantics.help.empty()) {
+            if (auto const hint = tooltips.find(widget.id); hint != tooltips.end()) {
+                widget.semantics.help = hint->second;
+            }
+        }
+        for (auto const& child : widget.children) {
+            visit(visit, *child);
+        }
+    };
+    publish_help(publish_help, root);
     tree.replace(std::move(root));
     tree.arrange({.x = 0.0F, .y = 0.0F, .width = width, .height = height});
     ++profile.rebuilds;
@@ -1154,10 +1200,11 @@ Rect Workspace::viewport_rect() {
 }
 
 bool Workspace::viewport_interactive(Point point) {
-    auto const& s = *state_;
-    auto const  v = viewport_rect();
-    return !s.modal && !s.popup_menu.open() && State::inside(v, point);
+    auto const v = viewport_rect();
+    return viewport_input_allowed() && State::inside(v, point);
 }
+
+bool Workspace::viewport_input_allowed() const { return !state_->modal && !state_->popup_menu.open(); }
 
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
@@ -1223,6 +1270,9 @@ bool Workspace::consume_present_dirty() {
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.tree.captured()) {
+        return s.tree.dispatch(event);
+    }
     if (event.type == InputType::PointerDown && !s.popup_menu.open() && !s.modal) {
         s.graph_input_focus = State::GraphInputFocus::None;
         auto const* tab = s.active_tab();
@@ -1245,7 +1295,7 @@ bool Workspace::input(InputEvent const& event) {
         }
         return true;
     }
-    if (s.popup_menu.input(event)) {
+    if (s.capture_keybind(event) || s.popup_menu.input(event)) {
         return true;
     }
     if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.modal) {
@@ -1253,21 +1303,22 @@ bool Workspace::input(InputEvent const& event) {
         return true;
     }
     auto const handled = s.tree.dispatch(event);
-    if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown && !event.alt && !event.shift) {
+    if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown) {
         auto const* focused = s.tree.focused();
-        bool const  graph_focus =
-            (!focused && s.graph_input_focus != State::GraphInputFocus::None) || (focused && focused->id == "asset_document.preview");
-        if (graph_focus) {
-            if (event.control && event.key == 'D') {
-                s.send({.action = Action::DuplicateObject});
-                return true;
-            }
-            if (!event.control && event.key == VK_F2) {
-                s.send({.action = Action::RenameObject});
-                return true;
-            }
-            if (!event.control && event.key == VK_DELETE && s.graph_input_focus == State::GraphInputFocus::Outliner) {
-                s.send({.action = Action::DeleteObject});
+        auto const  id = focused ? std::string_view(focused->id) : std::string_view{};
+        bool const  text = focused && focused->role == Role::TextField;
+        bool const  composing_key = text && !event.control && !event.alt && (event.key < VK_F1 || event.key > VK_F24);
+        auto const  scope = id.starts_with("outliner.") || (!focused && s.graph_input_focus == State::GraphInputFocus::Outliner)
+                                ? ShortcutScope::Outliner
+                            : id.starts_with("content.") ? ShortcutScope::Content
+                            : id == "asset_document.preview" || (!focused && s.graph_input_focus == State::GraphInputFocus::Viewport)
+                                ? ShortcutScope::Viewport
+                                : ShortcutScope::Workspace;
+        if (!composing_key) {
+            if (auto const command = resolve_shortcut(event, scope, s.keybindings)) {
+                if (!event.repeat) {
+                    s.send({.action = *command});
+                }
                 return true;
             }
         }
@@ -1350,6 +1401,37 @@ void Workspace::set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, 
     s.request();
 }
 
+void Workspace::focus_document_tab(ViewId view) {
+    state_->pending_focus = State::key("document.tab", view);
+    state_->request();
+}
+
+void Workspace::focus_panel_tab(DockPanel panel) {
+    auto& s = *state_;
+    if (s.detached_panel == panel) {
+        s.pending_focus = "dock.return_panel";
+        s.request();
+        return;
+    }
+    switch (panel) {
+        case DockPanel::Outliner:
+        case DockPanel::Details:
+            s.pending_focus = State::key("dock.pane", static_cast<unsigned>(panel));
+            break;
+        case DockPanel::Content:
+            s.pending_focus = s.layout.content_dock == DockSide::Bottom ? action_id(Action::ShowAssets)
+                                                                        : State::key("dock.pane", static_cast<unsigned>(panel));
+            break;
+        case DockPanel::OutputLog:
+            s.pending_focus = action_id(Action::ToggleOutputLog);
+            break;
+        case DockPanel::Diagnostics:
+            s.pending_focus = action_id(Action::ToggleDiagnostics);
+            break;
+    }
+    s.request();
+}
+
 void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool const dirty, TransformTool tool, bool const can_undo,
                          bool const can_redo, renderer::FrameOptions frame, EditorPreferences const& preferences, bool const project_open) {
     auto&      s = *state_;
@@ -1369,6 +1451,7 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.gpu_timings = preferences.gpu_timings;
     s.meters = preferences.always_meters;
     s.project_open = project_open;
+    s.keybindings = preferences.keybindings;
     if (!s.gpu_timings) {
         s.gpu_timing.clear();
     }
@@ -1727,7 +1810,7 @@ void Workspace::show_open_menu() {
     auto&      s = *state_;
     auto const entry = [&s](Action action, std::wstring name = {}) {
         if (name.empty()) {
-            name = command_menu_label(action);
+            name = command_menu_label(action, s.keybindings);
         }
         return State::MenuItem{.id = action_id(action) + ".menu",
                                .label = std::move(name),
@@ -1737,7 +1820,7 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
                 {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
                  entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
-                 entry(Action::ProjectSettings), entry(Action::UiGallery)});
+                 entry(Action::ProjectSettings), entry(Action::DetachDocument), entry(Action::RedockDocument), entry(Action::UiGallery)});
 }
 
 void Workspace::show_add_menu() {

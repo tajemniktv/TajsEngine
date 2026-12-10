@@ -63,6 +63,7 @@ add_executable(TajsEngine
     application/gltf_render_probe.cpp
     application/ecs_benchmark.cpp
     editor/editor_windows.cpp
+    editor/native_ui_host.cpp
     editor/asset_document_preview.cpp
     editor/asset_import.cpp
     editor/asset_preview_source.cpp
@@ -84,6 +85,7 @@ add_executable(TajsEngine
     editor/workspace.cpp
     editor/workspace_assets.cpp
     editor/workspace_content.cpp
+    editor/workspace_keybindings.cpp
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
     editor/diagnostics/diagnostics.cpp

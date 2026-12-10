@@ -1,0 +1,56 @@
+#include "editor/native_ui_host.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/platform/clipboard.h"
+
+namespace tajs::editor {
+NativeUiHost::NativeUiHost(graphics::Device& device, HWND owner, std::optional<SIZE> initial_size)
+    : window(nullptr, owner, initial_size), automation(window.handle()), surface(device.create_presentation_surface(window.handle())) {}
+
+NativeUiHost::~NativeUiHost() {
+    window.set_handler({});
+    window.set_ui_input({}, {}, {});
+}
+
+void NativeUiHost::bind_ui(TreeQuery tree, platform::Window::UiHandler input, platform::Window::CaretQuery caret, HitQuery viewport,
+                           platform::Window::Handler handler) {
+    tree_ = std::move(tree);
+    window.set_handler([this, handler = std::move(handler)](UINT msg, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
+        if (msg == WM_GETOBJECT) {
+            return automation.object(wparam, lparam, tree_());
+        }
+        if (msg == ui::UiAutomation::action_message) {
+            automation.perform_pending(tree_());
+            return 0;
+        }
+        return handler ? handler(msg, wparam, lparam) : std::nullopt;
+    });
+    window.set_ui_input(
+        [this, input = std::move(input)](ui::InputEvent const& event) {
+            bool const handled = input(event);
+            auto&      current = tree_();
+            window.set_ui_capture(current.captured() != nullptr);
+            window.set_ui_cursor(current.cursor());
+            return handled;
+        },
+        [this, viewport = std::move(viewport)](POINT point) { return viewport && viewport(dip_point(point)); }, std::move(caret));
+}
+
+void NativeUiHost::publish_ui(ui::Tree const& tree) {
+    if (automation.requested()) {
+        automation.publish(tree);
+    }
+}
+
+UiClient NativeUiHost::client() const { return {window.client_size(), window.dpi_scale()}; }
+
+ui::Point NativeUiHost::dip_point(POINT point) const {
+    auto const dpi = window.dpi_scale();
+    return {static_cast<float>(point.x) / dpi, static_cast<float>(point.y) / dpi};
+}
+
+ui::Controls::Clipboard NativeUiHost::clipboard(platform::Window& source) {
+    return {.read = [&source] { return platform::read_clipboard_text(source.handle()); },
+            .write = [&source](std::wstring_view value) { return platform::write_clipboard_text(source.handle(), value); }};
+}
+} // namespace tajs::editor

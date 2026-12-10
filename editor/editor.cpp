@@ -472,9 +472,9 @@ private:
             auto const* event = std::get_if<Event>(&command);
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
-            if (refresh ||
-                (event && (event->action == Action::Save || event->action == Action::Close || event->action == Action::OpenFile ||
-                           event->action == Action::Undo || event->action == Action::Redo))) {
+            if (refresh || (event && (event->action == Action::Save || event->action == Action::Close ||
+                                      event->action == Action::OpenFile || event->action == Action::Redo || event->action == Action::Undo ||
+                                      event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
                 }
@@ -583,13 +583,25 @@ private:
         auto* panel = panel_window(command.panel);
         switch (command.action) {
             case PanelAction::Detach:
-                if (!panel && command.screen_drop) {
-                    detach_panel(command.panel, host, *command.screen_drop);
+                if (!panel) {
+                    auto const where = command.screen_drop ? command.screen_drop : host_window(host).window.screen_point({100.F, 115.F});
+                    if (where) {
+                        detach_panel(command.panel, host, *where);
+                    }
                 }
                 break;
             case PanelAction::Dock:
-                if (panel && panel->host == host && command.screen_drop) {
-                    dock_panel(*panel, *command.screen_drop);
+                if (panel && panel->host == host) {
+                    if (command.screen_drop) {
+                        dock_panel(*panel, *command.screen_drop);
+                    } else {
+                        auto& source = host_window(panel_source(*panel));
+                        source.workspace.transfer_panel_state(command.panel, panel->workspace);
+                        windows_.retire(*panel);
+                        sync_floating_panels();
+                        source.workspace.focus_panel_tab(command.panel);
+                        source.window.show(activate_tool_windows_);
+                    }
                 }
                 break;
             case PanelAction::Close:
@@ -695,14 +707,19 @@ private:
     FrameInput measure_host(EditorWindow& host, float elapsed) {
         auto const extent = host.measure();
         bool       moving = false;
-        if (!actions_.transition()) {
-            handle_keys();
-        }
-        if (active_level_id() && !actions_.transition()) {
-            for (auto const& event : host.window.take_pointer_events()) {
-                handle_pointer(event, extent.viewport);
+        if (actions_.transition() || !host.workspace.viewport_input_allowed()) {
+            host.window.suspend_scene_input();
+            if (active_level_id()) {
+                finish_move(true);
             }
-            moving = update_camera(elapsed);
+        } else {
+            handle_keys();
+            if (active_level_id()) {
+                for (auto const& event : host.window.take_pointer_events()) {
+                    handle_pointer(event, extent.viewport);
+                }
+                moving = update_camera(elapsed);
+            }
         }
         host.update_dirty();
         return {extent, moving};
@@ -715,6 +732,9 @@ private:
             }
             if (name == "diagnostics") {
                 return panel_window(DockPanel::Diagnostics);
+            }
+            if (name == "details") {
+                return panel_window(DockPanel::Details);
             }
             if (name == "preferences") {
                 auto const  key = project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}});
@@ -988,6 +1008,7 @@ private:
                 }
             },
             [this](std::optional<AssetEvent> edit) { asset_drag_hover_ = std::move(edit); });
+        host.workspace.set_property_preview([this](std::optional<AssetEvent> edit) { property_drag_hover_ = std::move(edit); });
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
         if (host.role != WindowRole::Panel || host.panel == DockPanel::Content) {
             host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {
@@ -1053,8 +1074,6 @@ private:
         auto       tool = create_window(WindowRole::Document);
         auto const host = tool->host;
         if (view->level_state) {
-            auto shortcuts = editor_accelerators();
-            tool->window.set_shortcuts(shortcuts);
             tool->workspace.restore_layout(preferences_.workspace);
         }
         tool->workspace.set_native_assets(project_.session().database());
@@ -1066,6 +1085,7 @@ private:
         sync_floating_panels();
         refresh_content_paths();
         sync_active_document();
+        detached.workspace.focus_document_tab(id);
         if (screen_drop) {
             detached.window.place_near(*screen_drop);
         }
@@ -1084,8 +1104,9 @@ private:
         if (auto* tool = windows_.secondary(host)) {
             windows_.retire(*tool);
         }
-        main_window().window.show(activate_tool_windows_);
         sync_active_document();
+        main_window().workspace.focus_document_tab(id);
+        main_window().window.show(activate_tool_windows_);
     }
 
     void close_document(ViewId id) {
@@ -1707,7 +1728,9 @@ private:
             return std::get<scene::RenderWorldSnapshot>(build_asset_preview(candidate, view.document.id, 0, false));
         }
         auto graph = graph_projection(view).document;
-        if (edit.action == AssetAction::AssignMaterial) {
+        if (edit.action == AssetAction::SetEntityProperty && edit.value) {
+            scene::apply_property_edit(graph, {.entity = edit.entity, .property = edit.property, .value = utf8(*edit.value)});
+        } else if (edit.action == AssetAction::AssignMaterial) {
             scene::set_material_slot(graph, edit.entity, edit.property, edit.asset);
         } else if (edit.entity) {
             scene::assign_entity_environment_texture(graph, database, edit.entity, edit.asset);
@@ -1752,14 +1775,15 @@ private:
     }
 
     void update_asset_drag_preview() {
-        auto const* hover = asset_drag_hover_ ? &*asset_drag_hover_ : nullptr;
+        auto const* hover = property_drag_hover_ ? &*property_drag_hover_ : asset_drag_hover_ ? &*asset_drag_hover_ : nullptr;
         auto const* view = hover ? views_.find(hover->view) : nullptr;
         bool const  active = view && views_.active(view->host) == view->id && !actions_.transition();
         auto const* level =
             active && view->document.kind == DocumentKind::Level ? project_.session().find_level(view->document.id) : nullptr;
         auto const& database = project_.session().database();
         auto const  key = [](AssetEvent const& edit) {
-            return std::tie(edit.view, edit.action, edit.asset, edit.reference, edit.entity, edit.property, edit.texture_binding);
+            return std::tie(edit.view, edit.action, edit.asset, edit.reference, edit.entity, edit.property, edit.value,
+                            edit.texture_binding);
         };
         auto const document = level ? level->document : nullptr;
         bool const same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
@@ -3000,16 +3024,19 @@ private:
         refresh_content_paths();
         sync_active_document();
         sync_graph_panels(source);
+        detached.workspace.focus_panel_tab(panel);
         detached.window.place_near(screen);
         detached.window.show(activate_tool_windows_);
     }
 
     void dock_panel(EditorWindow& panel, core::Point screen) {
-        auto& main = main_window();
-        if (main.workspace.dock_panel(*panel.panel, screen)) {
-            main.workspace.transfer_panel_state(*panel.panel, panel.workspace);
+        auto&      main = main_window();
+        auto const kind = *panel.panel;
+        if (main.workspace.dock_panel(kind, screen)) {
+            main.workspace.transfer_panel_state(kind, panel.workspace);
             windows_.retire(panel);
             sync_floating_panels();
+            main.workspace.focus_panel_tab(kind);
             main.window.show(activate_tool_windows_);
         }
     }
@@ -3059,6 +3086,15 @@ private:
         switch (event.action) {
             case Action::Open:
                 context_workspace().show_open_menu();
+                break;
+            case Action::ContentActions:
+                context_workspace().show_content_actions();
+                break;
+            case Action::DetachDocument:
+                detach_document(views_.active(context_host_), std::nullopt);
+                break;
+            case Action::RedockDocument:
+                dock_document(views_.active(context_host_));
                 break;
             case Action::UiGallery:
                 launch_gallery_();
@@ -3198,11 +3234,6 @@ private:
                                       .index = static_cast<int>(viewport_outputs[index]),
                                       .view = views_.active(context_host_)},
                                 context_host_);
-            }
-        }
-        for (auto const& command : viewport_shortcuts()) {
-            if (context_window().take_key(command.key)) {
-                dispatch_intent(Event{.action = command.action, .view = views_.active(context_host_)}, context_host_);
             }
         }
         if (context_window().take_key(VK_ESCAPE)) {
@@ -3555,6 +3586,7 @@ private:
     bool                                                              snap_transform_ = false;
     bool                                                              finishing_gestures_ = false;
     std::optional<AssetEvent>                                         asset_drag_hover_;
+    std::optional<AssetEvent>                                         property_drag_hover_;
     std::optional<AssetDragScene>                                     asset_drag_scene_;
     std::uint64_t                                                     asset_drag_revision_ = 0;
     bool                                                              closed_ = false;

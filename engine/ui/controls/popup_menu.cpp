@@ -1,4 +1,5 @@
 #include "engine/ui/controls/popup_menu.h"
+#include "engine/ui/controls/containers.h"
 
 #include <cwctype>
 #include <format>
@@ -158,6 +159,7 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     auto const y = std::clamp(anchor_.bottom(), 7.0F, std::max(7.0F, viewport_size.height - height - 7.0F));
     auto&      popup = root.add(control_widget(id_, Role::Menu, {.x = x, .y = y, .width = width, .height = height}, L"Commands"));
     popup.block_input = true;
+    popup.trap_focus = true;
     auto const& theme = controls_.theme();
     popup.on_paint = [fill = theme.panel, border = theme.border](Widget const& self, DrawList& out) {
         out.rectangle(self.bounds, fill, 9.0F, border);
@@ -206,6 +208,20 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
             control_widget(entry.id, Role::MenuItem, {.y = y, .width = body.width - 13.0F, .height = height - 2.0F}, std::move(title));
         row.enabled = entry.enabled;
         bind_button(row, [this, entry] { select(entry); });
+        if (!entry.children.empty()) {
+            bind_disclosure(row, false, [this, entry](bool expand) {
+                if (expand) {
+                    select(entry);
+                }
+            });
+        } else if (entry.id == back_entry) {
+            bind_disclosure(row, true, [this](bool expand) {
+                if (!expand) {
+                    back();
+                }
+            });
+        }
+        row.semantics.help = entry.tooltip;
         if (style_entry) {
             style_entry(row, entry);
         } else {
@@ -274,6 +290,13 @@ bool PopupMenu::input(InputEvent const& event) {
         return navigate(event.key);
     }
     auto const* focus = tree_.focused();
+    if (event.key == 0x25 && !ancestors_.empty() && (!focus || focus->role != Role::TextField)) {
+        back();
+        return true;
+    }
+    if (event.key == 0x27 && focus && focus->semantics.expansion == ExpansionState::Collapsed) {
+        return tree_.perform(focus->id, Action::Expand);
+    }
     if (event.key == enter && searchable_ && focus && focus->id == search_field) {
         auto const entry = std::ranges::find_if(entries_, [this](MenuItem const& item) { return item.enabled && matches(item); });
         if (entry != entries_.end()) {

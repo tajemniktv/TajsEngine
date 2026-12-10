@@ -1,4 +1,6 @@
 #include "editor/workspace_internal.h"
+#include "editor/editor_shortcuts.h"
+#include "engine/ui/controls/interactions.h"
 
 #include "engine/platform/clipboard.h"
 
@@ -314,18 +316,11 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             request();
         },
         true, false, Role::Toggle, level_view().expand_objects ? L"Expanded" : L"Collapsed");
-    scene_root.actions.push_back(ui::Action::Expand);
-    scene_root.actions.push_back(ui::Action::Collapse);
-    auto const activate_root = scene_root.on_action;
-    scene_root.on_action = [this, activate_root](Item& self, ui::Action action, std::wstring_view const value) {
-        if (action != ui::Action::Expand && action != ui::Action::Collapse) {
-            return activate_root(self, action, value);
-        }
-        level_view().expand_objects = action == ui::Action::Expand;
-        level_view().outliner_y = 0.0F;
+    ui::bind_disclosure(scene_root, level_view().expand_objects, [this](bool expanded) {
+        level_view().expand_objects = expanded;
+        level_view().outliner_y = 0.F;
         request();
-        return true;
-    };
+    });
     scene_root.on_paint = [open = level_view().expand_objects](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
@@ -342,8 +337,25 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     constexpr float row_height = outliner_row_height;
     Box const       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
     auto const      count_rows = level_view().expand_objects ? shown : 0ULL;
-    float const     content = static_cast<float>(count_rows) * row_height;
-    auto&           list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
+    auto const      row_id = [](OutlinerRow const& row) {
+        return row.component.empty() ? key("outliner.entity", row.entity) : key("outliner.component", row.entity) + "." + row.component;
+    };
+    std::vector<ui::CollectionItem>                  model_items;
+    std::unordered_map<scene::EntityId, std::size_t> parents;
+    model_items.reserve(count_rows);
+    for (std::size_t index = 0; index < count_rows; ++index) {
+        auto const& row = outliner[visible_objects[index]];
+        auto const  ancestor = entity_parents.find(row.entity);
+        auto const  parent_id = !row.component.empty() ? row.entity : ancestor == entity_parents.end() ? 0 : ancestor->second;
+        auto const  parent = parents.find(parent_id);
+        model_items.push_back({row_id(row), row.name, parent == parents.end() ? std::nullopt : std::optional(parent->second)});
+        if (row.component.empty()) {
+            parents.emplace(row.entity, index);
+        }
+    }
+    outliner_model.update(std::move(model_items), 1U, row_height, view.height, level_view().outliner_y);
+    float const content = outliner_model.extent();
+    auto&       list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
     list.role = Role::Tree;
     auto scroll_input = list.on_input;
     list.on_input = [this, handler = std::move(scroll_input)](Item& self, InputEvent const& event) {
@@ -358,7 +370,71 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         label(list, "outliner.empty", {.x = 18.0F, .y = 0.0F, .width = view.width - 26.0F, .height = row_height}, L"No matching objects",
               muted);
     }
-    auto const range = visible_items(count_rows, row_height, level_view().outliner_y, view.height);
+    list.semantics.selection.emplace();
+    for (std::size_t index = 0; index < count_rows; ++index) {
+        auto const& row = outliner[visible_objects[index]];
+        if (selection == row.object && level_view().selected_component == row.component) {
+            list.semantics.selection->selected.push_back(row_id(row));
+            break;
+        }
+    }
+    ui::bind_collection_navigation(
+        list, tree, outliner_model,
+        [this](std::size_t index, InputEvent const&) {
+            auto const& row = outliner[visible_objects[index]];
+            level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
+            pending_focus = outliner_model.items()[index].id;
+            graph_input_focus = GraphInputFocus::Outliner;
+            send({.action = Action::SelectObject, .index = row.object, .value = wide(row.component), .entity = row.entity});
+            request();
+        },
+        true);
+    auto const range = outliner_model.visible(level_view().outliner_y);
+    ui::bind_virtual_items(
+        list, outliner_model, range,
+        [this, id = list.id](std::size_t index) {
+            auto const&   row = outliner[visible_objects[index]];
+            ui::Semantics capabilities{};
+            capabilities.item = ui::ItemSemantics{id, selection == row.object && level_view().selected_component == row.component};
+            auto actions = std::vector{ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::ScrollIntoView};
+            if (row.expandable) {
+                capabilities.expansion =
+                    level_view().collapsed_entities.contains(row.entity) ? ui::ExpansionState::Collapsed : ui::ExpansionState::Expanded;
+                actions.insert(actions.end(), {ui::Action::Expand, ui::Action::Collapse});
+            }
+            return ui::SemanticNode{.id = outliner_model.items()[index].id,
+                                    .parent_id = id,
+                                    .role = Role::TreeItem,
+                                    .label = row.name,
+                                    .value = {},
+                                    .bounds = {},
+                                    .enabled = true,
+                                    .focused = false,
+                                    .actions = std::move(actions),
+                                    .capabilities = std::move(capabilities)};
+        },
+        [this](std::size_t index, ui::Action action) {
+            auto const& row = outliner[visible_objects[index]];
+            if (action == ui::Action::Focus || action == ui::Action::ScrollIntoView) {
+                level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
+                if (action == ui::Action::Focus) {
+                    pending_focus = outliner_model.items()[index].id;
+                }
+                request();
+            } else if (action == ui::Action::Select || action == ui::Action::Activate) {
+                send({.action = Action::SelectObject, .index = row.object, .value = wide(row.component), .entity = row.entity});
+            } else if (row.expandable && (action == ui::Action::Expand || action == ui::Action::Collapse)) {
+                if (action == ui::Action::Expand) {
+                    level_view().collapsed_entities.erase(row.entity);
+                } else {
+                    level_view().collapsed_entities.insert(row.entity);
+                }
+                refresh_outliner();
+            } else {
+                return false;
+            }
+            return true;
+        });
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& row = outliner[visible_objects[i]];
         float const y = static_cast<float>(i) * row_height - level_view().outliner_y;
@@ -370,29 +446,38 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         };
         bool const component = !row.component.empty();
         bool const current = selection == row.object && level_view().selected_component == row.component;
-        auto const widget_id = component ? key("outliner.component", row.entity) + "." + row.component : key("outliner.entity", row.entity);
+        auto const widget_id = row_id(row);
         auto&      widget = button(
             list, widget_id, {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F}, row.name,
             [select] { select(Action::SelectObject); }, true, current, Role::TreeItem,
             component    ? L"Component"
             : row.hidden ? L"Hidden in viewport"
                          : L"Visible in viewport");
+        widget.tab_stop = false;
+        ui::bind_selection_item(
+            widget, list.id, current,
+            [select](ui::Action) {
+                select(Action::SelectObject);
+                return true;
+            },
+            false);
         auto handler = widget.on_input;
         widget.on_input = [this, select, row, handler = std::move(handler)](Item& self, InputEvent const& event) {
-            if (!popup_menu.open() && !modal && event.type == InputType::KeyDown && !event.alt && !event.shift) {
-                if (event.control && event.key == 'D') {
-                    if (row.component.empty() && structure_editable(row.entity)) {
+            if (!popup_menu.open() && !modal && event.type == InputType::KeyDown) {
+                auto const action = resolve_shortcut(event, ShortcutScope::Outliner, keybindings);
+                if (action == Action::DuplicateObject) {
+                    if (!event.repeat && row.component.empty() && structure_editable(row.entity)) {
                         select(Action::SelectObject);
                         select(Action::DuplicateObject);
                     }
                     return InputReply::Handled;
                 }
-                if (!event.control && event.key == VK_F2) {
+                if (action == Action::RenameObject && !event.repeat) {
                     select(Action::SelectObject);
                     select(Action::RenameObject);
                     return InputReply::Handled;
                 }
-                if (!event.control && event.key == VK_DELETE) {
+                if (action == Action::DeleteObject && !event.repeat) {
                     if (!row.component.empty()) {
                         select(Action::SelectObject);
                         send_asset({.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
@@ -403,7 +488,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     return InputReply::Handled;
                 }
             }
-            if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
+            if (row.component.empty() && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
+                select(Action::FrameSelection);
+                return InputReply::Handled;
+            }
+            return handler(self, event);
+        };
+        ui::bind_context(
+            widget,
+            [this, row, select](Rect anchor) {
                 graph_input_focus = GraphInputFocus::Outliner;
                 std::vector<MenuItem> items;
                 auto const            linked = composition_context.find(row.entity);
@@ -429,8 +522,8 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                          send_asset(
                                              {.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
                                      }});
-                    open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y}, std::move(items));
-                    return InputReply::Handled;
+                    open_menu("menu.outliner", anchor, std::move(items));
+                    return;
                 }
                 if (row.object >= 0) {
                     bool const local_parent = structure_editable(row.entity);
@@ -443,7 +536,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      .label = L"Add component\u2026",
                                      .children = component_creation_items(row.entity, key("outliner.entity", row.entity))});
                     items.push_back({.id = "outliner.context.duplicate",
-                                     .label = command_menu_label(Action::DuplicateObject),
+                                     .label = command_menu_label(Action::DuplicateObject, keybindings),
                                      .choose =
                                          [select] {
                                              select(Action::SelectObject);
@@ -452,11 +545,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      .enabled = local_parent,
                                      .tooltip = local_parent ? L"Duplicate this entity and its children."
                                                              : L"Edit Source or Detach before duplicating inherited entities."});
-                    items.push_back(
-                        {.id = "outliner.context.rename", .label = command_menu_label(Action::RenameObject), .choose = [select] {
-                             select(Action::SelectObject);
-                             select(Action::RenameObject);
-                         }});
+                    items.push_back({.id = "outliner.context.rename",
+                                     .label = command_menu_label(Action::RenameObject, keybindings),
+                                     .choose = [select] {
+                                         select(Action::SelectObject);
+                                         select(Action::RenameObject);
+                                     }});
                     items.push_back({.id = "outliner.context.frame", .label = L"Frame selection", .choose = [select] {
                                          select(Action::SelectObject);
                                          select(Action::FrameSelection);
@@ -497,15 +591,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                                 : instance ? L"Linked members are removed; local children stay in place."
                                                            : L"Children stay in place. Undo restores the entity."});
                 }
-                open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y, .width = 0.0F, .height = 0.0F}, std::move(items));
-                return InputReply::Handled;
-            }
-            if (row.component.empty() && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
-                select(Action::FrameSelection);
-                return InputReply::Handled;
-            }
-            return handler(self, event);
-        };
+                open_menu("menu.outliner", anchor, std::move(items));
+            },
+            L"Right-click or press Shift+F10 for entity actions.");
         auto const glyph = row.glyph;
         widget.on_paint = [this, id = row.entity, current, glyph, component](Item const& self, DrawList& out) {
             auto const b = self.bounds;
@@ -533,7 +621,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 },
                 true, false, Role::Toggle, expanded ? L"Expanded" : L"Collapsed");
             style_button(disclosure, expanded ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
-            ui::bind_disclosure(widget, [this, id = row.entity](bool expanded) {
+            ui::bind_disclosure(widget, expanded, [this, id = row.entity](bool expanded) {
                 if (expanded) {
                     level_view().collapsed_entities.erase(id);
                 } else {
@@ -541,6 +629,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 }
                 refresh_outliner();
             });
+            auto expand_key = std::move(widget.on_input);
+            widget.on_input = [this, expanded, expand_key = std::move(expand_key)](Item& self, InputEvent const& event) {
+                if (event.type == InputType::KeyDown && !event.alt && !event.control && (event.key == VK_LEFT || event.key == VK_RIGHT) &&
+                    (event.key == VK_RIGHT) != expanded) {
+                    return tree.perform(self.id, event.key == VK_RIGHT ? ui::Action::Expand : ui::Action::Collapse) ? InputReply::Handled
+                                                                                                                    : InputReply::Ignored;
+                }
+                return expand_key(self, event);
+            };
         }
         auto const target_at = [this, source = row.entity](Point point) {
             auto const* viewport = tree.find("outliner.entities");
@@ -785,12 +882,44 @@ void Workspace::State::build_details(Item& root, Box b) {
         if (title.empty()) {
             title = field_names[index];
         }
-        edit_field(list, key("details.field", index), bounds, std::move(title), fields[index], [this, entity, index](std::wstring value) {
-            send_asset({.action = AssetAction::SetEntityProperty,
-                        .property = std::string(field_properties[index]),
-                        .value = std::move(value),
-                        .entity = entity});
-        });
+        auto const property = std::string(field_properties[index]);
+        auto       commit = [this, entity, property](std::wstring value) {
+            send_asset({.action = AssetAction::SetEntityProperty, .property = property, .value = std::move(value), .entity = entity});
+        };
+        bool const position = id >= Field::X && id <= Field::Z;
+        bool const rotation = id >= Field::RotationX && id <= Field::RotationZ;
+        bool const scale = id >= Field::ScaleX && id <= Field::ScaleZ;
+        if (!position && !rotation && !scale) {
+            edit_field(list, key("details.field", index), bounds, std::move(title), fields[index], std::move(commit));
+            return;
+        }
+        auto                         item = node(key("details.field", index), Role::TextField, bounds, std::move(title));
+        ui::Controls::NumericOptions options{.step = rotation ? .25 : .01};
+        if (position) {
+            std::array const coordinates{object->position.x, object->position.y, object->position.z};
+            options.initial = coordinates[index - static_cast<unsigned>(Field::X)];
+            options.parse = [](std::wstring_view value) -> std::optional<double> {
+                try {
+                    return scene::parse_distance_meters(utf8(value));
+                } catch (std::exception const&) {
+                    return std::nullopt;
+                }
+            };
+            options.format = [](double meters) { return std::format(L"{:.9g} m", meters); };
+        }
+        auto const view = active_tab() ? active_tab()->view : ViewId{};
+        controls.bind_numeric(item, fields[index], std::move(options), std::move(commit),
+                              [this, entity, property, view](std::optional<std::wstring> value) {
+                                  if (property_preview) {
+                                      property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
+                                                                                        .property = property,
+                                                                                        .value = std::move(value),
+                                                                                        .entity = entity,
+                                                                                        .view = view})
+                                                             : std::nullopt);
+                                  }
+                              });
+        list.add(std::move(item));
     };
     if (level_view().selected_component.empty()) {
         property_field(Field::Name, {1.0F, y, w - 2.0F, 25.0F});
@@ -1300,11 +1429,17 @@ void Workspace::State::build_log(Item& root, Box b) {
         !visible_logs.empty());
     label(dock, "log.columns", {.x = 13.0F, .y = 35.0F, .width = b.width - 26.0F, .height = 21.0F},
           L"Time (UTC)     Severity      Subsystem       Message", muted);
-    Box const       bounds{.x = 8.0F, .y = 56.0F, .width = b.width - 21.0F, .height = std::max(0.0F, b.height - 63.0F)};
-    constexpr float row = 23.0F;
-    float const     content = static_cast<float>(visible_logs.size()) * row;
-    auto&           list = scroll(dock, "log.records", bounds, L"Engine log records", log_y, content);
-    auto            handler = list.on_input;
+    Box const                       bounds{.x = 8.0F, .y = 56.0F, .width = b.width - 21.0F, .height = std::max(0.0F, b.height - 63.0F)};
+    constexpr float                 row = 23.0F;
+    std::vector<ui::CollectionItem> rows;
+    rows.reserve(visible_logs.size());
+    for (auto const index : visible_logs) {
+        rows.push_back({key("log.record", logs[index].sequence), log_line(logs[index]), {}});
+    }
+    log_model.update(std::move(rows), 1U, row, bounds.height, log_y);
+    float const content = log_model.extent();
+    auto&       list = scroll(dock, "log.records", bounds, L"Engine log records", log_y, content);
+    auto        handler = list.on_input;
     list.on_input = [this, handler = std::move(handler)](Item& self, InputEvent const& event) {
         if (event.type == InputType::Wheel) {
             pin_log = false;
@@ -1314,7 +1449,19 @@ void Workspace::State::build_log(Item& root, Box b) {
     if (visible_logs.empty()) {
         label(list, "log.empty", {.x = 5.0F, .y = 1.0F, .width = bounds.width - 10.0F, .height = row}, L"No matching messages", muted);
     }
-    auto const range = visible_items(visible_logs.size(), row, log_y, bounds.height);
+    list.role = Role::List;
+    list.semantics.selection.emplace();
+    if (log_selected) {
+        list.semantics.selection->selected = {key("log.record", log_selected)};
+    }
+    ui::bind_collection_navigation(list, tree, log_model, [this](std::size_t index, InputEvent const&) {
+        log_y = log_model.reveal(index, log_y);
+        log_selected = logs[visible_logs[index]].sequence;
+        pending_focus = log_model.items()[index].id;
+        pin_log = false;
+        request();
+    });
+    auto const range = log_model.visible(log_y);
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& record = logs[visible_logs[i]];
         auto const  color = record.level == core::LogLevel::Error     ? ui::rgb(0xe78284U)
@@ -1329,7 +1476,16 @@ void Workspace::State::build_log(Item& root, Box b) {
                 log_selected = sequence;
                 request();
             },
-            true, sequence == log_selected, Role::TreeItem);
+            true, sequence == log_selected, Role::ListItem);
+        line.tab_stop = false;
+        ui::bind_selection_item(
+            line, list.id, sequence == log_selected,
+            [this, sequence](ui::Action) {
+                log_selected = sequence;
+                request();
+                return true;
+            },
+            false);
         auto dispatch = line.on_input;
         line.on_input = [this, sequence, dispatch = std::move(dispatch)](Item& self, InputEvent const& event) {
             if (event.type == InputType::KeyDown && event.control && event.key == 'C') {
@@ -1421,11 +1577,7 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
 void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept,
                             std::wstring alternate) {
     auto& s = *state_;
-    s.commit_edit(true);
-    s.tree.cancel();
-    s.tree.focus({});
-    s.close_menu();
-    auto& modal = s.modal.emplace();
+    auto& modal = s.begin_modal(true);
     modal.title = std::move(title);
     modal.message = std::move(message);
     modal.accept_button = std::move(accept);
@@ -1491,15 +1643,25 @@ void Workspace::State::apply_preferences() {
 
 void Workspace::show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply) {
     auto& s = *state_;
-    s.commit_edit(false);
-    s.tree.cancel();
-    s.tree.focus({});
-    s.close_menu();
-    auto& modal = s.modal.emplace();
+    auto& modal = s.begin_modal();
     modal.title = L"Material color";
     modal.color = value;
     modal.apply_color = std::move(apply);
     s.request();
+}
+
+Workspace::State::Modal& Workspace::State::begin_modal(bool discard) {
+    auto const* focus = tree.focused();
+    modal_invoker = focus && !popup_menu.open() ? focus->id : pending_focus;
+    commit_edit(discard);
+    tree.cancel();
+    tree.focus({});
+    close_menu();
+    if (modal_invoker.empty()) {
+        modal_invoker = pending_focus;
+    }
+    pending_focus = "modal.cancel";
+    return modal.emplace();
 }
 
 void Workspace::State::finish_modal(unsigned const choice) {
@@ -1514,6 +1676,7 @@ void Workspace::State::finish_modal(unsigned const choice) {
     close_menu();
     static_assert(std::is_nothrow_move_constructible_v<Modal>);
     auto finished = std::exchange(modal, std::nullopt);
+    pending_focus = std::exchange(modal_invoker, {});
     request();
     if (finished->respond) {
         finished->respond(choice);
@@ -1884,7 +2047,27 @@ void Workspace::State::build_settings_tabs(Item& parent, bool project_selected) 
 void Workspace::State::build_preferences(Item& root, Box bounds) {
     auto& panel = region(root, "settings", Role::Panel, bounds, L"Settings");
     build_settings_tabs(panel, false);
-    build_editor_preferences(panel, bounds.width, bounds.height);
+    auto& form = *preferences_view;
+    button(
+        panel, "settings.editor.general", {211.F, 7.F, 83.F, 28.F}, L"General",
+        [this] {
+            preferences_view->capture_keybind.reset();
+            preferences_view->keybind_page = false;
+            request();
+        },
+        true, !form.keybind_page);
+    button(
+        panel, "settings.editor.keybinds", {299.F, 7.F, 96.F, 28.F}, L"Keybinds",
+        [this] {
+            preferences_view->keybind_page = true;
+            request();
+        },
+        true, form.keybind_page);
+    if (form.keybind_page) {
+        build_keybind_preferences(panel, bounds);
+    } else {
+        build_editor_preferences(panel, bounds.width, bounds.height);
+    }
     bool const error = !preferences_view->error.empty();
     label(panel, "settings.status", {.x = 16.0F, .y = bounds.height - 47.0F, .width = bounds.width - 187.0F, .height = 26.0F},
           error ? preferences_view->error : preferences_view->status, error ? warning : muted);

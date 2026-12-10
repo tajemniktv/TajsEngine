@@ -118,15 +118,15 @@ void Workspace::State::build_reference_results(Item& root) {
         return;
     }
     auto const viewport = box(regions_.viewport);
-    if (viewport.width < 130.F || viewport.height < 90.F) {
+    if (viewport.width < 130.F || viewport.height < 112.F) {
         return;
     }
     constexpr float row_height = 35.F;
     auto const      count = project_references ? project_references->size() : 0U;
     auto const      panel_width = std::min(560.F, viewport.width - 16.F);
     auto const      body_height =
-        std::min(6.F * row_height, std::min(viewport.height - 53.F, row_height * static_cast<float>(std::max<std::size_t>(1U, count))));
-    auto const panel_height = body_height + 43.F;
+        std::min(6.F * row_height, std::min(viewport.height - 76.F, row_height * static_cast<float>(std::max<std::size_t>(1U, count))));
+    auto const panel_height = body_height + 68.F;
     auto& panel = region(root, "reference_results", Role::Panel,
                          {.x = viewport.x + 8.F, .y = viewport.bottom() - panel_height - 8.F, .width = panel_width, .height = panel_height},
                          L"Reference results", header);
@@ -142,29 +142,122 @@ void Workspace::State::build_reference_results(Item& root) {
                             request();
                         }),
                  Icon::Close, false, true, true);
-    Box const area{.x = 6.F, .y = 34.F, .width = panel_width - 17.F, .height = body_height};
+    Box const area{.x = 6.F, .y = 57.F, .width = panel_width - 17.F, .height = body_height};
     if (count == 0U) {
         label(panel, "references.empty", area, project_references ? L"No authored references found" : L"Reference results unavailable",
               muted);
         return;
     }
-    float const extent = static_cast<float>(count) * row_height;
-    auto&       list = scroll(panel, "references.results", area, L"Reference results", reference_results_y, extent);
-    auto const  range = visible_items(count, row_height, reference_results_y, body_height);
+    auto const identity = [](scene::ProjectReference const& ref) {
+        auto const kind = ref.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
+        return std::format("references.result.{}.{}.{}.{}", kind, assets::asset_id_string(ref.owner), ref.entity, ref.property);
+    };
+    auto const owner_label = [](scene::ProjectReference const& ref) {
+        return ref.entity ? wide(ref.name) + L" / " + wide(ref.entity_name) : wide(ref.name);
+    };
+    std::vector<ui::CollectionItem> rows;
+    rows.reserve(count);
+    for (auto const& ref : *project_references) {
+        rows.push_back({identity(ref), owner_label(ref), {}});
+    }
+    reference_model.update(std::move(rows), 1U, row_height, body_height, reference_results_y);
+    float const      extent = reference_model.extent();
+    auto&            header_row = panel.add(node("references.headers", Role::Row, {area.x, 33.F, area.width, 22.F}, L"Reference columns"));
+    auto&            list = scroll(panel, "references.results", area, L"Reference results", reference_results_y, extent);
+    std::array const columns{ui::TableColumn{"references.owner", L"Document / entity", .6F},
+                             ui::TableColumn{"references.property", L"Property", .4F}};
+    auto const       layout =
+        ui::bind_table(list, header_row, columns, static_cast<int>(count), area.width, [](ui::TableColumn const& column, Rect bounds) {
+            auto item = node(column.id, Role::Header, bounds, column.title);
+            item.on_paint = [](Item const& self, DrawList& out) { caption(out, self.bounds, self.label, muted, true); };
+            return item;
+        });
+    auto const show = [this](std::size_t index) {
+        reference_results_y = reference_model.reveal(index, reference_results_y);
+        pending_focus = reference_model.items()[index].id;
+        request();
+    };
+    ui::bind_collection_navigation(list, tree, reference_model, [show](std::size_t index, InputEvent const&) { show(index); });
+    auto const range = reference_model.visible(reference_results_y);
+    auto const table_id = list.id;
+    auto const append_cell = [this, table_id](std::vector<ui::SemanticNode>& out, std::size_t index) {
+        auto const& data = reference_model.items()[index];
+        auto const& ref = (*project_references)[index];
+        out.push_back({.id = data.id,
+                       .parent_id = table_id,
+                       .role = Role::Row,
+                       .label = data.label,
+                       .value = wide(ref.property),
+                       .bounds = {},
+                       .enabled = true,
+                       .focused = false,
+                       .actions = {ui::Action::Activate, ui::Action::Focus, ui::Action::ScrollIntoView},
+                       .capabilities = {}});
+        for (int column = 0; column < 2; ++column) {
+            ui::Semantics semantics{};
+            semantics.cell = ui::CellSemantics{table_id, static_cast<int>(index), column};
+            out.push_back({.id = data.id + (column ? ".property" : ".owner"),
+                           .parent_id = data.id,
+                           .role = Role::Cell,
+                           .label = column ? wide(ref.property) : data.label,
+                           .value = {},
+                           .bounds = {},
+                           .enabled = true,
+                           .focused = false,
+                           .actions = {ui::Action::ScrollIntoView},
+                           .capabilities = std::move(semantics)});
+        }
+    };
+    list.append_virtual_semantics = [this, range, append_cell](Item const&, std::vector<ui::SemanticNode>& out) {
+        for (std::size_t index = 0; index < reference_model.items().size(); ++index) {
+            if (index < range.begin || index >= range.end) {
+                append_cell(out, index);
+            }
+        }
+    };
+    list.on_virtual_action = [this, show](std::string_view id, ui::Action action, std::wstring_view) {
+        auto index = reference_model.index(id);
+        if (!index && (id.ends_with(".owner") || id.ends_with(".property"))) {
+            index = reference_model.index(id.substr(0, id.rfind('.')));
+        }
+        if (!index) {
+            return false;
+        }
+        if (action == ui::Action::Activate) {
+            send_asset({.action = AssetAction::NavigateReference, .project_reference = (*project_references)[*index]});
+        } else if (action == ui::Action::Focus || action == ui::Action::ScrollIntoView) {
+            show(*index);
+        } else {
+            return false;
+        }
+        return true;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        list.semantics.grid->row_headers.push_back(reference_model.items()[i].id + ".owner");
+    }
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& ref = (*project_references)[i];
-        auto const  kind = ref.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
-        auto const  identity =
-            std::format("references.result.{}.{}.{}.{}", kind, assets::asset_id_string(ref.owner), ref.entity, ref.property);
-        auto const title =
-            (ref.entity ? wide(ref.name) + L" / " + wide(ref.entity_name) : wide(ref.name)) + L"  \u00b7  " + wide(ref.property);
-        auto& item = button(
-            list, identity,
-            {.x = 0.F, .y = static_cast<float>(i) * row_height - reference_results_y, .width = area.width, .height = row_height - 2.F},
-            title, [this, ref] { send_asset({.action = AssetAction::NavigateReference, .project_reference = ref}); }, true, false,
-            Role::Button, wide(ref.property));
-        style_button(item, ref.entity ? Icon::Hierarchy : Icon::Box, false, false, true);
-        tooltips[identity] = ref.path.empty() ? title : title + L"  " + ref.path.generic_wstring();
+        auto const& data = reference_model.items()[i];
+        auto const  y = static_cast<float>(i) * row_height - reference_results_y;
+        auto&       item = button(
+            list, data.id, {0.F, y, area.width, row_height - 2.F}, data.label,
+            [this, ref] { send_asset({.action = AssetAction::NavigateReference, .project_reference = ref}); }, true, false, Role::Row,
+            wide(ref.property));
+        item.on_paint = [](Item const& self, DrawList& out) {
+            if (self.hovered || self.focused) {
+                surface(out, self.bounds, selected, self.focused);
+            }
+        };
+        item.tab_stop = false;
+        for (int column = 0; column < 2; ++column) {
+            auto& cell =
+                label(item, data.id + (column ? ".property" : ".owner"),
+                      layout.cell(static_cast<std::size_t>(column), 0.F, row_height - 2.F), column ? wide(ref.property) : data.label);
+            cell.role = Role::Cell;
+            cell.semantics.cell = ui::CellSemantics{table_id, static_cast<int>(i), column};
+            cell.actions.push_back(ui::Action::ScrollIntoView);
+        }
+        tooltips[data.id] = ref.path.empty() ? data.label : data.label + L"  " + ref.path.generic_wstring();
     }
     scrollbar(panel, "references.scroll", {.x = panel_width - 10.F, .y = area.y, .width = 9.F, .height = area.height}, reference_results_y,
               extent);
@@ -257,11 +350,7 @@ void Workspace::State::open_asset_document(AssetId id) {
 }
 
 void Workspace::State::ask_asset_text(std::wstring title, std::wstring initial, std::function<void(std::wstring)> apply) {
-    commit_edit(false);
-    tree.cancel();
-    tree.focus({});
-    close_menu();
-    auto& prompt = modal.emplace();
+    auto& prompt = begin_modal();
     prompt.title = std::move(title);
     prompt.entry = std::move(initial);
     prompt.apply_text = std::move(apply);
@@ -362,7 +451,7 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     items.push_back(
         {.id = "asset.references", .label = L"Find references", .choose = [send_intent] { send_intent(AssetAction::FindReferences); }});
     items.push_back({.id = "asset.delete", .label = L"Delete asset", .choose = [this, name, send_intent] {
-                         auto& prompt = modal.emplace();
+                         auto& prompt = begin_modal();
                          prompt.title = L"Delete asset";
                          prompt.message = std::format(L"Delete \"{}\" from the project?", name);
                          prompt.confirm_button = L"Delete";

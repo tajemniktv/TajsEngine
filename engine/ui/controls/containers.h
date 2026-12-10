@@ -18,8 +18,25 @@ void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint)
 Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialog, std::wstring title, Theme const& theme);
 
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand);
+void bind_disclosure(Widget& widget, bool expanded, std::function<void(bool)> expand);
 void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::function<void()> begin, std::function<void(Point)> move,
                         std::function<void(bool cancel)> finish);
+
+struct ResizeGesture {
+    std::optional<Point> origin;
+    float                baseline = 0.F;
+};
+
+struct ResizeOptions {
+    Axis  axis = Axis::Horizontal;
+    float minimum = 0.F;
+    float maximum = 4096.F;
+    float step = 8.F;
+    bool  reverse = false;
+};
+
+void bind_resize(Widget& widget, ResizeGesture& gesture, ResizeOptions options, std::function<float()> read, std::function<void(float)> set,
+                 std::function<void()> commit);
 
 struct DockDropZone {
     Dock side;

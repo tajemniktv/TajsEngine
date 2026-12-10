@@ -22,9 +22,17 @@ The Gallery supports `--ui-script` and uses `panel` as the script host for its d
 
 ## Input and semantics
 
-Pointer hit testing starts at the frontmost eligible widget. Input bubbles toward its ancestors. A handler can take capture for a drag, and subsequent pointer input follows its stable ID. Escape, loss of platform focus, and platform capture loss cancel the drag. Tab walks the enabled, focusable widgets in tree order. A transparent widget can block pointer input for a popup backdrop.
+TajsUI routes input to the topmost eligible widget and then to its ancestors. Decorative widgets can opt out of hit testing. Pointer capture follows the initiating button and widget ID across tree rebuilds. Clickable controls support release or press activation, configurable mouse buttons and double clicks, and explicit key repeat. Release outside the visible hit region cancels a release-triggered click. Escape, capture loss and native focus loss cancel gestures. A window that regains focus restores its last eligible widget.
 
-Give interactive widgets stable IDs and explicit roles, labels, values, and supported actions. The tree exposes a snapshot with parent IDs, clipped bounds, enabled state, and focus state. `perform` dispatches supported actions to the same widget bindings used by pointer and keyboard interaction. Hosts can use this interface for inspection and automation. Queue structural tree replacements after event dispatch so the active input route remains valid. Replacing a tree preserves focus and capture where the same enabled ID survives.
+Wheel input carries independent horizontal and vertical detents. Scroll regions consume only the distance they can move. Ancestors can use the remainder. Focus and ScrollIntoView reveal items through retained or virtual scroll containers. Tab traverses focus stops. Collections support arrow, page and boundary navigation, and tabs activate within their strip with Arrow, Home and End. Popup and modal scopes contain Tab, preserve or restore their invoker, and block shortcuts from reaching the viewport. The editor resolves unhandled shortcuts against the focused context after controls have handled their editing keys.
+
+Use the bindings in `engine/ui/controls` to configure behaviors. A field's edit policy can validate input, preview changes, choose whether to commit on blur, and restore state on cancellation. Numeric scrubbing owns the gesture baseline across rebuilds and publishes one commit on release. The editor uses it for position, rotation and scale, including Shift fine adjustment and an independent render preview. Drags provide threshold, cursor, capture and cancellation, and drop targets evaluate their payload on hover and again at release. Resize bindings share baseline rollback, limits and keyboard steps.
+
+Use stable IDs and typed semantics for interactive controls. The snapshot carries effective enabled state, label, value, help, focus, clipped bounds and capabilities. The same binding handles keyboard, pointer and semantic actions. Queue structural replacements after dispatch. Keep control state independent from native HWNDs and renderer objects. Platform Windows own DPI and lifetime, while the shared native UI host owns the input adapter, UI Automation and swap chain. Editor documents and panels own their model and view state across host changes.
+
+## Model-backed collections
+
+Build a `CollectionView` from stable item identities, labels and optional parent indices. The view computes visible rows, navigation, reveal and scroll anchoring. Build realized rows with a delegate and supply semantic records for offscreen items when automation needs to discover or reveal them. The generic `Selection` owns the current item, range anchor and selected identities independently of the visible row order. The Content Browser shares it across grid and list modes. Outliner and Output Log use the same navigation and virtualization. Reference results demonstrate the column contract with row and column headers.
 
 ### Entity authoring
 
@@ -48,7 +56,9 @@ TajsUI intentionally uses SDR, display-encoded colors with straight alpha. Its p
 
 ## Windows accessibility
 
-The window exposes the retained tree to Windows UI Automation. The provider publishes names, roles, stable IDs, screen bounds, enabled and focused state, and supports Invoke and Value where the widget supports activation or editing. Provider actions enter the same window event loop as editor commands. Editable fields currently expose whole values through Value, with no UI Automation TextPattern for character-level navigation.
+The Windows adapter publishes an immutable semantic snapshot and routes actions through the owning window's event loop. Standard controls can expose Invoke, Value, Toggle, ExpandCollapse, RangeValue, Selection and SelectionItem, Scroll and ScrollItem, Grid and GridItem, Table and TableItem, and Text and Text2. Editable text exposes the document range, selection and caret. Native roots expose Window and supported Transform operations. Capabilities and actions come from the binding that implements the behavior. Virtual rows can publish semantic identity and an offscreen state before a widget is realized.
+
+UI Automation clients receive focus, structure, value, selection and control state notifications. The Gallery's native automation test exercises pattern discovery and actions through a Windows UI Automation client. Use Gallery for repeatable control review and use real editor fixtures for the exploratory authoring scenarios tracked in issue #208.
 
 ## Editor automation
 

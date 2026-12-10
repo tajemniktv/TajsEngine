@@ -31,6 +31,9 @@ Launching the editor without a project opens an untitled Level. Save it to creat
 
 ## Commands and selection
 
+**Settings → Editor → Keybinds** lists the default and effective shortcut for each action. Search by action or scope. Choose the effective shortcut to capture a replacement, use Clear to unbind it, or use Reset to restore its default. Apply writes personal preferences. Conflicts in overlapping scopes are shown before a replacement takes effect.
+
+
 `editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Shortcuts, menus, semantic widget actions, and native window commands enter the same ordered command queue. Commands carry their document or view target. The host resolves the target before mutating drafts through the project authoring session.
 
 The Outliner and viewport share the current Level or Composition view's entity selection. Entity IDs identify the target in that document's resolved graph. Linked members have stable resolved IDs and an owning instance/source path; edits are stored in the authored document as local overrides. The Details panel, Outliner highlight, and viewport outline follow the selection. The Outliner eye hides an entity and its descendants in this editor viewport. **Visible** in the Static Mesh Component is authored and applies to saved Levels and captures.
@@ -39,7 +42,7 @@ While a text field has focus, Ctrl+Z and Ctrl+Y edit its buffer. Outside text in
 
 The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), **Scale** (**T**) or **Combined** (**U**). In Combined, drag a line to move, a ring to rotate or an endpoint to scale. The Move and Combined center handles translate in the selected XZ plane. The Scale center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
 
-Details exposes parent-local position, XYZ rotation in degrees, and entity scale. These transforms place the entity's components and affect descendants. Cameras, spotlights and directional lights aim along their entity's local +Z axis. Put a component on its own child entity when it needs an independent pose or scale. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
+Details exposes parent-local position, XYZ rotation in degrees, and entity scale. Drag a numeric field horizontally to preview a change, and hold Shift for fine adjustment. Release to record one undo step. Escape or lost capture restores the previous value. Click for exact text entry. These transforms place the entity's components and affect descendants. Cameras, spotlights and directional lights aim along their entity's local +Z axis. Put a component on its own child entity when it needs an independent pose or scale. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
 
 Viewport navigation and camera bookmarks belong to the Level view. Activating a Camera changes the authored Level camera used for offscreen captures. **Look through camera** copies the selected Camera's current view to the viewport. **Align camera to viewport** edits the selected Camera entity's transform and keeps its authored lens settings.
 

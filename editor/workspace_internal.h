@@ -36,6 +36,10 @@ struct Workspace::PreferencesView {
     std::wstring                           cache_diagnostic;
     std::wstring                           status;
     float                                  editor_scroll = 0.0F;
+    bool                                   keybind_page = false;
+    float                                  keybind_scroll = 0.F;
+    std::wstring                           keybind_search;
+    std::optional<Action>                  capture_keybind;
 };
 
 struct Workspace::State {
@@ -201,6 +205,9 @@ struct Workspace::State {
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_preferences(Item& root, Box bounds);
+    void build_keybind_preferences(Item& shell, Box bounds);
+    bool capture_keybind(ui::InputEvent const& event);
+    std::wstring shortcut_hint(Action action, std::wstring title) const;
     void build_settings_tabs(Item& parent, bool project_selected);
     void build_editor_preferences(Item& dialog, float width, float height);
     void apply_preferences();
@@ -214,6 +221,7 @@ struct Workspace::State {
                      std::function<void(std::optional<std::wstring>)> commit);
     void build_diagnostics_settings(Item& dialog, float width, float height, DocumentTab const& tab,
                                     std::function<void(ProjectSettingsCommand)> const& edit);
+    Modal& begin_modal(bool discard = false);
     void finish_modal(unsigned choice);
     void build_header(Item& root);
     void build_document_tabs(Item& root);
@@ -339,10 +347,13 @@ struct Workspace::State {
     std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
     scene::MaterialVariantOptions                            material_variants;
     ContentBrowser                                           content;
+    bool                                                     content_action_available = false;
+    KeyBindings                                              keybindings;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;
 
     std::vector<std::size_t>                visible_objects, visible_logs;
+    ui::CollectionView                      outliner_model, reference_model, log_model;
     float                                   log_y = 0;
     std::wstring                            log_search, log_subsystem;
     std::vector<core::LogRecord>            logs;
@@ -355,10 +366,10 @@ struct Workspace::State {
     ui::PopupMenu                           popup_menu;
     bool                                    pending_viewport_focus = false;
     std::optional<Modal>                    modal;
+    std::string                             modal_invoker;
     std::shared_ptr<PreferencesView>        preferences_view;
     std::size_t                             unsaved_actions = 0;
-    std::optional<ui::Point>                splitter_start;
-    WorkspacePreferences                    before_split;
+    ui::ResizeGesture                       splitter_gesture;
 
     struct DragCard {
         ui::Point       point;
@@ -373,6 +384,7 @@ struct Workspace::State {
     std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> tab_drag_preview;
     std::function<bool(core::Point)>                                                            document_dock_target;
     std::function<void(ContentEntry const&, ui::Point, AssetDragPhase)>                         asset_drag_router;
+    std::function<void(std::optional<AssetEvent>)>                                              property_preview;
     std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)>              viewport_asset_target;
     std::function<void(std::optional<AssetEvent>)>                                              asset_hover;
     std::vector<AssetDropTarget>                                                                asset_drop_targets;

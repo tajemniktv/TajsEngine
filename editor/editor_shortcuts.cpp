@@ -1,91 +1,168 @@
 #include "editor/editor_shortcuts.h"
 
 #include <algorithm>
-#include <array>
+#include <charconv>
+#include <format>
+#include <windows.h>
 
 namespace tajs::editor {
 namespace {
-using enum Action;
-
-struct WorkspaceShortcut {
-    Action            action;
-    WORD              key;
-    BYTE              modifiers;
-    std::wstring_view label;
-};
-
-constexpr BYTE       control{FCONTROL};
-constexpr BYTE       control_shift{FCONTROL | FSHIFT};
-constexpr std::array workspace_bindings{
-    WorkspaceShortcut{.action = OpenFile, .key = 'O', .modifiers = control, .label = L"Ctrl+O"},
-    WorkspaceShortcut{.action = Save, .key = 'S', .modifiers = control, .label = L"Ctrl+S"},
-    WorkspaceShortcut{.action = SaveAs, .key = 'S', .modifiers = control_shift, .label = L"Ctrl+Shift+S"},
-    WorkspaceShortcut{.action = Undo, .key = 'Z', .modifiers = control, .label = L"Ctrl+Z"},
-    WorkspaceShortcut{.action = Redo, .key = 'Y', .modifiers = control, .label = L"Ctrl+Y"},
-    WorkspaceShortcut{.action = Preferences, .key = VK_OEM_COMMA, .modifiers = control, .label = L"Ctrl+,"},
-    WorkspaceShortcut{.action = SearchOutliner, .key = 'F', .modifiers = control, .label = L"Ctrl+F"},
-    WorkspaceShortcut{.action = ToggleOutputLog, .key = 'L', .modifiers = control, .label = L"Ctrl+L"},
-    WorkspaceShortcut{.action = ShowAssets, .key = VK_SPACE, .modifiers = control, .label = L"Ctrl+Space"},
-    WorkspaceShortcut{.action = ViewModeMenu, .key = VK_F7, .modifiers = 0U, .label = L"F7"},
-    WorkspaceShortcut{.action = ToggleViewportFocus, .key = VK_F11, .modifiers = 0U, .label = L"F11"},
-    WorkspaceShortcut{.action = Capture, .key = VK_F12, .modifiers = 0U, .label = L"F12"},
-};
-
-// Workspace scopes these keys to graph rows and viewports; they are not global accelerators.
-constexpr std::array graph_bindings{
-    WorkspaceShortcut{.action = DuplicateObject, .key = 'D', .modifiers = control, .label = L"Ctrl+D"},
-    WorkspaceShortcut{.action = RenameObject, .key = VK_F2, .modifiers = 0U, .label = L"F2"},
-};
-
-constexpr std::array viewport_bindings{
-    ViewportShortcut{.action = SelectTool, .key = 'V', .label = L"V"},
-    ViewportShortcut{.action = MoveTool, .key = 'G', .label = L"G"},
-    ViewportShortcut{.action = RotateTool, .key = 'R', .label = L"R"},
-    ViewportShortcut{.action = ScaleTool, .key = 'T', .label = L"T"},
-    ViewportShortcut{.action = CombinedTool, .key = 'U', .label = L"U"},
-    ViewportShortcut{.action = ToggleTransformSnap, .key = 'X', .label = L"X"},
-    ViewportShortcut{.action = FrameSelection, .key = 'F', .label = L"F"},
-    ViewportShortcut{.action = DeleteObject, .key = VK_DELETE, .label = L"Delete"},
-    ViewportShortcut{.action = ToggleObjectVisibility, .key = 'H', .label = L"H"},
-    ViewportShortcut{.action = ToggleTransformSpace, .key = 'L', .label = L"L"},
-    ViewportShortcut{.action = Bookmark, .key = VK_F5, .label = L"F5"},
-    ViewportShortcut{.action = RestoreCamera, .key = VK_HOME, .label = L"Home"},
-    ViewportShortcut{.action = ResetCamera, .key = VK_END, .label = L"End"},
-};
+bool includes(ShortcutScope scope, ShortcutScope context) {
+    return scope == ShortcutScope::Workspace || scope == context ||
+           (scope == ShortcutScope::Graph && (context == ShortcutScope::Outliner || context == ShortcutScope::Viewport));
+}
 } // namespace
 
-std::span<ViewportShortcut const> viewport_shortcuts() { return viewport_bindings; }
-
-std::vector<ACCEL> editor_accelerators() {
-    std::vector<ACCEL> shortcuts;
-    shortcuts.reserve(workspace_bindings.size());
-    for (auto const& binding : workspace_bindings) {
-        shortcuts.push_back(
-            {.fVirt = static_cast<BYTE>(FVIRTKEY | binding.modifiers), .key = binding.key, .cmd = static_cast<WORD>(binding.action)});
-    }
-    return shortcuts;
-}
-
-std::wstring_view shortcut_label(Action action) {
-    if (auto const global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action); global != workspace_bindings.end()) {
-        return global->label;
-    }
-    if (auto const graph = std::ranges::find(graph_bindings, action, &WorkspaceShortcut::action); graph != graph_bindings.end()) {
-        return graph->label;
-    }
-    auto const viewport = std::ranges::find(viewport_bindings, action, &ViewportShortcut::action);
-    return viewport == viewport_bindings.end() ? std::wstring_view{} : viewport->label;
-}
-
-std::wstring command_menu_label(Action action) {
+EditorCommand const* command_descriptor(Action action) {
     auto const commands = editor_commands();
-    auto const command = std::ranges::find(commands, action, &EditorCommand::action);
-    if (command == commands.end()) {
+    auto const found = std::ranges::find(commands, action, &EditorCommand::action);
+    return found == commands.end() ? nullptr : &*found;
+}
+
+std::optional<KeyChord> effective_shortcut(EditorCommand const& command, KeyBindings const& overrides) {
+    auto const entry = overrides.find(command.action);
+    return entry == overrides.end() ? command.shortcut : entry->second;
+}
+
+KeyChord chord_from_input(core::InputEvent const& event) { return {event.key, event.control, event.shift, event.alt}; }
+
+std::optional<Action> resolve_shortcut(core::InputEvent const& event, ShortcutScope context, KeyBindings const& overrides) {
+    if (event.type != core::InputType::KeyDown) {
+        return std::nullopt;
+    }
+    auto const chord = chord_from_input(event);
+    for (auto const& command : editor_commands()) {
+        if (includes(command.scope, context) && effective_shortcut(command, overrides) == chord) {
+            return command.action;
+        }
+    }
+    return std::nullopt;
+}
+
+std::wstring_view shortcut_scope_name(ShortcutScope scope) {
+    switch (scope) {
+        case ShortcutScope::Workspace:
+            return L"Workspace";
+        case ShortcutScope::Outliner:
+            return L"Outliner";
+        case ShortcutScope::Viewport:
+            return L"Viewport";
+        case ShortcutScope::Graph:
+            return L"Outliner and viewport";
+        case ShortcutScope::Content:
+            return L"Content";
+    }
+    return {};
+}
+
+bool bindable_shortcut(KeyChord chord) {
+    auto const key = chord.key;
+    if (key == 0 || key > 254 || key == VK_ESCAPE || key == VK_TAB || key == VK_APPS || key == VK_LWIN || key == VK_RWIN ||
+        (key >= VK_SHIFT && key <= VK_MENU) || (key >= VK_LSHIFT && key <= VK_RMENU) || key == VK_PROCESSKEY ||
+        (chord.alt && (key == VK_F4 || key == VK_SPACE || key == VK_RETURN)) || (chord.control && chord.alt && key == VK_DELETE) ||
+        (chord.shift && !chord.control && !chord.alt && key == VK_F10)) {
+        return false;
+    }
+    return !chord.alt || !chord.control;
+}
+
+std::optional<Action> shortcut_conflict(Action action, KeyChord chord, KeyBindings const& overrides) {
+    auto const* selected = command_descriptor(action);
+    if (!selected) {
+        return std::nullopt;
+    }
+    for (auto const& command : editor_commands()) {
+        if (action == command.action || effective_shortcut(command, overrides) != chord) {
+            continue;
+        }
+        for (auto const context : {ShortcutScope::Workspace, ShortcutScope::Outliner, ShortcutScope::Viewport, ShortcutScope::Content}) {
+            if (includes(selected->scope, context) && includes(command.scope, context)) {
+                return command.action;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::wstring chord_label(std::optional<KeyChord> chord) {
+    if (!chord) {
+        return L"Unbound";
+    }
+    std::wstring caption;
+    if (chord->control) {
+        caption += L"Ctrl+";
+    }
+    if (chord->shift) {
+        caption += L"Shift+";
+    }
+    if (chord->alt) {
+        caption += L"Alt+";
+    }
+    auto const key = chord->key;
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) {
+        return caption + static_cast<wchar_t>(key);
+    }
+    if (key >= VK_F1 && key <= VK_F24) {
+        return caption + std::format(L"F{}", key - VK_F1 + 1U);
+    }
+    switch (key) {
+        case VK_SPACE:
+            return caption + L"Space";
+        case VK_RETURN:
+            return caption + L"Enter";
+        case VK_DELETE:
+            return caption + L"Delete";
+        case VK_HOME:
+            return caption + L"Home";
+        case VK_END:
+            return caption + L"End";
+        case VK_LEFT:
+            return caption + L"Left";
+        case VK_RIGHT:
+            return caption + L"Right";
+        case VK_UP:
+            return caption + L"Up";
+        case VK_DOWN:
+            return caption + L"Down";
+        case VK_PRIOR:
+            return caption + L"Page Up";
+        case VK_NEXT:
+            return caption + L"Page Down";
+        case VK_OEM_COMMA:
+            return caption + L",";
+        default:
+            break;
+    }
+    auto const scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
+    wchar_t    text[64]{};
+    auto const parameter = static_cast<LONG>(((scan & 0xFF) << 16) | ((scan & 0xFF00) ? 1U << 24 : 0U));
+    auto const length = GetKeyNameTextW(parameter, text, static_cast<int>(std::size(text)));
+    return length > 0 ? caption + text : caption + std::format(L"Key {}", key);
+}
+
+std::optional<KeyChord> parse_shortcut(std::string_view value) {
+    unsigned   code = 0;
+    auto const parsed = std::from_chars(value.data(), value.data() + value.size(), code);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || code > 0x7ffU) {
+        return std::nullopt;
+    }
+    KeyChord const chord{code & 255U, (code & 256U) != 0, (code & 512U) != 0, (code & 1024U) != 0};
+    return bindable_shortcut(chord) ? std::optional(chord) : std::nullopt;
+}
+
+std::string format_shortcut(std::optional<KeyChord> value) {
+    return value ? std::to_string(value->key | (value->control ? 256U : 0U) | (value->shift ? 512U : 0U) | (value->alt ? 1024U : 0U))
+                 : "none";
+}
+
+std::wstring command_menu_label(Action action, KeyBindings const& overrides) {
+    auto const* command = command_descriptor(action);
+    if (!command) {
         return {};
     }
     std::wstring caption(command->label);
-    if (auto const shortcut = shortcut_label(action); !shortcut.empty()) {
-        caption.append(L"\t").append(shortcut);
+    if (auto const binding = effective_shortcut(*command, overrides)) {
+        caption.append(L"\t").append(chord_label(binding));
     }
     return caption;
 }

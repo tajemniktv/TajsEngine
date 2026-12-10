@@ -12,7 +12,7 @@ Rect place(Rect local, Rect interior, float const scroll) {
 }
 }
 
-TextEdit::TextEdit(std::wstring value) : text(std::move(value)), caret(text.size()) {}
+TextEdit::TextEdit(std::wstring value, float size) : text(std::move(value)), caret(text.size()), font_size(size) {}
 
 void TextEdit::checkpoint() {
     if (undo_.size() == 64ULL) {
@@ -59,7 +59,7 @@ void TextEdit::reveal(Rect interior) {
     if (interior.empty()) {
         return;
     }
-    TextLine const line(display(), interior.height);
+    TextLine const line(display(), interior.height, font_size);
     auto const     x = line.caret(display_caret()).x;
     if (x < scroll) {
         scroll = x;
@@ -71,19 +71,19 @@ void TextEdit::reveal(Rect interior) {
 }
 
 Rect TextEdit::caret_bounds(Rect interior) const {
-    return place(TextLine(display(), interior.height).caret(display_caret()), interior, scroll);
+    return place(TextLine(display(), interior.height, font_size).caret(display_caret()), interior, scroll);
 }
 
 Rect TextEdit::paint(DrawList& out, Rect interior, Color color, Color highlight, Color cursor) const {
     auto const     shown = display();
-    TextLine const line(shown, interior.height);
+    TextLine const line(shown, interior.height, font_size);
     out.push_clip(interior);
     if (composition.empty()) {
         for (auto const box : line.selection(first(), last())) {
             out.rectangle(place(box, interior, scroll), highlight, 2.0F);
         }
     }
-    out.text({.x = interior.x - scroll, .y = interior.y, .width = 65536.0F, .height = interior.height}, shown, 13.0F, color);
+    out.text({.x = interior.x - scroll, .y = interior.y, .width = 65536.0F, .height = interior.height}, shown, font_size, color);
     if (!composition.empty()) {
         for (auto const box : line.selection(first(), first() + composition.size())) {
             auto underline = place(box, interior, scroll);

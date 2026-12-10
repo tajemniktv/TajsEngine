@@ -15,12 +15,19 @@ constexpr float         scroll_step = 42.0F;
 
 std::wstring number(float value) { return std::format(L"{:.6g}", value); }
 
+std::optional<double> parse_number(std::wstring_view value) {
+    std::wstring const text(value);
+    wchar_t*           end = nullptr;
+    auto const         parsed = std::wcstod(text.c_str(), &end);
+    return end != text.c_str() && *end == L'\0' && std::isfinite(parsed) ? std::optional(parsed) : std::nullopt;
+}
+
 Rect text_area(Rect bounds) { return {.x = bounds.x + 6.0F, .y = bounds.y, .width = bounds.width - 12.0F, .height = bounds.height}; }
 
-void caption(DrawList& out, Rect bounds, std::wstring_view value, Color color) {
+void caption(DrawList& out, Rect bounds, std::wstring_view value, Color color, float size) {
     if (!bounds.empty() && !value.empty()) {
         out.push_clip(bounds);
-        out.text(bounds, value, 13.0F, color, false, Font::Interface, TextOverflow::Ellipsis);
+        out.text(bounds, value, size, color, false, Font::Interface, TextOverflow::Ellipsis);
         out.pop_clip();
     }
 }
@@ -40,18 +47,18 @@ Widget control_widget(std::string id, Role role, Rect placement, std::wstring la
 }
 
 ButtonInsets style_button(Widget& widget, Theme const& theme, ButtonStyle style) {
-    bool const         toggle = widget.role == Role::Toggle && (widget.value == L"On" || widget.value == L"Off");
+    bool const         toggle = widget.role == Role::Toggle && (widget.semantics.toggle || widget.value == L"On" || widget.value == L"Off");
     ButtonInsets const insets{style.icon ? 32.F : 10.F, style.disclosure ? 24.F : toggle ? 43.F : 6.F};
     widget.on_paint = [theme, style, toggle, insets](Widget const& self, DrawList& out) {
         auto const b = self.bounds;
         bool const pressed = self.captured && self.hovered;
-        auto const foreground = !self.enabled ? rgb(0x777f9d) : style.active && !pressed ? theme.canvas : theme.text;
-        if (style.active || self.hovered || self.focused || (!style.quiet && self.enabled)) {
+        auto const foreground = !self.effectively_enabled ? theme.disabled_text : style.active && !pressed ? theme.canvas : theme.text;
+        if (style.active || self.hovered || self.focused || (!style.quiet && self.effectively_enabled)) {
             auto const fill = pressed ? theme.chrome : style.active ? theme.accent : self.hovered ? theme.selection : theme.field;
-            auto const stroke = self.focused                   ? (style.active ? theme.text : theme.accent)
+            auto const stroke = self.focused                   ? (style.active ? theme.text : theme.focus)
                                 : style.quiet && !style.active ? transparent
                                                                : theme.border;
-            out.rectangle(b, fill, 7.F, stroke);
+            out.rectangle(b, fill, theme.control_radius, stroke);
         }
         if (style.icon) {
             Rect const area = style.icon_only ? b : Rect{b.x + 5.F, b.y, 25.F, b.height};
@@ -65,13 +72,15 @@ ButtonInsets style_button(Widget& widget, Theme const& theme, ButtonStyle style)
                      Font::Symbol);
         }
         if (toggle) {
-            bool const checked = self.value == L"On";
+            bool const checked = self.value == L"On" || self.semantics.toggle == ToggleState::On;
+            bool const mixed = self.semantics.toggle == ToggleState::Mixed;
             Rect const track{b.right() - 37.F, b.y + (b.height - 13.F) * .5F, 27.F, 13.F};
-            out.rectangle(track, checked && self.enabled ? theme.selection : theme.canvas, 6.F,
-                          checked && self.enabled ? theme.accent : theme.border);
-            out.rectangle({track.x + (checked ? 14.F : 3.F), track.y + 2.F, 9.F, 9.F}, foreground, 5.F);
+            out.rectangle(track, (checked || mixed) && self.effectively_enabled ? theme.selection : theme.canvas, 6.F,
+                          (checked || mixed) && self.effectively_enabled ? theme.accent : theme.border);
+            out.rectangle({track.x + (checked ? 14.F : mixed ? 9.F : 3.F), track.y + 2.F, 9.F, 9.F}, foreground, 5.F);
         }
-        caption(out, {b.x + insets.left, b.y, b.width - insets.left - insets.right, b.height}, self.label, foreground);
+        caption(out, {b.x + insets.left, b.y, b.width - insets.left - insets.right, b.height}, self.label, foreground,
+                theme.control_font_size);
     };
     return insets;
 }
@@ -79,16 +88,24 @@ ButtonInsets style_button(Widget& widget, Theme const& theme, ButtonStyle style)
 Controls::Controls(Tree& tree, Theme theme, Invalidate invalidate, Clipboard clipboard)
     : tree_(tree), theme_(theme), invalidate_(std::move(invalidate)), clipboard_(std::move(clipboard)) {}
 
-Controls::Edit::Edit(std::string name, std::wstring value, SetText apply)
-    : TextEdit(value), id(std::move(name)), original(std::move(value)), commit(std::move(apply)) {}
+Controls::Edit::Edit(std::string name, std::wstring value, SetText apply, EditPolicy options, float font_size)
+    : TextEdit(value, font_size), id(std::move(name)), original(std::move(value)), commit(std::move(apply)), policy(std::move(options)) {}
 
 void Controls::finish_edit(bool const discard) {
     if (!edit_) {
         return;
     }
-    auto previous = std::exchange(edit_, std::nullopt);
-    if (!discard && previous->commit != nullptr && previous->text != previous->original) {
+    auto       previous = std::exchange(edit_, std::nullopt);
+    bool const valid = !previous->policy.validate || previous->policy.validate(previous->text);
+    if (!discard && valid && !previous->policy.live && previous->commit && previous->text != previous->original) {
         previous->commit(std::move(previous->text));
+    } else if (discard || !valid) {
+        if (previous->policy.live && previous->commit && previous->text != previous->original) {
+            previous->commit(previous->original);
+        }
+        if (previous->policy.cancel) {
+            previous->policy.cancel();
+        }
     }
     invalidate_(true);
 }
@@ -101,29 +118,56 @@ void Controls::flush_edit() {
 }
 
 void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool live_edit) {
+    EditPolicy policy{};
+    policy.live = live_edit;
+    bind_text(item, std::move(value), std::move(commit), std::move(policy));
+}
+
+void Controls::bind_text(Widget& item, std::wstring value, SetText commit, EditPolicy policy) {
     item.role = Role::TextField;
     item.value = edit_ && edit_->id == item.id ? edit_->text : value;
     item.focusable = true;
-    item.actions = {ui::Action::Focus, ui::Action::SetValue};
-    item.on_paint = [this](Widget const& self, DrawList& out) {
-        out.rectangle(self.bounds, theme_.field, 7.0F, self.focused ? theme_.accent : theme_.border);
-        auto const  b = text_area(self.bounds);
+    item.actions = {ui::Action::Focus, ui::Action::SelectText, ui::Action::RevealText};
+    if (commit) {
+        item.actions.push_back(ui::Action::SetValue);
+    }
+    item.cursor = Cursor::Text;
+    item.on_inspect = [this, read_only = !commit](Widget const& self, Semantics& state, std::wstring& result) {
         auto const* current = edit_ && edit_->id == self.id ? &*edit_ : nullptr;
-        if (current && !b.empty()) {
-            current->paint(out, b, theme_.text, theme_.selection, theme_.accent);
-        } else {
-            caption(out, b, self.value.empty() ? self.label : self.value, self.value.empty() || !self.enabled ? theme_.muted : theme_.text);
+        state.text = TextSemantics{.anchor = current ? current->anchor : 0,
+                                   .caret = current ? current->caret : 0,
+                                   .interior = text_area(self.bounds),
+                                   .scroll = current ? current->scroll : 0.F,
+                                   .font_size = theme_.control_font_size,
+                                   .read_only = read_only};
+        if (current) {
+            result = current->text;
         }
     };
-    item.on_input = [this, value = std::move(value), commit, live_edit](Widget& self, InputEvent const& event) {
+    item.on_paint = [this](Widget const& self, DrawList& out) {
+        auto const  b = text_area(self.bounds);
+        auto const* current = edit_ && edit_->id == self.id ? &*edit_ : nullptr;
+        bool const  invalid = current && current->policy.validate && !current->policy.validate(current->text);
+        out.rectangle(self.bounds, theme_.field, theme_.control_radius,
+                      invalid        ? theme_.warning
+                      : self.focused ? theme_.focus
+                                     : theme_.border);
+        if (current && !b.empty()) {
+            current->paint(out, b, theme_.text, theme_.selection, theme_.focus);
+        } else {
+            caption(out, b, self.value.empty() ? self.label : self.value,
+                    self.value.empty() || !self.effectively_enabled ? theme_.muted : theme_.text, theme_.control_font_size);
+        }
+    };
+    item.on_input = [this, value = std::move(value), commit, policy](Widget& self, InputEvent const& event) {
         auto const b = text_area(self.bounds);
         if (event.type == InputType::FocusGained || (event.type == InputType::PointerDown && event.button == PointerButton::Left)) {
             if (!edit_ || edit_->id != self.id) {
                 finish_edit(false);
-                edit_.emplace(self.id, value, live_edit ? SetText{} : commit);
+                edit_.emplace(self.id, value, commit, policy, theme_.control_font_size);
             }
             if (event.type == InputType::PointerDown && edit_->composition.empty()) {
-                ui::TextLine const line(edit_->text, b.height);
+                ui::TextLine const line(edit_->text, b.height, theme_.control_font_size);
                 edit_->caret = line.hit(event.position.x - b.x + edit_->scroll, event.position.y - b.y);
                 if (!event.shift) {
                     edit_->anchor = edit_->caret;
@@ -154,7 +198,7 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
             return InputReply::Ignored;
         }
         if (event.type == InputType::FocusLost) {
-            finish_edit(false);
+            finish_edit(!policy.commit_on_blur);
             return InputReply::Handled;
         }
         auto& entry = *edit_;
@@ -162,13 +206,17 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
             return InputReply::Release;
         }
         if (event.type == InputType::PointerMove && self.captured && entry.composition.empty()) {
-            ui::TextLine const line(entry.text, b.height);
+            ui::TextLine const line(entry.text, b.height, theme_.control_font_size);
             entry.caret = line.hit(event.position.x - b.x + entry.scroll, event.position.y - b.y);
             entry.reveal(b);
             invalidate_(false);
             return InputReply::Handled;
         }
         bool changed = false;
+        if (!commit &&
+            (event.type == InputType::Text || event.type == InputType::CompositionUpdate || event.type == InputType::CompositionCommit)) {
+            return InputReply::Handled;
+        }
         if (event.type == InputType::CompositionUpdate) {
             entry.composition = event.text;
             entry.composition_caret = event.composition_caret;
@@ -184,26 +232,29 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
         } else if (event.type == InputType::KeyDown) {
             switch (event.key) {
                 case enter:
+                    if (policy.validate && !policy.validate(entry.text)) {
+                        invalidate_(false);
+                        return InputReply::Handled;
+                    }
                     finish_edit(false);
                     tree_.focus({});
                     return InputReply::Handled;
                 case escape:
-                    if (live_edit) {
-                        commit(entry.original);
-                    }
                     finish_edit(true);
                     tree_.focus({});
                     return InputReply::Handled;
                 case left:
-                    entry.caret = !event.shift && entry.caret != entry.anchor ? std::min(entry.caret, entry.anchor)
-                                                                              : ui::TextLine(entry.text, b.height).previous(entry.caret);
+                    entry.caret = !event.shift && entry.caret != entry.anchor
+                                      ? std::min(entry.caret, entry.anchor)
+                                      : ui::TextLine(entry.text, b.height, theme_.control_font_size).previous(entry.caret);
                     if (!event.shift) {
                         entry.anchor = entry.caret;
                     }
                     break;
                 case right:
-                    entry.caret = !event.shift && entry.caret != entry.anchor ? std::max(entry.caret, entry.anchor)
-                                                                              : ui::TextLine(entry.text, b.height).next(entry.caret);
+                    entry.caret = !event.shift && entry.caret != entry.anchor
+                                      ? std::max(entry.caret, entry.anchor)
+                                      : ui::TextLine(entry.text, b.height, theme_.control_font_size).next(entry.caret);
                     if (!event.shift) {
                         entry.anchor = entry.caret;
                     }
@@ -235,7 +286,7 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
                     auto const first = std::min(entry.anchor, entry.caret);
                     auto const last = std::max(entry.anchor, entry.caret);
                     if (last > first && clipboard_.write && clipboard_.write(std::wstring_view(entry.text).substr(first, last - first)) &&
-                        event.key == 'X') {
+                        event.key == 'X' && commit) {
                         entry.checkpoint();
                         entry.replace({});
                         changed = true;
@@ -246,7 +297,7 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
                     if (!event.control) {
                         return InputReply::Ignored;
                     }
-                    auto pasted = clipboard_.read ? clipboard_.read() : std::wstring{};
+                    auto pasted = commit && clipboard_.read ? clipboard_.read() : std::wstring{};
                     std::erase_if(pasted, [](wchar_t c) { return c == L'\r' || c == L'\n' || c == L'\t'; });
                     if (!pasted.empty()) {
                         entry.checkpoint();
@@ -260,27 +311,27 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
                     if (!event.control) {
                         return InputReply::Ignored;
                     }
-                    changed = entry.restore(event.key == 'Y' || event.shift);
+                    changed = commit && entry.restore(event.key == 'Y' || event.shift);
                     break;
                 }
                 case backspace:
-                    if (entry.anchor == entry.caret && !entry.caret) {
+                    if (!commit || (entry.anchor == entry.caret && !entry.caret)) {
                         return InputReply::Handled;
                     }
                     entry.checkpoint();
                     if (entry.anchor == entry.caret) {
-                        entry.anchor = ui::TextLine(entry.text, b.height).previous(entry.caret);
+                        entry.anchor = ui::TextLine(entry.text, b.height, theme_.control_font_size).previous(entry.caret);
                     }
                     entry.replace({});
                     changed = true;
                     break;
                 case delete_key:
-                    if (entry.anchor == entry.caret && entry.caret == entry.text.size()) {
+                    if (!commit || (entry.anchor == entry.caret && entry.caret == entry.text.size())) {
                         return InputReply::Handled;
                     }
                     entry.checkpoint();
                     if (entry.anchor == entry.caret) {
-                        entry.anchor = ui::TextLine(entry.text, b.height).next(entry.caret);
+                        entry.anchor = ui::TextLine(entry.text, b.height, theme_.control_font_size).next(entry.caret);
                     }
                     entry.replace({});
                     changed = true;
@@ -293,18 +344,41 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
         }
         entry.reveal(b);
         self.value = entry.text;
-        if (changed && live_edit) {
-            commit(entry.text);
+        if (changed && (!policy.validate || policy.validate(entry.text))) {
+            if (policy.preview) {
+                policy.preview(entry.text);
+            }
+            if (policy.live && commit) {
+                commit(entry.text);
+            }
         }
         invalidate_(false);
         return InputReply::Handled;
     };
-    item.on_action = [this, commit = std::move(commit)](Widget& self, ui::Action action, std::wstring_view const value) {
-        if (action != ui::Action::SetValue) {
+    item.on_action = [this, commit = std::move(commit), policy = std::move(policy)](Widget& self, Action action, std::wstring_view value) {
+        if (action == Action::SelectText || action == Action::RevealText) {
+            auto const positions = semantic_pair(value);
+            if (!positions || positions->x < 0.F || positions->y < 0.F || !tree_.focus(self.id) || !edit_ || edit_->id != self.id) {
+                return false;
+            }
+            auto const size = static_cast<float>(edit_->text.size());
+            auto const old_anchor = edit_->anchor;
+            auto const old_caret = edit_->caret;
+            edit_->anchor = static_cast<std::size_t>(std::min(positions->x, size));
+            edit_->caret = static_cast<std::size_t>(std::min(positions->y, size));
+            edit_->reveal(text_area(self.bounds));
+            if (action == Action::RevealText) {
+                edit_->anchor = old_anchor;
+                edit_->caret = old_caret;
+            }
+            invalidate_(false);
+            return true;
+        }
+        if (action != Action::SetValue || !commit || (policy.validate && !policy.validate(value))) {
             return false;
         }
         if (edit_ && edit_->id == self.id) {
-            finish_edit(true);
+            edit_.reset();
             tree_.focus({});
         }
         commit(std::wstring(value));
@@ -312,11 +386,95 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, bool 
     };
 }
 
+void Controls::bind_numeric(Widget& item, std::wstring value, NumericOptions options, SetText commit,
+                            std::function<void(std::optional<std::wstring>)> preview) {
+    auto       parse = options.parse ? options.parse : parse_number;
+    auto const original = options.initial.value_or(parse(value).value_or(0.0));
+    EditPolicy policy{};
+    policy.validate = [parse, minimum = options.minimum, maximum = options.maximum](std::wstring_view text) {
+        auto const parsed = parse(text);
+        return parsed && *parsed >= minimum && *parsed <= maximum;
+    };
+    auto format =
+        options.format ? options.format : std::function<std::wstring(double)>([](double next) { return std::format(L"{:.9g}", next); });
+    if (number_ && number_->id == item.id && number_->active) {
+        value = format(number_->pending);
+    }
+    bind_text(item, std::move(value), commit, std::move(policy));
+    item.semantics.help = L"Drag horizontally to adjust. Hold Shift for fine adjustment. Double-click to select text.";
+    auto inspect = std::move(item.on_inspect);
+    item.on_inspect = [this, inspect = std::move(inspect), options, original, parse](Widget const& self, Semantics& state,
+                                                                                     std::wstring& text) {
+        inspect(self, state, text);
+        auto const value = parse(text);
+        state.range = RangeSemantics{.value = value ? std::clamp(*value, options.minimum, options.maximum) : original,
+                                     .minimum = options.minimum,
+                                     .maximum = options.maximum,
+                                     .small_change = options.step,
+                                     .large_change = options.step * 10,
+                                     .read_only = state.text->read_only};
+        if (number_ && number_->id == self.id && number_->active) {
+            state.range->value = number_->pending;
+        }
+    };
+    auto       input = std::move(item.on_input);
+    auto const id = item.id;
+    item.on_input = [this, input = std::move(input), options, original, commit = std::move(commit), preview = std::move(preview), format,
+                     id](Widget& self, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks == 1) {
+            number_ = NumericEdit{.id = id, .start = event.position, .pending = original};
+        } else if (number_ && number_->id == id && self.captured) {
+            if (event.type == InputType::PointerMove) {
+                auto const delta = event.position.x - number_->start.x;
+                if (number_->active || std::abs(delta) >= options.threshold) {
+                    if (!number_->active) {
+                        finish_edit(true);
+                        number_->active = true;
+                    }
+                    auto const next =
+                        std::clamp(original + delta * options.step * (event.shift ? .1 : 1.), options.minimum, options.maximum);
+                    number_->pending = next;
+                    self.value = format(next);
+                    self.cursor = Cursor::ResizeHorizontal;
+                    if (preview) {
+                        preview(self.value);
+                    }
+                    invalidate_(true);
+                    return InputReply::Handled;
+                }
+            }
+            bool const released = event.type == InputType::PointerUp && event.button == PointerButton::Left;
+            if (released || event.type == InputType::PointerCancel) {
+                auto const edit = std::exchange(number_, std::nullopt);
+                if (edit->active) {
+                    if (preview) {
+                        preview(std::nullopt);
+                    }
+                    if (released && edit->pending != original) {
+                        commit(format(edit->pending));
+                    }
+                    self.cursor = Cursor::Text;
+                    tree_.focus({});
+                    invalidate_(true);
+                    return InputReply::Release;
+                }
+            }
+        }
+        return input(self, event);
+    };
+    if (number_ && number_->id == item.id && number_->active) {
+        item.cursor = Cursor::ResizeHorizontal;
+    }
+}
+
 void Controls::bind_slider(Widget& item, float value, SetNumber commit) {
     item.role = Role::Slider;
     item.value = number(slide_ && slide_->id == item.id ? slide_->pending : value);
     item.focusable = true;
     item.actions = {ui::Action::Focus, ui::Action::SetValue, ui::Action::Increment, ui::Action::Decrement};
+    item.on_inspect = [this, value](Widget const& self, Semantics& state, std::wstring&) {
+        state.range = RangeSemantics{.value = slide_ && slide_->id == self.id ? slide_->pending : value};
+    };
     item.on_paint = [this, value](Widget const& self, DrawList& out) {
         auto const b = self.bounds;
         auto const f = std::clamp(slide_ && slide_->id == self.id ? slide_->pending : value, 0.0F, 1.0F);
@@ -360,8 +518,9 @@ void Controls::bind_slider(Widget& item, float value, SetNumber commit) {
                 return InputReply::Release;
             }
         }
-        if (event.type == InputType::KeyDown && (event.key == left || event.key == right)) {
-            commit(std::clamp(value + (event.key == left ? -.01F : .01F), 0.0F, 1.0F));
+        if (event.type == InputType::KeyDown && (event.key == left || event.key == right || event.key == home || event.key == end_key)) {
+            auto const next = event.key == home ? 0.F : event.key == end_key ? 1.F : value + (event.key == left ? -.01F : .01F);
+            commit(std::clamp(next, 0.0F, 1.0F));
             return InputReply::Handled;
         }
         return InputReply::Ignored;
@@ -394,6 +553,11 @@ void Controls::add_scrollbar(Widget& parent, std::string id, Rect b, float& offs
     auto       item = control_widget(std::move(id), Role::ScrollBar, b, L"Scroll");
     item.value = number(offset);
     item.actions = {ui::Action::Increment, ui::Action::Decrement, ui::Action::SetValue};
+    item.focusable = true;
+    item.on_inspect = [&offset, maximum, b](Widget const&, Semantics& state, std::wstring& value) {
+        state.range = RangeSemantics{.value = offset, .maximum = maximum, .small_change = scroll_step, .large_change = b.height};
+        value = number(offset);
+    };
     item.on_paint = [this, thumb, maximum, &offset](Widget const& self, DrawList& out) {
         auto const bounds = self.bounds;
         surface(out, bounds, theme_.canvas);
@@ -421,10 +585,41 @@ void Controls::add_scrollbar(Widget& parent, std::string id, Rect b, float& offs
         if (self.captured && event.type == InputType::PointerUp) {
             return InputReply::Release;
         }
-        if (event.type == InputType::Wheel) {
-            offset = std::clamp(offset - event.wheel * scroll_step, 0.0F, maximum);
+        if (event.type == InputType::KeyDown) {
+            float const page = self.bounds.height;
+            switch (event.key) {
+                case 0x21:
+                    offset -= page;
+                    break;
+                case 0x22:
+                    offset += page;
+                    break;
+                case home:
+                    offset = 0.F;
+                    break;
+                case end_key:
+                    offset = maximum;
+                    break;
+                case 0x26:
+                    offset -= scroll_step;
+                    break;
+                case 0x28:
+                    offset += scroll_step;
+                    break;
+                default:
+                    return InputReply::Ignored;
+            }
+            offset = std::clamp(offset, 0.F, maximum);
             invalidate_(true);
             return InputReply::Handled;
+        }
+        if (event.type == InputType::Wheel) {
+            auto const next = std::clamp(offset - event.wheel * scroll_step, 0.0F, maximum);
+            if (next != offset) {
+                offset = next;
+                invalidate_(true);
+                return InputReply::Handled;
+            }
         }
         return InputReply::Ignored;
     };
@@ -462,15 +657,74 @@ std::optional<Rect> Controls::text_caret() const {
 }
 
 void Controls::bind_scroll_region(Widget& item, float& offset, float content_height) {
-    auto const maximum = std::max(0.0F, content_height - item.placement.height);
+    bind_scroll_region(item, offset, content_height, Axis::Vertical);
+}
+
+void Controls::bind_scroll_region(Widget& item, float& offset, float content_extent, Axis axis) {
+    float const viewport = axis == Axis::Horizontal ? item.placement.width : item.placement.height;
+    auto const  maximum = std::max(0.F, content_extent - viewport);
     offset = std::clamp(offset, 0.0F, maximum);
     item.clip_children = true;
-    item.on_input = [this, &offset, maximum](Widget&, InputEvent const& event) {
-        if (event.type != InputType::Wheel) {
+    auto apply = [this, &offset, maximum](float value) {
+        auto const next = std::clamp(value, 0.F, maximum);
+        auto const moved = next - offset;
+        if (moved != 0.F) {
+            offset = next;
+            invalidate_(true);
+        }
+        return moved;
+    };
+    auto describe = [axis, &offset, content_extent, viewport] {
+        ScrollSemantics scroll;
+        auto&           current = axis == Axis::Horizontal ? scroll.horizontal : scroll.vertical;
+        current = {offset, content_extent, viewport};
+        return scroll;
+    };
+    item.actions.insert(item.actions.end(), {Action::Scroll, Action::SetScrollPercent});
+    item.on_inspect = [describe](Widget const&, Semantics& state, std::wstring&) { state.scroll = describe(); };
+    item.on_reveal = [axis, apply, &offset](Widget const& self, Rect target) {
+        auto const placement = self.bounds;
+        auto const leading = axis == Axis::Horizontal ? target.x - placement.x : target.y - placement.y;
+        auto const trailing = axis == Axis::Horizontal ? target.right() - placement.right() : target.bottom() - placement.bottom();
+        return apply(offset + (leading < 0.F ? leading : std::max(0.F, trailing))) != 0.F;
+    };
+    item.on_action = [describe, apply, axis](Widget&, Action action, std::wstring_view value) {
+        auto const next = scroll_destination(describe(), action, value);
+        if (!next) {
+            return false;
+        }
+        apply(axis == Axis::Horizontal ? next->x : next->y);
+        return true;
+    };
+    item.on_scroll = [apply, axis, &offset](Widget&, Axis direction, float delta) {
+        return direction == axis ? apply(offset + delta) : 0.F;
+    };
+    item.on_input = [apply, axis, &offset, viewport, maximum](Widget& self, InputEvent const& event) {
+        if (event.type != InputType::KeyDown || !self.focused || event.control || event.alt) {
             return InputReply::Ignored;
         }
-        offset = std::clamp(offset - event.wheel * scroll_step, 0.0F, maximum);
-        invalidate_(true);
+        auto const backward = axis == Axis::Horizontal ? left : 0x26;
+        auto const forward = axis == Axis::Horizontal ? right : 0x28;
+        auto const key = event.key;
+        if (key == backward || key == forward) {
+            return apply(offset + (key == backward ? -scroll_step : scroll_step)) != 0.F ? InputReply::Handled : InputReply::Ignored;
+        }
+        switch (key) {
+            case 0x21:
+                apply(offset - viewport);
+                break;
+            case 0x22:
+                apply(offset + viewport);
+                break;
+            case home:
+                apply(0.F);
+                break;
+            case end_key:
+                apply(maximum);
+                break;
+            default:
+                return InputReply::Ignored;
+        }
         return InputReply::Handled;
     };
 }

@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/popup_menu.h"
 #include "engine/ui/glyph_atlas.h"
 #include "engine/ui/tajs_ui.h"
@@ -548,3 +549,66 @@ TEST(UiRetainedCore, PopupSearchAndTabOverflow) { popup_search_and_tab_overflow(
 TEST(UiRetainedCore, HitTestUsesVisibleDropSurface) { hit_test_uses_visible_drop_surface(); }
 
 TEST(UiRetainedCore, DockTabDrag) { dock_tab_drag(); }
+
+TEST(UiRetainedCore, ClickCaptureRespectsClippingAndReleaseButton) {
+    Tree   tree;
+    Widget root = node("root");
+    auto&  clip = root.add(node("clip", {0, 0, 50, 50}));
+    clip.clip_children = true;
+    auto& button = clip.add(node("button", {0, 0, 100, 40}));
+    int   single = 0, twice = 0;
+    bind_clickable(button, [&](InputEvent const&) { ++single; }, {}, [&](InputEvent const&) { ++twice; });
+    auto& decoration = root.add(node("decoration", {0, 0, 35, 40}));
+    decoration.pointer_passthrough = true;
+    decoration.on_input = [](Widget&, InputEvent const&) { return InputReply::Handled; };
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 120, 80});
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 20, 20, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 20, 20, PointerButton::Right)));
+    ASSERT_TRUE(tree.captured());
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 75, 20, PointerButton::Left)));
+    EXPECT_EQ(single, 0);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerDown, .position = {20, 20}, .button = PointerButton::Left, .clicks = 2}));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 20, 20, PointerButton::Left)));
+    EXPECT_EQ(twice, 1);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 32, .repeat = true}));
+    EXPECT_EQ(single, 0);
+    EXPECT_FALSE(tree.dispatch({.type = InputType::FocusLost}));
+    EXPECT_EQ(tree.focused(), nullptr);
+    tree.dispatch({.type = InputType::FocusGained});
+    ASSERT_TRUE(tree.focused());
+    EXPECT_EQ(tree.focused()->id, "button");
+}
+
+TEST(UiRetainedCore, NestedHorizontalScrollPassesRemainderToItsAncestor) {
+    Tree     tree;
+    Controls controls(tree, {}, [](bool) {});
+    float    outer_offset = 0, inner_offset = 0;
+    Widget   root = node("root");
+    auto&    outer = root.add(node("outer", {0, 0, 160, 80}));
+    controls.bind_scroll_region(outer, outer_offset, 300, Axis::Horizontal);
+    auto& inner = outer.add(node("inner", {10, 0, 100, 80}));
+    controls.bind_scroll_region(inner, inner_offset, 130, Axis::Horizontal);
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 200, 80});
+    EXPECT_TRUE(tree.dispatch({.type = InputType::Wheel, .position = {20, 30}, .wheel_horizontal = 1}));
+    EXPECT_FLOAT_EQ(inner_offset, 30);
+    EXPECT_FLOAT_EQ(outer_offset, 12);
+    EXPECT_TRUE(tree.perform("outer", Action::SetScrollPercent, L"50 -1"));
+    EXPECT_FLOAT_EQ(outer_offset, 70);
+}
+
+TEST(UiRetainedCore, StableSelectionKeepsTheRangeAnchorAcrossOrderingChanges) {
+    Selection<int>   selection;
+    std::array const order{1, 2, 3, 4};
+    selection.change(2, order, SelectionChange::Replace);
+    selection.change(4, order, SelectionChange::Extend);
+    std::array const filtered{4, 2, 1};
+    selection.change(1, filtered, SelectionChange::Extend);
+    std::array const expected{2, 1};
+    EXPECT_TRUE(std::ranges::equal(selection.items(), expected));
+    selection.reconcile([](int id) { return id != 2; });
+    EXPECT_EQ(selection.current(), 1);
+    ASSERT_EQ(selection.items().size(), 1U);
+    EXPECT_EQ(selection.items().front(), 1);
+}

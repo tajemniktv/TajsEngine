@@ -6,8 +6,9 @@
 
 namespace tajs::ui {
 namespace {
-constexpr float margin = 16.F;
-constexpr float catalog_row = 36.F;
+constexpr float         margin = 16.F;
+constexpr float         catalog_row = 36.F;
+constexpr std::uint32_t escape_key = 0x1b;
 
 Widget panel(std::string id, Rect area, std::wstring title, Color fill) {
     auto item = control_widget(std::move(id), Role::Panel, area, std::move(title));
@@ -66,6 +67,9 @@ void Gallery::focus_next(std::string id) {
 
 bool Gallery::input(InputEvent const& event) {
     arrange();
+    if (event.type == InputType::KeyDown && event.key == escape_key && tree_.captured()) {
+        return tree_.dispatch(event);
+    }
     return menu_.input(event) || tree_.dispatch(event);
 }
 

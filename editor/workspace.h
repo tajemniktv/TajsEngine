@@ -97,6 +97,7 @@ public:
 
     void set_command_sink(WorkspaceCommandSink sink);
     void set_asset_drag_router(std::function<void(ContentEntry const&, ui::Point, AssetDragPhase)> route);
+    void set_property_preview(std::function<void(std::optional<AssetEvent>)> preview);
     void set_asset_drop_preview(std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, ui::Rect)> viewport_target,
                                 std::function<void(std::optional<AssetEvent>)>                                      preview);
     AssetDropFeedback asset_drop(ContentEntry const& entry, ui::Point point, AssetDragPhase phase, bool native_preview = false);
@@ -105,6 +106,8 @@ public:
     void commit_pending_input();
     void close_active_document();
     void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);
+    void focus_document_tab(ViewId view);
+    void focus_panel_tab(DockPanel panel);
     void set_graph(scene::EntityWorld const& graph, std::span<std::uint8_t const> hidden);
     void set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved);
     void clear_composition_context();
@@ -165,6 +168,7 @@ public:
     void refresh_asset_previews();
     void set_assets_busy(bool busy);
     void show_open_menu();
+    void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
     struct PreferencesView;
@@ -184,6 +188,7 @@ public:
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);
+    [[nodiscard]] bool viewport_input_allowed() const;
     [[nodiscard]] bool content_interactive(ui::Point point);
     [[nodiscard]] bool caption_interactive(ui::Point point) const;
     [[nodiscard]] bool caption_maximize(ui::Point point) const;

@@ -60,10 +60,12 @@ public:
     [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
+    void set_ui_cursor(core::Cursor cursor);
     using FileDrop = std::function<void(POINT, std::vector<std::filesystem::path>)>;
     void set_file_drop_handler(FileDrop handler);
     void set_scene_region(RECT const region) { scene_region_ = region; }
     void focus_scene() { scene_focused_ = true; }
+    void suspend_scene_input();
     void set_shortcuts(std::span<ACCEL> shortcuts);
     [[nodiscard]] bool poll() const;
     bool take_key(unsigned key);
@@ -133,6 +135,7 @@ private:
     bool                               scene_focused_ = true;
     bool                               redraw_ = true;
     bool                               ime_composing_ = false;
+    core::Cursor                       ui_cursor_ = core::Cursor::Arrow;
     wchar_t                            lead_surrogate_ = 0;
 };
 } // namespace tajs::platform

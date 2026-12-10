@@ -2,18 +2,15 @@
 
 #include "editor/editor_commands.h"
 
-#include <windows.h>
-
-#include <vector>
-
 namespace tajs::editor {
-struct ViewportShortcut {
-    Action            action;
-    unsigned          key;
-    std::wstring_view label;
-};
-
-std::span<ViewportShortcut const> viewport_shortcuts();
-std::vector<ACCEL> editor_accelerators();
-std::wstring_view shortcut_label(Action action);
+[[nodiscard]] std::optional<KeyChord> effective_shortcut(EditorCommand const& command, KeyBindings const& overrides);
+[[nodiscard]] KeyChord chord_from_input(core::InputEvent const& event);
+[[nodiscard]] std::optional<Action> resolve_shortcut(core::InputEvent const& event, ShortcutScope context, KeyBindings const& overrides);
+[[nodiscard]] std::wstring chord_label(std::optional<KeyChord> chord);
+[[nodiscard]] std::wstring_view shortcut_scope_name(ShortcutScope scope);
+[[nodiscard]] bool bindable_shortcut(KeyChord chord);
+[[nodiscard]] std::optional<Action> shortcut_conflict(Action action, KeyChord chord, KeyBindings const& overrides);
+[[nodiscard]] EditorCommand const* command_descriptor(Action action);
+[[nodiscard]] std::optional<KeyChord> parse_shortcut(std::string_view value);
+[[nodiscard]] std::string format_shortcut(std::optional<KeyChord> value);
 } // namespace tajs::editor

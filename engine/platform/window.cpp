@@ -244,6 +244,37 @@ void Window::set_shortcuts(std::span<ACCEL> shortcuts) {
     destroy_shortcuts(std::exchange(shortcuts_, next));
 }
 
+void Window::set_ui_cursor(core::Cursor cursor) {
+    ui_cursor_ = cursor;
+    wchar_t const* resource = IDC_ARROW;
+    switch (cursor) {
+        case core::Cursor::Arrow:
+            break;
+        case core::Cursor::Text:
+            resource = IDC_IBEAM;
+            break;
+        case core::Cursor::Hand:
+        case core::Cursor::DropAllowed:
+            resource = IDC_HAND;
+            break;
+        case core::Cursor::ResizeHorizontal:
+            resource = IDC_SIZEWE;
+            break;
+        case core::Cursor::ResizeVertical:
+            resource = IDC_SIZENS;
+            break;
+        case core::Cursor::Grab:
+            resource = IDC_SIZEALL;
+            break;
+        case core::Cursor::DropDenied:
+            resource = IDC_NO;
+            break;
+    }
+    if (!looking_ && !dragging_) {
+        SetCursor(LoadCursorW(nullptr, resource));
+    }
+}
+
 bool Window::poll() const {
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
@@ -710,6 +741,15 @@ void Window::cancel_pointer_interaction() {
     release_pointer_capture(window_);
 }
 
+void Window::suspend_scene_input() {
+    if (looking_ || dragging_) {
+        cancel_pointer_interaction();
+    }
+    pressed_.fill(false);
+    pointer_events_.clear();
+    mouse_delta_ = {};
+}
+
 void Window::cancel_window_move() {
     if (std::exchange(moving_window_, false) && move_preview_) {
         move_preview_(std::nullopt);
@@ -718,7 +758,7 @@ void Window::cancel_window_move() {
 
 std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
     POINT window_point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-    if (message == WM_MOUSEWHEEL && ScreenToClient(window_, &window_point) == FALSE) {
+    if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) && ScreenToClient(window_, &window_point) == FALSE) {
         return std::nullopt;
     }
     POINT const point{.x = window_point.x - scene_region_.left, .y = window_point.y - scene_region_.top};
@@ -740,10 +780,16 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         event.alt = alt;
         event.clicks = clicks;
         if (type == core::InputType::Wheel) {
-            event.wheel = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
+            auto const delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
+            if (message == WM_MOUSEHWHEEL) {
+                event.wheel_horizontal = delta;
+            } else {
+                event.wheel = delta;
+            }
         }
         if (type == core::InputType::KeyDown || type == core::InputType::KeyUp) {
             event.key = static_cast<unsigned>(wparam);
+            event.repeat = (lparam & (1LL << 30)) != 0;
         }
         if (type == core::InputType::Text) {
             event.character = static_cast<wchar_t>(wparam);
@@ -822,6 +868,10 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
                 static_cast<void>(SetCursor(nullptr));
                 return TRUE;
             }
+            if (LOWORD(lparam) == HTCLIENT && ui_cursor_ != core::Cursor::Arrow && !dragging_) {
+                set_ui_cursor(ui_cursor_);
+                return TRUE;
+            }
             return std::nullopt;
         case WM_KEYDOWN:
             if (wparam == VK_ESCAPE) {
@@ -838,8 +888,10 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             }
             return 0;
         case WM_SYSKEYDOWN:
-            // Windows can deliver F10 as a system key even without Alt.
-            if (wparam == VK_F10 && shift && !control && !alt && route(KeyDown)) {
+            if (alt && (wparam == VK_F4 || wparam == VK_SPACE || wparam == VK_TAB || wparam == VK_ESCAPE)) {
+                return std::nullopt;
+            }
+            if (!ime_composing_ && route(KeyDown)) {
                 return 0;
             }
             return std::nullopt;
@@ -874,6 +926,7 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             ime_composing_ = false;
             return ui_input_ && ui_input_({.type = CompositionEnd, .position = {}}) ? std::optional<LRESULT>{0} : std::nullopt;
         case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
             route(Wheel);
             return 0;
         case WM_XBUTTONDOWN:
@@ -885,11 +938,19 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             track_mouse_ = false;
             route(PointerLeave);
             return 0;
+        case WM_RBUTTONDBLCLK:
         case WM_RBUTTONDOWN:
-            if (!dragging_ && !looking_ && !route(PointerDown, Right) && over_scene()) {
+            if (!dragging_ && !looking_ && !route(PointerDown, Right, message == WM_RBUTTONDBLCLK ? 2U : 1U) && over_scene()) {
                 focus_scene();
                 begin_mouse_look(point);
             }
+            return 0;
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONDBLCLK:
+            route(PointerDown, Middle, message == WM_MBUTTONDBLCLK ? 2U : 1U);
+            return 0;
+        case WM_MBUTTONUP:
+            route(PointerUp, Middle);
             return 0;
         case WM_INPUT:
             if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {
