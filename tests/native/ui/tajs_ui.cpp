@@ -612,3 +612,40 @@ TEST(UiRetainedCore, StableSelectionKeepsTheRangeAnchorAcrossOrderingChanges) {
     ASSERT_EQ(selection.items().size(), 1U);
     EXPECT_EQ(selection.items().front(), 1);
 }
+
+TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
+    Tree                        tree;
+    Controls                    controls(tree, {}, [](bool) {});
+    std::optional<std::wstring> preview;
+    std::vector<std::wstring>   commits;
+    auto const                  build = [&](std::wstring const& value) {
+        auto  root = node("root");
+        auto& field = root.add(node("number", {0, 0, 100, 25}));
+        controls.bind_numeric(
+            field, value, {.step = .5}, [&](std::wstring edit) { commits.push_back(std::move(edit)); },
+            [&](std::optional<std::wstring> edit) { preview = std::move(edit); });
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 100, 100});
+    };
+
+    build(L"-20");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 10, 10, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerMove, 30, 10)));
+    EXPECT_EQ(preview, L"-10");
+    build(L"-20");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerMove, .position = {30, 10}, .shift = true}));
+    EXPECT_EQ(preview, L"-10");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerMove, .position = {50, 10}, .shift = true}));
+    EXPECT_EQ(preview, L"-9");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 50, 10, PointerButton::Left)));
+    EXPECT_FALSE(preview);
+    EXPECT_EQ(commits, std::vector<std::wstring>{L"-9"});
+
+    build(L"-9");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 20, 10, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerMove, 40, 10)));
+    EXPECT_EQ(preview, L"1");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerCancel}));
+    EXPECT_FALSE(preview);
+    EXPECT_EQ(commits, std::vector<std::wstring>{L"-9"});
+}

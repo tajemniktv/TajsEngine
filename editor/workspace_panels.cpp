@@ -518,7 +518,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      }});
                 }
                 if (!row.component.empty()) {
-                    items.push_back({.id = "outliner.context.remove_component", .label = L"Remove component", .choose = [this, row] {
+                    items.push_back({.id = "outliner.context.remove_component",
+                                     .label = command_menu_label(Action::DeleteObject, keybindings, L"Remove component"),
+                                     .choose = [this, row] {
                                          send_asset(
                                              {.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
                                      }});
@@ -577,10 +579,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      .enabled = editable,
                                      .tooltip = editable ? L"Keep the entity in the same world position."
                                                          : L"Edit Source or Detach before reparenting inherited entities."});
+                    auto const delete_label = instance ? L"Delete instance" : children ? L"Delete entity, keep children" : L"Delete entity";
                     items.push_back({.id = "outliner.context.delete",
-                                     .label = instance   ? L"Delete instance\tDelete"
-                                              : children ? L"Delete entity, keep children\tDelete"
-                                                         : L"Delete entity\tDelete",
+                                     .label = command_menu_label(Action::DeleteObject, keybindings, delete_label),
                                      .choose =
                                          [select] {
                                              select(Action::SelectObject);
@@ -827,12 +828,12 @@ void Workspace::State::set_transform_fields(scene::EntityRecord const& value) {
     put(Field::X, scene::format_distance_meters(value.position.x, meters));
     put(Field::Y, scene::format_distance_meters(value.position.y, meters));
     put(Field::Z, scene::format_distance_meters(value.position.z, meters));
-    put(Field::RotationX, number(transform.rotation_degrees.x));
-    put(Field::RotationY, number(transform.rotation_degrees.y));
-    put(Field::RotationZ, number(transform.rotation_degrees.z));
-    put(Field::ScaleX, number(transform.scale.x));
-    put(Field::ScaleY, number(transform.scale.y));
-    put(Field::ScaleZ, number(transform.scale.z));
+    put(Field::RotationX, std::format(L"{}", transform.rotation_degrees.x));
+    put(Field::RotationY, std::format(L"{}", transform.rotation_degrees.y));
+    put(Field::RotationZ, std::format(L"{}", transform.rotation_degrees.z));
+    put(Field::ScaleX, std::format(L"{}", transform.scale.x));
+    put(Field::ScaleY, std::format(L"{}", transform.scale.y));
+    put(Field::ScaleZ, std::format(L"{}", transform.scale.z));
 }
 
 void Workspace::update_drag(scene::EntityRecord const& object, bool const dirty) {
@@ -906,6 +907,14 @@ void Workspace::State::build_details(Item& root, Box b) {
                 }
             };
             options.format = [](double meters) { return std::format(L"{:.9g} m", meters); };
+        } else {
+            options.parse = [](std::wstring_view value) -> std::optional<double> {
+                try {
+                    return scene::parse_finite_number(utf8(value));
+                } catch (std::exception const&) {
+                    return std::nullopt;
+                }
+            };
         }
         auto const view = active_tab() ? active_tab()->view : ViewId{};
         controls.bind_numeric(item, fields[index], std::move(options), std::move(commit),

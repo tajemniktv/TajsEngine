@@ -21,6 +21,12 @@ bool Workspace::State::capture_keybind(ui::InputEvent const& event) {
     }
     auto&      form = *preferences_view;
     auto const action = *form.capture_keybind;
+    if (event.key == VK_TAB) {
+        form.capture_keybind.reset();
+        form.error.clear();
+        request();
+        return false;
+    }
     if (event.key == VK_ESCAPE) {
         form.capture_keybind.reset();
     } else if (event.key == VK_SHIFT || event.key == VK_CONTROL || event.key == VK_MENU || event.repeat) {
@@ -85,9 +91,10 @@ void Workspace::State::build_keybind_preferences(Item& shell, Box bounds) {
         auto&      current = button(
             list, id + ".capture", {w - 230.F, y, 105.F, 28.F},
             capturing ? L"Press keys…" : chord_label(effective_shortcut(command, form.editor.keybindings)),
-            [this, action = command.action] {
+            [this, action = command.action, button_id = id + ".capture"] {
                 preferences_view->error.clear();
                 preferences_view->capture_keybind = action;
+                tree.focus(button_id);
                 request();
             },
             true, capturing);

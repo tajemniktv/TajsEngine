@@ -90,8 +90,9 @@ private:
     };
     struct NumericEdit {
         std::string id;
-        Point       start;
-        double      pending = 0;
+        float       last_x;
+        double      initial;
+        double      pending;
         bool        active = false;
     };
 

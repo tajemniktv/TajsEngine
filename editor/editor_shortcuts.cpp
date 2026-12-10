@@ -155,12 +155,12 @@ std::string format_shortcut(std::optional<KeyChord> value) {
                  : "none";
 }
 
-std::wstring command_menu_label(Action action, KeyBindings const& overrides) {
+std::wstring command_menu_label(Action action, KeyBindings const& overrides, std::wstring_view label) {
     auto const* command = command_descriptor(action);
     if (!command) {
         return {};
     }
-    std::wstring caption(command->label);
+    std::wstring caption(label.empty() ? command->label : label);
     if (auto const binding = effective_shortcut(*command, overrides)) {
         caption.append(L"\t").append(chord_label(binding));
     }

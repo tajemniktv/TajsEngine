@@ -84,5 +84,5 @@ struct EditorCommand {
 };
 
 std::span<EditorCommand const> editor_commands();
-std::wstring command_menu_label(Action action, KeyBindings const& overrides = {});
+std::wstring command_menu_label(Action action, KeyBindings const& overrides = {}, std::wstring_view label = {});
 } // namespace tajs::editor

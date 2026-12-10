@@ -389,7 +389,7 @@ void Controls::bind_text(Widget& item, std::wstring value, SetText commit, EditP
 void Controls::bind_numeric(Widget& item, std::wstring value, NumericOptions options, SetText commit,
                             std::function<void(std::optional<std::wstring>)> preview) {
     auto       parse = options.parse ? options.parse : parse_number;
-    auto const original = options.initial.value_or(parse(value).value_or(0.0));
+    auto const original = options.initial ? *options.initial : parse(value).value_or(0.0);
     EditPolicy policy{};
     policy.validate = [parse, minimum = options.minimum, maximum = options.maximum](std::wstring_view text) {
         auto const parsed = parse(text);
@@ -401,7 +401,6 @@ void Controls::bind_numeric(Widget& item, std::wstring value, NumericOptions opt
         value = format(number_->pending);
     }
     bind_text(item, std::move(value), commit, std::move(policy));
-    item.semantics.help = L"Drag horizontally to adjust. Hold Shift for fine adjustment. Double-click to select text.";
     auto inspect = std::move(item.on_inspect);
     item.on_inspect = [this, inspect = std::move(inspect), options, original, parse](Widget const& self, Semantics& state,
                                                                                      std::wstring& text) {
@@ -417,24 +416,28 @@ void Controls::bind_numeric(Widget& item, std::wstring value, NumericOptions opt
             state.range->value = number_->pending;
         }
     };
+    if (!commit) {
+        return;
+    }
+    item.semantics.help = L"Drag horizontally to adjust. Hold Shift for fine adjustment. Double-click to select text.";
     auto       input = std::move(item.on_input);
     auto const id = item.id;
     item.on_input = [this, input = std::move(input), options, original, commit = std::move(commit), preview = std::move(preview), format,
                      id](Widget& self, InputEvent const& event) {
         if (event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks == 1) {
-            number_ = NumericEdit{.id = id, .start = event.position, .pending = original};
+            number_ = NumericEdit{.id = id, .last_x = event.position.x, .initial = original, .pending = original};
         } else if (number_ && number_->id == id && self.captured) {
             if (event.type == InputType::PointerMove) {
-                auto const delta = event.position.x - number_->start.x;
+                auto const delta = event.position.x - number_->last_x;
                 if (number_->active || std::abs(delta) >= options.threshold) {
                     if (!number_->active) {
                         finish_edit(true);
                         number_->active = true;
                     }
-                    auto const next =
-                        std::clamp(original + delta * options.step * (event.shift ? .1 : 1.), options.minimum, options.maximum);
-                    number_->pending = next;
-                    self.value = format(next);
+                    number_->last_x = event.position.x;
+                    number_->pending =
+                        std::clamp(number_->pending + delta * options.step * (event.shift ? .1 : 1.), options.minimum, options.maximum);
+                    self.value = format(number_->pending);
                     self.cursor = Cursor::ResizeHorizontal;
                     if (preview) {
                         preview(self.value);
@@ -450,7 +453,7 @@ void Controls::bind_numeric(Widget& item, std::wstring value, NumericOptions opt
                     if (preview) {
                         preview(std::nullopt);
                     }
-                    if (released && edit->pending != original) {
+                    if (released && edit->pending != edit->initial) {
                         commit(format(edit->pending));
                     }
                     self.cursor = Cursor::Text;

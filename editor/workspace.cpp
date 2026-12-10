@@ -465,10 +465,8 @@ void Workspace::State::build_header(Item& root) {
         style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
         auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
-        tooltips[undo.id] = L"Undo (Ctrl+Z)";
         auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
         style_button(redo, Icon::Redo, false, true, true);
-        tooltips[redo.id] = L"Redo (Ctrl+Y)";
     }
     if (width >= full_toolbar_width) {
         style_button(button(
@@ -921,7 +919,7 @@ void Workspace::State::build_viewport(Item& root) {
     icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::Capture, Icon::Camera, L"Save PNG",
                 L"Save viewport image as PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
-                L"Frame selection (F)", selection >= 0);
+                L"Frame selection", selection >= 0);
     if (path) {
         auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = bottom_row, .width = sample_width, .height = band},
                               sample_progress);
