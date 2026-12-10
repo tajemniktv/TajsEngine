@@ -68,6 +68,10 @@ void content_entries(fs::path const& root) {
             "history follows renamed folders");
     require(browser.navigate_history(false) && browser.navigate(moved) && !browser.navigate_history(true),
             "a new visit after going back discards forward history");
+    browser.select(identity, {}, false, false);
+    auto const selected = browser.single_selection();
+    browser.reset_selection();
+    require(selected == identity && !browser.single_selection(), "single selection snapshots survive selection changes");
     fs::rename(moved, nested);
 }
 } // namespace

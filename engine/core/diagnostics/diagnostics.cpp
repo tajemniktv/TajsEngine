@@ -6,6 +6,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <memory_resource>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -118,14 +119,48 @@ Event make_event(EventKind kind, Category category, std::string_view label, std:
 void set_detail(Event& event, std::string_view detail) noexcept { event.text_truncated |= copy_text(event.detail, detail); }
 void set_unit(Event& event, std::string_view unit) noexcept { event.text_truncated |= copy_text(event.unit, unit); }
 
+namespace {
+class HistoryStorage final : public std::pmr::memory_resource {
+public:
+    RecorderStorage read(std::size_t implementation_bytes) const {
+        std::lock_guard lock(mutex_);
+        return {implementation_bytes, live_, peak_, allocations_};
+    }
+
+private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+        std::lock_guard lock(mutex_);
+        auto* const     result = std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        live_ += bytes;
+        peak_ = std::max(peak_, live_);
+        ++allocations_;
+        return result;
+    }
+
+    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override {
+        std::lock_guard lock(mutex_);
+        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
+        live_ -= bytes;
+    }
+
+    bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override { return this == &other; }
+
+    mutable std::mutex mutex_;
+    std::size_t        live_ = 0;
+    std::size_t        peak_ = 0;
+    std::size_t        allocations_ = 0;
+};
+} // namespace
+
 struct Recorder::Impl {
     explicit Impl(bool background) : background_collection(background) {}
     mutable std::mutex                                                   consumer_mutex;
     Settings                                                             settings;
     detail::StagingQueue<Event, Recorder::event_staging_capacity>        event_queue;
     detail::StagingQueue<FrameSummary, Recorder::frame_staging_capacity> frame_queue;
-    std::vector<Event>                                                   events;
-    std::vector<FrameSummary>                                            frames;
+    HistoryStorage                                                       history_storage;
+    std::pmr::vector<Event>                                              events{&history_storage};
+    std::pmr::vector<FrameSummary>                                       frames{&history_storage};
     std::size_t                                                          event_head = 0;
     std::size_t                                                          event_size = 0;
     std::size_t                                                          frame_head = 0;
@@ -241,9 +276,9 @@ Recorder::Recorder(Settings const& settings, bool background_collection) : impl_
 Recorder::~Recorder() = default;
 void Recorder::configure(Settings const& settings) {
     validate_settings(settings);
-    std::vector<Event>        events(settings.event_capacity);
-    std::vector<FrameSummary> frames(settings.frame_capacity);
-    std::lock_guard           consumer_lock(impl_->consumer_mutex);
+    std::pmr::vector<Event>        events(settings.event_capacity, &impl_->history_storage);
+    std::pmr::vector<FrameSummary> frames(settings.frame_capacity, &impl_->history_storage);
+    std::lock_guard                consumer_lock(impl_->consumer_mutex);
     impl_->drain();
     auto const retained_events = std::min(events.size(), impl_->event_size);
     auto const retained_frames = std::min(frames.size(), impl_->frame_size);
@@ -271,6 +306,7 @@ void Recorder::configure(Settings const& settings) {
     impl_->measure.store(settings.measure_observer_cost, std::memory_order_relaxed);
     impl_->generation.fetch_add(1, std::memory_order_relaxed);
 }
+RecorderStorage Recorder::storage() const { return impl_->history_storage.read(sizeof(Impl)); }
 Settings Recorder::settings() const {
     std::lock_guard lock(impl_->consumer_mutex);
     return impl_->settings;

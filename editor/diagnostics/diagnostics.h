@@ -47,6 +47,7 @@ struct DiagnosticsView {
     diagnostics::SessionProgress                                      session;
     scene::DiagnosticsSettings                                        settings;
     platform::ProcessMetrics                                          process;
+    std::optional<diagnostics::RecorderStorage>                       recorder_storage;
     platform::SystemLoad                                              system;
     graphics::VendorTelemetrySnapshot                                 vendor;
     std::optional<graphics::VideoMemoryBudget>                        local_memory;

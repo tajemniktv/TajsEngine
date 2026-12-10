@@ -1,14 +1,18 @@
 """CPU-only contracts for analysis of existing instrumentation-cost runs."""
 
 import copy
+from contextlib import redirect_stderr
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "profiling"))
+import cpu_observer_study
 from diagnostics_tools import sha256
 from overhead_study import CONDITIONS, project_identities, summarize
 
@@ -214,6 +218,34 @@ class OverheadStudyTest(unittest.TestCase):
             del report["exe_sha256"]
             with self.assertRaisesRegex(ValueError, "must record"):
                 summarize(report, 1, 3, recorded_executable_identity=True)
+
+
+class CpuObserverStudyTest(unittest.TestCase):
+    def test_unbalanced_trial_count_is_rejected(self):
+        argv = ["study", "--exe", "engine.exe", "--tracy-capture", "capture.exe", "--out", "study-output", "--trials", "7"]
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as ex:
+                cpu_observer_study.main()
+        self.assertEqual(ex.exception.code, 2)
+        self.assertIn("multiple of 6", stderr.getvalue())
+
+    def test_trace_file_and_client_exit_are_distinct(self):
+        for exit_code, trace_saved, expected in ((7, True, "exited with status 7"), (0, False, "No Tracy capture")):
+            with self.subTest(exit=exit_code, trace=trace_saved), tempfile.TemporaryDirectory() as directory:
+                dest = Path(directory)
+                if trace_saved:
+                    (dest / "01-tracy.tracy").write_bytes(b"partial trace")
+                with patch.object(cpu_observer_study.subprocess, "Popen") as popen, \
+                     patch.object(cpu_observer_study.subprocess, "run") as process:
+                    popen.return_value.wait.return_value = exit_code
+                    popen.return_value.poll.return_value = exit_code
+                    process.return_value.stdout = json.dumps({
+                        "mode": "tracy", "workload": "cpu_scope_pair",
+                        "tracy_connected": True, "native_collection": "synchronous",
+                    })
+                    process.return_value.stderr = ""
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        cpu_observer_study.run("engine.exe", "capture.exe", dest, 1, "tracy", "cpu_scope_pair")
 
 
 if __name__ == "__main__":
