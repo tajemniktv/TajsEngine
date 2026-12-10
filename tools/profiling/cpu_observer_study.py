@@ -16,17 +16,26 @@ def run(exe, capture, out, trial, mode, workload):
     trace = out / f"{trial:02}-{mode}.tracy"
     log = out / f"{trial:02}-{mode}-client.log"
     with log.open("wb") as stream:
-        client = subprocess.Popen([capture, "-a", "127.0.0.1", "-o", trace], stdout=stream, stderr=stream) if mode == "tracy" else None
+        client = None
+        if mode == "tracy":
+            client = subprocess.Popen([capture, "-a", "127.0.0.1", "-o", trace],
+                                      stdout=stream, stderr=stream, shell=False)
         try:
             proc = subprocess.run([exe, "--diagnostics-probe", "--overhead", mode, workload],
-                                  capture_output=True, encoding="utf-8", timeout=30)
+                                  shell=False, capture_output=True, encoding="utf-8", timeout=30)
             (out / f"{trial:02}-{mode}.stderr.txt").write_text(proc.stderr, encoding="utf-8")
             proc.check_returncode()
             result = json.loads(proc.stdout)
             if result["mode"] != mode or result["workload"] != workload or result["tracy_connected"] != (client is not None):
                 raise ValueError(f"{mode}: unexpected observer state")
-            if client is not None and (client.wait(timeout=20) or not trace.is_file() or trace.stat().st_size == 0):
-                raise RuntimeError(f"No Tracy capture was written; see {log}")
+            if result.get("native_collection") != "synchronous":
+                raise ValueError(f"{mode}: expected a synchronous native recorder; use the updated engine build")
+            if client is not None:
+                exit_code = client.wait(timeout=20)
+                if exit_code != 0:
+                    raise RuntimeError(f"Tracy capture client exited with status {exit_code}; see {log}")
+                if not trace.is_file() or trace.stat().st_size == 0:
+                    raise RuntimeError(f"No Tracy capture was written; see {log}")
         finally:
             if client is not None and client.poll() is None:
                 client.kill()
@@ -49,9 +58,11 @@ def main():
     parser.add_argument("--trials", type=int, default=6)
     parser.add_argument("--workload", choices=WORKLOADS, action="append", help="Repeat to select more than one; default all")
     args = parser.parse_args()
-    if not 3 <= args.trials <= 30:
-        parser.error("--trials must be 3 to 30")
+    if not 6 <= args.trials <= 30 or args.trials % 6:
+        parser.error("--trials must be a multiple of 6 from 6 to 30")
     exe, capture, out = args.exe.resolve(strict=True), args.tracy_capture.resolve(strict=True), args.out.resolve()
+    if any(path.suffix.lower() != ".exe" or not path.is_file() for path in (exe, capture)):
+        parser.error("--exe and --tracy-capture must name existing Windows executables")
     out.mkdir(parents=True, exist_ok=False)
     with exe.open("rb") as file:
         sha = hashlib.file_digest(file, "sha256").hexdigest()

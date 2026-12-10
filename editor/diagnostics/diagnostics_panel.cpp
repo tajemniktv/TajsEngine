@@ -284,7 +284,7 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
     if (auto const& storage = state.recorder_storage) {
         row(rows, L"Recorder and staging", bytes(storage->implementation_bytes));
         row(rows, L"History live / peak", bytes(storage->history_live_bytes) + L" / " + bytes(storage->history_peak_bytes));
-        row(rows, L"History allocation requests", std::to_wstring(storage->history_allocations));
+        row(rows, L"History allocation requests (cumulative)", std::to_wstring(storage->history_allocations));
     } else {
         row(rows, L"Recorder storage", L"Not recorded");
     }

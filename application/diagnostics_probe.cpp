@@ -30,12 +30,12 @@ int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
         throw std::invalid_argument("Overhead mode must be control, native or tracy.");
     if (!tajs::platform::diagnostics::install_native_clock())
         throw std::runtime_error("Could not install the native diagnostics clock");
-    auto& source = recorder();
-    auto  settings = source.settings();
+    Settings settings;
     settings.enabled = native;
     settings.tracy_cpu = connected;
     settings.measure_observer_cost = native;
-    source.configure(settings);
+    // Time the same explicit drain in every condition, with no background collector.
+    Recorder                                       source(settings);
     std::optional<tajs::application::TracyRuntime> runtime;
     if (connected) {
         if (!tracy_compiled())
@@ -60,7 +60,10 @@ int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
         for (unsigned index = 0; index < operations; ++index) {
             auto const begin = publish_frame ? now() : 0;
             {
-                TAJS_PROFILE_SCOPE("Probe.ObserverWork");
+#if defined(TAJS_TRACY_ENABLED)
+                ZoneNamedN(observer_zone, "Probe.ObserverWork", source.tracy_enabled());
+#endif
+                Scope scope("Probe.ObserverWork", Category::General, 0, EventKind::CpuSpan, &source);
                 checksum = (checksum ^ (index + 1U)) * 1099511628211ULL;
             }
             if (publish_frame) {
@@ -70,7 +73,11 @@ int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
                 frame.begin = begin;
                 frame.end = now();
                 source.publish(frame);
-                frame_mark();
+#if defined(TAJS_TRACY_ENABLED)
+                if (source.tracy_enabled()) {
+                    tracy::Profiler::SendFrameMark(nullptr);
+                }
+#endif
             }
         }
         auto const produced = now();
@@ -87,11 +94,11 @@ int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
     }
     auto const              end_stats = source.statistics();
     constexpr std::uint64_t total = operations * (warmup_batches + measured_batches);
-    if (end_stats.event_queue_overflows != start_stats.event_queue_overflows ||
+    if (end_stats.collector_interval_ms != 0 || end_stats.event_queue_overflows != start_stats.event_queue_overflows ||
         end_stats.frame_queue_overflows != start_stats.frame_queue_overflows ||
         end_stats.events_published - start_stats.events_published != (native ? 2 * total : 0) ||
         end_stats.frames_published - start_stats.frames_published != (native && publish_frame ? total : 0))
-        throw std::runtime_error("Unexpected lost scope publications during measurement.");
+        throw std::runtime_error("Unexpected collection mode or lost publications during measurement.");
     auto const                      end_process = tajs::platform::ProcessMetricsSampler{}.sample();
     auto const                      storage = source.storage();
     tajs::document_json::Json const result{{"workload", publish_frame ? "cpu_scope_and_frame" : "cpu_scope_pair"},
@@ -100,6 +107,7 @@ int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
                                                               : "control"},
                                            {"iterations_per_batch", operations},
                                            {"warmup_batches", warmup_batches},
+                                           {"native_collection", "synchronous"},
                                            {"producer_ns_per_iteration", samples},
                                            {"including_drain_ns_per_iteration", including_drain},
                                            {"checksum", checksum},
@@ -211,7 +219,8 @@ int tajs::application::run_diagnostics_probe(int argc, wchar_t** argv) {
         if ((argc == 3 || argc == 4) && std::wstring_view(argv[1]) == L"--overhead")
             return measure_overhead(argv[2], argc == 4 ? std::wstring_view(argv[3]) : L"cpu_scope_pair");
         if (argc != 2) {
-            std::cerr << "Usage: TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY or --overhead MODE\n";
+            std::cerr << "Usage: TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n"
+                         "       TajsEngine --diagnostics-probe --overhead {control|native|tracy} [cpu_scope_pair|cpu_scope_and_frame]\n";
             return 2;
         }
         TracyRuntime tracy;

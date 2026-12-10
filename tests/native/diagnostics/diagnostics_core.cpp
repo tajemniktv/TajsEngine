@@ -656,9 +656,12 @@ TEST(DiagnosticsCore, RecorderStorage) {
     Settings settings;
     settings.event_capacity = 32;
     settings.frame_capacity = 32;
-    Recorder   source(settings);
-    auto const initial = source.storage();
-    require(initial.implementation_bytes > 0 && initial.history_live_bytes == 32 * (sizeof(Event) + sizeof(FrameSummary)) &&
+    Recorder       source(settings);
+    auto const     initial = source.storage();
+    constexpr auto staging_payload_bytes =
+        Recorder::event_staging_capacity * sizeof(Event) + Recorder::frame_staging_capacity * sizeof(FrameSummary);
+    require(initial.implementation_bytes >= staging_payload_bytes &&
+                initial.history_live_bytes == 32 * (sizeof(Event) + sizeof(FrameSummary)) &&
                 initial.history_peak_bytes == initial.history_live_bytes && initial.history_allocations == 2,
             "The recorder must account for its initial requested storage.");
     source.publish(make_event(EventKind::Instant, Category::General, "storage"));
