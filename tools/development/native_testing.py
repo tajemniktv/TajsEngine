@@ -30,9 +30,13 @@ def ctest_command(build: Path, labels: list[str], pattern: str | None = None) ->
     return command
 
 
-def discover(command: list[str], env: dict[str, str] | None = None) -> list[dict]:
+def discover(command: list[str], env: dict[str, str] | None = None,
+             *, evidence_dir: Path | None = None) -> list[dict]:
     result = subprocess.run([*command, "--show-only=json-v1"], cwd=ROOT, env=env, encoding="utf-8",
                             errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if evidence_dir is not None:
+        (evidence_dir / "ctest-discovery.json").write_text(result.stdout, encoding="utf-8")
+        (evidence_dir / "ctest-discovery.log").write_text(result.stderr, encoding="utf-8")
     if result.returncode:
         raise RuntimeError(f"CTest discovery exited {result.returncode}: {result.stderr.strip()}")
     tests = json.loads(result.stdout)["tests"]
