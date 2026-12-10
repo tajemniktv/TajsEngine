@@ -4,20 +4,18 @@ TajsEngine is a standalone Direct3D 12 editor for real-time rendering experiment
 the passes that produce its image.
 
 Scenes use **TajsECS**, the engine's dependency-free C++23 entity/component storage. Levels, linked Compositions, editor previews, and
-offscreen rendering share the same native world model. See the [TajsECS guide](docs/tajs-ecs.md) for API examples, lifetime contracts,
+offscreen rendering share the same native world model. See the [TajsECS guide](docs/reference/tajs-ecs.md) for API examples, lifetime contracts,
 extension points, and the portable core build.
 
-The [renderer port](docs/renderer-port.md) describes the native primary, lighting, transparency, and reconstruction paths and their
-current limits. See [visibility and device capabilities](docs/visibility-pipeline.md), [source import contracts](docs/asset-import-formats.md),
-[sky and terrain](docs/terrain-and-sky.md), and [frame-generation presentation](docs/frame-generation.md) for their implementation boundaries.
-The [expansion validation record](docs/engine-expansion-validation.md) reports the recovered continuation's builds, source corpora,
-hardware and editor checks, with separate implementation and qualification gaps. The
-[earlier authoring verification record](docs/renderer-authoring-validation.md) retains its original workflow and capture evidence.
+The [renderer port](docs/reference/renderer-port.md) describes the native primary, lighting, transparency, and reconstruction paths and their
+current limits. See [visibility and device capabilities](docs/reference/visibility-pipeline.md), [source import contracts](docs/reference/asset-import-formats.md),
+[sky and terrain](docs/guides/terrain-and-sky.md), and [frame-generation presentation](docs/reference/frame-generation.md) for their implementation boundaries.
+Start at the [documentation index](docs/README.md) for architecture, guides, technical reference, and validation evidence.
 
 ## Build on Windows x64
 
 Use CMake 4.4 or newer, Ninja, the Windows SDK, and the Visual Studio C++ tools. Configure downloads verified, pinned Agility SDK, Slang,
-and DXC archives into the project-local graphics cache. See the [toolchain reference](docs/toolchain.md) for an offline cache setup.
+and DXC archives into the project-local graphics cache. See the [toolchain reference](docs/guides/toolchain.md) for an offline cache setup.
 Run the following commands in a Visual Studio x64 Developer PowerShell.
 
 ```powershell
@@ -84,8 +82,8 @@ Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%
 preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene
 restores its authored visibility. Hiding a parent hides its subtree.
 
-The workspace and detached asset editors share a D3D12 device. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and
-the [TajsUI reference](docs/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
+The workspace and detached asset editors share a D3D12 device. See the [Editor documentation](docs/editor/README.md) for editing behavior and
+the [TajsUI reference](docs/reference/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
 
 The Level viewport renders scene and camera changes immediately and continues unfinished refinement. A settled view reuses its completed
 image while menus and other UI present. VSync is enabled by default. Use the Editor tab in Settings to cap each editor window's
@@ -109,13 +107,13 @@ For repeatable captures, run the offscreen mode. It uses the saved camera and ac
 ctest --test-dir cmake-build-clang-debug --output-on-failure
 ```
 
-Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/lab-benchmarks.md#capture-reports) with the
+Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/validation/lab-benchmarks.md#capture-reports) with the
 effective providers, pass execution, timings, and artifact paths.
 
 Use `--open FILE` to open a project or native level. Captures require an explicit input. A `.tproject` selects its startup level, and
 `--all-levels` captures the project's levels. Import supported model sources through the Content Browser to create native assets that work even after
 moving the original source. The Lab's native textured level shows two placements of one
-mesh. [Asset and level authoring](docs/asset-authoring.md)
+mesh. [Asset and level authoring](docs/guides/asset-authoring.md)
 
 Use `--list-properties` to discover keys for file-based authoring and `--open FILE --list-entities` to inspect resolved entity IDs. Repeat
 `--set-property` and `--reset-property` to apply a batch before writing the result.
@@ -124,7 +122,7 @@ Use `--list-properties` to discover keys for file-based authoring and `--open FI
 .\cmake-build-clang-release\TajsEngine.exe --open .\Study\Content\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-level .\Study\Content\Levels\Main.tlevel
 ```
 
-See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.
+See [file-based authoring](docs/guides/editor-ui.md#file-based-authoring) for supported keys and value formats.
 
 Use **Save All** to persist pending Level, asset, and project edits together. **Reimport** refreshes matching source assets while preserving
 their IDs, authored material edits, and instance overrides. Structural hierarchy changes require an explicit Preserve or Replace choice.
@@ -152,7 +150,7 @@ samples. The bounce limit truncates transport, and ray texture sampling uses mip
 
 The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors** and **Surface IDs** show the camera surface inputs used by
 temporal antialiasing. The viewport shows the active output provider and reports
-fallbacks. [Repeatable Lab benchmarks](docs/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a
+fallbacks. [Repeatable Lab benchmarks](docs/validation/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a
 larger scene.
 
 ```powershell
@@ -171,13 +169,13 @@ features or incompatible views. The SDK's selected provider determines the suppo
 
 ### Imported assets
 
-See [Author materials](docs/materials.md) for texture channels, inheritance, and scene format options.
+See [Author materials](docs/guides/materials.md) for texture channels, inheritance, and scene format options.
 
 glTF/GLB imports retain animation, skins, morph targets, material variants, primitive topology, compression, and supported source material
 properties. FBX includes native clips, skins, and morphs; Blender uses an installed Blender evaluator for an active-frame snapshot. PBRT v4
 has a native, explicitly bounded RGB scene converter. Texture formats include PNG/JPEG, TGA, documented DDS variants, Basis/KTX2, WebP,
 Radiance HDR, OpenEXR, and PFM. Opaque, masked, and alpha-blended coverage are separate from physical transmission.
-See [source import contracts](docs/asset-import-formats.md) for exact format boundaries and conversion diagnostics.
+See [source import contracts](docs/reference/asset-import-formats.md) for exact format boundaries and conversion diagnostics.
 
 Material bindings support 16,383 usable typed texture views in the extended table or 92 in the bounded Tier 1 table, in addition to one
 reserved fallback view. Direct heap indexing and GPU descriptor copies are selected from the adapter's queried capabilities. Material
@@ -186,4 +184,4 @@ through the same Level and Composition model. Software ray shadows and reference
 Zero-area point/line primitives use raster primary visibility; a requested full-ray reference explicitly reports this fallback.
 
 `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU
-validation when Windows Graphics Tools is installed. See the [renderer and project notes](docs/architecture.md) for implementation details.
+validation when Windows Graphics Tools is installed. See the [architecture](docs/architecture.md) for implementation details.

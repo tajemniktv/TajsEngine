@@ -15,4 +15,4 @@ The project descriptor supplies common renderer settings. For reproducible Path 
 
 `Content/Levels` contains `.tlevel` files. Reusable meshes, materials, textures, and compositions are `.tasset` files under `Content/`. `Bulk/` contains the corresponding content-addressed geometry and image payloads. Keep those directories with the descriptor when copying the project. `Sources/Textured.gltf` is available for reimport. Native placements use their saved payloads when the source is unavailable.
 
-Run the [Lab benchmark](../../docs/lab-benchmarks.md) for reproducible comparisons. CTest uses its own checked-in rendering project under `tests/fixtures/rendering`.
+Run the [Lab benchmark](../../docs/validation/lab-benchmarks.md) for reproducible comparisons. CTest uses its own checked-in rendering project under `tests/fixtures/rendering`.

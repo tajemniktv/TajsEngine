@@ -11,15 +11,17 @@
 - Reuse the matching CMake preset build directories. Use `development` for normal editor dogfooding and separate
   disposable coverage/ASan instrumentation for qualification. Keep Development persistent, use --keep-build only
   when a validation tree needs reuse, and keep evidence in .codex/artifacts independently of build trees.
-  Preview cleanup and never remove active IDE/build trees. See the [validation guide](docs/development-validation.md)
-  and [toolchain guide](docs/toolchain.md).
-- Use `docs/` for project documentation.
-- Follow [the coding standard](docs/coding-standard.md). Let the pinned clang-format handle presentation; do not spend
+  Preview cleanup and never remove active IDE/build trees. See the [validation guide](docs/validation/development-validation.md)
+  and [toolchain guide](docs/guides/toolchain.md).
+- Start at the [documentation index](docs/README.md). Architecture pages describe ownership, interfaces, and invariants.
+  When a change alters a contract, update its owning architecture page in the same change. Put procedures and evidence
+  in the guides and validation sections, not in architecture pages.
+- Follow [the coding standard](docs/guides/coding-standard.md). Let the pinned clang-format handle presentation; do not spend
   time manually aligning code or reformat unrelated files.
-- Prefer the [development CLI](docs/development-validation.md): `python tools/tajs.py format --files <paths>` for
+- Prefer the [development CLI](docs/validation/development-validation.md): `python tools/tajs.py format --files <paths>` for
   intentional formatting, and `check-format` / `analyze` for scoped checks. The CLI delegates to the existing pinned
   quality tooling. Reconfigure the appropriate preset if `compile_commands.json` is missing. Run relevant builds and
-  tests; report validation gaps. For performance investigations, follow the [diagnostics guide](docs/diagnostics.md)
+  tests; report validation gaps. For performance investigations, follow the [diagnostics guide](docs/guides/diagnostics.md)
   and retain comparable workload and build identities.
 - Treat inspection findings as evidence, not instructions. Verify suspected defects, preserve semantics, exception
   safety, ownership, ABI/GPU layout and performance-sensitive code. Never batch-apply semantic cleanups or modify
@@ -29,7 +31,7 @@
 
 - Understand the requested outcome, reuse or create an issue when useful, implement, validate, and record the result.
   Use the [development board](https://github.com/users/tajemniktv/projects/8/views/1) and
-  [lightweight workflow](docs/development-workflow.md) for substantive work. Small fixes need no separate issue.
+  [lightweight workflow](docs/guides/development-workflow.md) for substantive work. Small fixes need no separate issue.
 - Search relevant issues before substantive changes. Use Status; assign native Type only when
   one of the defined types fits, otherwise leave it unset. Set Area in Project #8 when useful. Follow the workflow
   for the temporary Work type mirror, consolidation and dependencies. Treat historical evidence as scoped to its
