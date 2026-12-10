@@ -28,6 +28,9 @@ public struct GpuAdvancedMaterial
     public float4 medium_inside_scattering;
     public float4 medium_outside_absorption;
     public float4 medium_outside_scattering;
+    public float4 masked_color_roughness;
+    public float4 masked_factors;
+    public uint4 masked_maps;
 };
 
 // Source SceneInstance rows are shared by raster, visibility reconstruction,
@@ -79,6 +82,35 @@ float4 layer_sample(uint binding, LayerCoordinates coordinates)
     }
     return coordinates.explicit_gradients ? sample_material_texture_grad(binding, uv,
             texture_uv(binding, coordinates.dx), texture_uv(binding, coordinates.dy)) : sample_material_texture(binding, uv);
+}
+
+public struct MaskedSurfaceSample
+{
+    public float weight;
+    public float3 color;
+    public float2 roughness_metallic;
+};
+
+public MaskedSurfaceSample sample_masked_surface(GpuAdvancedMaterial material, float4 uv, bool trace,
+        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+{
+    MaskedSurfaceSample result = {};
+    if (material.masked_maps.x != 0u)
+    {
+        const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
+        result.weight = saturate(layer_sample(material.masked_maps.x, coordinates).r);
+        result.color = material.masked_color_roughness.rgb * layer_sample(material.masked_maps.y, coordinates).rgb;
+        result.roughness_metallic = saturate(float2(material.masked_color_roughness.w, material.masked_factors.x) *
+                layer_sample(material.masked_maps.z, coordinates).gb);
+    }
+    return result;
+}
+
+public float3 blend_masked_normal(float3 base_normal, float3 overlay_normal, float weight)
+{
+    const float3 mixed = lerp(base_normal, overlay_normal, weight);
+    const float length_squared = dot(mixed, mixed);
+    return length_squared > 1e-12 ? mixed * rsqrt(length_squared) : base_normal;
 }
 
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,

@@ -1,4 +1,5 @@
 #include "engine/assets/terrain.h"
+#include "engine/assets/asset_database.h"
 
 #include <algorithm>
 #include <bit>
@@ -126,7 +127,7 @@ bool finite_point(TerrainStrokePoint const& point) { return std::isfinite(point[
 void validate_brush(TerrainBrush const& brush) {
     if (!std::isfinite(brush.x_m) || !std::isfinite(brush.z_m) || !std::isfinite(brush.radius_m) || brush.radius_m <= 0.0F ||
         !std::isfinite(brush.strength_m) || brush.strength_m < 0.0F || !std::isfinite(brush.target_height_m) ||
-        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::Slope) {
+        brush.mode < TerrainBrushMode::Raise || brush.mode > TerrainBrushMode::ErasePaint) {
         throw std::invalid_argument("A terrain brush needs a finite center, positive radius, and nonnegative strength.");
     }
     if (brush.mode == TerrainBrushMode::Slope &&
@@ -309,6 +310,9 @@ std::vector<TerrainStrokePoint> stroke_dabs(TerrainBrush const& brush, std::span
 } // namespace
 
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
+    if (brush.mode == TerrainBrushMode::Paint || brush.mode == TerrainBrushMode::ErasePaint) {
+        throw std::invalid_argument("Paint strokes require a terrain material layer.");
+    }
     validate_terrain(source);
     validate_brush(brush);
     auto next = source;
@@ -323,8 +327,9 @@ bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
     return true;
 }
 
-bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
-                           std::span<std::size_t const> breaks) {
+namespace {
+std::vector<TerrainStrokePoint> bounded_stroke_dabs(TerrainSource const& source, TerrainBrush const& brush,
+                                                    std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks) {
     validate_terrain(source);
     validate_brush(brush);
     if (points.empty() || points.size() > 4096U || !std::ranges::all_of(points, finite_point)) {
@@ -354,11 +359,21 @@ bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std
         dab.z_m = point[1];
         samples += brush_bounds(source, dab).samples;
         if (samples > 64U * 1024U * 1024U) {
-            throw std::invalid_argument("The stroke covers too many height samples; split it into shorter strokes.");
+            throw std::invalid_argument("The stroke covers too many samples; split it into shorter strokes.");
         }
     }
-    auto next = source;
-    bool changed = false;
+    return dabs;
+}
+} // namespace
+
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
+                           std::span<std::size_t const> breaks) {
+    if (brush.mode == TerrainBrushMode::Paint || brush.mode == TerrainBrushMode::ErasePaint) {
+        throw std::invalid_argument("Paint strokes require a terrain material layer.");
+    }
+    auto const dabs = bounded_stroke_dabs(source, brush, points, breaks);
+    auto       next = source;
+    bool       changed = false;
     for (auto const& point : dabs) {
         auto dab = brush;
         dab.x_m = point[0];
@@ -373,5 +388,55 @@ bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std
         source = std::move(next);
     }
     return changed;
+}
+
+bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source, TerrainBrush const& brush,
+                          std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks) {
+    if (!(brush.paint_strength >= 0.F && brush.paint_strength <= 1.F) ||
+        (brush.mode != TerrainBrushMode::Paint && brush.mode != TerrainBrushMode::ErasePaint)) {
+        throw std::invalid_argument("Terrain paint strength must be between zero and one.");
+    }
+    TerrainSource const grid{
+        .columns = paint.columns, .rows = paint.rows, .width_m = source.width_m, .depth_m = source.depth_m, .heights = {}};
+    auto const dabs = bounded_stroke_dabs(grid, brush, points, breaks);
+    auto const count = static_cast<std::size_t>(grid.columns) * grid.rows;
+    if (!paint.weights.empty() && paint.weights.size() != count) {
+        throw std::invalid_argument("The paint mask does not match its grid.");
+    }
+    std::vector<float> work(count, 0.F);
+    std::ranges::copy(paint.weights, work.begin());
+    float const amount = (brush.mode == TerrainBrushMode::Paint ? 255.F : -255.F) * brush.paint_strength;
+    for (auto const& point : dabs) {
+        auto dab = brush;
+        dab.x_m = point[0];
+        dab.z_m = point[1];
+        auto const bounds = brush_bounds(grid, dab);
+        if (!bounds.samples) {
+            continue;
+        }
+        for (unsigned z = bounds.first_z; z <= bounds.end_z; ++z) {
+            for (unsigned x = bounds.first_x; x <= bounds.end_x; ++x) {
+                double const dx = (static_cast<double>(x) / (grid.columns - 1U) - .5) * grid.width_m - dab.x_m;
+                double const dz = (static_cast<double>(z) / (grid.rows - 1U) - .5) * grid.depth_m - dab.z_m;
+                auto const   distance2 = (dx * dx + dz * dz) / (static_cast<double>(brush.radius_m) * brush.radius_m);
+                auto const   falloff = std::max(0.0, 1.0 - distance2);
+                work[static_cast<std::size_t>(z) * grid.columns + x] += amount * static_cast<float>(falloff * falloff);
+            }
+        }
+    }
+    std::vector<std::uint8_t> weights(count);
+    std::ranges::transform(work, weights.begin(),
+                           [](float value) { return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.F, 255.F))); });
+    if (std::ranges::none_of(weights, [](auto value) { return value != 0; })) {
+        weights.clear();
+    }
+    if (weights == paint.weights) {
+        return false;
+    }
+    auto next = paint;
+    next.weights = std::move(weights);
+    rebuild_painted_mesh_mask(next);
+    paint = std::move(next);
+    return true;
 }
 } // namespace tajs::assets

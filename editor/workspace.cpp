@@ -699,13 +699,15 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     if (level && level->terrain_sculpt_available) {
-        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope"};
+        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint"};
         float const          width = sculpt ? std::min(370.F, available) : 90.F;
         bool const           flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
         bool const           cutout =
             level->terrain_brush.mode == assets::TerrainBrushMode::Cut || level->terrain_brush.mode == assets::TerrainBrushMode::Fill;
-        auto const  columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
-        auto const  rows = (modes.size() + columns - 1U) / columns;
+        bool const  painting = level->terrain_brush.mode == assets::TerrainBrushMode::Paint;
+        auto const  max_columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
+        auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
+        auto const  columns = (modes.size() + rows - 1U) / rows;
         float const field_top = 35.F + 25.F * static_cast<float>(rows);
         float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
         float const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
@@ -748,26 +750,38 @@ void Workspace::State::build_viewport(Item& root) {
                 if (mode == assets::TerrainBrushMode::Slope) {
                     tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
                 }
+                if (mode == assets::TerrainBrushMode::Paint) {
+                    tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
+                }
             }
             auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
                 auto const key = "viewport.terrain." + id;
                 label(terrain, key + ".label", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 13.F}, name);
                 bounds.y += 14.F;
                 bounds.height = 21.F;
-                edit_field(terrain, key, bounds, name, scene::format_distance_meters(level->terrain_brush.*member, meters),
-                           [this, level, member](std::wstring next) {
-                               float const value = scene::parse_distance_meters(utf8(next));
-                               if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
-                                   (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
-                                   throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
-                               }
-                               level->terrain_brush.*member = value;
-                               request();
-                           });
+                bool const weight = member == &assets::TerrainBrush::paint_strength;
+                edit_field(
+                    terrain, key, bounds, name,
+                    weight ? number(level->terrain_brush.*member) : scene::format_distance_meters(level->terrain_brush.*member, meters),
+                    [this, level, member, weight](std::wstring next) {
+                        float const value = weight ? scene::parse_finite_number(utf8(next)) : scene::parse_distance_meters(utf8(next));
+                        if (weight && (value < 0.F || value > 1.F)) {
+                            throw std::invalid_argument("Enter a paint weight between zero and one.");
+                        }
+                        if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
+                            (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
+                            throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+                        }
+                        level->terrain_brush.*member = value;
+                        request();
+                    });
             };
             float const field_width = (width - 12.F) * .5F;
             field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
-            if (!cutout) {
+            if (painting) {
+                field("paint_strength", L"Paint weight", &assets::TerrainBrush::paint_strength,
+                      {.x = 9.F + field_width, .y = field_top, .width = field_width});
+            } else if (!cutout) {
                 field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
                       {.x = 9.F + field_width, .y = field_top, .width = field_width});
             }

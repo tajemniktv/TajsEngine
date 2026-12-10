@@ -34,8 +34,11 @@ struct GpuAdvancedMaterial {
     DirectX::XMFLOAT4             medium_inside_scattering{};  // Sigma_s RGB, oriented relative IOR (zero = legacy).
     DirectX::XMFLOAT4             medium_outside_absorption{}; // Sigma_a RGB, HG g.
     DirectX::XMFLOAT4             medium_outside_scattering{}; // Sigma_s RGB, reserved.
+    DirectX::XMFLOAT4             masked_color_roughness{};    // Linear color RGB, perceptual roughness.
+    DirectX::XMFLOAT4             masked_factors{};            // Metallic, normal scale, two reserved.
+    std::array<std::uint32_t, 4U> masked_maps{};               // Linear red mask, color, packed roughness/metallic, normal.
 };
-static_assert(sizeof(GpuAdvancedMaterial) == 160U && alignof(GpuAdvancedMaterial) == 4U);
+static_assert(sizeof(GpuAdvancedMaterial) == 208U && alignof(GpuAdvancedMaterial) == 4U);
 static_assert(offsetof(GpuAdvancedMaterial, maps) == 32U);
 static_assert(offsetof(GpuAdvancedMaterial, scatter_retroreflection) == 48U);
 static_assert(offsetof(GpuAdvancedMaterial, multiscatter_color) == 64U);
@@ -44,4 +47,6 @@ static_assert(offsetof(GpuAdvancedMaterial, medium_inside_absorption) == 96U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_inside_scattering) == 112U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_outside_absorption) == 128U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_outside_scattering) == 144U);
+static_assert(offsetof(GpuAdvancedMaterial, masked_color_roughness) == 160U);
+static_assert(offsetof(GpuAdvancedMaterial, masked_maps) == 192U);
 } // namespace tajs::renderer

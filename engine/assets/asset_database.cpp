@@ -1,4 +1,5 @@
 #include "engine/assets/asset_database.h"
+#include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
 
@@ -133,6 +134,17 @@ void check_payload(AssetPayload const& payload) {
     std::visit(
         []<class T>(T const& asset) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
+                if (auto const& paint = asset.paint) {
+                    if (!paint->material || paint->columns < 2U || paint->rows < 2U || paint->columns > 1025U || paint->rows > 1025U ||
+                        (paint->weights.empty()
+                             ? static_cast<bool>(paint->mask)
+                             : !paint->mask || paint->weights.size() != static_cast<std::size_t>(paint->columns) * paint->rows) ||
+                        std::ranges::any_of(asset.primitives, [](auto const& primitive) {
+                            return !primitive.mesh || (primitive.mesh->texcoord_mask & 2U) == 0U;
+                        })) {
+                        throw std::invalid_argument("A painted mesh needs a material, valid weights and UV1.");
+                    }
+                }
                 if (asset.terrain) {
                     validate_terrain(*asset.terrain);
                     auto const& source = *asset.terrain;
@@ -287,6 +299,9 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         }
     }
     if (auto const* mesh = record.get<StaticMeshAsset>()) {
+        if (mesh->paint && !is_material(require_input(mesh->paint->material))) {
+            throw std::invalid_argument("A painted mesh layer must reference a material or material instance.");
+        }
         for (auto const& slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
                 throw std::invalid_argument("A mesh slot must reference a material or material instance.");
@@ -437,6 +452,15 @@ std::uint64_t next_revision(std::uint64_t const current) {
 }
 } // namespace
 
+void rebuild_painted_mesh_mask(PaintedMeshSurface& paint) {
+    if (paint.weights.empty()) {
+        paint.mask.reset();
+    } else {
+        paint.mask =
+            std::make_shared<ImageAsset const>(ImageAsset{platform::encode_grayscale_tga({paint.columns, paint.rows}, paint.weights)});
+    }
+}
+
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset) {
     if (asset.collision == SharedCollision::None || asset.primitives.empty()) {
         return std::nullopt;
@@ -537,6 +561,9 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         }
     };
     if (auto const* mesh = get<StaticMeshAsset>()) {
+        if (mesh->paint) {
+            ids.push_back(mesh->paint->material);
+        }
         for (auto const& slot : mesh->slots) {
             ids.push_back(slot.material);
         }

@@ -2280,6 +2280,10 @@ private:
                 }
                 break;
             }
+            case BakeTerrainMesh:
+            case SetTerrainPaintMaterial:
+                apply_native_asset_edit(event);
+                break;
             case RelocateLevel:
             case DuplicateLevel:
             case SetStartupLevel:
@@ -2530,6 +2534,10 @@ private:
                     return scene::AssetOperation::SculptTerrain;
                 case ImportTerrainHeightmap:
                     return scene::AssetOperation::ImportTerrainHeightmap;
+                case BakeTerrainMesh:
+                    return scene::AssetOperation::BakeTerrainMesh;
+                case SetTerrainPaintMaterial:
+                    return scene::AssetOperation::SetTerrainPaintMaterial;
                 case SetSkyParameter:
                     return scene::AssetOperation::SetSkyParameter;
                 case UpdateComposition:
@@ -3371,6 +3379,9 @@ private:
         using enum assets::TerrainBrushMode;
         if (mode == Cut || mode == Fill) {
             return !event.control ? mode : mode == Cut ? Fill : Cut;
+        }
+        if (mode == Paint) {
+            return event.control ? ErasePaint : Paint;
         }
         if (event.shift) {
             return Smooth;

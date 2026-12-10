@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace tajs::assets {
@@ -55,6 +56,16 @@ struct TextureBinding {
     TextureSampling                   sampling{};
 
     bool operator==(TextureBinding const&) const = default;
+};
+
+// An ordered opaque substrate overlay. The linear red mask is the overlay
+// weight. Coverage and the substrate's optical boundary remain independent.
+struct MaskedSurfaceLayer {
+    TextureBinding    mask, color_map, metallic_roughness_map, normal_map;
+    DirectX::XMFLOAT3 color{1, 1, 1};
+    float             roughness = .5F;
+    float             metallic = 0.F;
+    float             normal_scale = 1.F;
 };
 
 struct SurfaceMaterial {
@@ -124,14 +135,15 @@ struct SurfaceMaterial {
     DirectX::XMFLOAT3 medium_outside_scattering{};
     float             medium_outside_anisotropy = 0;
 
-    TextureBinding specular_texture, specular_color_texture;
-    TextureBinding coat_texture, coat_roughness_texture, coat_normal_texture;
-    TextureBinding sheen_color_texture, sheen_roughness_texture;
-    TextureBinding transmission_texture, thickness_texture;
-    TextureBinding diffuse_transmission_texture, diffuse_transmission_color_texture;
-    TextureBinding iridescence_texture, iridescence_thickness_texture;
-    TextureBinding anisotropy_texture, specular_glossiness_texture;
-    TextureBinding retroreflection_texture, scatter_texture, multiscatter_color_texture;
-    TextureBinding bump_texture;
+    TextureBinding                    specular_texture, specular_color_texture;
+    TextureBinding                    coat_texture, coat_roughness_texture, coat_normal_texture;
+    TextureBinding                    sheen_color_texture, sheen_roughness_texture;
+    TextureBinding                    transmission_texture, thickness_texture;
+    TextureBinding                    diffuse_transmission_texture, diffuse_transmission_color_texture;
+    TextureBinding                    iridescence_texture, iridescence_thickness_texture;
+    TextureBinding                    anisotropy_texture, specular_glossiness_texture;
+    TextureBinding                    retroreflection_texture, scatter_texture, multiscatter_color_texture;
+    TextureBinding                    bump_texture;
+    std::optional<MaskedSurfaceLayer> masked_layer{};
 };
 } // namespace tajs::assets

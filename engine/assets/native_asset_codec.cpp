@@ -442,6 +442,9 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
     };
     switch (metadata.kind) {
         case AssetKind::StaticMesh: {
+            if (auto const paint = payload.find("paint"); paint != payload.end()) {
+                dependencies.push_back(read_id(paint->at("material")));
+            }
             auto const slots = read_material_slots(payload);
             for (auto const& slot : slots) {
                 dependencies.push_back(slot.material);
@@ -619,6 +622,13 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
     if (asset.terrain) {
         payload["terrain"] = write_terrain(*asset.terrain, project_root);
     }
+    if (auto const& paint = asset.paint) {
+        Json layer{{"material", asset_id_string(paint->material)}, {"columns", paint->columns}, {"rows", paint->rows}};
+        if (!paint->weights.empty()) {
+            layer["weights_u8"] = publish_bulk(project_root, paint->weights);
+        }
+        payload["paint"] = std::move(layer);
+    }
     if (!asset.variants.empty()) {
         auto variants = Json::array();
         for (auto const& variant : asset.variants) {
@@ -690,6 +700,15 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
         // The recipe is authoritative. Regeneration prevents stale cached mesh
         // data from silently disagreeing with the editable heightfield.
         rebuild_terrain_geometry(asset, std::move(*source));
+    }
+    if (auto const paint = payload.find("paint"); paint != payload.end()) {
+        asset.paint.emplace(PaintedMeshSurface{.material = read_id(paint->at("material")),
+                                               .columns = static_cast<unsigned>(read_unsigned(paint->at("columns"), 1025U)),
+                                               .rows = static_cast<unsigned>(read_unsigned(paint->at("rows"), 1025U))});
+        if (auto const weights = paint->find("weights_u8"); weights != paint->end()) {
+            asset.paint->weights = load_bulk(project_root, *weights);
+        }
+        rebuild_painted_mesh_mask(*asset.paint);
     }
     return asset;
 }

@@ -31,6 +31,11 @@ height scale on import for an exact height round trip. The EXR contains heights
 only. Keep the native terrain asset to preserve width, depth, cutouts, and
 materials.
 
+**Bake static mesh** creates a separate native Static Mesh asset from the
+terrain's fine geometry, including its cutouts, material slot, and collision
+mode. Use it when the terrain shape is ready to reuse as ordinary mesh content.
+The baked asset is independent of later sculpting.
+
 The asset inspector provides **Raise**, **Lower**, **Smooth** and **Flatten**.
 Choose a mode and radius, then drag the heightfield map. The map previews the
 whole stroke while the pointer is captured, including movement outside its
@@ -66,6 +71,14 @@ samples. Terrain with cut cells keeps full detail in the affected chunks so the
 same opening reaches picking, raster, rays and mesh-triangle collision.
 When changing the grid resolution, the new cell centers sample the old cutout
 map. For a completely cut terrain, select it in the Outliner before filling.
+
+Choose a **Paint material** in the terrain asset inspector. Select **Paint**
+in the Level viewport and drag to apply it. Control-drag erases paint.
+The shared mask blends base color, roughness, metallic, and shading normals.
+The original surface still owns coverage and optical boundary settings.
+Paint is shared by every placement of the terrain, with the same preview,
+Undo, and save behavior as sculpting. The mask keeps its original resolution
+when you resample heights. Baked meshes retain the paint and its material.
 
 Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
 quarter of the radius along the pointer polyline, with both endpoints included,
@@ -117,8 +130,8 @@ full geometry; ordinary path transport follows the live LOD policy.
 All source samples and derived chunk levels remain resident on the CPU. This is
 camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
 rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
-hysteresis. Erosion, layered material painting and foliage placement remain
-future work.
+hysteresis. Terrain supports one painted overlay. Additional paint layers,
+automatic slope texturing, erosion and foliage placement remain future work.
 
 ## Sky workflow
 

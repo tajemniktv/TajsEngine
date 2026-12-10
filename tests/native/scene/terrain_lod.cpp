@@ -264,13 +264,48 @@ void native_and_history(std::filesystem::path const& root) {
     auto const resized = resize_terrain(cutouts, 33, 25);
     require(terrain_cell_cutout(resized, 15, 15) && !terrain_cell_cutout(resized, 17, 15),
             "Resizing the terrain grid must preserve existing openings in local space.");
-    auto const cut_collision = shared_collision_geometry(cut_asset);
+    auto       collision_source = cut_asset;
+    auto const cut_collision = shared_collision_geometry(collision_source);
+    collision_source.primitives = {};
     require(cut_collision && cut_collision->triangles.size() == 3U && cut_collision->triangles.front().mesh->indices.size() == 63U * 6U,
             "Mesh-triangle collision must omit both triangles of each cut cell and skip erased chunks.");
     auto const cut_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
     require(cut_world.sections.size() == 3U && cut_world.sections.front().primitive == 1U &&
                 cut_world.sections.front().mesh->indices.size() == 63U * 6U,
             "Render extraction must skip fully cut chunks while retaining the other section ordinals.");
+    auto const baked_id =
+        apply_asset_edit(cut_catalog, {.operation = AssetOperation::BakeTerrainMesh, .asset = id, .value = "Cave terrain mesh"}).selected;
+    auto const  baked_record = decode_native_asset(encode_native_asset(*cut_catalog.find(baked_id), directory), directory);
+    auto const& baked = *baked_record.get<StaticMeshAsset>();
+    require(baked_id != id && !baked.terrain && baked.primitives.size() == 3U &&
+                baked.primitives.front().mesh->indices == cut_asset.primitives[1].mesh->indices && !baked.primitives.front().terrain_lods &&
+                baked.slots.front().material == cut_asset.slots.front().material && baked.collision == cut_asset.collision,
+            "Baking must keep the authored fine opening, material and collision in an independent ordinary Static Mesh asset.");
+    MaterialAsset overlay_material;
+    overlay_material.surface.base_color = {.1F, .3F, .2F};
+    auto const overlay = cut_catalog.create("Moss", std::move(overlay_material));
+    apply_asset_edit(cut_catalog, {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = id, .reference = overlay});
+    auto const original_mesh = cut_catalog.find(id)->get<StaticMeshAsset>()->primitives[1U].mesh;
+    AssetEdit  paint{.operation = AssetOperation::SculptTerrain,
+                     .asset = id,
+                     .terrain_brush = TerrainBrush{.mode = TerrainBrushMode::Paint, .radius_m = 2},
+                     .terrain_stroke = {{2, 2}}};
+    require(apply_asset_edit(cut_catalog, paint).changed, "The material brush must author a new mask.");
+    auto const* painted_record = cut_catalog.find(id);
+    auto const& painted_asset = *painted_record->get<StaticMeshAsset>();
+    auto const  painted = decode_native_asset(encode_native_asset(*painted_record, directory), directory);
+    require(painted_asset.terrain == cut_asset.terrain && painted_asset.primitives[1U].mesh == original_mesh &&
+                painted.get<StaticMeshAsset>()->paint->weights == painted_asset.paint->weights &&
+                painted.get<StaticMeshAsset>()->paint->weights[8U * 17U + 10U] == 128U,
+            "Painting must retain native topology and round-trip the authored linear mask.");
+    auto const  painted_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    auto const& surface = painted_world.sections.front().material.masked_layer;
+    require(surface && surface->mask.texcoord == 1U && surface->mask.image == painted_asset.paint->mask && surface->color.y == .3F,
+            "Terrain paint must resolve through the ordinary render-world material overlay.");
+    paint.terrain_brush->mode = TerrainBrushMode::ErasePaint;
+    paint.terrain_brush->paint_strength = 1.F;
+    require(apply_asset_edit(cut_catalog, paint).changed && !cut_catalog.find(id)->get<StaticMeshAsset>()->paint->mask,
+            "Erasing the painted stroke must restore the unpainted substrate without removing its material choice.");
     std::ranges::fill(cutouts.cutout_cells, 1U);
     cut_mesh = cut_asset;
     rebuild_terrain_geometry(cut_mesh, std::move(cutouts));

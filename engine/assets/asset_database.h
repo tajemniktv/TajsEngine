@@ -56,6 +56,15 @@ struct MaterialVariant {
     std::vector<scene::MaterialSlotOverride> materials;
 };
 
+struct PaintedMeshSurface {
+    AssetId                           material;
+    unsigned                          columns = 0, rows = 0;
+    std::vector<std::uint8_t>         weights{};
+    std::shared_ptr<ImageAsset const> mask{};
+};
+
+void rebuild_painted_mesh_mask(PaintedMeshSurface& paint);
+
 struct StaticMeshAsset {
     std::vector<StaticMeshPrimitive> primitives;
     std::vector<MaterialSlot>        slots;
@@ -64,13 +73,14 @@ struct StaticMeshAsset {
     float                            collision_padding_m = 0;
     // Authoring source for a generated mesh. Placements keep the ordinary
     // Static Mesh component and share its material and collision contract.
-    std::optional<TerrainSource> terrain{};
-    std::vector<MaterialVariant> variants{};
+    std::optional<TerrainSource>      terrain{};
+    std::vector<MaterialVariant>      variants{};
+    std::optional<PaintedMeshSurface> paint{};
 };
 
 struct SharedCollisionGeometry {
-    DirectX::XMFLOAT3                    minimum, maximum;
-    std::span<StaticMeshPrimitive const> triangles;
+    DirectX::XMFLOAT3                minimum, maximum;
+    std::vector<StaticMeshPrimitive> triangles;
 };
 
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset);

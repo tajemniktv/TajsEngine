@@ -187,32 +187,44 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
 
 GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, MaterialTextures::Publication const& textures) {
     using assets::TextureColorSpace;
-    auto const& material = instance.material;
-    return {.iridescence = {material.iridescence, material.iridescence_ior, material.iridescence_thickness_min_nm,
-                            material.iridescence_thickness_max_nm},
-            .anisotropy_glossiness = {material.anisotropy, material.anisotropy_rotation, material.glossiness,
-                                      material.specular_glossiness ? 1.0F : 0.0F},
-            .maps = {textures.binding(material.iridescence_texture, TextureColorSpace::Linear),
-                     textures.binding(material.iridescence_thickness_texture, TextureColorSpace::Linear),
-                     textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
-                     textures.binding(material.specular_glossiness_texture, TextureColorSpace::SRgb)},
-            .scatter_retroreflection = {material.scatter, material.scatter_anisotropy, material.retroreflection, material.bump_scale},
-            .multiscatter_color = {material.multiscatter_color.x, material.multiscatter_color.y, material.multiscatter_color.z, 0},
-            .scatter_maps = {textures.binding(material.scatter_texture, TextureColorSpace::Linear),
-                             textures.binding(material.multiscatter_color_texture, TextureColorSpace::SRgb),
-                             textures.binding(material.retroreflection_texture, TextureColorSpace::Linear),
-                             instance.mesh->shading == assets::MeshShading::Surface &&
-                                     instance.mesh->topology == assets::MeshTopology::Triangles
-                                 ? textures.binding(material.bump_texture, TextureColorSpace::Linear)
-                                 : 0U},
-            .medium_inside_absorption = {material.medium_inside_absorption.x, material.medium_inside_absorption.y,
-                                         material.medium_inside_absorption.z, material.medium_inside_anisotropy},
-            .medium_inside_scattering = {material.medium_inside_scattering.x, material.medium_inside_scattering.y,
-                                         material.medium_inside_scattering.z, material.interface_ior},
-            .medium_outside_absorption = {material.medium_outside_absorption.x, material.medium_outside_absorption.y,
-                                          material.medium_outside_absorption.z, material.medium_outside_anisotropy},
-            .medium_outside_scattering = {material.medium_outside_scattering.x, material.medium_outside_scattering.y,
-                                          material.medium_outside_scattering.z, 0}};
+    auto const&         material = instance.material;
+    GpuAdvancedMaterial result{
+        .iridescence = {material.iridescence, material.iridescence_ior, material.iridescence_thickness_min_nm,
+                        material.iridescence_thickness_max_nm},
+        .anisotropy_glossiness = {material.anisotropy, material.anisotropy_rotation, material.glossiness,
+                                  material.specular_glossiness ? 1.0F : 0.0F},
+        .maps = {textures.binding(material.iridescence_texture, TextureColorSpace::Linear),
+                 textures.binding(material.iridescence_thickness_texture, TextureColorSpace::Linear),
+                 textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
+                 textures.binding(material.specular_glossiness_texture, TextureColorSpace::SRgb)},
+        .scatter_retroreflection = {material.scatter, material.scatter_anisotropy, material.retroreflection, material.bump_scale},
+        .multiscatter_color = {material.multiscatter_color.x, material.multiscatter_color.y, material.multiscatter_color.z, 0},
+        .scatter_maps = {textures.binding(material.scatter_texture, TextureColorSpace::Linear),
+                         textures.binding(material.multiscatter_color_texture, TextureColorSpace::SRgb),
+                         textures.binding(material.retroreflection_texture, TextureColorSpace::Linear),
+                         instance.mesh->shading == assets::MeshShading::Surface &&
+                                 instance.mesh->topology == assets::MeshTopology::Triangles
+                             ? textures.binding(material.bump_texture, TextureColorSpace::Linear)
+                             : 0U},
+        .medium_inside_absorption = {material.medium_inside_absorption.x, material.medium_inside_absorption.y,
+                                     material.medium_inside_absorption.z, material.medium_inside_anisotropy},
+        .medium_inside_scattering = {material.medium_inside_scattering.x, material.medium_inside_scattering.y,
+                                     material.medium_inside_scattering.z, material.interface_ior},
+        .medium_outside_absorption = {material.medium_outside_absorption.x, material.medium_outside_absorption.y,
+                                      material.medium_outside_absorption.z, material.medium_outside_anisotropy},
+        .medium_outside_scattering = {material.medium_outside_scattering.x, material.medium_outside_scattering.y,
+                                      material.medium_outside_scattering.z, 0}};
+    if (auto const& layer = material.masked_layer) {
+        result.masked_color_roughness = {layer->color.x, layer->color.y, layer->color.z, layer->roughness};
+        result.masked_factors = {layer->metallic, layer->normal_scale, 0.F, 0.F};
+        result.masked_maps = {
+            textures.binding(layer->mask, TextureColorSpace::Linear), textures.binding(layer->color_map, TextureColorSpace::SRgb),
+            textures.binding(layer->metallic_roughness_map, TextureColorSpace::Linear),
+            instance.mesh->shading == assets::MeshShading::Surface && instance.mesh->topology == assets::MeshTopology::Triangles
+                ? textures.binding(layer->normal_map, TextureColorSpace::Linear)
+                : 0U};
+    }
+    return result;
 }
 } // namespace
 

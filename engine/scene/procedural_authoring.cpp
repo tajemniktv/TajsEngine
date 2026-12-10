@@ -98,6 +98,36 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
     if (!current || !current->terrain) {
         throw std::invalid_argument("Select a generated Terrain asset.");
     }
+    if (edit.operation == AssetOperation::BakeTerrainMesh) {
+        auto baked = *current;
+        std::erase_if(baked.primitives, [](auto const& primitive) { return primitive.mesh->indices.empty(); });
+        if (baked.primitives.empty()) {
+            throw std::invalid_argument("Fill part of the terrain before baking its mesh.");
+        }
+        for (auto& primitive : baked.primitives) {
+            primitive.terrain_lods.reset();
+        }
+        baked.terrain.reset();
+        return {.selected = database.create(edit.value.value_or(record->name + " Mesh"), std::move(baked), record->folder)};
+    }
+    if (edit.operation == AssetOperation::SetTerrainPaintMaterial) {
+        if (edit.reference == (current->paint ? current->paint->material : assets::AssetId{})) {
+            return {.selected = edit.asset, .changed = false};
+        }
+        auto next = *current;
+        if (edit.reference) {
+            if (next.paint) {
+                next.paint->material = edit.reference;
+            } else {
+                next.paint.emplace(assets::PaintedMeshSurface{
+                    .material = edit.reference, .columns = current->terrain->columns, .rows = current->terrain->rows});
+            }
+        } else {
+            next.paint.reset();
+        }
+        database.replace(edit.asset, std::move(next));
+        return {.selected = edit.asset, .affects_world = true};
+    }
     auto recipe = *current->terrain;
     switch (edit.operation) {
         case AssetOperation::SetTerrainParameter:
@@ -109,6 +139,22 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
             }
             if (edit.terrain_stroke_source && *edit.terrain_stroke_source != recipe) {
                 throw std::invalid_argument("The terrain changed during this stroke. Start a new stroke on the current heightfield.");
+            }
+            if (edit.terrain_brush->mode == assets::TerrainBrushMode::Paint ||
+                edit.terrain_brush->mode == assets::TerrainBrushMode::ErasePaint) {
+                if (!current->paint) {
+                    throw std::invalid_argument("Choose a terrain paint material before painting.");
+                }
+                if (edit.terrain_stroke_source && edit.terrain_stroke_source.get() != &*current->terrain) {
+                    throw std::invalid_argument("The terrain paint changed during this stroke.");
+                }
+                auto next = *current;
+                if (!assets::paint_terrain_stroke(*next.paint, recipe, *edit.terrain_brush, edit.terrain_stroke,
+                                                  edit.terrain_stroke_breaks)) {
+                    return {.selected = edit.asset, .changed = false};
+                }
+                database.replace(edit.asset, std::move(next));
+                return {.selected = edit.asset, .affects_world = true};
             }
             if (edit.terrain_stroke.empty()) {
                 static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));

@@ -1097,6 +1097,33 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                [this, id] { send_asset({.action = AssetAction::ExportTerrainHeightmap, .asset = id}); });
         tooltips["asset_inspector.terrain.export"] = L"Save the signed height samples as an OpenEXR image.";
         y += row;
+        button(list, "asset_inspector.terrain.bake", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Bake static mesh…",
+               [this, id, name = wide(record->name)] {
+                   ask_asset_text(L"Bake terrain to static mesh", name + L" Mesh", [this, id](std::wstring next) {
+                       send_asset({.action = AssetAction::BakeTerrainMesh, .asset = id, .value = std::move(next)});
+                   });
+               });
+        tooltips["asset_inspector.terrain.bake"] = L"Create a separate static mesh from the current terrain surface and cutouts.";
+        y += row;
+        auto const  layer_material = mesh->paint ? mesh->paint->material : AssetId{};
+        auto const* layer_record = native_assets().find(layer_material);
+        auto&       paint =
+            button(list, "asset_inspector.terrain.paint_material", {.x = 0.F, .y = y, .width = w, .height = 25.F},
+                   layer_record ? L"Paint material · " + wide(layer_record->name) : L"Choose paint material…", [this, id, layer_material] {
+                       auto const choose = [this, id](AssetId material) {
+                           send_asset({.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .reference = material});
+                       };
+                       std::vector<MenuItem> extra;
+                       if (layer_material) {
+                           extra.push_back(
+                               {.id = "asset.terrain.clear_paint", .label = L"Remove paint layer", .choose = [choose] { choose({}); }});
+                       }
+                       open_asset_choices(
+                           "menu.terrain.paint_material", "asset_inspector.terrain.paint_material",
+                           [](AssetRecord const& material) { return material_kind(material.kind()); }, choose, std::move(extra));
+                   });
+        paint.value = layer_record ? wide(layer_record->name) : L"None";
+        y += row;
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
         y += row;
         constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};

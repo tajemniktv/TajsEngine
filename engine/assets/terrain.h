@@ -30,7 +30,7 @@ struct TerrainSource {
     bool operator==(TerrainSource const&) const = default;
 };
 
-enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope };
+enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope, Paint, ErasePaint };
 
 using TerrainStrokePoint = std::array<float, 2U>;
 
@@ -47,6 +47,7 @@ struct TerrainBrush {
     float                       strength_m = 0.5F;
     float                       target_height_m = 0.0F;
     std::optional<TerrainSlope> slope{};
+    float                       paint_strength = .5F;
 };
 
 struct TerrainMeshLevel {
@@ -86,4 +87,7 @@ bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush);
 // Optional offsets start new paths after the pointer has crossed a gap.
 bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
                            std::span<std::size_t const> breaks = {});
+struct PaintedMeshSurface;
+bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source, TerrainBrush const& brush,
+                          std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks = {});
 } // namespace tajs::assets

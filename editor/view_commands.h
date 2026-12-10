@@ -60,6 +60,8 @@ enum class AssetAction {
     SculptTerrain,
     ImportTerrainHeightmap,
     ExportTerrainHeightmap,
+    BakeTerrainMesh,
+    SetTerrainPaintMaterial,
     SetSkyParameter,
     BrowseRefresh,
     BrowseOpen,

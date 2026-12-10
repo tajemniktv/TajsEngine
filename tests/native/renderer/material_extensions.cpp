@@ -249,6 +249,41 @@ void verify_materials(renderer::Renderer& viewer) {
         require(std::abs(normal[0]) < .01 && normal[1] > .7 && normal[2] < -.7,
                 "Normal maps must use the authored tangent and handedness in raster, VisBuffer and software primary.");
     }
+
+    world.sections[1U].mesh = sheet();
+    material = {};
+    material.base_color = {.2F, .4F, .6F};
+    material.roughness = .2F;
+    material.metallic = .1F;
+    material.unlit = true;
+    material.masked_layer =
+        assets::MaskedSurfaceLayer{.mask = {.image = texel({128, 0, 0, 255})},
+                                   .color_map = {.image = texel({255, 128, 255, 255}), .color_space = assets::TextureColorSpace::Linear},
+                                   .metallic_roughness_map = {.image = texel({0, 191, 255, 255})},
+                                   .normal_map = {.image = texel({255, 128, 255, 255})},
+                                   .color = {.8F, .6F, .2F},
+                                   .roughness = .8F,
+                                   .metallic = .7F};
+    auto const weight = 128.0 / 255.0;
+    Rgb const  wanted{std::lerp(.2, .8, weight), std::lerp(.4, .6 * weight, weight), std::lerp(.6, .2, weight)};
+    static_cast<void>(test::publish(viewer, world, true));
+    for (auto const& mode : provider_modes) {
+        progress(std::format("masked overlay: {}", provider(mode)));
+        viewer.draw(world.camera, mode);
+        auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
+                                                                                                  : renderer::Output::Lighting;
+        expect(center(viewer.capture_linear(output)), wanted, .005, "Shared masked overlay with independent linear mask");
+    }
+    for (auto mode : std::span(provider_modes).first(3)) {
+        mode.output = renderer::Output::Normals;
+        viewer.draw(world.camera, mode);
+        auto const roughness = std::lerp(.2, .8 * 191.0 / 255.0, weight);
+        auto const linear = viewer.capture_linear(mode.output);
+        auto const pixel = (static_cast<std::size_t>(height / 2U) * width + width / 2U) * 4U;
+        require(std::abs(linear.pixels[pixel + 3U] - roughness) < .005, "Masked substrate roughness uses the same weight as color.");
+        require(linear.pixels[pixel] > .35F && linear.pixels[pixel] < .42F && linear.pixels[pixel + 2U] < -.9F,
+                "Masked substrate normals use the weighted overlay tangent frame in every primary provider.");
+    }
 }
 } // namespace
 
@@ -264,5 +299,6 @@ TEST(RendererMaterialExtensionsGpu, Contracts) {
     progress("material comparisons");
     verify_materials(viewer);
     device.wait_idle();
-    std::cout << "Iridescence, native specular/glossiness, anisotropic GGX and authored tangent provider parity passed.\n";
+    std::cout
+        << "Iridescence, native specular/glossiness, anisotropic GGX, authored tangents and shared masked overlay provider parity passed.\n";
 }

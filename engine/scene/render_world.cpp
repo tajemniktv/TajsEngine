@@ -17,17 +17,38 @@ namespace {
 using namespace DirectX;
 
 struct ResolvedPrimitive {
-    assets::StaticMeshPrimitive const* primitive = nullptr;
-    assets::SurfaceMaterial const*     material = nullptr;
-    assets::AssetId                    material_id;
-    float                              terrain_lod_error_pixels = 0;
+    assets::StaticMeshPrimitive const*                primitive = nullptr;
+    assets::SurfaceMaterial const*                    material = nullptr;
+    assets::AssetId                                   material_id;
+    float                                             terrain_lod_error_pixels = 0;
+    std::shared_ptr<assets::MaskedSurfaceLayer const> paint{};
 };
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
 
 std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshComponent const& component,
                                                   assets::AssetDatabase const& database, ResolvedMaterials& materials) {
-    auto const                     placement = resolve_static_mesh_placement(entity, component, database);
+    auto const                                        placement = resolve_static_mesh_placement(entity, component, database);
+    std::shared_ptr<assets::MaskedSurfaceLayer const> paint;
+    if (auto const& authored = placement.mesh.paint; authored && authored->mask) {
+        auto const  material = database.resolve_material(authored->material);
+        float const columns = static_cast<float>(authored->columns), rows = static_cast<float>(authored->rows);
+        paint = std::make_shared<assets::MaskedSurfaceLayer const>(assets::MaskedSurfaceLayer{
+            .mask = {.image = authored->mask,
+                     .texcoord = 1U,
+                     .address_u = assets::TextureAddress::Clamp,
+                     .address_v = assets::TextureAddress::Clamp,
+                     .color_space = assets::TextureColorSpace::Linear,
+                     .generate_mips = false,
+                     .transform = {.offset = {.5F / columns, .5F / rows}, .scale = {1.F - 1.F / columns, 1.F - 1.F / rows}}},
+            .color_map = material.base_color_texture,
+            .metallic_roughness_map = material.metallic_roughness_texture,
+            .normal_map = material.normal_texture,
+            .color = material.base_color,
+            .roughness = material.roughness,
+            .metallic = material.metallic,
+            .normal_scale = material.normal_scale});
+    }
     std::vector<ResolvedPrimitive> result;
     result.reserve(placement.mesh.primitives.size());
     for (auto const& primitive : placement.mesh.primitives) {
@@ -40,7 +61,8 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
         result.push_back({.primitive = &primitive,
                           .material = &material->second,
                           .material_id = id,
-                          .terrain_lod_error_pixels = placement.mesh.terrain ? placement.mesh.terrain->lod_error_pixels : 0.0F});
+                          .terrain_lod_error_pixels = placement.mesh.terrain ? placement.mesh.terrain->lod_error_pixels : 0.0F,
+                          .paint = paint});
     }
     return result;
 }
@@ -75,11 +97,14 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
         if (primitive.terrain_lods && primitive.mesh->indices.empty()) {
             continue;
         }
-        auto        mesh = animation ? animation->mesh(entity, index, primitive.mesh, transforms, world_space) : primitive.mesh;
-        auto const& material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
+        auto mesh = animation ? animation->mesh(entity, index, primitive.mesh, transforms, world_space) : primitive.mesh;
+        auto material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
+        if (resolved.paint) {
+            material.masked_layer = *resolved.paint;
+        }
         add_section(world, {.mesh = mesh,
                             .transform = placement,
-                            .material = material,
+                            .material = std::move(material),
                             .bounds = mesh_bounds(*mesh, transform, mesh == primitive.mesh && primitive.cylindrical_bounds),
                             .id = entity,
                             .primitive = index,

@@ -14,6 +14,7 @@
 #include <format>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace tajs::renderer {
 namespace {
@@ -78,6 +79,27 @@ constexpr std::array<MaterialBinding, 24U> material_bindings{
      {&assets::SurfaceMaterial::scatter_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::multiscatter_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::bump_texture, TextureColorSpace::Linear}}};
+
+template <typename Visit> void visit_material_bindings(assets::SurfaceMaterial const& material, Visit const& visit) {
+    for (auto const& slot : material_bindings) {
+        auto const& binding = material.*slot.member;
+        if (binding.image) {
+            visit(binding, slot.color_space, slot.normal);
+        }
+    }
+    if (auto const& layer = material.masked_layer) {
+        for (auto const& [binding, space] :
+             {std::pair{&layer->mask, TextureColorSpace::Linear}, std::pair{&layer->color_map, TextureColorSpace::SRgb},
+              std::pair{&layer->metallic_roughness_map, TextureColorSpace::Linear}}) {
+            if (binding->image) {
+                visit(*binding, space, false);
+            }
+        }
+        if (layer->normal_map.image) {
+            visit(layer->normal_map, TextureColorSpace::Linear, true);
+        }
+    }
+}
 
 void validate_sampler(assets::TextureBinding const& binding) {
     using assets::TextureAddress;
@@ -181,9 +203,20 @@ MaterialTextures::MaterialTextures(RenderResources& resources, graphics::Descrip
 
 void MaterialTextures::validate_bindings(std::span<SceneInstance const> const instances) {
     for (auto const& instance : instances) {
-        for (auto const& slot : material_bindings) {
-            if (auto const& binding = instance.material.*slot.member; binding.image != nullptr) {
-                validate_sampler(binding);
+        visit_material_bindings(instance.material, [](auto const& binding, auto, bool) { validate_sampler(binding); });
+        if (auto const& layer = instance.material.masked_layer) {
+            auto const unit = [](float value) { return value >= 0.F && value <= 1.F; };
+            if (!layer->mask.image || layer->mask.color_space == TextureColorSpace::SRgb || !unit(layer->roughness) ||
+                !unit(layer->metallic) || !std::isfinite(layer->normal_scale) || !unit(layer->color.x) || !unit(layer->color.y) ||
+                !unit(layer->color.z) || instance.material.specular_glossiness || instance.material.alpha_blend ||
+                instance.material.alpha_cutoff > 0.F) {
+                throw std::invalid_argument(
+                    "A masked overlay needs a linear mask and unit-range color and factors on an opaque metallic-roughness surface.");
+            }
+            for (auto const* binding : {&layer->mask, &layer->color_map, &layer->metallic_roughness_map, &layer->normal_map}) {
+                if (binding->image && (instance.mesh->texcoord_mask & (1U << binding->texcoord)) == 0) {
+                    throw std::invalid_argument("A masked overlay requires its texture coordinate sets on the mesh.");
+                }
             }
         }
     }
@@ -211,9 +244,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         }
     };
     for (auto const& instance : instances) {
-        for (auto const& slot : material_bindings) {
-            add(instance.material.*slot.member, slot.color_space, slot.normal);
-        }
+        visit_material_bindings(instance.material, add);
     }
 
     publication.entries.resize(std::max(current_.entries.size(), requests.size() + 1U));
@@ -273,19 +304,15 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     publication.uploads = static_cast<unsigned>(pending.size());
     publication.gpu_bindings.emplace_back();
     for (auto const& instance : instances) {
-        for (auto const& slot : material_bindings) {
-            auto const& binding = instance.material.*slot.member;
-            if (!binding.image) {
-                continue;
-            }
-            auto const key = binding_key(binding, slot.color_space);
+        visit_material_bindings(instance.material, [&](assets::TextureBinding const& binding, TextureColorSpace space, bool) {
+            auto const key = binding_key(binding, space);
             if (publication.gpu_bindings.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
                 throw std::length_error("Material texture bindings exceed the GPU buffer size limit.");
             }
             auto const [position, inserted] =
                 publication.bindings.try_emplace(key, static_cast<std::uint32_t>(publication.gpu_bindings.size()));
             if (!inserted) {
-                continue;
+                return;
             }
             auto const        cosine = std::cos(key.transform.rotation);
             auto const        sine = std::sin(key.transform.rotation);
@@ -299,7 +326,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             gpu.uv_row0 = {cosine * key.transform.scale[0], -sine * key.transform.scale[1], key.transform.offset[0]};
             gpu.uv_row1 = {sine * key.transform.scale[0], cosine * key.transform.scale[1], key.transform.offset[1]};
             publication.gpu_bindings.push_back(gpu);
-        }
+        });
     }
     auto const bytes = std::as_bytes(std::span(publication.gpu_bindings));
     if (std::ranges::equal(bytes, std::as_bytes(std::span(current_.gpu_bindings)))) {

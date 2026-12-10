@@ -206,4 +206,20 @@ RgbaImage decode_tga_image(std::span<std::uint8_t const> encoded) {
     }
     return result;
 }
+std::vector<std::uint8_t> encode_grayscale_tga(ImageExtent extent, std::span<std::uint8_t const> values) {
+    if (!extent.width || !extent.height || extent.width > 65535U || extent.height > 65535U ||
+        values.size() != static_cast<std::uint64_t>(extent.width) * extent.height) {
+        throw std::invalid_argument("Grayscale image dimensions and samples disagree.");
+    }
+    std::vector<std::uint8_t> bytes(18U, 0U);
+    bytes[2] = 3U; // Uncompressed grayscale.
+    bytes[12] = static_cast<std::uint8_t>(extent.width);
+    bytes[13] = static_cast<std::uint8_t>(extent.width >> 8U);
+    bytes[14] = static_cast<std::uint8_t>(extent.height);
+    bytes[15] = static_cast<std::uint8_t>(extent.height >> 8U);
+    bytes[16] = 8U;
+    bytes[17] = 0x20U; // Top-left origin, matching the mesh UV convention.
+    bytes.insert(bytes.end(), values.begin(), values.end());
+    return bytes;
+}
 } // namespace tajs::platform
