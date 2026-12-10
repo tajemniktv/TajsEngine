@@ -1,0 +1,2 @@
+assets/*.json text eol=lf
+reference/*.csv text eol=lf
