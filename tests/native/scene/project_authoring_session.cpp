@@ -196,6 +196,45 @@ void specific_saves_and_identity(fs::path const& root) {
            "Save All publishes all remaining drafts in the project.");
 }
 
+void startup_level_selection(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const first_path = session.project()->startup_level();
+    auto const first = session.open_level(first_path);
+    auto const second_path = session.project()->levels_directory() / L"Second.tlevel";
+    auto const second = session.add_level(create_default_level(), "Second", second_path);
+    rejects([&] { session.set_startup_level(second); }, "An unsaved Level cannot become the startup Level.");
+    expect(session.project()->startup_level() == first_path && !fs::exists(second_path),
+           "Rejecting an unsaved Level leaves the original selection and draft intact.");
+    session.save(level(second));
+
+    auto const first_contents = session.project()->read_level(first_path).contents;
+    auto const second_contents = session.project()->read_level(second_path).contents;
+    auto const original_settings = session.project()->descriptor().render_settings;
+    rename_camera(session, first, "A pending camera edit");
+    auto const    pending_actions = session.unsaved_actions();
+    NativeProject stale(fixture.project);
+
+    session.set_startup_level(second);
+    session.set_startup_level(second);
+    rejects([&] { stale.set_startup_level(second); }, "A stale descriptor cannot publish a startup Level selection.");
+    expect(session.project()->startup_level() == second_path && session.unsaved_actions() == pending_actions &&
+               session.dirty(level(first)) && session.can_undo(),
+           "Startup selection updates independently of open drafts and undo history.");
+    session.restore(HistoryDirection::Undo);
+    expect(!session.dirty(level(first)) && session.project()->startup_level() == second_path,
+           "Undo still reverts the previous Level edit rather than the persisted startup choice.");
+
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const& project = *reopened.project();
+    expect(reopened.open_level(project.startup_level()) == second && project.descriptor().render_settings == original_settings,
+           "Reopening uses the chosen Level without changing other project settings.");
+    expect(project.read_level(first_path).contents == first_contents && project.read_level(second_path).contents == second_contents,
+           "Changing the startup Level must not change either Level file, identity, or references.");
+}
+
 void shared_save_history(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
@@ -553,6 +592,11 @@ TEST(SceneProjectAuthoringSession, DiagnosticsSettingsLifecycle) {
 TEST(SceneProjectAuthoringSession, SpecificSavesAndIdentity) {
     tajs::test::TestDirectory temp;
     specific_saves_and_identity(temp.path());
+}
+
+TEST(SceneProjectAuthoringSession, StartupLevelSelection) {
+    tajs::test::TestDirectory temp;
+    startup_level_selection(temp.path());
 }
 
 TEST(SceneProjectAuthoringSession, SharedSaveHistory) {

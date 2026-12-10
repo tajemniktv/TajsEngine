@@ -968,6 +968,8 @@ AssetId ProjectAuthoringSession::relocate_level(AssetId id, fs::path const& dest
     return published_id;
 }
 
+void ProjectAuthoringSession::set_startup_level(AssetId id) { require_project().set_startup_level(id); }
+
 void ProjectAuthoringSession::delete_level(AssetId id, AssetId replacement) {
     auto& project = require_project();
     if (dirty({DocumentKind::Level, id})) {

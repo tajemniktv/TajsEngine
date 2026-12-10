@@ -68,6 +68,7 @@ public:
                                              NativeLevelSnapshot const* expected = nullptr) const;
     void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
                std::span<assets::NativeAssetDelete const> deletions = {});
+    void set_startup_level(assets::AssetId id);
     void delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement = {});
 
 private:

@@ -408,6 +408,13 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                          prompt(L"Duplicate", entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                 level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                      }}};
+                if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
+                        return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
+                    })) {
+                    actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Level", .choose = [this, id = entry.id] {
+                                           send_asset({.action = AssetAction::SetStartupLevel, .asset = id});
+                                       }});
+                }
                 auto const confirm = [this, entry, level](assets::AssetId replacement = {}) {
                     auto& prompt = modal.emplace();
                     prompt.title = L"Delete project content";
