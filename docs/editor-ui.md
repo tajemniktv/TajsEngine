@@ -19,7 +19,9 @@ Use the shared TajsUI button, numeric field, slider, and disclosure widgets. The
 
 ## Documents and windows
 
-Open a Level or asset from Content, or use the cog to open Settings. Each opens as a document tab and reuses its existing view. Drag a tab away from its strip to open a floating window. The preview follows the pointer and highlights the destination. Drag the floating title bar back onto the document strip to dock it. Use the same gesture for Outliner, Details, Content, Output Log, and Diagnostics, returning each to a compatible side or drawer.
+Open a Level or asset from Content, or use the cog to open Settings. Each opens as a document tab and reuses its existing view. Drag a tab away from its strip to open a floating window. Drag the floating document tab or its title bar onto **Documents** to dock it. Drag the title bar of a floating Outliner, Details, Content, Output Log, or Diagnostics panel to dock it on a compatible side or in the drawer.
+
+The card beside the pointer shows the dragged tab or asset and the action available at the current destination. Docking and asset targets highlight as you enter them. Assets can cross editor windows, including from floating Content to a Level viewport. Press **Escape** to cancel a drag.
 
 **Save** (Ctrl+S) saves all pending project changes, including Levels, assets, and project settings. The status bar shows **Saved** or **Unsaved (N)**, counting an action once even when it affects several documents. An asterisk marks each dirty document. Imports and reimports save their native assets and required dependencies on completion when a project is open.
 
@@ -130,9 +132,10 @@ there is no separate asset editing mode in Level Details.
 - `editor.command_queue`: dialog ordering and rejection of commands queued for an earlier project.
 - `editor.material_pending_save` (interactive): Browser selection stays separate from editor activation; one Save persists pending text from either host; Cancel, Discard, and Save-close target the Material without writing the Level.
 - `editor.composition_authoring` (interactive): component selection, pending Details edits followed by a gizmo drag, source edits in docked and detached hosts, local overrides, reopen, Revert, and Detach use an isolated project.
+- `editor.cross_window_drag` uses Windows mouse input to float and redock a document tab, check native preview positioning and focus, and drag an asset from floating Content into the main Level viewport.
 
 The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 
 For externally collected screenshot evidence, follow `snapshot LABEL` with `wait-file PATH`. The script continues the normal event loop while waiting for a regular acknowledgment file, polling at 16 ms intervals with a 30-second timeout. The external collector must use a fresh path for each checkpoint and create the acknowledgment only after the verified image has been saved. This prevents subsequent scripted actions or shutdown from racing the screenshot.
 
-Native cross-window dragging and mixed-DPI hosting still require desktop input checks. The script runner exercises application behavior but does not simulate OS capture or focus transfer.
+Mixed-DPI hosting requires a desktop with differently scaled displays. The native drag workflow covers the active display's scale and Windows capture and focus routing.

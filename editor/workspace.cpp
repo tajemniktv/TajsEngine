@@ -524,15 +524,7 @@ void Workspace::State::build_document_tabs(Item& root) {
             [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Activate, view, document}); }, true, active,
             Role::Tab);
         style_button(handle, Icon::None, active, false, true);
-        if (!detached_document) {
-            ui::bind_drag(
-                handle, document_drag, [this, title = tab.title](std::optional<Point> point) { preview_tab_drag(point, title); },
-                [this, view = tab.view, document = tab.document](Point point) {
-                    if (document_drag_out(point)) {
-                        send_document({DocumentAction::Detach, view, document, window.screen_point(point)});
-                    }
-                });
-        }
+        bind_document_tab_drag(handle, tab);
         style_button(button(tabs, key("document.close", tab.view),
                             {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
                             L"Close " + tab.title,
@@ -761,30 +753,46 @@ bool Workspace::State::document_drag_out(Point point) const {
     return point.y < 38.F || point.y > 89.F || point.x < 0.F || point.x >= width;
 }
 
+void Workspace::State::bind_document_tab_drag(Item& item, DocumentTab const& tab) {
+    ui::bind_drag(
+        item, document_drag, [this, title = tab.title](std::optional<Point> point) { preview_tab_drag(point, title); },
+        [this, view = tab.view, document = tab.document](Point point) {
+            if (detached_document) {
+                if (auto const screen = window.screen_point(point); screen && document_dock_target && document_dock_target(*screen)) {
+                    send_document({DocumentAction::Dock, view, document, screen});
+                }
+            } else if (document_drag_out(point)) {
+                send_document({DocumentAction::Detach, view, document, window.screen_point(point)});
+            }
+        });
+}
+
 void Workspace::State::preview_tab_drag(std::optional<Point> point, std::wstring const& title, std::optional<DockPanel> panel) {
     drag_card.reset();
-    bool outside = false;
     if (point) {
-        outside = !Box{0.F, 0.F, width, height}.contains(*point);
-        DragCard preview{.point = *point, .title = title, .action = L"Float as a window"};
+        auto const screen = window.screen_point(*point);
+        DragCard   preview{.point = *point, .title = title, .action = L"Float as a window", .floating = true};
         if (panel) {
             if (auto const side = dock_target(*panel, *point)) {
                 preview.destination = dock_preview_bounds(*panel, *side);
                 preview.action = *side == ui::Dock::Bottom ? L"Dock in drawer" : *side == ui::Dock::Left ? L"Dock left" : L"Dock right";
+                preview.floating = false;
             }
+        } else if (detached_document) {
+            bool const dock = screen && document_dock_target && document_dock_target(*screen);
+            preview.action = dock ? L"Dock in Documents" : L"No docking target";
+            preview.floating = false;
+            preview.color = dock ? accent : warning;
         } else if (!document_drag_out(*point)) {
-            if (auto const* tabs = tree.find("workspace.documents")) {
-                preview.destination = tabs->bounds;
-                preview.action = L"Keep in tab strip";
-            }
+            preview.action = L"Keep in Documents";
+            preview.floating = false;
         }
-        if (!outside || !floating_preview) {
-            preview.floating = preview.destination.empty();
-            drag_card = std::move(preview);
+        if (tab_drag_preview) {
+            preview.native = tab_drag_preview(screen, title, preview.action, preview.floating);
         }
-    }
-    if (floating_preview) {
-        floating_preview(outside ? window.screen_point(*point) : std::nullopt, title);
+        drag_card = std::move(preview);
+    } else if (tab_drag_preview) {
+        tab_drag_preview(std::nullopt, {}, {}, false);
     }
     request(false);
 }
@@ -798,6 +806,9 @@ void Workspace::State::paint_drag_preview(DrawList& out) const {
         auto fill = preview.color;
         fill.a = .21F;
         out.rectangle(preview.destination, fill, 6.F, preview.color);
+    }
+    if (preview.native) {
+        return;
     }
     auto const      card_width = std::min(width, 244.F);
     constexpr float card_height = 54.F;
@@ -932,6 +943,15 @@ void Workspace::State::build_document_commands(Item& root) {
     style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
     style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
     style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
+    if (auto const* tab = active_tab()) {
+        auto const title = tab->title + (tab->dirty ? L" *" : L"");
+        auto&      handle = button(
+            toolbar, key("document.tab", tab->view),
+            {.x = 151.F, .y = 5.F, .width = std::max(0.F, std::min(212.F, width - 158.F)), .height = 26.F}, title, [] {}, true, true,
+            Role::Tab);
+        style_button(handle, Icon::None, true, false, true);
+        bind_document_tab_drag(handle, *tab);
+    }
 }
 
 void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable, bool viewport_owner) {
@@ -999,6 +1019,7 @@ void Workspace::State::arrange_workspace() {
     rebuild = false;
     tooltips.clear();
     asset_drop_targets.clear();
+    asset_drop_folders.clear();
     RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
     regions_ = visible_layout(client, layout, focus_viewport, diagnostics_visible, floating_panels);
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
@@ -1560,8 +1581,10 @@ std::optional<core::Rect> Workspace::window_dock_preview(core::Point screen, std
     return std::nullopt;
 }
 
-void Workspace::set_floating_preview(std::function<void(std::optional<core::Point>, std::wstring_view)> preview) {
-    state_->floating_preview = std::move(preview);
+void Workspace::set_tab_drag_preview(std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> preview,
+                                     std::function<bool(core::Point)> document_target) {
+    state_->tab_drag_preview = std::move(preview);
+    state_->document_dock_target = std::move(document_target);
 }
 
 std::wstring Workspace::drag_title() const {

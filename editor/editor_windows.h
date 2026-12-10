@@ -86,14 +86,17 @@ public:
     [[nodiscard]] std::span<std::unique_ptr<EditorWindow> const> secondary() const { return secondary_; }
     [[nodiscard]] std::unique_ptr<EditorWindow> create(WindowRole role);
     EditorWindow& adopt(std::unique_ptr<EditorWindow> window);
-    bool route_asset_drag(EditorWindow& source, assets::AssetId asset, ui::Point point, AssetDragPhase phase);
+    void route_asset_drag(EditorWindow& source, ContentEntry const& entry, ui::Point point, AssetDragPhase phase);
     void preview_window_drag(EditorWindow const& source, std::optional<core::Point> screen);
-    void preview_floating_tab(std::optional<core::Point> screen, std::wstring_view title);
+    bool preview_tab_drag(EditorWindow const& source, std::optional<core::Point> screen, std::wstring_view title, std::wstring_view action,
+                          bool floating);
+    [[nodiscard]] bool document_dock_target(core::Point screen);
     void retire(EditorWindow& window);
     void collect();
 
 private:
     void clear_asset_drag();
+    [[nodiscard]] EditorWindow* window_at(core::Point screen);
 
     graphics::Device&                          device_;
     EditorWindow                               main_;
@@ -101,5 +104,6 @@ private:
     HostId                                     next_host_ = 1;
     std::optional<HostId>                      asset_drag_host_;
     platform::DragPreview                      drag_preview_;
+    platform::DragPreview                      dock_preview_;
 };
 } // namespace tajs::editor

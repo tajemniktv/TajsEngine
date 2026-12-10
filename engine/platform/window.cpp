@@ -433,7 +433,7 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             }
             return 0;
         case WM_MOVING: {
-            moving_window_ = static_cast<bool>(move_completed_);
+            moving_window_ = move_completed_ || move_preview_;
             POINT screen{};
             if (move_preview_ && GetCursorPos(&screen)) {
                 move_preview_(core::Point{static_cast<float>(screen.x), static_cast<float>(screen.y)});
@@ -478,10 +478,12 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
         }
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) {
+                cancel_window_move();
                 cancel_pointer_interaction();
             }
             return DefWindowProcW(window_, message, wparam, lparam);
         case WM_CANCELMODE:
+            cancel_window_move();
             cancel_pointer_interaction();
             return DefWindowProcW(window_, message, wparam, lparam);
         case WM_DPICHANGED: {
@@ -663,6 +665,12 @@ void Window::cancel_pointer_interaction() {
     release_pointer_capture(window_);
 }
 
+void Window::cancel_window_move() {
+    if (std::exchange(moving_window_, false) && move_preview_) {
+        move_preview_(std::nullopt);
+    }
+}
+
 std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
     POINT window_point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
     if (message == WM_MOUSEWHEEL && ScreenToClient(window_, &window_point) == FALSE) {
@@ -771,6 +779,9 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             }
             return std::nullopt;
         case WM_KEYDOWN:
+            if (wparam == VK_ESCAPE) {
+                cancel_window_move();
+            }
             if (wparam == VK_PROCESSKEY ||
                 (ime_composing_ && (wparam == VK_RETURN || wparam == VK_ESCAPE || wparam == VK_TAB || wparam == VK_LEFT ||
                                     wparam == VK_RIGHT || wparam == VK_UP || wparam == VK_DOWN))) {
@@ -898,6 +909,14 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             }
             return 0;
         case WM_CAPTURECHANGED:
+            if (moving_window_) {
+                // The system can release capture before WM_EXITSIZEMOVE on a normal drop.
+                if (lparam != 0 || GetAsyncKeyState(VK_LBUTTON) < 0) {
+                    cancel_window_move();
+                } else if (move_preview_) {
+                    move_preview_(std::nullopt);
+                }
+            }
             if (looking_ || dragging_ || ui_capture_) {
                 cancel_pointer_interaction();
             }
@@ -905,6 +924,7 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         case WM_KILLFOCUS:
             ime_composing_ = false;
             lead_surrogate_ = L'\0';
+            cancel_window_move();
             cancel_pointer_interaction();
             route(FocusLost);
             return std::nullopt;

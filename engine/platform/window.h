@@ -81,6 +81,7 @@ private:
     void read_raw_mouse(HRAWINPUT handle);
     void add_mouse_delta(POINT delta);
     void cancel_pointer_interaction();
+    void cancel_window_move();
     std::optional<LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND                      window_ = nullptr;

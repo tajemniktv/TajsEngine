@@ -175,6 +175,8 @@ struct Workspace::State {
     [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
     [[nodiscard]] Box dock_preview_bounds(DockPanel panel, ui::Dock side) const;
     void preview_tab_drag(std::optional<ui::Point> point, std::wstring const& title, std::optional<DockPanel> panel = {});
+    void bind_document_tab_drag(Item& item, DocumentTab const& tab);
+    [[nodiscard]] std::filesystem::path content_folder_target(ui::Point point);
     [[nodiscard]] bool document_drag_out(ui::Point point) const;
     void paint_drag_preview(ui::DrawList& out) const;
 
@@ -363,13 +365,16 @@ struct Workspace::State {
         assets::AssetId asset{};
         Color           color = accent;
         bool            floating = false;
+        bool            native = false;
     };
-    std::optional<DragCard>                                                        drag_card;
-    std::function<void(std::optional<core::Point>, std::wstring_view)>             floating_preview;
-    std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)>                asset_drag_router;
-    std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)> viewport_asset_target;
-    std::function<void(std::optional<AssetEvent>)>                                 asset_hover;
-    std::vector<AssetDropTarget>                                                   asset_drop_targets;
+    std::optional<DragCard>                                                                     drag_card;
+    std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> tab_drag_preview;
+    std::function<bool(core::Point)>                                                            document_dock_target;
+    std::function<void(ContentEntry const&, ui::Point, AssetDragPhase)>                         asset_drag_router;
+    std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)>              viewport_asset_target;
+    std::function<void(std::optional<AssetEvent>)>                                              asset_hover;
+    std::vector<AssetDropTarget>                                                                asset_drop_targets;
+    std::unordered_map<std::string, std::filesystem::path>                                      asset_drop_folders;
 };
 
 // Define these after State is complete so clang-cl can check optional::emplace constraints.

@@ -28,7 +28,7 @@ void Workspace::remap_content_paths(fs::path const& source, fs::path const& dest
 
 std::filesystem::path Workspace::import_destination() const { return state_->content.folder(); }
 
-void Workspace::set_asset_drag_router(std::function<bool(assets::AssetId, Point, AssetDragPhase)> route) {
+void Workspace::set_asset_drag_router(std::function<void(ContentEntry const&, Point, AssetDragPhase)> route) {
     state_->asset_drag_router = std::move(route);
 }
 
@@ -38,13 +38,14 @@ void Workspace::set_asset_drop_preview(std::function<std::optional<AssetDropInte
     state_->asset_hover = std::move(preview);
 }
 
-AssetDropResult Workspace::asset_drop(assets::AssetId id, Point point, AssetDragPhase phase) {
+AssetDropFeedback Workspace::asset_drop(ContentEntry const& entry, Point point, AssetDragPhase phase, bool native_preview) {
     auto& s = *state_;
     if (s.drag_card) {
         s.drag_card.reset();
         s.request(false);
     }
     std::optional<AssetDropIntent> intent;
+    auto const                     id = entry.id;
     auto const* asset = phase != AssetDragPhase::Cancel && !s.modal && !s.popup_menu.open() ? s.native_assets().find(id) : nullptr;
     bool        targeted = false;
     ui::Rect    destination{};
@@ -56,8 +57,16 @@ AssetDropResult Workspace::asset_drop(assets::AssetId id, Point point, AssetDrag
             }
         }
         if (widget) {
+            auto const folder = s.asset_drop_folders.find(widget->id);
             auto const target = std::ranges::find(s.asset_drop_targets, widget->id, &State::AssetDropTarget::widget);
-            if (target != s.asset_drop_targets.end()) {
+            if (folder != s.asset_drop_folders.end()) {
+                targeted = true;
+                destination = widget->bounds;
+                if (folder->second != entry.path.parent_path()) {
+                    intent = AssetDropIntent{{.action = AssetAction::Move, .asset = id, .destination = folder->second},
+                                             L"Move to " + folder->second.filename().wstring()};
+                }
+            } else if (target != s.asset_drop_targets.end()) {
                 targeted = true;
                 destination = widget->bounds;
                 if (target->accepts(asset->kind())) {
@@ -65,25 +74,27 @@ AssetDropResult Workspace::asset_drop(assets::AssetId id, Point point, AssetDrag
                 }
             } else if (s.viewport_asset_target && (widget->id == "viewport.image" || widget->id == "asset_document.preview")) {
                 targeted = true;
+                destination = widget->bounds;
                 intent = s.viewport_asset_target(id, point, widget->bounds);
             }
         }
-        if (phase == AssetDragPhase::Hover) {
-            s.drag_card = State::DragCard{.point = point,
-                                          .title = wide(asset->name),
-                                          .action = intent     ? intent->label
-                                                    : targeted ? L"No compatible target"
-                                                               : L"Drag to a compatible target",
-                                          .destination = destination,
-                                          .asset = id,
-                                          .color = intent     ? State::live
-                                                   : targeted ? State::warning
-                                                              : State::accent};
-            s.request(false);
-        }
+    }
+    AssetDropFeedback feedback{.result = intent     ? AssetDropResult::Accepted
+                                         : targeted ? AssetDropResult::Rejected
+                                                    : AssetDropResult::None,
+                               .action = intent ? intent->label : L"No compatible asset target"};
+    if (asset && phase == AssetDragPhase::Hover) {
+        s.drag_card = State::DragCard{.point = point,
+                                      .title = entry.name,
+                                      .action = feedback.action,
+                                      .destination = destination,
+                                      .asset = id,
+                                      .color = intent ? State::live : State::warning,
+                                      .native = native_preview};
+        s.request(false);
     }
     if (s.asset_hover) {
-        if (intent && phase == AssetDragPhase::Hover) {
+        if (intent && intent->edit.action != AssetAction::Move && phase == AssetDragPhase::Hover) {
             intent->edit.view = s.active_view;
             s.asset_hover(intent->edit);
         } else {
@@ -93,7 +104,16 @@ AssetDropResult Workspace::asset_drop(assets::AssetId id, Point point, AssetDrag
     if (intent && phase == AssetDragPhase::Drop) {
         s.send_asset(std::move(intent->edit));
     }
-    return intent ? AssetDropResult::Accepted : targeted ? AssetDropResult::Rejected : AssetDropResult::None;
+    return feedback;
+}
+
+std::filesystem::path Workspace::State::content_folder_target(Point point) {
+    if (auto const* widget = tree.hit_test(point)) {
+        if (auto const target = asset_drop_folders.find(widget->id); target != asset_drop_folders.end()) {
+            return target->second;
+        }
+    }
+    return {};
 }
 
 void Workspace::State::navigate_content(fs::path path) {
@@ -442,24 +462,11 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
               muted);
     }
 
-    std::vector<ContentSelection>                 ordered;
-    std::vector<std::pair<fs::path, std::string>> destinations;
+    std::vector<ContentSelection> ordered;
     for (auto const& entry : entries) {
         ordered.push_back(entry.selection());
-        if (entry.kind == ContentEntryKind::Folder) {
-            destinations.emplace_back(entry.path, item_id(entry));
-        }
     }
     auto const path_order = std::make_shared<decltype(ordered) const>(std::move(ordered));
-    auto const target_ids = std::make_shared<decltype(destinations) const>(std::move(destinations));
-    auto const folder_target = [this, target_ids](Point point) {
-        for (auto const& [path, id] : *target_ids) {
-            if (auto const* widget = tree.find(id); widget && widget->bounds.contains(point)) {
-                return path;
-            }
-        }
-        return fs::path{};
-    };
     auto const range = visible_items(rows, row, assets_y, view.height);
     auto const cell = view.width / static_cast<float>(columns);
     for (auto index = range.begin * columns; index < std::min(entries.size(), range.end * columns); ++index) {
@@ -476,6 +483,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                                   .width = cell - 4.0F,
                                   .height = row - 4.0F},
                                  entry.name, open, true, selected_path, grid ? Role::GridItem : Role::TreeItem, entry.subtitle);
+        if (entry.kind == ContentEntryKind::Folder) {
+            asset_drop_folders.emplace(tile.id, entry.path);
+        }
         tooltips[tile.id] = mounted ? entry.path.filename().wstring() : entry.name;
         tile.on_input = [this, entry, open, select](Item& item, InputEvent const& event) {
             bool const keyboard_actions = event.type == InputType::KeyDown && !event.control && !event.alt &&
@@ -510,11 +520,12 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         };
         bind_drag(
             tile, content_drag,
-            [this, entry, folder_target](std::optional<Point> point) {
-                bool const routed =
-                    entry.kind == ContentEntryKind::Asset && asset_drag_router &&
-                    asset_drag_router(entry.id, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
-                auto folder = point && !routed ? folder_target(*point) : fs::path{};
+            [this, entry](std::optional<Point> point) {
+                if (entry.kind == ContentEntryKind::Asset && asset_drag_router) {
+                    asset_drag_router(entry, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
+                    return;
+                }
+                auto folder = point ? content_folder_target(*point) : fs::path{};
                 if (folder == entry.path) {
                     folder.clear();
                 }
@@ -522,17 +533,13 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                     content_drop = std::move(folder);
                     request();
                 }
-                if (!content_drop.empty() && drag_card) {
-                    drag_card->action = L"Move to " + content_drop.filename().wstring();
-                    drag_card->color = live;
-                }
             },
-            [this, entry, folder_target](Point point) {
-                if (entry.kind == ContentEntryKind::Asset && asset_drag_router &&
-                    asset_drag_router(entry.id, point, AssetDragPhase::Drop)) {
+            [this, entry](Point point) {
+                if (entry.kind == ContentEntryKind::Asset && asset_drag_router) {
+                    asset_drag_router(entry, point, AssetDragPhase::Drop);
                     return;
                 }
-                if (auto target = folder_target(point); !target.empty() && target != entry.path) {
+                if (auto target = content_folder_target(point); !target.empty() && target != entry.path) {
                     auto const action = entry.kind == ContentEntryKind::Asset   ? AssetAction::Move
                                         : entry.kind == ContentEntryKind::Level ? AssetAction::RelocateLevel
                                                                                 : AssetAction::BrowseMove;

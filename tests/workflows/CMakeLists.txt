@@ -26,12 +26,13 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     function(tajs_desktop_workflow name timeout)
         add_test(NAME editor.${name}
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/${name}.py" "$<TARGET_FILE:TajsEngine>")
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/${name}.py" "$<TARGET_FILE:TajsEngine>" ${ARGN})
         set_tests_properties(editor.${name} PROPERTIES
             LABELS "workflow;editor;gpu;desktop;interactive;expensive" RUN_SERIAL TRUE
             RESOURCE_LOCK graphics_device TIMEOUT "${timeout}")
     endfunction()
     tajs_desktop_workflow(content_keyboard_actions 240)
+    tajs_desktop_workflow(cross_window_drag 240 --hardware)
     tajs_desktop_workflow(material_pending_save 300)
     tajs_desktop_workflow(composition_authoring 240)
     tajs_desktop_workflow(hierarchy_creation 240)

@@ -947,14 +947,17 @@ private:
 
     void bind_host(EditorWindow& host) {
         bind_commands(host.workspace, host.host);
-        host.workspace.set_floating_preview(
-            [this](std::optional<core::Point> screen, std::wstring_view title) { windows_.preview_floating_tab(screen, title); });
+        host.workspace.set_tab_drag_preview(
+            [this, &host](std::optional<core::Point> screen, std::wstring_view title, std::wstring_view action, bool floating) {
+                return windows_.preview_tab_drag(host, screen, title, action, floating);
+            },
+            [this](core::Point screen) { return windows_.document_dock_target(screen); });
         if (host.role != WindowRole::Main) {
             host.window.set_move_preview([this, &host](std::optional<core::Point> screen) { windows_.preview_window_drag(host, screen); });
         }
         host.workspace.bind_diagnostics(diagnostics_.view());
-        host.workspace.set_asset_drag_router([this, &host](assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
-            return windows_.route_asset_drag(host, asset, point, phase);
+        host.workspace.set_asset_drag_router([this, &host](ContentEntry const& entry, ui::Point point, AssetDragPhase phase) {
+            windows_.route_asset_drag(host, entry, point, phase);
         });
         host.workspace.set_asset_drop_preview(
             [this, &host](assets::AssetId asset, ui::Point point, ui::Rect viewport) -> std::optional<AssetDropIntent> {

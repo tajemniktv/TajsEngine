@@ -132,9 +132,8 @@ public:
                                                           [this](std::optional<ui::Point> point) {
                                                               auto const screen = point ? main_.window.screen_point(*point) : std::nullopt;
                                                               if (screen) {
-                                                                  preview_.show(main_.window.handle(),
-                                                                                {screen->x + 12.F, screen->y + 15.F, 155.F, 38.F},
-                                                                                L"Detach sample panel", false);
+                                                                  preview_.follow(main_.window.handle(), *screen, L"Sample panel",
+                                                                                  L"Float as a window", platform::DragPreviewKind::Float);
                                                               } else {
                                                                   preview_.hide();
                                                               }
@@ -229,7 +228,7 @@ private:
             floating_->window.set_move_preview([this](std::optional<ui::Point> screen) {
                 auto const bounds = screen ? redock_bounds(*screen) : std::nullopt;
                 if (bounds) {
-                    preview_.show(main_.window.handle(), *bounds, L"Redock sample panel", true);
+                    preview_.target(main_.window.handle(), *bounds, L"Redock sample panel");
                 } else {
                     preview_.hide();
                 }
