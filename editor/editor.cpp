@@ -1422,11 +1422,20 @@ private:
         if (opened.changed_project) {
             reset_project_views();
         }
-        open_document({DocumentKind::Level, opened.level});
+        if (opened.level) {
+            open_document({DocumentKind::Level, opened.level});
+        } else {
+            sync_document();
+        }
         if (remember_projects_ && native_project() && (opened.changed_project || opened.project_file))
             remember_project(native_project()->path(), project_name());
-        context_workspace().set_status((opened.project_file ? L"Opened project " : L"Opened Level ") +
-                                       (opened.project_file ? project_name() : level_name()));
+        if (opened.missing_startup) {
+            core::log(core::LogLevel::Warning, "editor", "The startup Level is missing. Choose a saved Level in Content.");
+            context_workspace().set_status(L"Startup Level missing. Choose a saved Level in Content.");
+        } else {
+            context_workspace().set_status((opened.project_file ? L"Opened project " : L"Opened Level ") +
+                                           (opened.project_file ? project_name() : level_name()));
+        }
     }
 
     void open(std::filesystem::path const& source) {

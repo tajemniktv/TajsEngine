@@ -27,7 +27,9 @@ The card beside the pointer shows the dragged tab or asset and the action availa
 
 Closing a dirty document prompts for **Save**, **Discard**, or **Cancel**. A failed save keeps the document open. Discard restores its saved state or removes an unsaved document, provided the other drafts stay valid. Closing the final document leaves an empty workspace. Leaving the project prompts separately for all pending changes.
 
-Launching the editor without a project opens an untitled Level. Save it to create a project descriptor and its first Level under `Content/Levels`.
+Launch with `--editor` to start with an untitled Level. The first save creates a project descriptor and a Level under `Content/Levels` while keeping the current view, selection, and Undo and Redo history.
+
+If the startup Level is missing, open a saved Level from Content or create and save a new one. Use the Level's **Set as Startup Level** action in Content to select it for future opens.
 
 ## Commands and selection
 
@@ -140,5 +142,9 @@ there is no separate asset editing mode in Level Details.
 The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 
 For externally collected screenshot evidence, follow `snapshot LABEL` with `wait-file PATH`. The script continues the normal event loop while waiting for a regular acknowledgment file, polling at 16 ms intervals with a 30-second timeout. The external collector must use a fresh path for each checkpoint and create the acknowledgment only after the verified image has been saved. This prevents subsequent scripted actions or shutdown from racing the screenshot.
+
+Run `python tools/validation/explore_editor.py <TajsEngine.exe> --artifacts <new-directory>` to explore a model import, placement, edit, save, reopen, and native tab rehosting. Use an idle Windows desktop with room for two editor windows. The runner creates a project and profile for each pass, scopes input to windows owned by the launched editor, and stops on ambiguous controls, loss of foreground ownership, repeated no-progress, or a time or action limit. Its report links the result to the executable and fixture hashes, Screen UI Automation observations, action trace, and verified client screenshots.
+
+The default comparison uses UI Automation Invoke and Value where available in one pass, and native mouse and keyboard in the other, starting with an already open file picker. In both passes the tool reads the semantic tree before choosing the next action. Native input covers the stock file picker, viewport placement in the native pass, and tab dragging and keyboard routing in both passes. The prototype uses the existing desktop provider and input driver. Keep deterministic regressions in the script and CTest workflows.
 
 Mixed-DPI hosting requires a desktop with differently scaled displays. The native drag workflow covers the active display's scale and Windows capture and focus routing.

@@ -1,4 +1,4 @@
-"""Change the startup Level through the native editor and verify a clean reopen."""
+"""Exercise startup Level selection, recovery and strict explicit Level opens."""
 
 import argparse
 import json
@@ -20,7 +20,7 @@ def execute(phase, steps):
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
         result = subprocess.run(
-            [args.exe, "--open", project, "--warp", "--ui-script", script],
+            [args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
             env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=70,
         )
     trace = output.read_text(encoding="utf-8", errors="replace")
@@ -32,6 +32,7 @@ def execute(phase, steps):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--hardware", action="store_true", help="Run on the default hardware adapter.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-startup-level-"))
@@ -95,3 +96,57 @@ execute("reopen", [
 ])
 assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
 print("PASS: Startup selection changed only the descriptor; the real editor reopened the selected Level.", flush=True)
+
+warning = "assert\tstatus.message\tlabel\tStartup Level missing. Choose a saved Level in Content."
+
+second_path.unlink()
+missing_descriptor = project.read_bytes()
+execute("missing-with-survivor", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Main"),
+    f"assert\t{first_tile}\tvalue\tLevel",
+    f"perform\t{first_tile}\tactivate",
+    "assert\tdocument.tab.1\tlabel\tMain",
+])
+assert project.read_bytes() == missing_descriptor
+assert first_path.read_bytes() == saved_contents[0]
+
+environment = dict(os.environ, LOCALAPPDATA=str(run / "profile-cli"))
+for case, options in [
+    ("missing-explicit-capture", ["--open", second_path, "--capture-dir", run / "capture"]),
+    ("missing-explicit-cli", ["--open", second_path, "--list-entities"]),
+]:
+    result = subprocess.run([args.exe, *options], env=environment, capture_output=True, timeout=30)
+    (run / (case + ".log")).write_bytes(result.stdout + result.stderr)
+    assert result.returncode != 0 and b"Second.tlevel" in result.stdout + result.stderr, (case, result)
+
+first_path.unlink()
+execute("missing-without-levels", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.103.menu\tactivate",
+    "assert\tdocument.tab.1\tlabel\tUntitled *",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.101.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
+])
+untitled = first_path.with_name("Untitled.tlevel")
+replacement = read(untitled)
+assert project.read_bytes() == missing_descriptor
+replacement_tile = f"content.level.{replacement['id']}"
+execute("recover-with-replacement", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Untitled"),
+    f"click\t{replacement_tile}\tright",
+    "perform\tbrowser.set_startup\tactivate",
+    f"assert\t{replacement_tile}\tvalue\tStartup Level",
+])
+assert read(project) == {**initial_descriptor, "startup_level": replacement["id"]}
+execute("reopen-recovered", ["assert\tdocument.tab.1\tlabel\tUntitled"])
+print("PASS: Missing startup recovery opens both projects; a saved replacement takes effect only after selection.", flush=True)

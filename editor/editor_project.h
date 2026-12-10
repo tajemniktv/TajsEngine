@@ -11,6 +11,7 @@ public:
         assets::AssetId level;
         bool            changed_project;
         bool            project_file;
+        bool            missing_startup = false;
     };
 
     [[nodiscard]] scene::ProjectAuthoringSession& session() { return session_; }

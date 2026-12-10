@@ -254,6 +254,42 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     next_version_ = 1;
 }
 
+AssetId ProjectAuthoringSession::publish_new_project(fs::path const& path, std::string name, AssetId startup) {
+    if (project_) {
+        throw std::invalid_argument("A project is already open.");
+    }
+    if (!startup) {
+        auto const available = std::ranges::find_if(levels_, [](auto const& entry) { return entry.second.document != nullptr; });
+        if (available != levels_.end()) {
+            startup = available->first;
+        }
+    }
+    auto const* level = startup ? &require_level(startup) : nullptr;
+    auto [project, snapshot] = NativeProject::create(
+        path, std::move(name), {.id = startup, .name = "Main", .document = level ? *level->document : LevelDocument{}}, *database_, {});
+    if (!startup) {
+        startup = add_level(snapshot.level.document, snapshot.level.name, snapshot.path, snapshot.level.id, true);
+    }
+    auto& published = levels_.at(startup);
+    published.path = snapshot.path;
+    published.name = snapshot.level.name;
+    published.saved = std::move(snapshot);
+    published.saved_version = published.version;
+    asset_revisions_ = project_asset_revisions(*project);
+    project_ = std::move(project);
+    saved_database_ = database_;
+    asset_dirty_cache_.clear();
+    for (auto& [_, cursor] : action_cursors_[static_cast<unsigned>(DocumentKind::Asset)]) {
+        cursor.saved = cursor.current;
+    }
+    auto& level_cursors = action_cursors_[static_cast<unsigned>(DocumentKind::Level)];
+    if (auto const found = level_cursors.find(startup); found != level_cursors.end()) {
+        found->second.saved = found->second.current;
+    }
+    unsaved_actions_.reset();
+    return startup;
+}
+
 SessionLevel const* ProjectAuthoringSession::find_level(AssetId id) const {
     auto const found = levels_.find(id);
     return found == levels_.end() ? nullptr : &found->second;
@@ -376,7 +412,6 @@ SessionChange ProjectAuthoringSession::refresh() {
         if (dirty()) {
             throw std::runtime_error("The project changed on disk. Save or discard your drafts before refreshing.");
         }
-        static_cast<void>(current->startup_level());
         next.reset(std::move(current));
         for (auto& snapshot : snapshots) {
             next.open_level(std::move(snapshot));

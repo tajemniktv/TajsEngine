@@ -62,7 +62,6 @@ struct Launcher {
         if (path.empty())
             return;
         scene::NativeProject const project(path);
-        static_cast<void>(project.startup_level());
         selected = project.path();
         EndDialog(dialog, IDOK);
     }
