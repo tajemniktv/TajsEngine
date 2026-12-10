@@ -31,6 +31,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
             LABELS "workflow;editor;gpu;desktop;interactive;expensive" RUN_SERIAL TRUE
             RESOURCE_LOCK graphics_device TIMEOUT "${timeout}")
     endfunction()
+    tajs_desktop_workflow(content_keyboard_actions 240)
     tajs_desktop_workflow(material_pending_save 300)
     tajs_desktop_workflow(composition_authoring 240)
     tajs_desktop_workflow(hierarchy_creation 240)
