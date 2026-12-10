@@ -780,6 +780,12 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
                 pressed_[wparam] = true;
             }
             return 0;
+        case WM_SYSKEYDOWN:
+            // Windows can deliver F10 as a system key even without Alt.
+            if (wparam == VK_F10 && shift && !control && !alt && route(KeyDown)) {
+                return 0;
+            }
+            return std::nullopt;
         case WM_KEYUP:
             route(KeyUp);
             return 0;

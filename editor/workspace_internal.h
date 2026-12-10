@@ -223,7 +223,9 @@ struct Workspace::State {
     void navigate_content(std::filesystem::path path);
     void build_content_folders(Item& dock, Box view);
     void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
-    void build_content_entries(Item& dock, Box bounds, Box view, bool grid);
+    void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries);
+    void open_content_entry(ContentEntry const& entry);
+    void open_content_item_actions(ContentEntry const& entry, Box anchor);
     void open_content_options(Box anchor, bool grid);
     void open_content_create(Box anchor);
     struct AssetDropTarget {

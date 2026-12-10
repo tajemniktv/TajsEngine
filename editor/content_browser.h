@@ -65,6 +65,7 @@ public:
     [[nodiscard]] float& folder_scroll() { return folder_scroll_; }
     [[nodiscard]] float& scroll() { return scroll_; }
     [[nodiscard]] bool selected(ContentSelection const& entry) const;
+    [[nodiscard]] ContentSelection const* single_selection() const { return selection_.size() == 1U ? &selection_.front() : nullptr; }
     [[nodiscard]] std::vector<ContentEntry> entries(assets::AssetDatabase const& database);
 
 private:

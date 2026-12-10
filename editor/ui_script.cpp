@@ -36,10 +36,11 @@ std::optional<std::uint32_t> key_from_name(std::string_view const name) {
     if (name.size() == 1 && ((name.front() >= 'A' && name.front() <= 'Z') || (name.front() >= '0' && name.front() <= '9'))) {
         return static_cast<std::uint32_t>(name.front());
     }
-    constexpr std::array named{std::pair{"Enter", VK_RETURN},   std::pair{"Escape", VK_ESCAPE}, std::pair{"Delete", VK_DELETE},
-                               std::pair{"Backspace", VK_BACK}, std::pair{"Tab", VK_TAB},       std::pair{"Space", VK_SPACE},
-                               std::pair{"Left", VK_LEFT},      std::pair{"Right", VK_RIGHT},   std::pair{"Up", VK_UP},
-                               std::pair{"Down", VK_DOWN},      std::pair{"Home", VK_HOME},     std::pair{"End", VK_END}};
+    constexpr std::array named{std::pair{"Enter", VK_RETURN}, std::pair{"Escape", VK_ESCAPE},  std::pair{"Delete", VK_DELETE},
+                               std::pair{"Menu", VK_APPS},    std::pair{"Backspace", VK_BACK}, std::pair{"Tab", VK_TAB},
+                               std::pair{"Space", VK_SPACE},  std::pair{"Left", VK_LEFT},      std::pair{"Right", VK_RIGHT},
+                               std::pair{"Up", VK_UP},        std::pair{"Down", VK_DOWN},      std::pair{"Home", VK_HOME},
+                               std::pair{"End", VK_END}};
     if (auto const found = std::ranges::find(named, name, &decltype(named)::value_type::first); found != named.end()) {
         return static_cast<std::uint32_t>(found->second);
     }
