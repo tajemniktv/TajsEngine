@@ -43,6 +43,8 @@ jobs:
     name: Windows native CPU tests and coverage
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
+    env:
+      TAJS_COMPILER_CACHE_PREFIX: "tajs-sccache-v0.21.0-windows-vs2026-x64-coverage-v1-"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -58,6 +60,36 @@ jobs:
           python -m pip install --only-binary=:all: cmake==4.4.4 ninja==1.13.0
       - name: Test development tooling
         run: python -m unittest discover -s tools/development -t tools -p "test_*.py"
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $version = 'v0.21.0'
+          $archive = "sccache-$version-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/$version/$archive" -OutFile $zip
+          $expected = '1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'sccache archive checksum mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'tajs-sccache-bin'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $exe = Get-ChildItem -LiteralPath $dir -Filter 'sccache.exe' -File -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'sccache.exe not found' }
+          $env:SCCACHE_DIR = Join-Path $env:RUNNER_TEMP 'tajs-sccache-objects'
+          $env:SCCACHE_CACHE_SIZE = '512M'
+          "SCCACHE_DIR=$env:SCCACHE_DIR" >> $env:GITHUB_ENV
+          "SCCACHE_CACHE_SIZE=$env:SCCACHE_CACHE_SIZE" >> $env:GITHUB_ENV
+          "CMAKE_CXX_COMPILER_LAUNCHER=$($exe.FullName)" >> $env:GITHUB_ENV
+          "ready=true" >> $env:GITHUB_OUTPUT
+      - name: Restore compiler objects
+        id: restore-compiler-cache
+        if: steps.compiler-cache.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/tajs-sccache-objects
+          key: ${{ env.TAJS_COMPILER_CACHE_PREFIX }}${{ github.event.pull_request.head.sha || github.sha }}
+          restore-keys: ${{ env.TAJS_COMPILER_CACHE_PREFIX }}
       - name: Build, test and export coverage
         shell: pwsh
         run: |
@@ -68,8 +100,37 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm 'clang-cl.exe'))) { throw 'Visual Studio clang-cl unavailable' }
           $env:PATH = "$llvm;$env:PATH"
           $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          $timer = [Diagnostics.Stopwatch]::StartNew()
           cmd.exe /d /s /c ('call "' + $devcmd + '" -arch=x64 -host_arch=x64 && python tools\tajs.py coverage --jobs 4 --keep-build')
+          $coverageExit = $LASTEXITCODE
+          $timer.Stop()
+          "Windows coverage command (configure, build, test and export): $([math]::Round($timer.Elapsed.TotalSeconds, 1)) s" >> $env:GITHUB_STEP_SUMMARY
+          if ($coverageExit -ne 0) { exit $coverageExit }
+      - name: Report compiler cache statistics
+        if: ${{ !cancelled() && steps.compiler-cache.outputs.ready == 'true' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CACHE_ARCHIVE_EXACT_HIT: ${{ steps.restore-compiler-cache.outputs.cache-hit }}
+        run: |
+          $stats = & $env:CMAKE_CXX_COMPILER_LAUNCHER --show-stats
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stats | Write-Output
+          "Compiler cache (exact archive hit: $env:CACHE_ARCHIVE_EXACT_HIT)" >> $env:GITHUB_STEP_SUMMARY
+          '    ' >> $env:GITHUB_STEP_SUMMARY
+          $stats | ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
+          & $env:CMAKE_CXX_COMPILER_LAUNCHER --stop-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save compiler objects
+        if: >-
+          success() && steps.compiler-cache.outputs.ready == 'true' &&
+          steps.restore-compiler-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/tajs-sccache-objects
+          key: ${{ env.TAJS_COMPILER_CACHE_PREFIX }}${{ github.event.pull_request.head.sha || github.sha }}
       - name: Test Python diagnostics workflows
         if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/CTestTestfile.cmake') != ''
         run: python tools/tajs.py test --preset coverage --type python --filter '^python\.diagnostics_'
