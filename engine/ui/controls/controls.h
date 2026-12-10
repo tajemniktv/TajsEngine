@@ -5,6 +5,22 @@
 namespace tajs::ui {
 [[nodiscard]] Widget control_widget(std::string id, Role role, Rect placement, std::wstring label = {});
 
+struct ButtonStyle {
+    bool    active = false;
+    bool    quiet = false;
+    bool    icon_only = false;
+    wchar_t icon = L'\0';
+    wchar_t disclosure = L'\0';
+};
+
+struct ButtonInsets {
+    float left;
+    float right;
+};
+
+// Use the same painter for ordinary buttons, toggles, tabs and icon buttons.
+ButtonInsets style_button(Widget& widget, Theme const& theme, ButtonStyle style = {});
+
 // A control context owns the active text edit and slider gesture for one tree.
 // Controls can be rebuilt freely while their stable widget IDs retain input.
 class Controls {

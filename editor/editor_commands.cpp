@@ -15,6 +15,7 @@ constexpr std::array commands{
     EditorCommand{.action = Redo, .label = L"Redo"},
     EditorCommand{.action = Preferences, .label = L"Editor preferences"},
     EditorCommand{.action = ProjectSettings, .label = L"Project settings"},
+    EditorCommand{.action = UiGallery, .label = L"TajsUI Gallery"},
     EditorCommand{.action = SearchOutliner, .label = L"Find objects"},
     EditorCommand{.action = ToggleOutputLog, .label = L"Output Log"},
     EditorCommand{.action = ShowAssets, .label = L"Content"},

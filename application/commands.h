@@ -7,6 +7,8 @@ namespace tajs::application {
 struct Options;
 
 int run_application(int argc, wchar_t** argv);
+int run_ui_gallery_command(int argc, wchar_t** argv);
+void launch_ui_gallery(bool warp, bool validation);
 #if defined(TAJS_WITH_NATIVE_TESTS)
 int run_native_tests(int argc, wchar_t** argv);
 #endif

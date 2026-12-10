@@ -175,6 +175,7 @@ struct Widget {
     bool focusable = false;
     bool clip_children = false;
     bool block_input = false;
+    bool preserve_focus_on_pointer_down = false;
     bool focused = false;
     bool hovered = false;
     bool captured = false;

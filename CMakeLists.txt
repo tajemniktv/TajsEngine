@@ -52,6 +52,7 @@ endif()
 add_executable(TajsEngine
     application/main.cpp
     application/launch.cpp
+    application/ui_gallery.cpp
     application/options.cpp
     application/project_commands.cpp
     application/diagnostics.cpp
@@ -77,6 +78,7 @@ add_executable(TajsEngine
     editor/transform_gizmo.cpp
     application/tajsengine.manifest
     editor/ui_script.cpp
+    editor/ui_gallery_window.cpp
     editor/workspace.cpp
     editor/workspace_assets.cpp
     editor/workspace_content.cpp

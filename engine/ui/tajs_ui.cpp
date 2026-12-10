@@ -768,7 +768,11 @@ bool Tree::dispatch(InputEvent const& event) {
     if (event.type == InputType::PointerDown && !captured()) {
         auto const focusable =
             std::find_if(route.rbegin(), route.rend(), [](Widget const* widget) { return widget->focusable && !widget->id.empty(); });
-        focus(focusable == route.rend() ? std::string_view{} : (*focusable)->id);
+        if (focusable != route.rend()) {
+            focus((*focusable)->id);
+        } else if (route.empty() || !route.back()->preserve_focus_on_pointer_down) {
+            focus({});
+        }
     }
     if (captured() && event.type != InputType::Wheel) {
         route.clear();

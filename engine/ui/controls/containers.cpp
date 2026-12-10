@@ -32,10 +32,27 @@ void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint)
     Widget backdrop;
     backdrop.id = std::move(id);
     backdrop.block_input = true;
+    backdrop.preserve_focus_on_pointer_down = true;
     backdrop.placement = viewport;
     backdrop.on_paint = [tint](Widget const& self, DrawList& out) { out.rectangle(self.bounds, tint, 9.0F); };
     backdrop.on_input = [](Widget&, InputEvent const&) { return InputReply::Handled; };
     root.add(std::move(backdrop));
+}
+
+Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialog, std::wstring title, Theme const& theme) {
+    add_modal_backdrop(root, id + ".backdrop", viewport, rgb(0x101019, .72F));
+    Widget item;
+    item.id = std::move(id);
+    item.role = Role::Dialog;
+    item.label = std::move(title);
+    item.placement = dialog;
+    item.block_input = true;
+    item.preserve_focus_on_pointer_down = true;
+    item.on_paint = [fill = theme.panel, stroke = theme.border](Widget const& self, DrawList& out) {
+        auto const b = self.bounds;
+        out.rectangle(b, fill, std::min(9.F, std::min(b.width, b.height) * .28F), stroke);
+    };
+    return root.add(std::move(item));
 }
 
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand) {

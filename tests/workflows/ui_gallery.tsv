@@ -1,0 +1,119 @@
+# Run through the project-free Gallery host with the WARP adapter.
+assert	gallery.heading	label	Coverage
+assert	gallery.covers.docking	role	label
+click	gallery.coverage.actions
+assert	actions.disabled	enabled	false
+click	actions.focus
+assert	actions.default	focused	true
+key	Space
+assert	actions.activations	value	1
+key	Tab
+assert	actions.primary	focused	true
+key	Tab
+assert	actions.icon	focused	true
+pointer	down	actions.default	0.5	0.5
+pointer	up	actions.default	0.5	4
+assert	actions.activations	value	1
+click	actions.toggle
+assert	actions.toggle	value	On
+perform	actions.disclosure	collapse
+assert-missing	actions.child
+perform	actions.disclosure	expand
+assert	actions.child	enabled	true
+click	gallery.page.fields
+assert	fields.disabled	enabled	false
+perform	fields.text	set-value	Gallery edit
+assert	fields.text	value	Gallery edit
+perform	fields.text	focus
+key	A	ctrl
+key	Backspace
+key	Escape
+assert	fields.text	value	Gallery edit
+perform	fields.number	set-value	invalid
+assert	fields.number	value	0.5
+assert	fields.error	label	Enter a number between 0 and 1.
+perform	fields.number	set-value	0.75
+assert	fields.number	value	0.75
+perform	fields.slider	focus
+key	Right
+assert	fields.slider	value	0.51
+pointer	down	fields.slider	0.9	0.5
+key	Escape
+assert	fields.slider	value	0.51
+click	gallery.page.menus
+click	menus.open
+assert	menus.rename	focused	true
+assert	menus.delete	enabled	false
+key	Down
+assert	menus.arrange	focused	true
+key	Enter
+assert	menus.left	focused	true
+key	End
+assert	menus.right	focused	true
+key	Enter
+assert	menus.result	value	Align right
+assert	menus.open	focused	true
+perform	menus.context	focus
+key	F10	shift
+assert	menu.search	focused	true
+perform	menu.search	set-value	details
+assert-missing	menus.rename
+perform	menu.search	focus
+key	Enter
+assert	menus.result	value	Inspect
+assert	menus.context	focused	true
+click	modal.open
+assert	modal	role	dialog
+assert	menus.open	enabled	false
+assert	modal.cancel	focused	true
+pointer	down	modal.backdrop	0.05	0.05
+assert	modal.cancel	focused	true
+key	Tab
+assert	modal.confirm	focused	true
+key	Escape
+assert-missing	modal
+assert	modal.result	value	Canceled
+assert	modal.open	focused	true
+click	gallery.page.layouts
+assert	layouts.image	role	image
+assert	layouts.grid	role	grid
+assert	layouts.splitter	role	splitter
+click	gallery.page.lists
+assert	lists.scrollbar	role	scroll-bar
+perform	lists.scrollbar	set-value	6000
+assert	lists.row.200	enabled	true
+assert-missing	lists.row.1
+click	gallery.page.drop
+drag	drop.source	drop.valid
+assert	drop.result	value	Accepted
+drag	drop.source	drop.invalid
+assert	drop.result	value	Rejected
+pointer	down	drop.source	0.5	0.5
+pointer	move	drop.valid	0.5	0.5
+key	Escape
+assert	drop.result	value	Rejected
+click	gallery.page.docking
+pointer	down	dock.tab	0.5	0.5
+pointer	move	dock.frame	0.98	0.5
+assert	dock.preview	enabled	false
+pointer	up	dock.frame	0.98	0.5
+assert	dock.status	value	Docked right
+click	dock.increment
+assert	dock.count	value	1
+pointer	down	dock.tab	0.5	0.5
+pointer	move	gallery	1.1	0.25
+pointer	up	gallery	1.1	0.25
+assert	dock.status	value	Detached
+assert	dock.redock_target	enabled	true
+host	panel
+assert	dock.count	value	1
+click	dock.increment
+assert	dock.count	value	2
+click	dock.return
+host	main
+assert	dock.count	value	2
+assert	dock.tab	focused	true
+click	gallery.page.dpi
+assert	dpi.native	role	label
+click	dpi.scale.2
+assert	dpi.sample.label	value	150%

@@ -328,6 +328,7 @@ bool has_capture_options(capture::CaptureOptions const& capture) {
 
 void write_usage() {
     std::cout << "TajsEngine --editor [--open FILE] [--warp] [--validate]\n";
+    std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--warp] [--validate]\n";
     std::cout << "TajsEngine --diagnostics {inspect|compare|export|recover} ...\n"
               << "TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n"
               << "TajsEngine --diagnostics-probe --overhead {control|native|tracy} [cpu_scope_pair|cpu_scope_and_frame]\n"

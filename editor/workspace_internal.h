@@ -1,5 +1,7 @@
 #pragma once
 
+#include "editor/ui_theme.h"
+
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/scene/material_variants.h"
 
@@ -131,9 +133,10 @@ struct Workspace::State {
     explicit State(platform::Window& window);
     Profile profile;
 
-    static constexpr Color canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel = ui::rgb(0x242637U), field = ui::rgb(0x2e3044U),
-                           border = ui::rgb(0x3c3e55U), selected = ui::rgb(0x4a3c65U), text = ui::rgb(0xe2e7faU),
-                           muted = ui::rgb(0xaeb7d5U), accent = ui::rgb(0xca9ee6U), live = ui::rgb(0xa6d189U), warning = ui::rgb(0xef9f76U);
+    static constexpr Color canvas = editor_theme.canvas, header = editor_theme.chrome, panel = editor_theme.panel,
+                           field = editor_theme.field, border = editor_theme.border, selected = editor_theme.selection,
+                           text = editor_theme.text, muted = editor_theme.muted, accent = editor_theme.accent, live = editor_theme.live,
+                           warning = editor_theme.warning;
 
     static Box box(RECT r) {
         return {.x = static_cast<float>(r.left),

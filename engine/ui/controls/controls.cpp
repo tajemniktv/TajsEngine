@@ -39,6 +39,43 @@ Widget control_widget(std::string id, Role role, Rect placement, std::wstring la
     return widget;
 }
 
+ButtonInsets style_button(Widget& widget, Theme const& theme, ButtonStyle style) {
+    bool const         toggle = widget.role == Role::Toggle && (widget.value == L"On" || widget.value == L"Off");
+    ButtonInsets const insets{style.icon ? 32.F : 10.F, style.disclosure ? 24.F : toggle ? 43.F : 6.F};
+    widget.on_paint = [theme, style, toggle, insets](Widget const& self, DrawList& out) {
+        auto const b = self.bounds;
+        bool const pressed = self.captured && self.hovered;
+        auto const foreground = !self.enabled ? rgb(0x777f9d) : style.active && !pressed ? theme.canvas : theme.text;
+        if (style.active || self.hovered || self.focused || (!style.quiet && self.enabled)) {
+            auto const fill = pressed ? theme.chrome : style.active ? theme.accent : self.hovered ? theme.selection : theme.field;
+            auto const stroke = self.focused                   ? (style.active ? theme.text : theme.accent)
+                                : style.quiet && !style.active ? transparent
+                                                               : theme.border;
+            out.rectangle(b, fill, 7.F, stroke);
+        }
+        if (style.icon) {
+            Rect const area = style.icon_only ? b : Rect{b.x + 5.F, b.y, 25.F, b.height};
+            out.text(area, std::wstring_view(&style.icon, 1), 16.F, foreground, false, Font::Symbol);
+        }
+        if (style.icon_only) {
+            return;
+        }
+        if (style.disclosure) {
+            out.text({b.right() - 22.F, b.y, 18.F, b.height}, std::wstring_view(&style.disclosure, 1), 10.F, foreground, false,
+                     Font::Symbol);
+        }
+        if (toggle) {
+            bool const checked = self.value == L"On";
+            Rect const track{b.right() - 37.F, b.y + (b.height - 13.F) * .5F, 27.F, 13.F};
+            out.rectangle(track, checked && self.enabled ? theme.selection : theme.canvas, 6.F,
+                          checked && self.enabled ? theme.accent : theme.border);
+            out.rectangle({track.x + (checked ? 14.F : 3.F), track.y + 2.F, 9.F, 9.F}, foreground, 5.F);
+        }
+        caption(out, {b.x + insets.left, b.y, b.width - insets.left - insets.right, b.height}, self.label, foreground);
+    };
+    return insets;
+}
+
 Controls::Controls(Tree& tree, Theme theme, Invalidate invalidate, Clipboard clipboard)
     : tree_(tree), theme_(theme), invalidate_(std::move(invalidate)), clipboard_(std::move(clipboard)) {}
 

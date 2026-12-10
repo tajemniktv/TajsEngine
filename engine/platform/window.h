@@ -22,7 +22,7 @@ struct PointerEvent {
 
 class Window {
 public:
-    explicit Window(HMENU menu, HWND owner = nullptr);
+    explicit Window(HMENU menu, HWND owner = nullptr, std::optional<SIZE> initial_client_pixels = std::nullopt);
     ~Window();
     Window(Window const&) = delete;
     Window& operator=(Window const&) = delete;

@@ -30,6 +30,8 @@ int wmain(int argc, wchar_t** argv) {
             return run_gltf_render_probe(argc - 1, argv + 1);
         if (command == L"--benchmark-ecs")
             return run_ecs_benchmark(argc - 1, argv + 1);
+        if (command == L"--ui-gallery")
+            return run_ui_gallery_command(argc - 1, argv + 1);
     }
     return run_application(argc, argv);
 }

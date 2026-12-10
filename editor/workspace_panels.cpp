@@ -1903,7 +1903,6 @@ void Workspace::State::build_modal(Item& root) {
     if (!modal) {
         return;
     }
-    ui::add_modal_backdrop(root, "modal.backdrop", {.width = width, .height = height}, ui::rgb(0x101019, .72F));
     bool const pick = static_cast<bool>(modal->apply_color);
     bool const text_prompt = static_cast<bool>(modal->apply_text);
     bool const confirm = !modal->confirm_button.empty();
@@ -1912,8 +1911,8 @@ void Workspace::State::build_modal(Item& root) {
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
     auto const h = pick ? 208.F : prompt_height;
     auto&      dialog =
-        region(root, "modal", Role::Dialog, {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title);
-    dialog.block_input = true;
+        ui::add_modal_dialog(root, "modal", {.width = width, .height = height},
+                             {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title, editor_theme);
     label(dialog, "modal.title", {.x = 16.0F, .y = 10.0F, .width = w - 32.0F, .height = 28.0F}, modal->title, accent, true);
     float y = 48.0F;
     if (pick) {

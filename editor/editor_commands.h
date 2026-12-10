@@ -51,6 +51,7 @@ enum class Action : unsigned {
     ResetWorkspaceLayout = 650,
     DuplicateObject = 651,
     RenameObject = 652,
+    UiGallery,
 };
 
 struct EditorCommand {

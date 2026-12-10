@@ -130,35 +130,12 @@ void Workspace::State::draw_icon(DrawList& out, Box b, Icon icon, Color color, f
 }
 
 void Workspace::State::style_button(Item& item, Icon icon, bool active, bool icon_only, bool quiet, bool dropdown) {
-    auto const left = icon != Icon::None ? 32.F : 10.F;
-    bool const toggle = item.role == Role::Toggle && (item.value == L"On" || item.value == L"Off");
-    auto const trailing = dropdown ? 24.F : toggle ? 43.F : 6.F;
-    item.on_paint = [icon, active, icon_only, quiet, dropdown, left, trailing, toggle](Item const& self, DrawList& out) {
-        auto const b = self.bounds;
-        auto const foreground = !self.enabled ? ui::rgb(0x777f9d) : active ? canvas : text;
-        if (active || self.hovered || self.focused || (!quiet && self.enabled)) {
-            auto const fill = active ? accent : self.hovered ? selected : field;
-            auto const stroke = self.focused       ? (active ? text : accent)
-                                : quiet && !active ? Color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F}
-                                                   : border;
-            out.rectangle(b, fill, 7.0F, stroke);
-        }
-        if (icon_only) {
-            draw_icon(out, b, icon, foreground);
-            return;
-        }
-        draw_icon(out, {.x = b.x + 5.0F, .y = b.y, .width = 25.0F, .height = b.height}, icon, foreground);
-        if (dropdown) {
-            draw_icon(out, {.x = b.right() - 22.0F, .y = b.y, .width = 18.0F, .height = b.height}, Icon::ChevronDown, foreground, 10.0F);
-        }
-        if (toggle) {
-            bool const checked = self.value == L"On";
-            Box const  track{.x = b.right() - 37.0F, .y = b.y + (b.height - 13.0F) / 2.0F, .width = 27.0F, .height = 13.0F};
-            out.rectangle(track, checked && self.enabled ? selected : canvas, 6.0F, checked && self.enabled ? accent : border);
-            out.rectangle({.x = track.x + (checked ? 14.F : 3.F), .y = track.y + 2.0F, .width = 9.0F, .height = 9.0F}, foreground, 5.0F);
-        }
-        caption(out, {.x = b.x + left, .y = b.y, .width = b.width - left - trailing, .height = b.height}, self.label, foreground);
-    };
+    auto const [left, trailing] = ui::style_button(item, editor_theme,
+                                                   {.active = active,
+                                                    .quiet = quiet,
+                                                    .icon_only = icon_only,
+                                                    .icon = static_cast<wchar_t>(icon),
+                                                    .disclosure = dropdown ? static_cast<wchar_t>(Icon::ChevronDown) : L'\0'});
     if (!item.label.empty() &&
         (icon_only || TextLine(item.label, item.placement.height).width() > item.placement.width - left - trailing)) {
         tooltips.try_emplace(item.id, item.label);
@@ -202,19 +179,7 @@ Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstr
 
 Workspace::State::State(platform::Window& target)
     : window(target),
-      controls(tree,
-               {.canvas = canvas,
-                .chrome = header,
-                .panel = panel,
-                .field = field,
-                .border = border,
-                .selection = selected,
-                .text = text,
-                .muted = muted,
-                .accent = accent,
-                .live = live,
-                .warning = warning},
-               [this](bool layout_changed) { request(layout_changed); },
+      controls(tree, editor_theme, [this](bool layout_changed) { request(layout_changed); },
                {.read = [&target] { return platform::read_clipboard_text(target.handle()); },
                 .write = [&target](std::wstring_view value) { return platform::write_clipboard_text(target.handle(), value); }}),
       popup_menu(tree, controls, pending_focus, [this] { request(); }) {}
@@ -1723,7 +1688,7 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
                 {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
                  entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
-                 entry(Action::ProjectSettings)});
+                 entry(Action::ProjectSettings), entry(Action::UiGallery)});
 }
 
 void Workspace::show_add_menu() {

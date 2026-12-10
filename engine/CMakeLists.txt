@@ -129,6 +129,8 @@ add_library(tajs_engine STATIC
         scene/render_settings_codec.cpp
         scene/diagnostics_settings.cpp
         ui/tajs_ui.cpp
+        ui/gallery.cpp
+        ui/gallery_examples.cpp
         ui/controls/containers.cpp
         ui/controls/controls.cpp
         ui/controls/popup_menu.cpp

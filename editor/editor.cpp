@@ -109,12 +109,12 @@ std::filesystem::path diagnostics_capture_root() {
 class Editor {
 public:
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-           bool const ambient_occlusion)
+           bool const ambient_occlusion, std::function<void()> launch_gallery)
         : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           render_resources_(std::make_shared<RenderResources>(graphics_)), compositor_(graphics_, assets),
           thumbnails_(assets, render_resources_), diagnostics_(graphics_, diagnostics_capture_root(), assets),
-          no_ao_override_(!ambient_occlusion) {
+          no_ao_override_(!ambient_occlusion), launch_gallery_(std::move(launch_gallery)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
         bind_host(main_window());
         std::wstring preference_issue;
@@ -3034,6 +3034,9 @@ private:
             case Action::Open:
                 context_workspace().show_open_menu();
                 break;
+            case Action::UiGallery:
+                launch_gallery_();
+                break;
             case Action::AddMenu:
                 context_workspace().show_add_menu();
                 break;
@@ -3527,11 +3530,12 @@ private:
     std::uint64_t                                                     asset_drag_revision_ = 0;
     bool                                                              closed_ = false;
     bool                                                              no_ao_override_ = false;
+    std::function<void()>                                             launch_gallery_;
 };
 } // namespace
 
 void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-         bool const ambient_occlusion, std::filesystem::path const& ui_script) {
-    Editor(assets, scene, warp, validation, ambient_occlusion).run(ui_script);
+         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery) {
+    Editor(assets, scene, warp, validation, ambient_occlusion, std::move(launch_gallery)).run(ui_script);
 }
 } // namespace tajs::editor

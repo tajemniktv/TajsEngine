@@ -40,4 +40,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     tajs_desktop_workflow(primitive_authoring 300)
     tajs_desktop_workflow(renderer_authoring 480)
     tajs_desktop_workflow(model_import_workflow 480)
+    add_test(NAME ui.gallery
+        COMMAND TajsEngine --ui-gallery --warp --validate --ui-script "${CMAKE_CURRENT_SOURCE_DIR}/ui_gallery.tsv")
+    set_tests_properties(ui.gallery PROPERTIES LABELS "workflow;ui;gpu;warp;desktop;interactive"
+        RUN_SERIAL TRUE RESOURCE_LOCK graphics_device TIMEOUT 120)
 endif()

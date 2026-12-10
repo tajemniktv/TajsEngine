@@ -109,7 +109,8 @@ int run_application(int const argc, wchar_t** argv) {
             if (GetConsoleProcessList(console_processes, 2) == 1) {
                 ShowWindow(GetConsoleWindow(), SW_HIDE);
             }
-            tajs::editor::run(assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script);
+            tajs::editor::run(assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
+                              [&capture] { launch_ui_gallery(capture.warp, capture.validation); });
         } else {
             auto const report = tajs::capture::capture_batch(capture, assets, &std::wcout);
             if (!capture.report_path.empty()) {

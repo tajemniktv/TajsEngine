@@ -12,6 +12,14 @@ Use `visible_items` with a fixed row height to realize only the visible rows and
 
 The `engine/ui/controls` layer builds on the tree with editable fields, sliders, scrollbars, popup menus, dialog barriers, and tab and splitter helpers. Inspector rows determine the scroll extent from their laid-out content. Text fields accept host clipboard callbacks, while the platform supplies the Windows clipboard.
 
+## Gallery
+
+Open **File → TajsUI Gallery** in the editor or run `TajsEngine --ui-gallery`. The catalog opens in a separate session with its own in-memory examples. **Coverage** links to examples for controls, menus, dialogs, layout, scrolling, drag-and-drop, docking and scaling. Use Tab and the arrow keys to inspect keyboard behavior. In **Docking & windows**, drag the sample tab to an edge or outside the window. Drag the floating panel's title bar over **Redock here**, or use its **Redock panel** button. Move the Gallery between monitors to check window DPI. The scaling example also sizes a sample layout at several factors on one display.
+
+Register examples with `Gallery::add` in [gallery_examples.cpp](../engine/ui/gallery_examples.cpp). Each story supplies a stable ID, display title, coverage text and a builder that uses the production widgets. Keep example state with the builder's owner and give its interactive widgets stable IDs. Use the optional overlay builder for dialogs that span the window. A story may be hosted with or without the catalog.
+
+The Gallery supports `--ui-script` and uses `panel` as the script host for its detached sample. The desktop CTest `ui.gallery` uses that entry point with WARP to check controls and native window rehosting. Use the Gallery for visual and interaction review and run the real editor workflows for project authoring.
+
 ## Input and semantics
 
 Pointer hit testing starts at the frontmost eligible widget. Input bubbles toward its ancestors. A handler can take capture for a drag, and subsequent pointer input follows its stable ID. Escape, loss of platform focus, and platform capture loss cancel the drag. Tab walks the enabled, focusable widgets in tree order. A transparent widget can block pointer input for a popup backdrop.

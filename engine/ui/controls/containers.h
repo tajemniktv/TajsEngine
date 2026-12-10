@@ -15,6 +15,7 @@ struct TabStripLayout {
 
 // Add an input barrier and disable the widgets behind a modal dialog.
 void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint);
+Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialog, std::wstring title, Theme const& theme);
 
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand);
 void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::function<void()> begin, std::function<void(Point)> move,

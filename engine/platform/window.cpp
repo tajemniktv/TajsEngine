@@ -75,7 +75,7 @@ POINT raw_mouse_position(RAWMOUSE const& mouse) {
 }
 }
 
-Window::Window(HMENU menu, HWND const owner) : tool_window_(owner != nullptr) {
+Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_pixels) : tool_window_(owner != nullptr) {
     auto const      instance = GetModuleHandleW(nullptr);
     WNDCLASSW const window_class{.style = static_cast<UINT>(CS_DBLCLKS),
                                  .lpfnWndProc = procedure,
@@ -95,7 +95,8 @@ Window::Window(HMENU menu, HWND const owner) : tool_window_(owner != nullptr) {
         }
     }
     constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    RECT            desired{.left = 0, .top = 0, .right = tool_window_ ? 970 : 1440, .bottom = tool_window_ ? 700 : 840};
+    auto const      client = initial_client_pixels.value_or(tool_window_ ? SIZE{970, 700} : SIZE{1440, 840});
+    RECT            desired{.left = 0, .top = 0, .right = client.cx, .bottom = client.cy};
     if (AdjustWindowRect(&desired, style, menu != nullptr ? TRUE : FALSE) == FALSE) {
         auto const error = GetLastError();
         destroy_menu(menu);
