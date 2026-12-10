@@ -652,6 +652,33 @@ void asynchronous_session(std::filesystem::path const& directory) {
 }
 } // namespace
 
+TEST(DiagnosticsCore, RecorderStorage) {
+    Settings settings;
+    settings.event_capacity = 32;
+    settings.frame_capacity = 32;
+    Recorder       source(settings);
+    auto const     initial = source.storage();
+    constexpr auto staging_payload_bytes =
+        Recorder::event_staging_capacity * sizeof(Event) + Recorder::frame_staging_capacity * sizeof(FrameSummary);
+    require(initial.implementation_bytes >= staging_payload_bytes &&
+                initial.history_live_bytes == 32 * (sizeof(Event) + sizeof(FrameSummary)) &&
+                initial.history_peak_bytes == initial.history_live_bytes && initial.history_allocations == 2,
+            "The recorder must account for its initial requested storage.");
+    source.publish(make_event(EventKind::Instant, Category::General, "storage"));
+    static_cast<void>(source.snapshot());
+    auto const after_publish = source.storage();
+    require(after_publish.history_live_bytes == initial.history_live_bytes && after_publish.history_allocations == 2,
+            "Publishing and reading history must not allocate within the tracked buffers.");
+    settings.event_capacity = 64;
+    source.configure(settings);
+    auto const configured = source.storage();
+    require(configured.implementation_bytes == initial.implementation_bytes &&
+                configured.history_live_bytes == 64 * sizeof(Event) + 32 * sizeof(FrameSummary) &&
+                configured.history_peak_bytes == initial.history_live_bytes + configured.history_live_bytes &&
+                configured.history_allocations == 4,
+            "The high-water mark must account for old and new buffers during a resize.");
+}
+
 TEST(DiagnosticsCore, Contracts) {
     if (tajs::test::execute_in_fresh_process())
         return;

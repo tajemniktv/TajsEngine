@@ -2,6 +2,7 @@
 #include "application/profiling.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/core/diagnostics/session.h"
+#include "engine/core/document_json.h"
 #include "engine/platform/diagnostics/clock.h"
 #include "engine/platform/diagnostics/process_metrics.h"
 
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -17,6 +19,114 @@
 #include <unordered_set>
 
 namespace {
+int measure_overhead(std::wstring_view mode, std::wstring_view workload) {
+    using namespace tajs::diagnostics;
+    bool const native = mode == L"native" || mode == L"tracy";
+    bool const connected = mode == L"tracy";
+    bool const publish_frame = workload == L"cpu_scope_and_frame";
+    if (!publish_frame && workload != L"cpu_scope_pair")
+        throw std::invalid_argument("Unknown CPU observer workload.");
+    if (mode != L"control" && !native)
+        throw std::invalid_argument("Overhead mode must be control, native or tracy.");
+    if (!tajs::platform::diagnostics::install_native_clock())
+        throw std::runtime_error("Could not install the native diagnostics clock");
+    Settings settings;
+    settings.enabled = native;
+    settings.tracy_cpu = connected;
+    settings.measure_observer_cost = native;
+    // Time the same explicit drain in every condition, with no background collector.
+    Recorder                                       source(settings);
+    std::optional<tajs::application::TracyRuntime> runtime;
+    if (connected) {
+        if (!tracy_compiled())
+            throw std::runtime_error("Connected measurement requires a Tracy-enabled build.");
+        runtime.emplace();
+        for (auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+             !tracy_connected() && std::chrono::steady_clock::now() < deadline;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (!tracy_connected())
+            throw std::runtime_error("Connect a matching Tracy capture client within 15 seconds.");
+    }
+    auto const                           epoch = tracy_connection_generation();
+    constexpr unsigned                   operations = 1024;
+    constexpr unsigned                   measured_batches = 25;
+    constexpr unsigned                   warmup_batches = 5;
+    std::array<double, measured_batches> samples{}, including_drain{};
+    std::uint64_t                        checksum = 1;
+    auto const                           start_process = tajs::platform::ProcessMetricsSampler{}.sample();
+    auto const                           start_stats = source.statistics();
+    for (unsigned batch = 0; batch < warmup_batches + measured_batches; ++batch) {
+        auto const start = now();
+        for (unsigned index = 0; index < operations; ++index) {
+            auto const begin = publish_frame ? now() : 0;
+            {
+#if defined(TAJS_TRACY_ENABLED)
+                ZoneNamedN(observer_zone, "Probe.ObserverWork", source.tracy_enabled());
+#endif
+                Scope scope("Probe.ObserverWork", Category::General, 0, EventKind::CpuSpan, &source);
+                checksum = (checksum ^ (index + 1U)) * 1099511628211ULL;
+            }
+            if (publish_frame) {
+                FrameSummary frame;
+                frame.id = next_id();
+                frame.kind = FrameKind::Editor;
+                frame.begin = begin;
+                frame.end = now();
+                source.publish(frame);
+#if defined(TAJS_TRACY_ENABLED)
+                if (source.tracy_enabled()) {
+                    tracy::Profiler::SendFrameMark(nullptr);
+                }
+#endif
+            }
+        }
+        auto const produced = now();
+        // Drain through the normal recorder consumer without allocating/copying a snapshot.
+        // Control also clears its empty history so the batch has the same boundaries.
+        source.clear();
+        auto const drained = now();
+        if (connected && (!tracy_connected() || tracy_connection_generation() != epoch))
+            throw std::runtime_error("Tracy disconnected or reconnected during measurement.");
+        if (batch >= warmup_batches) {
+            samples[batch - warmup_batches] = milliseconds(start, produced) * 1.0e6 / operations;
+            including_drain[batch - warmup_batches] = milliseconds(start, drained) * 1.0e6 / operations;
+        }
+    }
+    auto const              end_stats = source.statistics();
+    constexpr std::uint64_t total = operations * (warmup_batches + measured_batches);
+    if (end_stats.collector_interval_ms != 0 || end_stats.event_queue_overflows != start_stats.event_queue_overflows ||
+        end_stats.frame_queue_overflows != start_stats.frame_queue_overflows ||
+        end_stats.events_published - start_stats.events_published != (native ? 2 * total : 0) ||
+        end_stats.frames_published - start_stats.frames_published != (native && publish_frame ? total : 0))
+        throw std::runtime_error("Unexpected collection mode or lost publications during measurement.");
+    auto const                      end_process = tajs::platform::ProcessMetricsSampler{}.sample();
+    auto const                      storage = source.storage();
+    tajs::document_json::Json const result{{"workload", publish_frame ? "cpu_scope_and_frame" : "cpu_scope_pair"},
+                                           {"mode", connected ? "tracy"
+                                                    : native  ? "native"
+                                                              : "control"},
+                                           {"iterations_per_batch", operations},
+                                           {"warmup_batches", warmup_batches},
+                                           {"native_collection", "synchronous"},
+                                           {"producer_ns_per_iteration", samples},
+                                           {"including_drain_ns_per_iteration", including_drain},
+                                           {"checksum", checksum},
+                                           {"tracy_connected", connected},
+                                           {"tracy_connection_generation", epoch},
+                                           {"recorder_requested_bytes",
+                                            {{"implementation", storage.implementation_bytes},
+                                             {"history_live", storage.history_live_bytes},
+                                             {"history_peak", storage.history_peak_bytes},
+                                             {"history_allocations", storage.history_allocations}}},
+                                           {"process_memory",
+                                            {{"valid", start_process.memory_valid && end_process.memory_valid},
+                                             {"start_private_commit_bytes", start_process.private_commit_bytes},
+                                             {"end_private_commit_bytes", end_process.private_commit_bytes},
+                                             {"peak_working_set_bytes", end_process.peak_working_set_bytes}}}};
+    std::cout << result.dump(2) << '\n';
+    return 0;
+}
+
 void validate_capture(tajs::diagnostics::SessionData const& data, unsigned accepted_frames) {
     using namespace tajs::diagnostics;
     constexpr unsigned expected = 600;
@@ -106,8 +216,11 @@ void validate_capture(tajs::diagnostics::SessionData const& data, unsigned accep
 // qualify Tracy handshake/zones and native session output while a GPU job runs.
 int tajs::application::run_diagnostics_probe(int argc, wchar_t** argv) {
     try {
+        if ((argc == 3 || argc == 4) && std::wstring_view(argv[1]) == L"--overhead")
+            return measure_overhead(argv[2], argc == 4 ? std::wstring_view(argv[3]) : L"cpu_scope_pair");
         if (argc != 2) {
-            std::cerr << "Usage: TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n";
+            std::cerr << "Usage: TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n"
+                         "       TajsEngine --diagnostics-probe --overhead {control|native|tracy} [cpu_scope_pair|cpu_scope_and_frame]\n";
             return 2;
         }
         TracyRuntime tracy;

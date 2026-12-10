@@ -208,6 +208,14 @@ struct Snapshot {
     std::vector<FrameSummary> frames;
 };
 
+// Bytes requested by the recorder, excluding allocator metadata and process residency.
+struct RecorderStorage {
+    std::size_t implementation_bytes = 0; // Fixed staging queues are inline in this allocation.
+    std::size_t history_live_bytes = 0;
+    std::size_t history_peak_bytes = 0; // Includes overlapping buffers during reconfiguration.
+    std::size_t history_allocations = 0;
+};
+
 class Recorder {
 public:
     static constexpr std::size_t event_staging_capacity = 4096;
@@ -233,6 +241,7 @@ public:
     Snapshot snapshot(std::uint64_t event_after = 0, std::uint64_t frame_after = 0) const;
     PublicationCut publication_cut() const noexcept;
     Statistics statistics() const noexcept;
+    RecorderStorage storage() const;
     // Discards history plus all reservations observed at this control boundary,
     // including any producer that finishes publishing that reservation later.
     void clear();
