@@ -371,6 +371,13 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                               level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                                    }}};
+    if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
+            return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
+        })) {
+        actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Level", .choose = [this, id = entry.id] {
+                               send_asset({.action = AssetAction::SetStartupLevel, .asset = id});
+                           }});
+    }
     append_content_removal_actions(actions, entry);
     return actions;
 }

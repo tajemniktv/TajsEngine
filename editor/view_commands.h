@@ -69,6 +69,7 @@ enum class AssetAction {
     BrowseMove,
     RelocateLevel,
     DuplicateLevel,
+    SetStartupLevel,
     DeleteLevel
 };
 

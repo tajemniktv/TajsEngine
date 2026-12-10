@@ -599,6 +599,25 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
     });
 }
 
+void NativeProject::set_startup_level(assets::AssetId id) {
+    if (!id) {
+        throw std::invalid_argument("Choose a saved Level as the startup Level.");
+    }
+    if (id == descriptor_.startup_level) {
+        assets_.with_read_lock([&] {
+            if (read_document(path_) != descriptor_contents_) {
+                throw std::runtime_error("The project document changed since editing began: " + path_string(path_));
+            }
+        });
+        return;
+    }
+    auto json = Json::parse(descriptor_contents_);
+    json["startup_level"] = assets::asset_id_string(id);
+    auto const descriptor =
+        project::NativeDocumentWrite{.path = path_, .expected_contents = descriptor_contents_, .contents = json.dump(2) + '\n'};
+    write({}, std::span(&descriptor, 1U));
+}
+
 void NativeProject::delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement) {
     auto const saved = inspect_native_level(source.contents);
     if (saved.id != source.level.id || saved.revision != source.level.revision) {
