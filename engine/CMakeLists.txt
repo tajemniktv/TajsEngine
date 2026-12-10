@@ -119,6 +119,7 @@ add_library(tajs_engine STATIC
         scene/render_world.cpp
         scene/animation.cpp
         scene/material_variants.cpp
+        scene/navigation.cpp
         scene/primitive_authoring.cpp
         scene/procedural_authoring.cpp
         scene/native_level.cpp

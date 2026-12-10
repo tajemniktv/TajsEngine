@@ -87,6 +87,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/composition_instances.cpp
     native/scene/entity_duplication.cpp
     native/scene/material_variants.cpp
+    native/scene/navigation.cpp
     native/scene/native_scene.cpp
     native/scene/primitive_authoring.cpp
     native/scene/project_authoring_session.cpp
