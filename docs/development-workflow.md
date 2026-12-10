@@ -25,7 +25,7 @@ changes before editing; do not overwrite another person's or agent's work. Recon
   when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
   Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
 - Consolidate overlapping scopes into one ticket. Use sub-issues for substantial
-  independently trackable pieces of a finite outcome, and dependencies only for genuine blockers. 
+  independently trackable pieces of a finite outcome, and dependencies only for genuine blockers.
   Status sync can close or reopen issues; change state intentionally. Archived items are existing records.
 - Milestones describe achievable development outcomes. Keep wanted but unscheduled work in Backlog.
   Close delivered scopes as Done and scopes no longer planned (including superseded work) as Not planned, or use
