@@ -79,6 +79,11 @@ The original surface still owns coverage and optical boundary settings.
 Paint is shared by every placement of the terrain, with the same preview,
 Undo, and save behavior as sculpting. The mask keeps its original resolution
 when you resample heights. Baked meshes retain the paint and its material.
+Use **Import weights** in the terrain asset to replace the paint with a
+grayscale image. Black selects the base material and white selects the paint
+material. The input resamples to the existing paint grid and the change is
+undoable. **Export weights** writes the linear values to a single-channel
+OpenEXR image.
 
 For sculpting and material painting, use **Round brush** to choose a project
 texture as the brush shape. The texture's luminance and alpha scale the dab

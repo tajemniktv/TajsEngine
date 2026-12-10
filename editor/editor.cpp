@@ -2259,7 +2259,8 @@ private:
             case Import:
                 choose_native_import(event);
                 break;
-            case ImportTerrainHeightmap: {
+            case ImportTerrainHeightmap:
+            case ImportTerrainPaintWeights: {
                 auto next = event;
                 if (!next.value) {
                     auto const source = context_window().select_heightmap();
@@ -2271,14 +2272,21 @@ private:
                 apply_native_asset_edit(next);
                 break;
             }
-            case ExportTerrainHeightmap: {
-                auto const path = context_window().select_heightmap_destination();
+            case ExportTerrainHeightmap:
+            case ExportTerrainPaintWeights: {
+                bool const weights = event.action == ExportTerrainPaintWeights;
+                auto const path = context_window().select_exr_destination(weights ? L"Paint weights.exr" : L"Heightmap.exr");
                 if (!path.empty()) {
                     if (CompareStringOrdinal(path.extension().c_str(), -1, L".exr", -1, TRUE) != CSTR_EQUAL) {
-                        throw std::invalid_argument("Choose an .exr file for the heightmap.");
+                        throw std::invalid_argument("Choose an .exr file.");
                     }
-                    scene::export_terrain_heightmap(*project_.session().database(), event.asset, path);
-                    context_workspace().set_status(L"Heightmap exported to " + path.filename().wstring());
+                    auto const& database = *project_.session().database();
+                    if (weights) {
+                        scene::export_terrain_paint_weights(database, event.asset, path);
+                    } else {
+                        scene::export_terrain_heightmap(database, event.asset, path);
+                    }
+                    context_workspace().set_status(L"Exported " + path.filename().wstring());
                 }
                 break;
             }
@@ -2536,6 +2544,8 @@ private:
                     return scene::AssetOperation::SculptTerrain;
                 case ImportTerrainHeightmap:
                     return scene::AssetOperation::ImportTerrainHeightmap;
+                case ImportTerrainPaintWeights:
+                    return scene::AssetOperation::ImportTerrainPaintWeights;
                 case BakeTerrainMesh:
                     return scene::AssetOperation::BakeTerrainMesh;
                 case SetTerrainPaintMaterial:

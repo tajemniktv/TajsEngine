@@ -303,10 +303,20 @@ void native_and_history(std::filesystem::path const& root) {
     auto const& surface = painted_world.sections.front().material.masked_layer;
     require(surface && surface->mask.texcoord == 1U && surface->mask.image == painted_asset.paint->mask && surface->color.y == .3F,
             "Terrain paint must resolve through the ordinary render-world material overlay.");
+    auto const weight_image = directory / "Terrain paint weights.exr";
+    export_terrain_paint_weights(cut_catalog, id, weight_image);
     paint.terrain_brush->mode = TerrainBrushMode::ErasePaint;
     paint.terrain_brush->paint_strength = 1.F;
     require(apply_asset_edit(cut_catalog, paint).changed && !cut_catalog.find(id)->get<StaticMeshAsset>()->paint->mask,
             "Erasing the painted stroke must restore the unpainted substrate without removing its material choice.");
+    auto const      image_name = weight_image.u8string();
+    AssetEdit const import_weights{
+        .operation = AssetOperation::ImportTerrainPaintWeights, .asset = id, .value = std::string(image_name.begin(), image_name.end())};
+    require(apply_asset_edit(cut_catalog, import_weights).changed &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint->weights == painted.get<StaticMeshAsset>()->paint->weights &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->primitives[1U].mesh == original_mesh &&
+                !apply_asset_edit(cut_catalog, import_weights).changed,
+            "The EXR weight map must restore the exact paint bytes without rebuilding terrain or republishing identical weights.");
 
     auto             foliage_level = *reopened.find_level(reopened_level)->document;
     auto const       plant = cut_catalog.create("Test plant", StaticMeshAsset{.primitives = {{.mesh = primitive_mesh(PrimitiveKind::Box)}},

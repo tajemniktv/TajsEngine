@@ -137,6 +137,7 @@ enum class AssetOperation {
     ImportTerrainHeightmap,
     BakeTerrainMesh,
     SetTerrainPaintMaterial,
+    ImportTerrainPaintWeights,
     SetSkyParameter,
     SetTextureColorSpace,
     SetTextureCompression,

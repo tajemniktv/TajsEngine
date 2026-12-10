@@ -1124,6 +1124,14 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                    });
         paint.value = layer_record ? wide(layer_record->name) : L"None";
         y += row;
+        if (layer_material) {
+            float const half = (w - 4.F) * .5F;
+            button(list, "asset_inspector.terrain.paint_weights.import", {.x = 0.F, .y = y, .width = half, .height = 25.F},
+                   L"Import weights…", [this, id] { send_asset({.action = AssetAction::ImportTerrainPaintWeights, .asset = id}); });
+            button(list, "asset_inspector.terrain.paint_weights.export", {.x = half + 4.F, .y = y, .width = half, .height = 25.F},
+                   L"Export weights…", [this, id] { send_asset({.action = AssetAction::ExportTerrainPaintWeights, .asset = id}); });
+            y += row;
+        }
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
         y += row;
         constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};

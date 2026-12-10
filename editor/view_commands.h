@@ -62,6 +62,8 @@ enum class AssetAction {
     ExportTerrainHeightmap,
     BakeTerrainMesh,
     SetTerrainPaintMaterial,
+    ImportTerrainPaintWeights,
+    ExportTerrainPaintWeights,
     SetSkyParameter,
     BrowseRefresh,
     BrowseOpen,

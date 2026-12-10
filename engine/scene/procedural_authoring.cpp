@@ -130,6 +130,29 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
         database.replace(edit.asset, std::move(next));
         return {.selected = edit.asset, .affects_world = true};
     }
+    if (edit.operation == AssetOperation::ImportTerrainPaintWeights) {
+        if (!current->paint || !edit.value || edit.value->empty()) {
+            throw std::invalid_argument("Choose a paint material and a paint weight image to import.");
+        }
+        auto const                  path = std::filesystem::path(std::u8string(edit.value->begin(), edit.value->end()));
+        auto                        next = *current;
+        auto&                       paint = *next.paint;
+        assets::TerrainSource const grid{.columns = paint.columns, .rows = paint.rows, .heights = {}};
+        auto const                  samples = assets::terrain_from_heightmap(grid, platform::read_heightmap_image(path));
+        std::vector<std::uint8_t>   weights(samples.heights.size());
+        std::ranges::transform(samples.heights, weights.begin(),
+                               [](float value) { return static_cast<std::uint8_t>(std::lround(255.F * std::clamp(value, 0.F, 1.F))); });
+        if (std::ranges::none_of(weights, [](auto weight) { return weight != 0U; })) {
+            weights.clear();
+        }
+        if (weights == paint.weights) {
+            return {.selected = edit.asset, .changed = false};
+        }
+        paint.weights = std::move(weights);
+        assets::rebuild_painted_mesh_mask(paint);
+        database.replace(edit.asset, std::move(next));
+        return {.selected = edit.asset, .affects_world = true};
+    }
     auto recipe = *current->terrain;
     switch (edit.operation) {
         case AssetOperation::SetTerrainParameter:
@@ -196,6 +219,18 @@ void export_terrain_heightmap(assets::AssetDatabase const& database, assets::Ass
         source.heights.empty() ? std::vector<float>(static_cast<std::size_t>(source.columns) * source.rows) : std::vector<float>{};
     auto const& samples = source.heights.empty() ? flat : source.heights;
     platform::write_scalar_exr(path, {.width = source.columns, .height = source.rows}, samples);
+}
+
+void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
+    auto const* record = database.find(asset);
+    auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!mesh || !mesh->terrain || !mesh->paint) {
+        throw std::invalid_argument("Choose a terrain with a paint material.");
+    }
+    auto const&        paint = *mesh->paint;
+    std::vector<float> samples(static_cast<std::size_t>(paint.columns) * paint.rows);
+    std::ranges::transform(paint.weights, samples.begin(), [](auto weight) { return static_cast<float>(weight) / 255.F; });
+    platform::write_scalar_exr(path, {.width = paint.columns, .height = paint.rows}, samples);
 }
 
 bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
