@@ -3,6 +3,7 @@
 #include "editor/editor_shortcuts.h"
 
 #include "editor/scene_tools.h"
+#include "engine/core/units.h"
 #include "engine/platform/clipboard.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
@@ -591,7 +592,22 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
-    auto image = node("viewport.image", Role::Image, v, L"Live scene viewport");
+    auto const* tab = active_tab();
+    auto const  level = tab ? tab->level_state : nullptr;
+    bool const  sculpt = level && level->terrain_sculpt_available && level->terrain_sculpt;
+    auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
+    if (sculpt) {
+        image.on_input = [this](Item& item, InputEvent const& event) {
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+                flush_edit();
+            }
+            auto const reply = terrain_input ? terrain_input(event, item.bounds) : InputReply::Ignored;
+            if (event.type == InputType::PointerDown && event.control && reply == InputReply::Handled) {
+                request();
+            }
+            return reply;
+        };
+    }
     image.on_paint = [](Item const& self, DrawList& out) {
         surface(out, self.bounds, canvas);
         out.image(self.bounds, Workspace::viewport_texture, {.x = 0.0F, .y = 0.0F, .width = 1.0F, .height = 1.0F},
@@ -611,7 +627,7 @@ void Workspace::State::build_viewport(Item& root) {
         return;
     }
     float const middle = v.x + v.width * .5F;
-    bool const  transforming = transform_tool != TransformTool::Select;
+    bool const  transforming = !sculpt && transform_tool != TransformTool::Select;
     bool const  stacked_tools = transforming && available < 302.0F;
     float const tools_width = transforming && !stacked_tools ? 302.0F : 171.0F;
     float const tools_height = stacked_tools ? 2.0F * band : band;
@@ -680,6 +696,67 @@ void Workspace::State::build_viewport(Item& root) {
         style_button(snapping, Icon::None, snap, false, true);
         snapping.value = snap ? L"On" : L"Off";
         tooltips[snapping.id] = shortcut_hint(Action::ToggleTransformSnap, L"Snap in 0.25 m, 15°, and 10% steps");
+    }
+
+    if (level && level->terrain_sculpt_available) {
+        float const width = sculpt ? std::min(300.F, available) : 90.F;
+        bool const  flatten = level->terrain_brush.mode == assets::TerrainBrushMode::Flatten;
+        float const height = sculpt ? (flatten ? 134.F : 98.F) : band;
+        float const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
+        auto& terrain = group("viewport.terrain", {.x = left, .y = bottom - height, .width = width, .height = height}, L"Terrain sculpt");
+        auto& toggle = button(
+            terrain, "viewport.terrain.toggle", {.x = 3.F, .y = 3.F, .width = 84.F, .height = 29.F}, L"Sculpt",
+            [this, level] {
+                level->terrain_sculpt = !level->terrain_sculpt;
+                if (terrain_input) {
+                    terrain_input({.type = InputType::PointerLeave}, {});
+                }
+                request();
+            },
+            true, false, Role::Toggle, sculpt ? L"On" : L"Off");
+        style_button(toggle, Icon::None, sculpt);
+        tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
+        if (sculpt) {
+            constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};
+            float const          mode_width = (width - 6.F) / static_cast<float>(modes.size());
+            for (std::size_t index = 0; index < modes.size(); ++index) {
+                auto const mode = static_cast<assets::TerrainBrushMode>(index);
+                bool const active = mode == level->terrain_brush.mode;
+                auto&      mode_button = button(
+                    terrain, "viewport.terrain.mode." + std::to_string(index),
+                    {.x = 3.F + mode_width * static_cast<float>(index), .y = 34.F, .width = mode_width, .height = 25.F}, modes[index],
+                    [this, level, mode] {
+                        level->terrain_brush.mode = mode;
+                        request();
+                    },
+                    true, false, Role::Toggle, active ? L"On" : L"Off");
+                style_button(mode_button, Icon::None, active);
+            }
+            auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
+                auto const key = "viewport.terrain." + id;
+                label(terrain, key + ".label", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 13.F}, name);
+                bounds.y += 14.F;
+                bounds.height = 21.F;
+                edit_field(terrain, key, bounds, name, scene::format_distance_meters(level->terrain_brush.*member, meters),
+                           [this, level, member](std::wstring next) {
+                               float const value = scene::parse_distance_meters(utf8(next));
+                               if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
+                                   (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
+                                   throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+                               }
+                               level->terrain_brush.*member = value;
+                               request();
+                           });
+            };
+            float const field_width = (width - 12.F) * .5F;
+            field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = 60.F, .width = field_width});
+            field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
+                  {.x = 9.F + field_width, .y = 60.F, .width = field_width});
+            if (flatten) {
+                field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = 96.F, .width = field_width});
+                tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";
+            }
+        }
     }
 
     auto badge =
@@ -1365,6 +1442,10 @@ void Workspace::poll() {
 }
 
 void Workspace::set_command_sink(WorkspaceCommandSink sink) { state_->command_sink = std::move(sink); }
+
+void Workspace::set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input) {
+    state_->terrain_input = std::move(input);
+}
 
 void Workspace::command(Event event) {
     if (!state_->modal) {

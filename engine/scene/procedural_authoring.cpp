@@ -112,7 +112,8 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
             if (edit.terrain_stroke.empty()) {
                 static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));
             } else {
-                static_cast<void>(assets::sculpt_terrain_stroke(recipe, *edit.terrain_brush, edit.terrain_stroke));
+                static_cast<void>(
+                    assets::sculpt_terrain_stroke(recipe, *edit.terrain_brush, edit.terrain_stroke, edit.terrain_stroke_breaks));
             }
             break;
         case AssetOperation::ImportTerrainHeightmap: {

@@ -57,6 +57,9 @@ struct LevelDocumentViewState {
     std::unordered_set<scene::EntityId> hidden;
     std::unordered_set<scene::EntityId> collapsed_entities;
     TransformTool                       transform_tool = TransformTool::Select;
+    bool                                terrain_sculpt = false;
+    bool                                terrain_sculpt_available = false;
+    assets::TerrainBrush                terrain_brush{};
     renderer::Output                    output = renderer::Output::Lighting;
     bool                                reference_override = false;
     bool                                framed = false;

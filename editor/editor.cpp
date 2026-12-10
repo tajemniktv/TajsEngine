@@ -267,12 +267,32 @@ private:
         ~HostScope() { current = previous; }
     };
 
+    struct TerrainTarget {
+        assets::AssetId                              asset;
+        scene::EntityId                              entity;
+        std::shared_ptr<assets::TerrainSource const> source;
+        XMFLOAT4X4                                   transform;
+    };
+
+    struct TerrainGesture {
+        TerrainTarget                                target;
+        assets::TerrainBrush                         brush;
+        std::vector<assets::TerrainStrokePoint>      points{};
+        std::vector<std::size_t>                     breaks{};
+        std::shared_ptr<assets::TerrainSource const> preview{};
+        bool                                         gap = false;
+        bool                                         pending = false;
+    };
+
     struct LevelRuntime {
-        LevelViewport                viewport;
-        LevelTransformGesture        gesture;
-        std::optional<Bounds>        selection_bounds;
-        std::optional<XMFLOAT4X4>    selection_world;
-        std::vector<OverlayTriangle> overlay;
+        LevelViewport                 viewport;
+        LevelTransformGesture         gesture;
+        std::optional<Bounds>         selection_bounds;
+        std::optional<XMFLOAT4X4>     selection_world;
+        std::vector<OverlayTriangle>  overlay;
+        std::optional<TerrainGesture> terrain_gesture;
+        std::optional<XMFLOAT2>       terrain_cursor;
+        std::uint64_t                 terrain_preview_revision = 0;
     };
 
     struct GraphProjection {
@@ -456,6 +476,10 @@ private:
     }
 
     void bind_commands(Workspace& workspace, HostId host) {
+        workspace.set_terrain_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
+            HostScope const scope(context_host_, host);
+            return terrain_pointer(event, bounds);
+        });
         workspace.set_asset_graph_input([this, host](ui::InputEvent const& event, ui::Size size) {
             HostScope const scope(context_host_, host);
             return queue_composition_pointer(event, size);
@@ -711,6 +735,7 @@ private:
             host.window.suspend_scene_input();
             if (active_level_id()) {
                 finish_move(true);
+                update_terrain_preview();
             }
         } else {
             handle_keys();
@@ -718,6 +743,7 @@ private:
                 for (auto const& event : host.window.take_pointer_events()) {
                     handle_pointer(event, extent.viewport);
                 }
+                update_terrain_preview();
                 moving = update_camera(elapsed);
             }
         }
@@ -780,7 +806,8 @@ private:
                              {"diagnostics_capture_frames", diagnostic.session.frame_count},
                              {"diagnostics_capture_truncated", diagnostic.session.truncated},
                              {"diagnostics_worker_busy", diagnostic.worker_busy},
-                             {"active_view", views_.active(main_document_host)}};
+                             {"active_view", views_.active(main_document_host)},
+                             {"terrain_preview", level_runtime().terrain_gesture && level_runtime().terrain_gesture->preview}};
         auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
             auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
@@ -929,6 +956,15 @@ private:
             }
             if (auto const gizmo = viewport_gizmo(extent)) {
                 draw_transform_gizmo(*gizmo, extent, level_view().transform_tool, runtime.gesture.active_axis(), overlay);
+            }
+            if (level_view().terrain_sculpt && runtime.terrain_cursor) {
+                if (auto const target = terrain_target()) {
+                    auto const& stroke = runtime.terrain_gesture;
+                    auto const& source = stroke && stroke->preview ? stroke->preview : target->source;
+                    draw_terrain_brush(*source, target->transform, *runtime.terrain_cursor,
+                                       stroke ? stroke->brush.radius_m : level_view().terrain_brush.radius_m, stroke.has_value(),
+                                       level_view().camera, extent, overlay);
+                }
             }
             auto const* selection = runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
             viewport.set_diagnostic_context(diagnostics_.context(context_host_, views_.active(context_host_), update_id_));
@@ -1233,7 +1269,7 @@ private:
     }
 
     void tick_level_animation(float elapsed) {
-        if (!active_level_id() || level_runtime().gesture) {
+        if (!active_level_id() || level_runtime().gesture || level_runtime().terrain_gesture) {
             return;
         }
         auto& viewport = level_runtime().viewport;
@@ -2503,7 +2539,8 @@ private:
                                                .texture = event.texture_binding,
                                                .terrain_brush = event.terrain_brush,
                                                .terrain_stroke = event.terrain_stroke,
-                                               .terrain_stroke_source = event.terrain_stroke_source};
+                                               .terrain_stroke_source = event.terrain_stroke_source,
+                                               .terrain_stroke_breaks = event.terrain_stroke_breaks};
         std::optional<scene::EntityWorld> document;
         if (scene::asset_edit_requires_graph(edit)) {
             auto const* view = views_.find(views_.active(context_host_));
@@ -2745,6 +2782,7 @@ private:
     }
 
     void sync_outline(int const index) {
+        level_view().terrain_sculpt_available = false;
         level_runtime().selection_bounds.reset();
         level_runtime().selection_world.reset();
         if (!active_level_id()) {
@@ -2768,11 +2806,13 @@ private:
             level_runtime().selection_bounds =
                 entity_bounds(level_runtime().viewport.world(), level_document(), transforms, static_cast<std::size_t>(index));
             XMStoreFloat4x4(&level_runtime().selection_world.emplace(), world);
+            level_view().terrain_sculpt_available = terrain_target().has_value();
         }
     }
 
     std::optional<TransformGizmo> viewport_gizmo(XMFLOAT2 viewport) const {
-        if (level_view().transform_tool == TransformTool::Select || !level_runtime().selection_world ||
+        if ((level_view().terrain_sculpt && level_view().terrain_sculpt_available) ||
+            level_view().transform_tool == TransformTool::Select || !level_runtime().selection_world ||
             level_runtime().viewport.frame().output == Output::ShadowMap) {
             return std::nullopt;
         }
@@ -2937,6 +2977,7 @@ private:
     }
 
     void set_transform_tool(TransformTool tool) {
+        level_view().terrain_sculpt = false;
         level_view().transform_tool = tool;
         context_workspace().set_status({});
         sync_view();
@@ -3070,6 +3111,7 @@ private:
         auto&      viewport = level_runtime().viewport;
         auto const previous = viewport.frame().output;
         viewport.set_output(level_document(), *project_.session().database(), level_view(), output);
+        sync_outline(selection_index());
         if (previous != viewport.frame().output && core::log_enabled(core::LogLevel::Debug)) {
             core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}",
                              utf8(outputs[static_cast<std::size_t>(viewport.frame().output)].name));
@@ -3241,6 +3283,162 @@ private:
         }
     }
 
+    std::optional<TerrainTarget> terrain_target() const {
+        auto const& runtime = level_runtime();
+        if (!active_level_id() || !runtime.selection_world || runtime.viewport.frame().output == Output::ShadowMap) {
+            return std::nullopt;
+        }
+        auto const  entity = level_view().selected_entity;
+        auto const* mesh = level_document().try_get<scene::StaticMeshComponent>(entity);
+        auto const* record = mesh && mesh->visible ? project_.session().database()->find(mesh->mesh) : nullptr;
+        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        if (!asset || !asset->terrain) {
+            return std::nullopt;
+        }
+        return TerrainTarget{record->id, entity, {record->payload_data(), &*asset->terrain}, *runtime.selection_world};
+    }
+
+    void cancel_terrain_gesture() {
+        auto& runtime = level_runtime();
+        if (runtime.terrain_cursor || runtime.terrain_gesture) {
+            runtime.terrain_cursor.reset();
+            runtime.terrain_gesture.reset();
+            runtime.viewport.invalidate_overlay();
+        }
+    }
+
+    void update_terrain_preview() {
+        auto& runtime = level_runtime();
+        if (!runtime.terrain_gesture) {
+            runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+            return;
+        }
+        auto& stroke = *runtime.terrain_gesture;
+        if (!std::exchange(stroke.pending, false)) {
+            return;
+        }
+        try {
+            auto       database = *project_.session().database();
+            auto const changed = scene::apply_asset_edit(database, {.operation = scene::AssetOperation::SculptTerrain,
+                                                                    .asset = stroke.target.asset,
+                                                                    .terrain_brush = stroke.brush,
+                                                                    .terrain_stroke = stroke.points,
+                                                                    .terrain_stroke_source = stroke.target.source,
+                                                                    .terrain_stroke_breaks = stroke.breaks});
+            if (changed.changed) {
+                auto const* record = database.find(stroke.target.asset);
+                auto const& source = *record->get<assets::StaticMeshAsset>()->terrain;
+                runtime.viewport.set_asset_edit_preview(level_document(), database, ++asset_drag_revision_);
+                runtime.terrain_preview_revision = asset_drag_revision_;
+                stroke.preview = {record->payload_data(), &source};
+            } else {
+                runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+                stroke.preview.reset();
+            }
+        } catch (std::exception const& error) {
+            cancel_terrain_gesture();
+            runtime.viewport.clear_asset_edit_preview(std::exchange(runtime.terrain_preview_revision, 0));
+            context_workspace().set_status(wide(error.what()));
+        }
+    }
+
+    ui::InputReply terrain_pointer(ui::InputEvent const& event, ui::Rect bounds) {
+        using enum ui::InputReply;
+        using enum ui::InputType;
+        auto& runtime = level_runtime();
+        if (event.type == PointerCancel) {
+            cancel_terrain_gesture();
+            return Release;
+        }
+        if (event.type == PointerLeave) {
+            runtime.terrain_cursor.reset();
+            runtime.viewport.invalidate_overlay();
+            return Ignored;
+        }
+        bool const begin = event.type == PointerDown && event.button == ui::PointerButton::Left;
+        bool const end = event.type == PointerUp && event.button == ui::PointerButton::Left && runtime.terrain_gesture;
+        if ((!begin && !end && event.type != PointerMove) || actions_.transition() || !level_view().terrain_sculpt) {
+            return Ignored;
+        }
+        auto const target = terrain_target();
+        if (!target || runtime.viewport.failed()) {
+            cancel_terrain_gesture();
+            return end ? Release : begin ? Handled : Ignored;
+        }
+        auto&       stroke = runtime.terrain_gesture;
+        auto const& placement = stroke ? stroke->target : *target;
+        if (placement.entity != target->entity || placement.asset != target->asset || placement.source != target->source) {
+            cancel_terrain_gesture();
+            return Release;
+        }
+        auto const&             camera = level_view().camera;
+        std::optional<XMFLOAT3> local;
+        if (bounds.contains(event.position)) {
+            XMFLOAT3 world{};
+            // The renderer-only preview leaves the fine picking surface frozen for the gesture.
+            if (pick_object(runtime.viewport.world(), camera, event.position.x - bounds.x - .5F, event.position.y - bounds.y - .5F,
+                            bounds.width, bounds.height, nullptr, &world) == placement.entity) {
+                auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&placement.transform));
+                XMFLOAT3   hit{};
+                XMStoreFloat3(&hit, XMVector3TransformCoord(XMLoadFloat3(&world), inverse));
+                if (std::isfinite(hit.x) && std::isfinite(hit.y) && std::isfinite(hit.z)) {
+                    local = hit;
+                }
+            }
+        }
+        auto const cursor = local ? std::optional{XMFLOAT2{local->x, local->z}} : std::nullopt;
+        if (cursor || runtime.terrain_cursor) {
+            runtime.terrain_cursor = cursor;
+            runtime.viewport.invalidate_overlay();
+        }
+        if (begin) {
+            if (!local) {
+                return Handled;
+            }
+            auto brush = level_view().terrain_brush;
+            if (event.control && brush.mode == assets::TerrainBrushMode::Flatten) {
+                level_view().terrain_brush.target_height_m = local->y;
+                return Handled;
+            }
+            if (event.shift) {
+                brush.mode = assets::TerrainBrushMode::Smooth;
+            } else if (event.control && (brush.mode == assets::TerrainBrushMode::Raise || brush.mode == assets::TerrainBrushMode::Lower)) {
+                brush.mode =
+                    brush.mode == assets::TerrainBrushMode::Raise ? assets::TerrainBrushMode::Lower : assets::TerrainBrushMode::Raise;
+            }
+            stroke.emplace(*target, brush);
+        }
+        if (stroke) {
+            if (local) {
+                assets::TerrainStrokePoint const point{local->x, local->z};
+                if (stroke->points.empty() || stroke->gap || stroke->points.back() != point) {
+                    if (std::exchange(stroke->gap, false)) {
+                        stroke->breaks.push_back(stroke->points.size());
+                    }
+                    stroke->points.push_back(point);
+                    stroke->pending = true;
+                }
+            } else {
+                stroke->gap = true;
+            }
+        }
+        if (end) {
+            auto completed = std::move(*stroke);
+            stroke.reset();
+            actions_.push(context_host_, project_.generation(),
+                          AssetEvent{.action = AssetAction::SculptTerrain,
+                                     .asset = completed.target.asset,
+                                     .view = views_.active(context_host_),
+                                     .terrain_brush = completed.brush,
+                                     .terrain_stroke = std::move(completed.points),
+                                     .terrain_stroke_breaks = std::move(completed.breaks),
+                                     .terrain_stroke_source = std::move(completed.target.source)});
+            runtime.viewport.invalidate_overlay();
+            return Release;
+        }
+        return begin ? Capture : stroke ? Handled : Ignored;
+    }
+
     bool update_camera(float const seconds) {
         auto const  mouse = context_window().take_mouse_delta();
         auto const* focus = context_workspace().semantic_tree().focused();
@@ -3253,7 +3451,8 @@ private:
         float const forward = key_axis('W', 'S');
         float const right = key_axis('D', 'A');
         float const up = key_axis('E', 'Q');
-        if (level_runtime().gesture || (mouse.x == 0 && mouse.y == 0 && forward == 0.0F && right == 0.0F && up == 0.0F)) {
+        if (level_runtime().gesture || level_runtime().terrain_gesture ||
+            (mouse.x == 0 && mouse.y == 0 && forward == 0.0F && right == 0.0F && up == 0.0F)) {
             return false;
         }
         float const speed = preferences_.camera_speed_mps * (seconds * (context_window().down(VK_SHIFT) ? 3.0F : 1.0F));
@@ -3483,7 +3682,8 @@ private:
                 continue;
             }
             HostScope const scope(context_host_, view.host);
-            auto&           gesture = level_runtime().gesture;
+            cancel_terrain_gesture();
+            auto& gesture = level_runtime().gesture;
             if (!gesture) {
                 continue;
             }
@@ -3543,6 +3743,7 @@ private:
     void finish_open_gestures() { finish_gestures(std::nullopt, false); }
 
     void finish_move(bool const cancel) {
+        cancel_terrain_gesture();
         if (!level_runtime().gesture) {
             return;
         }

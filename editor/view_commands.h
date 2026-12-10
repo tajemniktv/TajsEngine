@@ -89,6 +89,7 @@ struct AssetEvent {
     ViewId                                       view = 0;
     std::optional<assets::TerrainBrush>          terrain_brush{};
     std::vector<assets::TerrainStrokePoint>      terrain_stroke{};
+    std::vector<std::size_t>                     terrain_stroke_breaks{};
     std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
 };
 

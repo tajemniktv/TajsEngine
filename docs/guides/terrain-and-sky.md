@@ -34,6 +34,20 @@ underlying terrain during a gesture rejects the stale stroke instead of
 overwriting the newer source. Enter an exact local center and press **Apply
 brush** for a single dab.
 
+Select a placed terrain in a Level and enable **Sculpt** in the viewport. The
+ring shows the brush footprint on the terrain. Drag with the left button for a
+live 3D preview, then release to apply the stroke to the shared asset. Move
+off the surface and back to leave a gap in the stroke. Escape and lost capture
+discard the preview. Select a transform tool or toggle **Sculpt** off to resume
+ordinary selection and transforms.
+
+Hold Shift when starting a stroke to Smooth, or Control to swap Raise and
+Lower. In Flatten mode, Control-click the terrain to sample its local height.
+Picking uses the visible placement's fine authored triangles throughout the
+gesture. The preview affects every placement of the asset in that viewport.
+Undo and Redo change the shared heightfield in one step. Save the project to
+keep the stroke when reopening the Level.
+
 Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
 quarter of the radius along the pointer polyline, with both endpoints included,
 so extra pointer events on the same path do not change the result. Smooth reads
@@ -84,8 +98,8 @@ full geometry; ordinary path transport follows the live LOD policy.
 All source samples and derived chunk levels remain resident on the CPU. This is
 camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
 rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
-hysteresis. Erosion, layered material painting, continuous 3D viewport brush
-dragging and foliage placement remain future work.
+hysteresis. Erosion, layered material painting and foliage placement remain
+future work.
 
 ## Sky workflow
 
@@ -193,10 +207,10 @@ The real editor workflow can be exercised in an isolated project with:
 python tools/validation/procedural_editor.py cmake-build-clang-development/TajsEngine.exe --hardware --artifacts .codex/temp/procedural-editor
 ```
 
-It checks pointer capture across presented frames, movement outside the map,
-one-step Undo/Redo, Escape and capture cancellation, LOD and sky controls, native
-save/reopen and preservation of unrelated documents. Omit `--hardware` to use
-WARP. These authoring and geometry checks do not claim reference-image agreement.
+It checks viewport and inspector-map pointer capture across presented frames,
+live 3D preview, one-step Undo/Redo, Escape and capture cancellation, LOD and sky
+controls, native save/reopen and preservation of unrelated documents. Omit
+`--hardware` to use WARP.
 
 ### Recorded terrain/editor verification — 2026-12-08
 

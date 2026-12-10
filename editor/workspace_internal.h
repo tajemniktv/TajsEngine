@@ -335,6 +335,8 @@ struct Workspace::State {
         bool      selects = true;
         bool      orbit = true;
     };
+    std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> terrain_input;
+
     std::optional<AssetPreviewDrag>                          asset_preview_drag;
     std::function<std::optional<scene::EntityId>(ui::Point)> asset_document_pick;
     std::function<AssetPreviewStatus(assets::AssetId)>       preview_lookup;

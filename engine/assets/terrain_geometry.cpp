@@ -213,6 +213,22 @@ bool reusable_chunk(TerrainSource const& source, TerrainSource const& previous, 
 }
 } // namespace
 
+std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m) {
+    if (!(std::abs(x_m) <= source.width_m * .5F && std::abs(z_m) <= source.depth_m * .5F)) {
+        return std::nullopt;
+    }
+    float const  x = (x_m / source.width_m + .5F) * static_cast<float>(source.columns - 1U);
+    float const  z = (z_m / source.depth_m + .5F) * static_cast<float>(source.rows - 1U);
+    auto const   column = std::min(static_cast<unsigned>(x), source.columns - 2U);
+    auto const   row = std::min(static_cast<unsigned>(z), source.rows - 2U);
+    double const u = x - column, v = z - row;
+    double const b = elevation(source, column + 1U, row), c = elevation(source, column, row + 1U);
+    if (u + v <= 1.0) {
+        return static_cast<float>((1.0 - u - v) * elevation(source, column, row) + u * b + v * c);
+    }
+    return static_cast<float>((1.0 - v) * b + (1.0 - u) * c + (u + v - 1.0) * elevation(source, column + 1U, row + 1U));
+}
+
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source) {
     TAJS_PROFILE_SCOPE_CATEGORY("Terrain.BuildMesh", tajs::diagnostics::Category::Asset);
     validate_terrain(source);

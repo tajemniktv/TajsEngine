@@ -317,7 +317,7 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 }
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                            float const width, float const height, std::optional<unsigned>* primitive) {
+                            float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position) {
     if (primitive) {
         primitive->reset();
     }
@@ -351,6 +351,9 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
         if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
             consider(light.entity, std::max(distance, 0.0F), std::nullopt);
         }
+    }
+    if (selected && position) {
+        XMStoreFloat3(position, XMLoadFloat3(&ray.origin) + nearest * XMLoadFloat3(&ray.direction));
     }
     return selected;
 }

@@ -195,20 +195,16 @@ bool apply_dab(TerrainSource& source, TerrainBrush const& brush) {
     return true;
 }
 
+constexpr std::size_t maximum_stroke_dabs = 8192U;
+
 std::vector<TerrainStrokePoint> stroke_dabs(TerrainBrush const& brush, std::span<TerrainStrokePoint const> points) {
-    constexpr std::size_t maximum_points = 4096U;
-    constexpr std::size_t maximum_dabs = 8192U;
-    if (points.empty() || points.size() > maximum_points ||
-        !std::ranges::all_of(points, [](auto const& p) { return std::isfinite(p[0]) && std::isfinite(p[1]); })) {
-        throw std::invalid_argument("A terrain stroke requires 1 to 4096 finite path points.");
-    }
     double const spacing = static_cast<double>(brush.radius_m) * .25;
     double       total = 0;
     for (std::size_t index = 1U; index < points.size(); ++index) {
         total += std::hypot(static_cast<double>(points[index][0]) - points[index - 1U][0],
                             static_cast<double>(points[index][1]) - points[index - 1U][1]);
     }
-    if (total / spacing > maximum_dabs - 2U) {
+    if (total / spacing > maximum_stroke_dabs - 2U) {
         throw std::invalid_argument("The stroke is too long for this radius; increase the radius or use shorter strokes.");
     }
     std::vector<TerrainStrokePoint> result;
@@ -251,10 +247,31 @@ bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush) {
     return true;
 }
 
-bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points) {
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
+                           std::span<std::size_t const> breaks) {
     validate_terrain(source);
     validate_brush(brush);
-    auto const  dabs = stroke_dabs(brush, points);
+    if (points.empty() || points.size() > 4096U ||
+        !std::ranges::all_of(points, [](auto const& p) { return std::isfinite(p[0]) && std::isfinite(p[1]); })) {
+        throw std::invalid_argument("A terrain stroke requires 1 to 4096 finite path points.");
+    }
+    std::vector<TerrainStrokePoint> dabs;
+    std::size_t                     start = 0;
+    auto const                      append = [&](std::size_t end) {
+        if (end <= start || end > points.size()) {
+            throw std::invalid_argument("Invalid terrain stroke break.");
+        }
+        auto segment = stroke_dabs(brush, points.subspan(start, end - start));
+        if (dabs.size() + segment.size() > maximum_stroke_dabs) {
+            throw std::invalid_argument("The stroke requires too many dabs; split it into shorter strokes.");
+        }
+        dabs.insert(dabs.end(), segment.begin(), segment.end());
+        start = end;
+    };
+    for (auto const end : breaks) {
+        append(end);
+    }
+    append(points.size());
     std::size_t samples = 0;
     for (auto const& point : dabs) {
         auto dab = brush;

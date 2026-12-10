@@ -27,6 +27,8 @@ public:
     void stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                bool ray_queries);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
+    void set_asset_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database, std::uint64_t revision);
+    void clear_asset_edit_preview(std::uint64_t revision);
     void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                         std::unordered_set<scene::EntityId> hidden);
     void set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut = true);

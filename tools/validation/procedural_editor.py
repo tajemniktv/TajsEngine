@@ -88,10 +88,10 @@ def main():
 
     cli("--project", project, "--init-project", "Procedural editor regression")
     # These diagnostics exercise editing rather than path accumulation or probes.
-    for key, value in [("lighting_transport", "composable"), ("ao_enabled", "false"),
-                       ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
-        cli("--project", project, "--set-render-setting", key, value)
-    execute("create-native-assets", [
+    for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
+                         ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
+        cli("--project", project, "--set-render-setting", key, setting)
+    created = execute("create-native-assets", [
         perform("command.600"), perform("create.entity.terrain"), *menu(101),
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
@@ -100,6 +100,8 @@ def main():
     ])
     records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
     terrain_path, terrain = next((path, item) for path, item in records if "terrain" in item["payload"])
+    terrain_row = next(node["id"] for node in created["Native terrain and sky created"]["nodes"]
+                       if node["id"].startswith("outliner.entity.") and node["label"] == "Terrain")
     sky_path, sky = next((path, item) for path, item in records if "sky" in item["payload"])
     assert terrain["payload"]["terrain"]["version"] == 2 and sky["payload"]["sky"]["version"] == 2
     assert sky["payload"]["sky"]["ozone_density"] == 1 and sky["payload"]["sky"]["multiple_scattering"] is True
@@ -183,17 +185,60 @@ def main():
         "snapshot\tReopened terrain and sky controls",
     ])
     assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
+    viewport = "viewport.image"
+
+    def sculpt_view():
+        return [f"click\t{terrain_row}\tright", perform("outliner.context.frame"),
+                perform("viewport.terrain.toggle"), value("viewport.terrain.toggle", "On")]
+
+    execute("viewport-sculpt", [
+        *open_asset(terrain_saved, show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.radius", "set-value", "2 m"),
+        perform("viewport.terrain.strength", "set-value", "0.5 m"),
+        "wait-state\tscene_frames\tge\t1", "remember\tbefore_stroke\tscene_frames",
+        pointer("down", .43, .5, viewport), pointer("move", .48, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", "wait-state\tscene_frames\tgt\t$before_stroke",
+        label(terrain_tab, terrain_saved["name"]), "snapshot\tPreview renders while the asset stays clean",
+        pointer("move", 1.05, .5, viewport), pointer("move", .57, .5, viewport), pointer("up", .58, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.101"), label(terrain_tab, terrain_saved["name"]),
+        pointer("down", .45, .5, viewport), pointer("move", .47, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", "key\tEscape\t\thandled",
+        "wait-state\tterrain_preview\teq\t0", label(terrain_tab, terrain_saved["name"]),
+        pointer("down", .55, .5, viewport), pointer("move", .53, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", pointer("cancel", widget=viewport),
+        "wait-state\tterrain_preview\teq\t0", label(terrain_tab, terrain_saved["name"]),
+        "snapshot\tViewport release contributes one Undo step and cancellations leave it clean",
+    ])
+    viewport_source = read(terrain_path)["payload"]["terrain"]
+    viewport_bulk = project.parent / "Bulk" / (viewport_source["heights_f32le"]["sha256"] + ".bin")
+    assert sha256(viewport_bulk) == viewport_source["heights_f32le"]["sha256"]
+    viewport_heights = struct.unpack("<" + "f" * (33 * 25), viewport_bulk.read_bytes())
+    assert all(after >= before for before, after in zip(heights, viewport_heights))
+    changed = sum(after != before for before, after in zip(heights, viewport_heights))
+    assert changed >= 10, "Expected the viewport stroke to raise multiple authored samples"
+    reopened = terrain_path.read_bytes()
+    execute("reopen-viewport-sculpt", [
+        *sculpt_view(), "wait-state\tscene_frames\tge\t1",
+        *open_asset(read(terrain_path), show_content=True),
+        label(terrain_tab, terrain_saved["name"]), "snapshot\tSculpted terrain and placement reopen",
+    ])
+    assert terrain_path.read_bytes() == reopened
     assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Level"
     assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
               "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
               "project": str(project), "phases": phases,
               "terrain": {"id": terrain_saved["id"], "chunks": 12, "source": source,
-                          "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)]},
+                          "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)],
+                          "viewport_source": viewport_source, "viewport_changed_samples": changed},
               "sky": {"id": sky["id"], "source": sky_saved},
               "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged": True}
     (run / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("PASS terrain: captured preview across frames, outside capture, one Undo/Redo, Escape/cancel, chunk/LOD edits, native reopen.", flush=True)
+    print("PASS viewport terrain: live preview, gap capture, one Undo/Redo, Escape/cancel, Level and asset reopen.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
 
 

@@ -184,6 +184,7 @@ public:
     void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
     void set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input);
     void set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick);
+    void set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
     ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();

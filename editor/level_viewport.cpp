@@ -90,6 +90,19 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     dirty_ = true;
 }
 
+void LevelViewport::set_asset_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                                           std::uint64_t revision) {
+    auto preview = scene::extract_render_world(visibility_.document(document), database, &animation_);
+    preview.camera = world_.camera;
+    set_drag_world(&preview, revision);
+}
+
+void LevelViewport::clear_asset_edit_preview(std::uint64_t revision) {
+    if (revision && drag_revision_ == revision) {
+        set_drag_world(nullptr, 0);
+    }
+}
+
 void LevelViewport::set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database,
                                    LevelDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
     auto staged = viewport_scene(document, hidden);

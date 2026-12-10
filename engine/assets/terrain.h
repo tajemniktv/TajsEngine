@@ -4,6 +4,7 @@
 #include "engine/core/image_pixels.h"
 
 #include <array>
+#include <optional>
 #include <span>
 
 namespace tajs::assets {
@@ -55,6 +56,8 @@ struct TerrainChunkGeometry {
 struct StaticMeshAsset;
 
 void validate_terrain(TerrainSource const& source);
+// The height of the authored fine triangles in local metres for a validated source.
+std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m);
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source);
 std::vector<std::shared_ptr<TerrainChunkGeometry const>>
 build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_source = nullptr,
@@ -68,5 +71,7 @@ TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::Linear
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush);
 // Resamples the complete polyline at a fixed fraction of brush radius, not at
 // pointer-event frequency. The entire stroke has strong exception safety.
-bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points);
+// Optional offsets start new paths after the pointer has crossed a gap.
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
+                           std::span<std::size_t const> breaks = {});
 } // namespace tajs::assets

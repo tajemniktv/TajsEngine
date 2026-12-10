@@ -204,6 +204,20 @@ void strokes() {
     auto             first = source, second = source;
     require(sculpt_terrain_stroke(first, brush, sparse) && sculpt_terrain_stroke(second, brush, dense) && first == second,
             "Identical polylines must produce identical strokes regardless of pointer event segmentation or duplicate events.");
+    auto             disconnected = source;
+    std::array const points{TerrainStrokePoint{-6, 0}, TerrainStrokePoint{6, 0}};
+    std::array const breaks{std::size_t{1}};
+    require(sculpt_terrain_stroke(disconnected, brush, points, breaks) && terrain_surface_height(disconnected, -6, 0) > 0 &&
+                terrain_surface_height(disconnected, 6, 0) > 0 && terrain_surface_height(disconnected, 0, 0) == 0,
+            "The stroke must not interpolate across an interval without a surface hit.");
+    auto const disconnected_before = disconnected;
+    rejects([&] { sculpt_terrain_stroke(disconnected, brush, points, std::array{points.size()}); },
+            "A break after the last point cannot start another segment.");
+    require(disconnected == disconnected_before, "Invalid breaks must leave the entire stroke unpublished.");
+    TerrainSource triangle{.columns = 2, .rows = 2, .width_m = 2, .depth_m = 2, .height_scale_m = 2, .heights = {0, 2, 4, 12}};
+    require(terrain_surface_height(triangle, -.5F, -.5F) == 3 && terrain_surface_height(triangle, .5F, .5F) == 15 &&
+                terrain_surface_height(triangle, 1, 1) == 24 && !terrain_surface_height(triangle, 1.01F, 1),
+            "The surface query must follow the actual diagonal on both triangles and clip at the terrain boundary.");
     auto         inverse = source;
     TerrainBrush opposite{.x_m = .23F, .z_m = -.47F, .radius_m = 1.7F, .strength_m = .37F};
     require(sculpt_terrain(inverse, opposite), "The nonintegral inverse-dab fixture must change.");
