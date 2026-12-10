@@ -29,13 +29,15 @@ def execute(phase, steps, intervene=None):
                 if intervene:
                     intervene(process, output)
                 returncode = process.wait(timeout=70)
+                if returncode:
+                    raise subprocess.CalledProcessError(returncode, command)
+            except Exception:
+                print(output.read_text(encoding="utf-8", errors="replace")[-6500:], flush=True)
+                raise
             finally:
                 if process.poll() is None:
                     process.terminate()
     trace = output.read_text(encoding="utf-8", errors="replace")
-    if returncode:
-        print(trace[-6500:], flush=True)
-        raise subprocess.CalledProcessError(returncode, command)
     assert any(line.startswith('{"op":"complete"') for line in trace.splitlines()), output
 
 
@@ -109,7 +111,6 @@ print("PASS: Startup selection changed only the descriptor; the real editor reop
 warning = "assert\tstatus.message\tlabel\tStartup Level missing. Choose a saved Level in Content."
 
 missing_descriptor = project.read_bytes()
-delete_ack = run / "startup-level-deleted"
 
 
 def remove_startup_during_open_project(process, output):
@@ -125,14 +126,14 @@ def remove_startup_during_open_project(process, output):
 
     owner = wait_for(observed, "the current editor with its saved startup Level")
     second_path.unlink()
-    delete_ack.touch()
+    (run / (output.stem + ".deleted")).touch()
     submit_fixture_path(process.pid, owner, project, saving=False)
 
 
 execute("reopen-same-project-after-external-delete", [
     "assert\tdocument.tab.1\tlabel\tSecond",
     "snapshot\tbefore-external-delete",
-    f"wait-file\t{delete_ack}",
+    f"wait-file\t{run / 'reopen-same-project-after-external-delete.deleted'}",
     "perform\tcommand.100\tactivate",
     "perform\tcommand.108.menu\tactivate",
     warning,
@@ -142,6 +143,22 @@ execute("reopen-same-project-after-external-delete", [
     f"assert\t{first_tile}\tvalue\tLevel",
 ], remove_startup_during_open_project)
 assert project.read_bytes() == missing_descriptor
+
+second_path.write_bytes(saved_contents[1])
+camera = second["graph"]["entities"][0]["id"]
+execute("reopen-same-project-with-draft", [
+    f"perform\toutliner.entity.{camera}\tactivate",
+    "perform\tdetails.field.0\tset-value\tUnsaved camera",
+    "assert\tdocument.tab.1\tlabel\tSecond *",
+    "snapshot\tbefore-external-delete",
+    f"wait-file\t{run / 'reopen-same-project-with-draft.deleted'}",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.108.menu\tactivate",
+    warning,
+    "assert\tdocument.tab.1\tlabel\tSecond *",
+    "assert\tdetails.field.0\tvalue\tUnsaved camera",
+], remove_startup_during_open_project)
+assert project.read_bytes() == missing_descriptor and not second_path.exists()
 
 execute("missing-with-survivor", [
     warning,

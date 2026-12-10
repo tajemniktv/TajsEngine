@@ -227,6 +227,7 @@ struct Workspace::State {
     void build_document_tabs(Item& root);
     void build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area);
     void build_viewport(Item& root);
+    void update_terrain_hover_modifiers(ui::InputEvent const& event);
     void build_chrome(Item& root);
     void build_status(Item& root);
     void build_document_commands(Item& root);

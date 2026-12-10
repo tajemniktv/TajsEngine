@@ -1448,6 +1448,20 @@ bool Workspace::consume_present_dirty() {
     return pending;
 }
 
+void Workspace::State::update_terrain_hover_modifiers(InputEvent const& event) {
+    bool const changed = event.type == InputType::KeyUp || (event.type == InputType::KeyDown && !event.repeat);
+    if (!changed || (event.key != VK_SHIFT && event.key != VK_CONTROL) || modal || popup_menu.open() || tree.captured()) {
+        return;
+    }
+    auto* viewport = tree.hovered();
+    if (viewport && viewport->id == "viewport.image" && viewport->on_input) {
+        auto hover = event;
+        hover.type = InputType::PointerMove;
+        hover.position = tree.pointer_position();
+        viewport->on_input(*viewport, hover);
+    }
+}
+
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
@@ -1483,6 +1497,7 @@ bool Workspace::input(InputEvent const& event) {
         s.finish_modal(2U);
         return true;
     }
+    s.update_terrain_hover_modifiers(event);
     auto const handled = s.tree.dispatch(event);
     if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown) {
         auto const* focused = s.tree.focused();

@@ -319,6 +319,7 @@ public:
     [[nodiscard]] Widget const* captured() const { return find(capture_id_); }
     [[nodiscard]] Widget* hovered() { return find(hover_id_); }
     [[nodiscard]] Widget const* hovered() const { return find(hover_id_); }
+    [[nodiscard]] Point pointer_position() const { return pointer_; }
     [[nodiscard]] std::vector<SemanticNode> semantics() const;
     [[nodiscard]] Cursor cursor() const;
     bool perform(std::string_view id, Action action, std::wstring_view value = {});
