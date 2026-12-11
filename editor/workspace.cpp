@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "editor/window_chrome.h"
 #include "engine/ui/controls/interactions.h"
 #include "editor/editor_shortcuts.h"
 
@@ -27,7 +28,6 @@ constexpr auto       viewport_overlay = ui::rgb(0x181829, .88F);
 constexpr float      full_toolbar_width = 1160.0F;
 constexpr float      save_toolbar_width = 650.0F;
 constexpr float      compact_title_width = 980.0F;
-constexpr float title_tools_start(float const width) { return width - (width < compact_title_width ? 206.0F : 265.0F); }
 
 std::wstring percentage(int value) { return value < 0 ? L"\u2014" : std::format(L"{}%", value); }
 
@@ -479,19 +479,12 @@ void Workspace::State::apply_layout(WorkspacePreferences value, bool const persi
 }
 
 void Workspace::State::build_header(Item& root) {
-    auto& title =
-        region(root, "workspace.title", Role::Group, {.x = 0.0F, .y = 0.0F, .width = width, .height = 44.0F}, L"Title bar", header);
-    title.on_paint = [](Item const& self, DrawList& out) {
-        out.rectangle(self.bounds, header);
-        out.rectangle({.x = 0.0F, .y = self.bounds.bottom() - 1.0F, .width = self.bounds.width, .height = 1.0F}, border);
-    };
-    label(title, "title.brand", {.x = 18.0F, .y = 0.0F, .width = 149.0F, .height = 44.0F}, L"TajsEngine", text, true).on_paint =
-        [](Item const& self, DrawList& out) {
-            auto const b = self.bounds;
-            out.rectangle({.x = b.x, .y = b.y + 9.0F, .width = 26.0F, .height = 26.0F}, selected, 7.0F, ui::rgb(0x745491));
-            out.text({.x = b.x + 8.0F, .y = b.y, .width = 15.0F, .height = b.height}, L"T", 17.0F, text, true);
-            out.text({.x = b.x + 36.0F, .y = b.y, .width = b.width - 36.0F, .height = b.height}, self.label, 18.0F, text, true);
-        };
+    auto& title = add_window_caption(root, window, width, L"TajsEngine", 149.F);
+    for (auto const& child : title.children) {
+        if (child->role == Role::Button) {
+            tooltips[child->id] = child->label;
+        }
+    }
     style_button(command(title, {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, L"File", Action::Open), Icon::None, false, false,
                  false, true);
     if (width >= save_toolbar_width) {
@@ -507,46 +500,25 @@ void Workspace::State::build_header(Item& root) {
                          [this] { send({.action = Action::AddMenu}); }, command_available(Action::AddMenu)),
                      Icon::Plus, false, false, false, true);
     }
-    float const controls = title_tools_start(width);
+    bool const  compact = width < compact_title_width;
+    float const focus_width = compact ? 46.F : 105.F;
+    float const settings_x = width - window_caption_buttons_width(window) - 36.F;
+    float const controls = settings_x - focus_width - 6.F;
     auto const  name_width = TextLine(project_name, 27.0F).width() + 4.0F;
     float const label_x = std::max(width >= full_toolbar_width   ? 507.F
                                    : width >= save_toolbar_width ? 410.F
                                                                  : 254.F,
                                    (width - name_width) / 2.0F);
     if (controls > label_x + 70.0F) {
-        label(title, "title.project", {.x = label_x, .y = 0.0F, .width = controls - label_x - 8.0F, .height = 44.0F}, project_name, muted);
+        label(title, "title.project", {.x = label_x, .y = 0.0F, .width = controls - label_x - 8.0F, .height = window_caption_height},
+              project_name, muted);
     }
-    bool const compact = width < compact_title_width;
-    style_button(command(title, {.x = controls, .y = 8.0F, .width = compact ? 46.F : 105.F, .height = 28.0F}, L"Focus view",
+    style_button(command(title, {.x = controls, .y = 8.0F, .width = focus_width, .height = 28.0F}, L"Focus view",
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
-    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
+    style_button(button(title, "title.preferences", {.x = settings_x, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
                         [this] { send({.action = Action::Preferences}); }),
                  Icon::Settings, active_tab() && active_tab()->document.kind == scene::DocumentKind::ProjectSettings, true, true);
-    if (!detached_document) {
-        style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
-                            [this] {
-                                if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
-                                    status = L"Could not minimize the window.";
-                                    request();
-                                }
-                            }),
-                     Icon::Minimize, false, true, true);
-        bool const maximized = IsZoomed(window.handle());
-        style_button(button(title, "title.maximize", {.x = width - 80.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F},
-                            maximized ? L"Restore window" : L"Maximize window",
-                            [this] {
-                                bool const restore = IsZoomed(window.handle()) != FALSE;
-                                if (!PostMessageW(window.handle(), WM_SYSCOMMAND, restore ? SC_RESTORE : SC_MAXIMIZE, 0)) {
-                                    status = restore ? L"Could not restore the window." : L"Could not maximize the window.";
-                                    request();
-                                }
-                            }),
-                     maximized ? Icon::Restore : Icon::Maximize, false, true, true);
-        style_button(command(title, {.x = width - 42.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Close window", Action::Close),
-                     Icon::Close, false, true, true);
-    }
-
     build_document_tabs(root);
 }
 
@@ -1220,12 +1192,15 @@ void Workspace::State::build_status(Item& root) {
 }
 
 void Workspace::State::build_document_commands(Item& root) {
-    auto& toolbar = region(root, "workspace.document_commands", Role::Group, {0.F, 0.F, width, 36.F}, L"Project commands", header);
+    auto const* tab = active_tab();
+    add_window_caption(root, window, width, tab ? tab->title : L"TajsEngine");
+    auto& toolbar =
+        region(root, "workspace.document_commands", Role::Group, {0.F, window_caption_height, width, 36.F}, L"Project commands", header);
     style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
     style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
     style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
     command(toolbar, {369.F, 5.F, 123.F, 26.F}, L"Redock document", Action::RedockDocument);
-    if (auto const* tab = active_tab()) {
+    if (tab) {
         auto const title = tab->title + (tab->dirty ? L" *" : L"");
         auto&      handle = button(
             toolbar, key("document.tab", tab->view),
@@ -1310,9 +1285,14 @@ void Workspace::State::arrange_workspace() {
     auto const* tab = active_tab();
     if (detached_panel) {
         regions_ = {};
-        button(root, "dock.return_panel", {8.F, 4.F, 131.F, 28.F}, L"Redock panel",
-               [this] { send_panel({PanelAction::Dock, *detached_panel}); });
-        Box const area{3.F, 38.F, width - 6.F, height - 68.F};
+        auto const redock_x = width - window_caption_buttons_width(window) - 139.F;
+        auto&      title =
+            add_window_caption(root, window, width, pane_names[static_cast<unsigned>(*detached_panel)], std::max(0.F, redock_x - 24.F));
+        style_button(button(title, "dock.return_panel", {redock_x, 8.F, 131.F, 28.F}, L"Redock panel",
+                            [this] { send_panel({PanelAction::Dock, *detached_panel}); }),
+                     Icon::None);
+        constexpr float top = window_caption_height + 4.F;
+        Box const       area{3.F, top, width - 6.F, height - top - 30.F};
         switch (*detached_panel) {
             case DockPanel::Outliner:
                 build_outliner(root, area);
@@ -1321,7 +1301,7 @@ void Workspace::State::arrange_workspace() {
                 build_details(root, area);
                 break;
             case DockPanel::Content:
-                regions_.assets = {3, 38, client.right - 3, client.bottom - 30};
+                regions_.assets = {3, static_cast<LONG>(top), client.right - 3, client.bottom - 30};
                 build_content(root, area);
                 build_reference_results(root);
                 break;
@@ -1333,7 +1313,7 @@ void Workspace::State::arrange_workspace() {
                 break;
         }
     } else if (tab && tab->document.kind == scene::DocumentKind::ProjectSettings) {
-        float const top = detached_document ? 39.F : 86.F;
+        float const top = detached_document ? window_caption_height + 39.F : 86.F;
         if (detached_document) {
             build_document_commands(root);
         } else {
@@ -1348,7 +1328,8 @@ void Workspace::State::arrange_workspace() {
     } else if (detached_document && !active_document(scene::DocumentKind::Level)) {
         if (tab) {
             build_document_commands(root);
-            build_asset_document(root, {3.F, 39.F, width - 6.F, height - 69.F}, *tab);
+            constexpr float top = window_caption_height + 39.F;
+            build_asset_document(root, {3.F, top, width - 6.F, height - top - 30.F}, *tab);
         }
     } else {
         build_header(root);
@@ -1444,17 +1425,6 @@ bool Workspace::content_interactive(Point point) {
     s.arrange_workspace();
     return (!s.active_tab() || s.active_tab()->document.kind != scene::DocumentKind::ProjectSettings) && !s.modal && !s.popup_menu.open() &&
            State::box(s.regions_.assets).contains(point);
-}
-
-bool Workspace::caption_interactive(Point p) const {
-    float const toolbar_end = state_->width >= full_toolbar_width ? 498.F : state_->width >= save_toolbar_width ? 400.F : 244.F;
-    return !state_->modal && !state_->popup_menu.open() && p.y >= 0.0F && p.y < 44.0F &&
-           !(p.y >= 7.0F && p.y < 37.0F && ((p.x >= 170.0F && p.x < toolbar_end) || p.x >= title_tools_start(state_->width)));
-}
-
-bool Workspace::caption_maximize(Point p) const {
-    return !state_->modal && !state_->popup_menu.open() &&
-           State::inside({.x = state_->width - 80.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, p);
 }
 
 std::optional<ui::Rect> Workspace::text_caret() const { return state_->controls.text_caret(); }

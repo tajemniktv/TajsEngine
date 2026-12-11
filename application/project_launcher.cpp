@@ -5,6 +5,7 @@
 #include "editor/recent_projects.h"
 #include "editor/scene_tools.h"
 #include "editor/ui_theme.h"
+#include "editor/window_chrome.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
 #include "engine/project/native_project.h"
@@ -23,6 +24,7 @@
 namespace tajs::application {
 namespace {
 using editor::editor_theme;
+using editor::window_caption_height;
 constexpr std::string_view  recent_list = "launcher.recent";
 constexpr std::string_view  browse_button = "launcher.browse";
 constexpr std::wstring_view folder_icon = L"\uE8B7";
@@ -46,12 +48,17 @@ public:
     SoftwareWindow(std::wstring const& title, SIZE size, bool close_button = true) : NativeUiHost(nullptr) {
         window.set_quit_on_destroy(false);
         window.title(title);
+        use_window_chrome();
         window.center_compact(size, close_button);
     }
 
     void bind(ui::Tree& tree, std::function<void()> arrange, platform::Window::UiHandler input, std::function<void()> close = {}) {
+        auto current_tree = [&tree, arrange]() -> ui::Tree& {
+            arrange();
+            return tree;
+        };
         bind_ui(
-            [&tree]() -> ui::Tree& { return tree; }, std::move(input), {}, {},
+            std::move(current_tree), std::move(input), {}, {},
             [this, &tree, arrange = std::move(arrange), close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                 switch (message) {
                     case WM_CLOSE:
@@ -342,17 +349,21 @@ private:
         auto const content_bottom = size.height - margin - (recent_.empty() ? 0.F : button_height + 16.F);
         auto const footer = size.height - margin - button_height;
         auto       root = ui::control_widget("launcher", ui::Role::Window, {}, L"TajsEngine Projects");
-        add_label(root, "launcher.title", {margin, 18.F, width, 42.F}, L"Projects", 32.F, editor_theme.text, true);
-        add_button(root, std::string(browse_button), {size.width - margin - 222.F, 22.F, 98.F, button_height}, L"Browse…", Command::Browse);
-        add_button(root, "launcher.create", {size.width - margin - 116.F, 22.F, 116.F, button_height}, L"New project…", Command::Create,
-                   {.active = recent_.empty()});
-        add_label(root, "launcher.recent-title", {margin, 77.F, width, 23.F}, L"Recent projects", 15.F, editor_theme.text, true);
+        editor::add_window_caption(root, host_.window, size.width, L"TajsEngine Projects");
+        add_label(root, "launcher.title", {margin, window_caption_height + 18.F, width, 42.F}, L"Projects", 32.F, editor_theme.text, true);
+        add_button(root, std::string(browse_button), {size.width - margin - 222.F, window_caption_height + 22.F, 98.F, button_height},
+                   L"Browse…", Command::Browse);
+        add_button(root, "launcher.create", {size.width - margin - 116.F, window_caption_height + 22.F, 116.F, button_height},
+                   L"New project…", Command::Create, {.active = recent_.empty()});
+        add_label(root, "launcher.recent-title", {margin, window_caption_height + 77.F, width, 23.F}, L"Recent projects", 15.F,
+                  editor_theme.text, true);
 
         float error_height = 0.F;
         if (!error_.empty() && width > 24.F) {
             error_height = std::min(78.F, std::ceil(ui::measure_text(error_, width - 24.F, 13.F).height) + 18.F);
         }
-        add_recent_projects(root, {margin, 108.F, width, content_bottom - 108.F - (error_height > 0.F ? error_height + 12.F : 0.F)});
+        constexpr float list_top = window_caption_height + 108.F;
+        add_recent_projects(root, {margin, list_top, width, content_bottom - list_top - (error_height > 0.F ? error_height + 12.F : 0.F)});
         if (error_height > 0.F) {
             auto error =
                 ui::control_widget("launcher.error", ui::Role::Panel, {margin, content_bottom - error_height, width, error_height});
@@ -401,7 +412,7 @@ private:
     ui::Tree                           tree_;
     ui::CollectionView                 collection_;
     ui::Controls   controls_{tree_, editor_theme, [this](bool layout) { tree_.invalidate(layout ? ui::Dirty::Layout : ui::Dirty::Paint); }};
-    SoftwareWindow host_{L"TajsEngine Projects", {.cx = 728, .cy = 476}};
+    SoftwareWindow host_{L"TajsEngine Projects", {.cx = 728, .cy = 476 + static_cast<LONG>(window_caption_height)}};
 };
 } // namespace
 
@@ -432,9 +443,10 @@ private:
         auto const           active = stage_ ? static_cast<int>(*stage_) : -1;
         auto const           size = host_.client().dips();
         auto                 root = ui::control_widget("startup", ui::Role::Window, {}, L"Starting TajsEngine");
+        editor::add_window_caption(root, host_.window, size.width, L"Starting TajsEngine");
         root.on_paint = [active](ui::Widget const& self, ui::DrawList& out) {
             auto const     bounds = self.bounds;
-            ui::Rect const icon{margin, margin, 46.F, 46.F};
+            ui::Rect const icon{margin, window_caption_height + margin, 46.F, 46.F};
             out.rectangle(icon, editor_theme.panel, editor_theme.panel_radius, editor_theme.border);
             out.text(icon, folder_icon, 20.F, editor_theme.accent, false, ui::Font::Symbol);
             constexpr float gap = 5.F;
@@ -446,9 +458,11 @@ private:
         };
         constexpr float text_x = margin + 62.F;
         auto const      text_width = size.width - text_x - margin;
-        add_label(root, "startup.project", {text_x, margin - 2.F, text_width, 29.F}, name_, 22.F, editor_theme.text, true);
+        add_label(root, "startup.project", {text_x, window_caption_height + margin - 2.F, text_width, 29.F}, name_, 22.F, editor_theme.text,
+                  true);
         auto const status = active >= 0 ? stages[static_cast<std::size_t>(active)] : L"Starting editor…";
-        add_label(root, "startup.stage", {text_x, margin + 29.F, text_width, 22.F}, status, 14.F, editor_theme.muted);
+        add_label(root, "startup.stage", {text_x, window_caption_height + margin + 29.F, text_width, 22.F}, status, 14.F,
+                  editor_theme.muted);
         tree_.replace(std::move(root));
         tree_.arrange({0.F, 0.F, size.width, size.height});
     }
@@ -456,7 +470,7 @@ private:
     std::wstring                        name_;
     std::optional<editor::StartupStage> stage_;
     ui::Tree                            tree_;
-    SoftwareWindow                      host_{L"Starting TajsEngine", {.cx = 460, .cy = 118}, false};
+    SoftwareWindow host_{L"Starting TajsEngine", {.cx = 460, .cy = 118 + static_cast<LONG>(window_caption_height)}, false};
 };
 
 EditorStartupWindow::EditorStartupWindow(std::wstring name) {

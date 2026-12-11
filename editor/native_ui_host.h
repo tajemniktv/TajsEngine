@@ -28,6 +28,7 @@ public:
     ~NativeUiHost();
     void bind_ui(TreeQuery tree, platform::Window::UiHandler input, platform::Window::CaretQuery caret, HitQuery viewport = {},
                  platform::Window::Handler handler = {});
+    void use_window_chrome();
     void publish_ui(ui::Tree const& tree);
     [[nodiscard]] UiClient client() const;
     [[nodiscard]] ui::Point dip_point(POINT point) const;

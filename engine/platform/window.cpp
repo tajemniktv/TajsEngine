@@ -122,8 +122,7 @@ Window::~Window() {
     handler_ = {};
     ui_input_ = {};
     scene_hit_ = {};
-    caption_drag_ = {};
-    caption_maximize_ = {};
+    caption_ = {};
     destroy_shortcuts(shortcuts_);
     if (window_ != nullptr && DestroyWindow(window_) == FALSE) {
         log_format(core::LogLevel::Debug, "window", "Window destruction failed (error {})", GetLastError());
@@ -184,7 +183,7 @@ void Window::center_compact(SIZE client_dips, bool close_button) const {
     auto const  extended = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
-    if (!AdjustWindowRectExForDpi(&bounds, style, FALSE, extended, dpi) ||
+    if ((!caption_ && !AdjustWindowRectExForDpi(&bounds, style, FALSE, extended, dpi)) ||
         !GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Could not size the compact window");
     }
@@ -217,17 +216,20 @@ std::optional<core::Point> Window::client_point(core::Point screen) const {
     return core::Point{static_cast<float>(point.x) / dpi, static_cast<float>(point.y) / dpi};
 }
 
-void Window::use_client_caption(PointTest draggable, PointTest maximize_button) {
+void Window::use_client_caption(CaptionQuery query, COLORREF border) {
     auto const style = GetWindowLongPtrW(window_, GWL_STYLE);
     if (auto const error = set_window_long(window_, GWL_STYLE, style & ~WS_CAPTION); error != ERROR_SUCCESS) {
         throw std::system_error(static_cast<int>(error), std::system_category(), "Could not set the viewer window caption style");
     }
-    caption_drag_ = std::move(draggable);
-    caption_maximize_ = std::move(maximize_button);
-    constexpr DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+    caption_ = std::move(query);
+    // Cut corners leave the extreme visible-window coordinates outside input.
+    constexpr DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_DONOTROUND;
     constexpr DWORD                        attr_size{sizeof(corners)};
     if (auto const result = DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, attr_size); FAILED(result)) {
-        log_format(core::LogLevel::Debug, "window", "Rounded window corners unavailable (HRESULT 0x{:08X})", static_cast<DWORD>(result));
+        log_format(core::LogLevel::Debug, "window", "Window corner preference unavailable (HRESULT 0x{:08X})", static_cast<DWORD>(result));
+    }
+    if (auto const result = DwmSetWindowAttribute(window_, DWMWA_BORDER_COLOR, &border, sizeof(border)); FAILED(result)) {
+        log_format(core::LogLevel::Debug, "window", "Window border color unavailable (HRESULT 0x{:08X})", static_cast<DWORD>(result));
     }
     constexpr UINT flags{SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED};
     if (SetWindowPos(window_, nullptr, 0, 0, 0, 0, flags) == FALSE) {
@@ -456,25 +458,48 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT const message, WPARAM const w
     return window != nullptr ? window->on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
-    if (caption_drag_ && message == WM_NCHITTEST) {
-        auto const result = DefWindowProcW(window_, message, wparam, lparam);
-        if (result != HTCLIENT) {
-            return result;
-        }
-        POINT point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-        if (ScreenToClient(window_, &point) == FALSE) {
-            return result;
-        }
-        if (caption_maximize_ && caption_maximize_(point)) {
-            return HTMAXBUTTON;
-        }
-        if (caption_drag_(point)) {
-            return HTCAPTION;
-        }
+LRESULT Window::frame_hit_test(POINT screen) const {
+    RECT bounds{};
+    if (!ScreenToClient(window_, &screen) || !GetClientRect(window_, &bounds) || !PtInRect(&bounds, screen)) {
+        return HTNOWHERE;
+    }
+    auto const hit = caption_(screen);
+    if (hit == CaptionHit::Maximize) {
+        return HTMAXBUTTON;
+    }
+    if (hit == CaptionHit::Client) {
         return HTCLIENT;
     }
-    if (caption_maximize_ && wparam == HTMAXBUTTON &&
+    if (!IsZoomed(window_) && (GetWindowLongPtrW(window_, GWL_STYLE) & WS_THICKFRAME) != 0) {
+        auto const dpi = GetDpiForWindow(window_);
+        auto const pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        auto const x = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
+        auto const y = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+        bool const left = screen.x < x;
+        bool const right = screen.x >= bounds.right - x;
+        if (screen.y < y) {
+            return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+        }
+        if (screen.y >= bounds.bottom - y) {
+            return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+        }
+        if (left || right) {
+            return left ? HTLEFT : HTRIGHT;
+        }
+    }
+    return hit == CaptionHit::Drag ? HTCAPTION : HTCLIENT;
+}
+
+LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
+    if (caption_ && message == WM_NCCALCSIZE) {
+        // The caption buttons reach the edge of the HWND's client area.
+        // Retain the resize style for the shell and supply the hit tests here.
+        return 0;
+    }
+    if (caption_ && message == WM_NCHITTEST) {
+        return frame_hit_test({.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)});
+    }
+    if (caption_ && wparam == HTMAXBUTTON &&
         (message == WM_NCMOUSEMOVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP || message == WM_NCLBUTTONDBLCLK)) {
         POINT point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
         if (ScreenToClient(window_, &point) == FALSE) {
@@ -491,7 +516,7 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
         static_cast<void>(input_message(client_message, button, client_point));
         return 0;
     }
-    if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_) {
+    if (caption_ && message == WM_NCMOUSELEAVE && ui_input_) {
         static_cast<void>(ui_input_({.type = core::InputType::PointerLeave, .position = {}}));
     }
     if (handler_) {
@@ -603,18 +628,8 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             monitor.cbSize = static_cast<DWORD>(sizeof(monitor));
             if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE) {
                 auto const& work = monitor.rcWork;
-                RECT        outer = work;
-                if (caption_drag_) {
-                    // Windows still insets the client area by the resize frame with a custom caption.
-                    // Maximize those invisible margins beyond the work area so the client reaches its edges.
-                    if (auto const extended_style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
-                        AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr ? TRUE : FALSE, extended_style,
-                                                 static_cast<UINT>(dpi)) == FALSE) {
-                        outer = work;
-                    }
-                }
-                limits.ptMaxPosition = {.x = outer.left - monitor.rcMonitor.left, .y = outer.top - monitor.rcMonitor.top};
-                limits.ptMaxSize = {.x = outer.right - outer.left, .y = outer.bottom - outer.top};
+                limits.ptMaxPosition = {.x = work.left - monitor.rcMonitor.left, .y = work.top - monitor.rcMonitor.top};
+                limits.ptMaxSize = {.x = work.right - work.left, .y = work.bottom - work.top};
                 limits.ptMinTrackSize.x = std::min(limits.ptMinTrackSize.x, (work.right - work.left) / 2);
                 limits.ptMinTrackSize.y = std::min(limits.ptMinTrackSize.y, (work.bottom - work.top) / 2);
             }

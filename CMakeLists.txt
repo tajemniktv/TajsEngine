@@ -71,6 +71,7 @@ add_executable(TajsEngine
     application/ecs_benchmark.cpp
     editor/editor_windows.cpp
     editor/native_ui_host.cpp
+    editor/window_chrome.cpp
     editor/asset_document_preview.cpp
     editor/asset_import.cpp
     editor/asset_preview_source.cpp

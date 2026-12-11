@@ -25,6 +25,7 @@ public:
     void add(GalleryStory story);
     bool select(std::string_view id);
     void resize(Size viewport, float dpi);
+    void set_caption(float height, std::function<void(Widget&)> build);
     void invalidate();
     void focus_next(std::string id);
     bool input(InputEvent const& event);
@@ -47,18 +48,20 @@ public:
 private:
     void arrange();
 
-    Tree                       tree_;
-    Controls                   controls_;
-    std::string                pending_focus_;
-    PopupMenu                  menu_;
-    DrawList                   draw_;
-    std::vector<GalleryStory>  stories_;
-    std::optional<std::size_t> selected_;
-    Size                       viewport_;
-    float                      dpi_ = 1.F;
-    float                      scroll_ = 0.F;
-    float                      catalog_scroll_ = 0.F;
-    bool                       catalog_;
-    bool                       rebuild_ = true;
+    Tree                         tree_;
+    Controls                     controls_;
+    std::string                  pending_focus_;
+    PopupMenu                    menu_;
+    DrawList                     draw_;
+    std::vector<GalleryStory>    stories_;
+    std::optional<std::size_t>   selected_;
+    Size                         viewport_;
+    float                        dpi_ = 1.F;
+    float                        scroll_ = 0.F;
+    float                        catalog_scroll_ = 0.F;
+    float                        caption_height_ = 0.F;
+    std::function<void(Widget&)> caption_;
+    bool                         catalog_;
+    bool                         rebuild_ = true;
 };
 } // namespace tajs::ui

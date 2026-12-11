@@ -55,6 +55,12 @@ void Gallery::resize(Size viewport, float dpi) {
     }
 }
 
+void Gallery::set_caption(float height, std::function<void(Widget&)> build) {
+    caption_height_ = height;
+    caption_ = std::move(build);
+    invalidate();
+}
+
 void Gallery::invalidate() {
     rebuild_ = true;
     tree_.invalidate(Dirty::Layout);
@@ -119,13 +125,19 @@ void Gallery::arrange() {
     auto const& palette = theme();
     auto        root = control_widget("gallery", Role::Window, viewport, L"TajsUI Gallery");
     root.on_paint = [fill = palette.canvas](Widget const& self, DrawList& out) { out.rectangle(self.bounds, fill); };
+    if (caption_) {
+        caption_(root);
+    }
 
     float const side = catalog_ ? std::min(208.F, viewport.width * .32F) : 0.F;
     float const body_x = catalog_ ? side + 2.F * margin : margin;
+    float const top = catalog_ ? (caption_ ? caption_height_ + 10.F : 54.F) : caption_height_ + margin;
     if (catalog_) {
-        label(root, "gallery.title", {margin, 8.F, viewport.width - 2.F * margin, 37.F}, L"TajsUI Gallery", true);
-        auto& nav =
-            root.add(panel("gallery.catalog", {margin, 54.F, side, std::max(0.F, viewport.height - 70.F)}, L"Catalog", palette.chrome));
+        if (!caption_) {
+            label(root, "gallery.title", {margin, 8.F, viewport.width - 2.F * margin, 37.F}, L"TajsUI Gallery", true);
+        }
+        auto& nav = root.add(
+            panel("gallery.catalog", {margin, top, side, std::max(0.F, viewport.height - top - margin)}, L"Catalog", palette.chrome));
         float const nav_height = catalog_row * static_cast<float>(stories_.size() + 1);
         auto&       pages = nav.add(control_widget("gallery.pages", Role::Group, {0.F, 0.F, side, nav.placement.height}, L"Examples"));
         auto        add_page = [&](std::string const& id, std::wstring const& title, std::size_t row, bool active) {
@@ -141,7 +153,6 @@ void Gallery::arrange() {
                                 nav_height);
     }
 
-    float const top = catalog_ ? 54.F : margin;
     auto&       pane = root.add(panel(
         "gallery.preview", {body_x, top, std::max(0.F, viewport.width - body_x - margin), std::max(0.F, viewport.height - top - margin)},
         L"Preview", palette.panel));

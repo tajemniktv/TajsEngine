@@ -15,3 +15,9 @@ or failed save leaves the dirty document available. The
 [Project session](../engine/project/open-save-recovery.md) owns undo and publication.
 The Editor owns prompts and focus restoration. Pending native presentation
 references keep retired hosts alive until the Graphics submission can retire.
+
+The [shared caption](../../editor/window_chrome.cpp) supplies the TajsUI title
+bar and available window controls for editor, launcher, startup and Gallery
+windows. The Windows host owns the outer border, resize regions and Snap
+Layouts. Caption buttons take precedence over resize hit testing at the top
+edge, and drag regions follow the same widget tree that is drawn.

@@ -17,6 +17,7 @@ namespace tajs::platform {
 [[nodiscard]] std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename = {});
 
 enum class PointerPhase { Press, Drag, Release, Cancel };
+enum class CaptionHit { None, Drag, Client, Maximize };
 
 struct PointerEvent {
     PointerPhase phase;
@@ -42,7 +43,8 @@ public:
     using CaretQuery = std::function<std::optional<core::Rect>()>;
     using MoveCompleted = std::function<void(core::Point screen)>;
     using MovePreview = std::function<void(std::optional<core::Point> screen)>;
-    void use_client_caption(PointTest draggable, PointTest maximize_button);
+    using CaptionQuery = std::function<CaptionHit(POINT)>;
+    void use_client_caption(CaptionQuery query, COLORREF border);
     void set_move_completed(MoveCompleted callback);
     void set_move_preview(MovePreview callback);
     void place_near(core::Point screen) const;
@@ -85,6 +87,7 @@ private:
     std::filesystem::path file_dialog(bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) const;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT frame_hit_test(POINT screen) const;
     void begin_mouse_look(POINT position);
     void end_mouse_look();
     void read_raw_mouse(HRAWINPUT handle);
@@ -94,8 +97,7 @@ private:
     std::optional<LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND                      window_ = nullptr;
-    PointTest                 caption_drag_;
-    PointTest                 caption_maximize_;
+    CaptionQuery              caption_;
     Handler                   handler_;
     UiHandler                 ui_input_;
     PointTest                 scene_hit_;

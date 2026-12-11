@@ -13,30 +13,33 @@
 namespace tajs::editor {
 EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, HostId id, HWND owner)
     : NativeUiHost(device, owner), role(window_role), host(id), workspace(window) {
-    bind_ui([this]() -> ui::Tree& { return workspace.semantic_tree(); },
-            [this](ui::InputEvent const& event) { return workspace.input(event); }, [this] { return workspace.text_caret(); },
-            [this](ui::Point point) { return workspace.viewport_interactive(point); },
-            [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                if (message == WM_CLOSE) {
-                    switch (role) {
-                        case WindowRole::Main:
-                            workspace.command({.action = Action::Close});
-                            break;
-                        case WindowRole::Document:
-                            workspace.close_active_document();
-                            break;
-                        case WindowRole::Panel:
-                            workspace.close_panel();
-                            break;
-                    }
-                    return 0;
+    bind_ui(
+        [this]() -> ui::Tree& {
+            auto const size = client().dips();
+            workspace.resize(size.width, size.height);
+            return workspace.semantic_tree();
+        },
+        [this](ui::InputEvent const& event) { return workspace.input(event); }, [this] { return workspace.text_caret(); },
+        [this](ui::Point point) { return workspace.viewport_interactive(point); },
+        [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+            if (message == WM_CLOSE) {
+                switch (role) {
+                    case WindowRole::Main:
+                        workspace.command({.action = Action::Close});
+                        break;
+                    case WindowRole::Document:
+                        workspace.close_active_document();
+                        break;
+                    case WindowRole::Panel:
+                        workspace.close_panel();
+                        break;
                 }
-                return std::nullopt;
-            });
-    if (role == WindowRole::Main) {
-        window.use_client_caption([this](POINT point) { return workspace.caption_interactive(dip_point(point)); },
-                                  [this](POINT point) { return workspace.caption_maximize(dip_point(point)); });
-    } else {
+                return 0;
+            }
+            return std::nullopt;
+        });
+    use_window_chrome();
+    if (role != WindowRole::Main) {
         window.set_move_completed([this](core::Point screen) { workspace.finish_window_drag(screen); });
     }
 }

@@ -3,6 +3,7 @@
 #include "editor/native_ui_host.h"
 #include "editor/ui_script.h"
 #include "editor/ui_theme.h"
+#include "editor/window_chrome.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/graphics/presentation/swap_chain.h"
@@ -42,18 +43,26 @@ graphics::SampledTexture make_sample_texture(graphics::Device& device) {
 class GalleryWindow : public NativeUiHost {
 public:
     GalleryWindow(graphics::Device& device, std::wstring const& title, std::function<void()> close, HWND owner = nullptr)
-        : NativeUiHost(device, owner, owner ? std::optional{SIZE{420, 235}} : std::nullopt),
+        : NativeUiHost(device, owner, owner ? std::optional{SIZE{420, 235 + static_cast<LONG>(window_caption_height)}} : std::nullopt),
           gallery(editor_theme, clipboard(window), owner == nullptr) {
         window.title(title);
-        bind_ui([this]() -> ui::Tree& { return gallery.tree(); }, [this](ui::InputEvent const& event) { return gallery.input(event); },
-                [this] { return gallery.controls().text_caret(); }, {},
-                [close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                    if (message == WM_CLOSE) {
-                        close();
-                        return 0;
-                    }
-                    return std::nullopt;
-                });
+        gallery.set_caption(window_caption_height,
+                            [this, title](ui::Widget& root) { add_window_caption(root, window, root.placement.width, title); });
+        bind_ui(
+            [this]() -> ui::Tree& {
+                auto const view = client();
+                gallery.resize(view.dips(), view.dpi);
+                return gallery.tree();
+            },
+            [this](ui::InputEvent const& event) { return gallery.input(event); }, [this] { return gallery.controls().text_caret(); }, {},
+            [close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                if (message == WM_CLOSE) {
+                    close();
+                    return 0;
+                }
+                return std::nullopt;
+            });
+        use_window_chrome();
     }
 
     bool present(graphics::Device& device, ui::D3D12Compositor& compositor, ui::ImageBinding const& image, bool force) {

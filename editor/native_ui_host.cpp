@@ -1,5 +1,7 @@
 #include "editor/native_ui_host.h"
 
+#include "editor/ui_theme.h"
+#include "editor/window_chrome.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/clipboard.h"
 
@@ -44,6 +46,19 @@ void NativeUiHost::publish_ui(ui::Tree const& tree) {
     if (automation.requested()) {
         automation.publish(tree);
     }
+}
+
+void NativeUiHost::use_window_chrome() {
+    auto const edge = editor_theme.border;
+    window.use_client_caption(
+        [this](POINT point) {
+            auto const dip = dip_point(point);
+            if (!tree_ || dip.y < 0.F || dip.y >= window_caption_height) {
+                return platform::CaptionHit::None;
+            }
+            return window_caption_hit(tree_(), dip);
+        },
+        RGB(edge.r * 255.F, edge.g * 255.F, edge.b * 255.F));
 }
 
 UiClient NativeUiHost::client() const { return {window.client_size(), window.dpi_scale()}; }

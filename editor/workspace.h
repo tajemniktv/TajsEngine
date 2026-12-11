@@ -195,8 +195,6 @@ public:
     bool viewport_interactive(ui::Point point);
     [[nodiscard]] bool viewport_input_allowed() const;
     [[nodiscard]] bool content_interactive(ui::Point point);
-    [[nodiscard]] bool caption_interactive(ui::Point point) const;
-    [[nodiscard]] bool caption_maximize(ui::Point point) const;
     [[nodiscard]] std::optional<ui::Rect> text_caret() const;
     ui::DrawList const& draw_list();
     [[nodiscard]] Profile profile() const;
