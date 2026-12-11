@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace tajs::graphics {
@@ -81,6 +82,8 @@ public:
     HRESULT check_feature_support(D3D12_FEATURE feature, void* data, UINT size) const;
     DeviceCapabilities const& capabilities() const { return capabilities_; }
     DeviceDiagnosticsStatus const& diagnostics_status() const { return diagnostics_status_; }
+    // Empty for hardware devices. Reports a packaged runtime only when its module is verified.
+    [[nodiscard]] std::string_view warp_runtime() const { return warp_runtime_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList& begin();
@@ -130,6 +133,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device16>                                       device_;
     DeviceCapabilities                                                           capabilities_;
     DeviceDiagnosticsStatus                                                      diagnostics_status_;
+    std::string_view                                                             warp_runtime_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;

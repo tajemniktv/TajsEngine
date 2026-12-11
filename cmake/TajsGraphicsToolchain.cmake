@@ -1,10 +1,11 @@
 # Project-local, reproducible graphics tools.
 # Update versions and archive hashes together; never resolve a moving "latest" at configure time.
 set(TAJS_GRAPHICS_TOOLCHAIN_DIR "${PROJECT_SOURCE_DIR}/.codex/tools/graphics" CACHE PATH
-    "Download cache and extracted Agility SDK, Slang, and DXC packages")
+    "Download cache and extracted Agility SDK, WARP, Slang, and DXC packages")
 option(TAJS_GRAPHICS_DOWNLOADS "Download missing pinned graphics toolchain packages" ON)
 set(TAJS_AGILITY_VERSION "1.722.1-preview")
 set(TAJS_AGILITY_SDK_VERSION 722)
+set(TAJS_WARP_VERSION "1.0.13")
 set(TAJS_SLANG_VERSION "2026.23.1")
 set(TAJS_DXC_VERSION "1.10.2611")
 set(TAJS_SHADER_PROFILE "sm_6_8")
@@ -56,6 +57,14 @@ tajs_graphics_package(agility "${TAJS_AGILITY_VERSION}"
     "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/${TAJS_AGILITY_VERSION}/microsoft.direct3d.d3d12.${TAJS_AGILITY_VERSION}.nupkg"
     fb20dcbe0fe51e489b0c3985fd8f7e4010e493153bbd99725c466a4b4932da16
     build/native/bin/x64/D3D12Core.dll TAJS_AGILITY_ROOT)
+if(TAJS_PACKAGED_WARP)
+    tajs_graphics_package(warp "${TAJS_WARP_VERSION}"
+        "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/${TAJS_WARP_VERSION}/microsoft.direct3d.warp.${TAJS_WARP_VERSION}.nupkg"
+        63231c48b0573ba4c078f69cd10a4059a0fee3427107b8219e5e80ab75bd304b
+        build/native/bin/x64/d3d10warp.dll TAJS_WARP_ROOT)
+    set(TAJS_WARP_DLL "${TAJS_WARP_ROOT}/build/native/bin/x64/d3d10warp.dll")
+    message(STATUS "Developer WARP runtime: ${TAJS_WARP_VERSION}")
+endif()
 tajs_graphics_package(slang "${TAJS_SLANG_VERSION}"
     "https://github.com/shader-slang/slang/releases/download/v${TAJS_SLANG_VERSION}/slang-${TAJS_SLANG_VERSION}-windows-x86_64.zip"
     88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43
@@ -79,11 +88,20 @@ target_compile_definitions(tajs_graphics_sdk INTERFACE TAJS_D3D12_SDK_VERSION=${
 # One copy target per executable directory avoids races between parallel test links.
 # Debug layers are available in developer builds, but deliberately absent from install().
 function(tajs_graphics_runtime target executable)
+    set(warp_stage)
+    if(TAJS_PACKAGED_WARP)
+        list(APPEND warp_stage
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${executable}>/WARP"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${TAJS_WARP_DLL}" "$<TARGET_FILE_DIR:${executable}>/WARP/d3d10warp.dll"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${TAJS_WARP_ROOT}/LICENSE.TXT" "$<TARGET_FILE_DIR:${executable}>/WARP/WARP.LICENSE.txt")
+    endif()
     add_custom_target(${target}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${executable}>/D3D12"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${TAJS_AGILITY_RUNTIME_DIR}/D3D12Core.dll"
             "${TAJS_AGILITY_RUNTIME_DIR}/d3d12SDKLayers.dll"
             "$<TARGET_FILE_DIR:${executable}>/D3D12"
+        ${warp_stage}
         VERBATIM)
 endfunction()

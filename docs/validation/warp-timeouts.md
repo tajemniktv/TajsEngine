@@ -41,3 +41,25 @@ controls, and impose an outer timeout per process. If a case outlives the fence
 deadline, capture all thread stacks before stopping it. Raw logs, CTest JUnit,
 the debugger stacks and hardware-control results from this run are retained
 under `.codex/artifacts/validation/warp-173/`.
+
+## NuGet runtime comparison
+
+On the same host with Agility `1.722.1-preview`, Windows WARP and NuGet WARP
+`1.0.13` passed `RendererTextureSamplingGpu.BoundedDescriptors`. The test ran
+6,912 sampling cases. Each newer NuGet WARP package available in the feed at
+the time failed either device creation or that test. Stable `1.0.14` through
+`1.0.23` and the `1.65535.20-preview` package reported device removal during
+the test. Previews `1.65535.22-preview` and `1.65535.23-preview` failed device
+creation with `0x80070057`.
+
+WARP `1.0.23` passed device creation, a buffer copy and a simple compute
+readback. Six rendering tests, including the bounded texture case, failed
+with `DXGI_ERROR_DEVICE_REMOVED` in under one second each. TajsEngine pins
+`1.0.13` for local Development and CI under its internal development and
+testing license. CI checks the runtime identity and runs the bounded texture
+case. [Microsoft WARP package](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.13)
+
+The broader WARP failures also reproduced with `1.0.13`. Deferred pipelines,
+material extensions and primary modes hit the fence limit. Runtime diagnostics
+and the reference path hit the 85-second process limit. Raw comparison logs
+are retained under `.codex/artifacts/validation/warp-173-nuget-rollout/`.

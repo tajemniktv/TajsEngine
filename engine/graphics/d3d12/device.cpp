@@ -7,7 +7,9 @@
 #include <d3d12sdklayers.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <filesystem>
 #include <format>
 #include <stdexcept>
 
@@ -21,6 +23,48 @@ __declspec(dllexport) extern char const* D3D12SDKPath = ".\\D3D12\\";
 namespace tajs::graphics {
 namespace {
 using Microsoft::WRL::ComPtr;
+
+HMODULE load_packaged_warp() {
+#ifdef TAJS_WARP_VERSION
+    // Keep the DLL loaded for the process lifetime, including subsequent devices.
+    static auto const module = []() -> HMODULE {
+        std::array<wchar_t, 32768> executable{};
+        auto const                 length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (length == 0 || length >= executable.size()) {
+            core::log(core::LogLevel::Warning, "d3d12", "Cannot locate the packaged WARP runtime. Trying Windows WARP.");
+            return nullptr;
+        }
+        auto const path = std::filesystem::path(executable.data()).parent_path() / L"WARP" / L"d3d10warp.dll";
+        auto const dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!dll) {
+            core::log_format(core::LogLevel::Warning, "d3d12",
+                             "Cannot load packaged WARP " TAJS_WARP_VERSION " (Windows error {}). Trying Windows WARP.", GetLastError());
+        }
+        return dll;
+    }();
+    return module;
+#else
+    return nullptr;
+#endif
+}
+
+std::string_view identify_warp(HMODULE packaged) {
+    std::array<wchar_t, 32768> system{};
+    auto const                 length = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
+    if (length == 0 || length >= system.size()) {
+        return "unverified";
+    }
+    auto const path = std::filesystem::path(system.data()) / L"d3d10warp.dll";
+    if (GetModuleHandleW(path.c_str())) {
+        return packaged ? "unverified (both DLLs loaded)" : "Windows";
+    }
+#ifdef TAJS_WARP_VERSION
+    if (packaged) {
+        return "NuGet " TAJS_WARP_VERSION;
+    }
+#endif
+    return "unverified";
+}
 
 DeviceCapabilities read_capabilities(Device const& device) {
     DeviceCapabilities result;
@@ -104,6 +148,7 @@ Device::Device(bool const warp, bool const validation) : Device(warp, validation
 
 Device::Device(bool const warp, ValidationMode const validation) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.Create", diagnostics::Category::Startup);
+    auto const packaged_warp = warp ? load_packaged_warp() : nullptr;
     diagnostics_status_.requested = graphics_diagnostics_options();
     bool const validate_gpu = validation == ValidationMode::Gpu || diagnostics_status_.requested.gpu_validation;
     bool const validate_api = validation != ValidationMode::Default || diagnostics_status_.requested.api_validation || validate_gpu;
@@ -139,6 +184,10 @@ Device::Device(bool const warp, ValidationMode const validation) {
     }
     check(D3D12CreateDevice(warp_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
           warp ? "Create WARP device" : "Create D3D12 device");
+    if (warp) {
+        warp_runtime_ = identify_warp(packaged_warp);
+        core::log_format(core::LogLevel::Info, "d3d12", "WARP runtime: {}", warp_runtime_);
+    }
     capabilities_ = read_capabilities(*this);
     HRESULT const adapter_result =
         warp ? warp_adapter.As(&adapter_) : factory_->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
