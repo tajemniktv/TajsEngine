@@ -444,7 +444,9 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
         resolved = authored;
-        static_cast<EntityWorld&>(*resolved) = resolve_compositions(authored, database).graph;
+        auto linked = resolve_compositions(authored, database);
+        static_cast<EntityWorld&>(*resolved) = std::move(linked.graph);
+        resolved->foliage.insert(resolved->foliage.end(), linked.foliage.begin(), linked.foliage.end());
         resolved->active_camera = authored.active_camera;
         resolved->active_environment = authored.active_environment;
         resolved->active_sun = authored.active_sun;

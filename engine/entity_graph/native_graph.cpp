@@ -267,6 +267,9 @@ StaticMeshComponent read_mesh(Json const& value) {
 
 Json write_composition(CompositionInstance const& instance) {
     Json value = {{"source", assets::asset_id_string(instance.source)}};
+    if (instance.preserve_source_pose) {
+        value["preserve_source_pose"] = true;
+    }
     if (!instance.overrides.empty()) {
         auto& entries = value["overrides"] = Json::array();
         for (auto const& override : instance.overrides) {
@@ -291,8 +294,9 @@ Json write_composition(CompositionInstance const& instance) {
 }
 
 CompositionInstance read_composition(Json const& value) {
-    require_fields(value, {"source", "overrides"});
+    require_fields(value, {"source", "overrides", "preserve_source_pose"});
     CompositionInstance instance{.source = read_id(value.at("source"))};
+    read_field(value, "preserve_source_pose", instance.preserve_source_pose);
     if (auto const entries = value.find("overrides"); entries != value.end()) {
         require_array(*entries);
         for (auto const& entry : *entries) {

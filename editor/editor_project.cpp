@@ -77,12 +77,15 @@ assets::AssetId EditorProject::create_level() {
     std::wstring name = L"Untitled";
     fs::path     destination;
     if (auto const* project = session_.project()) {
-        auto const directory = project->levels_directory();
-        destination = directory / (name + L".tlevel");
+        auto const directory = project->descriptor().scene_format
+                                   ? project->path().parent_path() / project->descriptor().layout.content_roots.front() / L"Scenes"
+                                   : project->levels_directory();
+        auto const extension = project->descriptor().scene_format ? L".tscene" : L".tlevel";
+        destination = directory / (name + extension);
         for (unsigned suffix = 2U; fs::exists(destination) || std::ranges::contains(levels_, destination, &scene::NativeLevelEntry::path);
              ++suffix) {
             name = std::format(L"Untitled {}", suffix);
-            destination = directory / (name + L".tlevel");
+            destination = directory / (name + extension);
         }
         return session_.add_level({}, utf8(name), std::move(destination));
     }
@@ -103,11 +106,19 @@ void EditorProject::refresh_levels() {
     auto next = session_.project() ? session_.project()->levels() : std::vector<scene::NativeLevelEntry>{};
     std::erase_if(next, [&](auto const& entry) {
         auto const* level = session_.find_level(entry.metadata.id);
-        return level && !level->document;
+        return (level && !level->document) || (scene::is_native_scene(entry.path) && !session_.database()->find(entry.metadata.id));
     });
     for (auto const& [id, level] : session_.levels()) {
         if (level.document && !level.saved && !level.path.empty()) {
             next.push_back({.metadata = {.id = id, .name = level.name, .revision = 0}, .path = level.path});
+        }
+    }
+    if (auto const* project = session_.project()) {
+        for (auto const& record : session_.database()->records()) {
+            if (record.scene_document && !project->asset_store().find(record.id)) {
+                next.push_back(
+                    {.metadata = {.id = record.id, .name = record.name, .revision = 0}, .path = session_.find_level(record.id)->path});
+            }
         }
     }
     std::ranges::sort(next, {}, &scene::NativeLevelEntry::path);

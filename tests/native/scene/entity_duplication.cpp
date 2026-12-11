@@ -180,14 +180,14 @@ struct LinkedFixture {
         auto const body = create_entity(source, database, EntityTemplate::Box, {});
         set_entity_name(source, body, "Body");
         source.set<ParentComponent>(body, {source_root});
-        lamp = database.create("Lamp", assets::CompositionAsset{std::move(source)});
+        lamp = database.create("Lamp", assets::CompositionAsset{scene::SceneDocument{std::move(source)}});
 
         EntityWorld fixture;
         frame = create_entity(fixture, database, EntityTemplate::Camera, {});
         set_entity_name(fixture, frame, "Fixture");
         auto const nested = place_composition_instance(fixture, database, lamp, {1, 0, 0}, frame);
         set_entity_name(fixture, nested, "Lamp");
-        assembly = database.create("Fixture", assets::CompositionAsset{std::move(fixture)});
+        assembly = database.create("Fixture", assets::CompositionAsset{scene::SceneDocument{std::move(fixture)}});
     }
 
     void edit_source(assets::AssetId asset, PropertyEdit edit) {

@@ -224,9 +224,12 @@ void apply_edits(Options const& options) {
     if (!descriptor) {
         throw std::runtime_error("A native level edit needs its owning .tproject.");
     }
-    auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
-    auto                           opened = project->read_level(scene::is_native_project(input) ? project->startup_level() : input);
-    auto const                     references = scene::graph_asset_references(opened.level.document);
+    auto project = std::make_unique<scene::NativeProject>(*descriptor);
+    auto opened = project->read_level(scene::is_native_project(input) ? project->startup_level() : input);
+    auto references = scene::graph_asset_references(opened.level.document);
+    if (scene::is_native_scene(opened.path)) {
+        references.push_back(opened.level.id);
+    }
     auto                           database = assets::AssetDatabase::from_records(project->asset_store().load_closure(references));
     scene::ProjectAuthoringSession session;
     session.reset(std::move(project), std::make_shared<assets::AssetDatabase const>(std::move(database)));
@@ -326,6 +329,9 @@ void author_native_assets(Options const& options) {
             opened = project->read_level(options.capture.input);
             auto const references = scene::graph_asset_references(opened->level.document);
             needed.insert(needed.end(), references.begin(), references.end());
+            if (scene::is_native_scene(opened->path)) {
+                needed.push_back(opened->level.id);
+            }
         }
     }
     auto before = importing ? store.load_catalog() : assets::AssetDatabase::from_records(store.load_closure(needed));
@@ -422,7 +428,8 @@ void author_native_assets(Options const& options) {
     std::cout << "id\tkind\tname\trevision\tdependencies\n";
     for (auto const& entry : session.project()->asset_store().entries()) {
         auto const& metadata = entry.metadata;
-        write_asset_row(metadata.id, assets::asset_kind_name(metadata.kind), metadata.name, metadata.revision, metadata.dependencies);
+        write_asset_row(metadata.id, metadata.scene_document ? "scene" : assets::asset_kind_name(metadata.kind), metadata.name,
+                        metadata.revision, metadata.dependencies);
     }
 }
 } // namespace
@@ -485,6 +492,21 @@ bool run_project_command(Options const& options) {
     }
     if (!options.initialize_project && (!options.content_roots.empty() || !options.levels_root.empty())) {
         throw std::invalid_argument("Project layout options require --init-project.");
+    }
+    if (options.upgrade_scenes.has_value()) {
+        if (options.native_project.empty() || options.initialize_project || importing || options.place_asset || options.list_assets ||
+            options.find_references || !options.asset_edits.empty() || !options.edits.empty() || !options.render_edits.empty() ||
+            !capture.input.empty() || !options.save_level.empty() || scripted || rendering) {
+            throw std::invalid_argument("Use --project FILE.tproject with one Scene upgrade option.");
+        }
+        scene::NativeProject project(options.native_project);
+        auto const           upgrades = project.upgrade_scenes(*options.upgrade_scenes);
+        std::cout << "source\tdestination\n";
+        for (auto const& upgrade : upgrades) {
+            std::cout << tsv_text(editor::utf8(upgrade.source.native())) << '\t' << tsv_text(editor::utf8(upgrade.destination.native()))
+                      << '\n';
+        }
+        return true;
     }
     if (options.initialize_project) {
         if (options.native_project.empty() || importing || options.place_asset || options.list_assets || options.find_references ||

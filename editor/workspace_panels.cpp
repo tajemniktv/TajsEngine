@@ -143,9 +143,11 @@ void Workspace::set_scene(scene::LevelDocument const& document, std::span<std::u
     set_graph(document, hidden);
 }
 
-void Workspace::set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved) {
+void Workspace::set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved,
+                                        scene::EntityId source_placement) {
     auto& contexts = state_->composition_context;
     contexts.clear();
+    state_->local_source_entities.clear();
     authored.each<scene::CompositionInstance, scene::NameComponent>(
         [&](scene::EntityId id, scene::CompositionInstance const& link, scene::NameComponent const& name) {
             std::size_t overrides = 0;
@@ -156,6 +158,9 @@ void Workspace::set_composition_context(scene::EntityWorld const& authored, scen
                                      .source = link.source, .instance = id, .overrides = overrides, .instance_name = wide(name.value)});
         });
     for (auto const& origin : resolved.origins) {
+        if (source_placement && origin.instance == source_placement && origin.path.size() == 1) {
+            state_->local_source_entities.insert(origin.entity);
+        }
         if (origin.entity == origin.instance) {
             continue;
         }
@@ -178,7 +183,17 @@ void Workspace::set_composition_context(scene::EntityWorld const& authored, scen
     }
 }
 
-void Workspace::clear_composition_context() { state_->composition_context.clear(); }
+void Workspace::clear_composition_context() {
+    state_->composition_context.clear();
+    state_->local_source_entities.clear();
+}
+
+void Workspace::set_source_edit_name(std::wstring name) {
+    if (state_->source_edit_name != name) {
+        state_->source_edit_name = std::move(name);
+        state_->request();
+    }
+}
 
 void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uint8_t const> hidden) {
     auto& s = *state_;
@@ -500,8 +515,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 graph_input_focus = GraphInputFocus::Outliner;
                 std::vector<MenuItem> items;
                 auto const            linked = composition_context.find(row.entity);
-                if (linked != composition_context.end()) {
+                if (linked != composition_context.end() && source_edit_name.empty()) {
                     auto const context = linked->second;
+                    if (source_edit_name.empty() && active_document(scene::DocumentKind::Level)) {
+                        items.push_back({.id = "outliner.context.edit_source_in_context",
+                                         .label = L"Edit Source in Context",
+                                         .choose = [this, entity = row.entity] {
+                                             send_asset({.action = AssetAction::EditSourceInContext, .entity = entity});
+                                         }});
+                    }
                     items.push_back({.id = "outliner.context.source", .label = L"Edit source", .choose = [this, context] {
                                          open_asset_document(context.source);
                                      }});
@@ -855,8 +877,18 @@ void Workspace::State::build_details(Item& root, Box b) {
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
     };
+    float properties_y = 42.F;
+    if (!source_edit_name.empty()) {
+        label(dock, "details.source_edit", {.x = 10.F, .y = properties_y, .width = b.width - 22.F, .height = 23.F},
+              L"Editing source · " + source_edit_name, accent);
+        label(dock, "details.source_edit.impact", {.x = 10.F, .y = properties_y + 23.F, .width = b.width - 22.F, .height = 22.F},
+              L"Changes affect linked instances", muted);
+        button(dock, "details.source_edit.exit", {.x = 10.F, .y = properties_y + 48.F, .width = b.width - 22.F, .height = 25.F},
+               L"Exit Source Editing", [this] { send_asset({.action = AssetAction::ExitSourceContext}); });
+        properties_y += 79.F;
+    }
     if (!object.has_value()) {
-        label(dock, "details.empty", {.x = 12.0F, .y = 42.0F, .width = b.width - 24.0F, .height = 27.0F},
+        label(dock, "details.empty", {.x = 12.0F, .y = properties_y, .width = b.width - 24.0F, .height = 27.0F},
               L"Select an object to inspect it.", muted);
         return;
     }
@@ -874,7 +906,7 @@ void Workspace::State::build_details(Item& root, Box b) {
     constexpr float add_component_height = 32.0F;
     auto const&     parts = object->components;
     bool const      level = static_cast<bool>(active_document(scene::DocumentKind::Level));
-    Box const       view{.x = 10.0F, .y = 42.0F, .width = b.width - 22.0F, .height = std::max(0.0F, b.height - 48.0F)};
+    Box const       view{.x = 10.0F, .y = properties_y, .width = b.width - 22.0F, .height = std::max(0.0F, b.height - properties_y - 6.F)};
     auto&           list = dock.add(node("details.properties", Role::Panel, view, L"Properties"));
     float const     w = view.width - 8.0F;
     float           y = 0.0F;
@@ -953,7 +985,7 @@ void Workspace::State::build_details(Item& root, Box b) {
     y += row;
     build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
     y += add_component_height + 4.F;
-    if (auto const linked = composition_context.find(entity); linked != composition_context.end()) {
+    if (auto const linked = composition_context.find(entity); linked != composition_context.end() && source_edit_name.empty()) {
         auto const  context = linked->second;
         auto const* source = native_assets().find(context.source);
         auto const  name = source ? wide(source->name) : L"Missing Composition";
@@ -964,6 +996,12 @@ void Workspace::State::build_details(Item& root, Box b) {
             [this, context] { open_asset_document(context.source); }, source != nullptr);
         style_button(open, Icon::Link);
         y += row;
+        if (level && source) {
+            button(list, "details.composition.edit_source_in_context", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F},
+                   L"Edit Source in Context",
+                   [this, entity] { send_asset({.action = AssetAction::EditSourceInContext, .entity = entity}); });
+            y += row;
+        }
         label(list, "details.composition.override_count", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F},
               context.overrides ? std::format(L"{} local overrides", context.overrides) : L"Using source properties", muted);
         y += 25.F;

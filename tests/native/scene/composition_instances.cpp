@@ -76,7 +76,7 @@ struct Lamp {
         mesh = entity(graph, body).components.static_mesh->mesh;
         auto const& slots = database.find(mesh)->get<assets::StaticMeshAsset>()->slots;
         set_material_slot(graph, body, slots.front().identifier(), material);
-        source = database.create("Lamp", assets::CompositionAsset{std::move(graph)});
+        source = database.create("Lamp", assets::CompositionAsset{scene::SceneDocument{std::move(graph)}});
     }
 
     void edit(PropertyEdit const& edit) {
@@ -163,7 +163,7 @@ void nesting_and_structure() {
     auto const right = place_composition_instance(fixture, lamp.database, lamp.source, {2, 0, 0}, root);
     set_entity_name(fixture, left, "Left lamp");
     set_entity_name(fixture, right, "Right lamp");
-    auto const    fixture_source = lamp.database.create("Twin fixture", assets::CompositionAsset{fixture});
+    auto const    fixture_source = lamp.database.create("Twin fixture", assets::CompositionAsset{scene::SceneDocument{fixture}});
     LevelDocument level;
     auto const    placed = place_composition_instance(level, lamp.database, fixture_source, {0, 0, 5});
     auto          resolved = resolve_compositions(level, lamp.database);
@@ -211,7 +211,7 @@ void nesting_and_structure() {
     place_composition_instance(cyclic_graph, cyclic, fixture_source, {}, lamp.root);
     rejects(
         [&] {
-            cyclic.replace(lamp.source, assets::CompositionAsset{cyclic_graph});
+            cyclic.replace(lamp.source, assets::CompositionAsset{scene::SceneDocument{cyclic_graph}});
             cyclic.validate();
             static_cast<void>(resolve_compositions(level, cyclic));
         },
@@ -219,8 +219,9 @@ void nesting_and_structure() {
 
     auto replacement = lamp.database.find(lamp.source)->get<assets::CompositionAsset>()->graph;
     apply_property_edit(replacement, {lamp.bulb, "light.intensity", "600"});
-    auto const replacement_source = lamp.database.create("Replacement lamp", assets::CompositionAsset{std::move(replacement)});
-    auto       replaced_fixture = fixture;
+    auto const replacement_source =
+        lamp.database.create("Replacement lamp", assets::CompositionAsset{scene::SceneDocument{std::move(replacement)}});
+    auto replaced_fixture = fixture;
     replaced_fixture.patch<CompositionInstance>(left, [&](auto& instance) { instance.source = replacement_source; });
     replace_composition_graph(lamp.database, fixture_source, std::move(replaced_fixture));
     resolved = resolve_compositions(level, lamp.database);
@@ -268,7 +269,7 @@ void direct_components_and_active_camera() {
     set_entity_name(source, camera, "Camera");
     reparent(source, camera, fixture);
     apply_property_edit(source, {camera, "camera.fov", "37"});
-    auto const    definition = database.create("Mesh and light", assets::CompositionAsset{source});
+    auto const    definition = database.create("Mesh and light", assets::CompositionAsset{scene::SceneDocument{source}});
     LevelDocument level;
     auto const    instance = place_composition_instance(level, database, definition, {3, 0, 1});
     auto          resolved = resolve_compositions(level, database);
@@ -315,7 +316,7 @@ void deleting_instance_updates_level_selections() {
     add(EntityTemplate::Camera, "Camera");
     add(EntityTemplate::Environment, "Environment");
     add(EntityTemplate::DirectionalLight, "Sun");
-    auto const    definition = database.create("View and lighting", assets::CompositionAsset{std::move(source)});
+    auto const    definition = database.create("View and lighting", assets::CompositionAsset{scene::SceneDocument{std::move(source)}});
     LevelDocument level;
     auto const    first = place_composition_instance(level, database, definition);
     auto const    second = place_composition_instance(level, database, definition, {3, 0, 0});

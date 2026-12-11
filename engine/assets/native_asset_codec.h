@@ -17,6 +17,7 @@ struct NativeAssetMetadata {
     std::optional<ImportProvenance>       import_provenance;
     TextureExtent                         texture_extent;
     std::optional<TextureCompression>     texture_compression;
+    bool                                  scene_document = false;
 };
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes);
@@ -24,5 +25,5 @@ std::filesystem::path native_asset_filename(std::string_view name);
 NativeAssetMetadata inspect_native_asset(std::string_view json);
 AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root);
 // Publishes any required immutable bulk files before returning the manifest to write.
-std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root);
+std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root, bool scene_document = false);
 } // namespace tajs::assets

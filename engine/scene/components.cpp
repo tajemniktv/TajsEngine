@@ -113,7 +113,7 @@ Environment const& scene_environment(LevelDocument const& document) {
 }
 
 assets::CompositionAsset capture_composition(EntityWorld const& document, EntityId const root) {
-    return {.graph = capture_subgraph(document, root)};
+    return {.graph = SceneDocument{capture_subgraph(document, root)}};
 }
 
 std::vector<EntityId> instantiate_composition(EntityWorld& document, assets::CompositionAsset const& composition,

@@ -2,6 +2,7 @@
 
 #include "engine/core/asset_id.h"
 #include "engine/entity_graph/entity_graph.h"
+#include "engine/entity_graph/scene_document.h"
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
 #include "engine/assets/material_property_types.h"
@@ -133,7 +134,7 @@ struct EnvironmentTextureAsset {
 };
 
 struct CompositionAsset {
-    scene::EntityWorld graph;
+    scene::SceneDocument graph;
 };
 
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset, EnvironmentTextureAsset,
@@ -184,6 +185,7 @@ struct AssetRecord {
     std::shared_ptr<AssetPayload const>         payload;
     std::shared_ptr<DeferredAssetPayload const> deferred_payload{};
     std::optional<ImportProvenance>             import_provenance;
+    bool                                        scene_document = false;
 
     [[nodiscard]] bool is_deferred() const { return !payload && deferred_payload; }
     [[nodiscard]] bool has_payload() const { return payload || deferred_payload; }

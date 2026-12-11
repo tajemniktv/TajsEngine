@@ -4,6 +4,7 @@
 #include "engine/platform/tga_image.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/composition.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/procedural_authoring.h"
@@ -380,6 +381,17 @@ void native_and_history(std::filesystem::path const& root) {
     require(view != foliage_world.sections.end() && view->foliage_owner == entity &&
                 view->mesh == cut_catalog.find(plant)->get<StaticMeshAsset>()->primitives.front().mesh,
             "Published foliage must use shared mesh geometry, a durable instance ID and the correct terrain owner.");
+    auto          linked_catalog = cut_catalog;
+    auto const    source = linked_catalog.create("Planted terrain", CompositionAsset{persisted});
+    LevelDocument linked;
+    auto const    first = place_composition_instance(linked, linked_catalog, source, {10, 0, 0});
+    place_composition_instance(linked, linked_catalog, source, {-10, 0, 0});
+    auto const projection = resolve_compositions(linked, linked_catalog);
+    EXPECT_EQ(projection.foliage.size(), 2 * persisted.foliage.size());
+    EXPECT_EQ(linked.foliage.size(), 0U);
+    ASSERT_TRUE(detach_composition_instance(linked, linked_catalog, first));
+    EXPECT_EQ(linked.foliage.size(), persisted.foliage.size());
+    EXPECT_EQ(resolve_compositions(linked, linked_catalog).foliage.size(), persisted.foliage.size());
     auto        lifted_catalog = cut_catalog;
     auto        lifted_mesh = *lifted_catalog.find(id)->get<StaticMeshAsset>();
     auto        lifted = *lifted_mesh.terrain;

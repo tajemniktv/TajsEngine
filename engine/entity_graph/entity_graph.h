@@ -50,6 +50,7 @@ struct CompositionEntityOverride {
 struct CompositionInstance {
     assets::AssetId                        source{};
     std::vector<CompositionEntityOverride> overrides{};
+    bool                                   preserve_source_pose = false;
 
     bool operator==(CompositionInstance const&) const = default;
 };

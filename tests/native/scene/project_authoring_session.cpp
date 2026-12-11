@@ -290,7 +290,7 @@ void first_project_save_history(fs::path const& root) {
     auto                    catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     EntityWorld             source;
     create_entity(source, *catalog, EntityTemplate::Group, {});
-    auto const imported = catalog->create("Imported object", assets::CompositionAsset{.graph = std::move(source)});
+    auto const imported = catalog->create("Imported object", assets::CompositionAsset{.graph = scene::SceneDocument{std::move(source)}});
     session.commit({.database = std::move(catalog)});
     auto       draft = *session.find_level(id)->document;
     auto const placed = place_composition_instance(draft, *session.database(), imported);
@@ -650,6 +650,169 @@ TEST(SceneProjectAuthoringSession, StartupLevelSelection) {
 TEST(SceneProjectAuthoringSession, SharedSaveHistory) {
     tajs::test::TestDirectory temp;
     shared_save_history(temp.path());
+}
+
+TEST(SceneProjectAuthoringSession, ScopedHistory) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const containing = session.open_level(session.project()->startup_level());
+    auto const source = session.add_level(create_default_level(), "Source", {}, {}, true);
+    auto const original = session.find_level(source)->document->record_at(0).name;
+
+    rename_camera(session, source, "Source edit");
+    rename_camera(session, containing, "Containing edit");
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents, std::vector{level(source)});
+    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, original);
+    EXPECT_EQ(session.find_level(containing)->document->record_at(0).name, "Containing edit");
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_EQ(session.restore(HistoryDirection::Redo, level(source)).documents, std::vector{level(source)});
+    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
+
+    auto first = *session.find_level(source)->document;
+    auto second = *session.find_level(containing)->document;
+    set_entity_name(first, first.active_camera, "Grouped source edit");
+    set_entity_name(second, second.active_camera, "Grouped containing edit");
+    session.commit({.level = source, .document = std::move(first), .additional_levels = {{containing, std::move(second)}}});
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
+    EXPECT_EQ(session.restore(HistoryDirection::Undo).documents.size(), 2U);
+    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
+    EXPECT_EQ(session.find_level(containing)->document->record_at(0).name, "Containing edit");
+
+    auto owned_scene = *session.find_level(source)->document;
+    set_entity_name(owned_scene, owned_scene.active_camera, "Grouped source and asset");
+    auto catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+    ASSERT_TRUE(catalog->set_material_parameter(fixture.first_material, "roughness", "0.29"));
+    session.commit({.level = source, .document = std::move(owned_scene), .database = std::move(catalog), .history_owner = level(source)});
+    roughness(session, fixture.first_material, "0.74");
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
+    session.restore(HistoryDirection::Undo);
+    ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
+    EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents.size(), 2U);
+    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
+}
+
+TEST(SceneProjectAuthoringSession, UpgradeLegacyScenes) {
+    test::TestDirectory   scratch;
+    auto const            descriptor = scratch.path() / L"Campus.tproject";
+    assets::AssetDatabase database;
+    SceneDocument         lamp;
+    auto const            bulb = allocate_entity_id(lamp);
+    lamp.insert({.name = "Bulb", .position = {0, 2, 0}, .id = bulb});
+    lamp.set<LightComponent>(bulb, {.kind = LightKind::Point, .properties = {.intensity = 120}});
+    auto const source = database.create("Streetlamp", assets::CompositionAsset{std::move(lamp)});
+    auto       campus = create_default_level();
+    auto const first = place_composition_instance(campus, database, source, {5, 0, 0});
+    auto const second = place_composition_instance(campus, database, source, {-5, 0, 0});
+    auto const resolved = resolve_compositions(campus, database);
+    auto       edited = resolved.graph;
+    edited.patch<LightComponent>(first, [](auto& value) { value.properties.intensity = 75; });
+    ASSERT_TRUE(store_composition_edits(campus, resolved, edited));
+    auto const campus_id = assets::new_asset_id();
+    create_native_project(descriptor, "Campus", {.id = campus_id, .name = "Campus", .document = campus}, database);
+
+    NativeProject legacy(descriptor);
+    auto const    old_path = legacy.startup_level();
+    auto const    old_source = legacy.asset_store().find(source)->path;
+    auto const    old_contents = legacy.read_level(old_path).contents;
+    auto const    preview = legacy.upgrade_scenes(false);
+    ASSERT_EQ(preview.size(), 2U);
+    EXPECT_EQ(legacy.read_level(old_path).contents, old_contents);
+    EXPECT_TRUE(fs::exists(old_source));
+    auto const destination = fs::path(old_source).replace_extension(L".tscene");
+    {
+        std::ofstream collision(destination);
+        collision << "occupied";
+    }
+    EXPECT_THROW(legacy.upgrade_scenes(true), std::exception);
+    EXPECT_EQ(legacy.read_level(old_path).contents, old_contents);
+    EXPECT_TRUE(fs::exists(old_source));
+    fs::remove(destination);
+    ASSERT_EQ(legacy.upgrade_scenes(true).size(), 2U);
+    EXPECT_FALSE(fs::exists(old_path));
+    EXPECT_FALSE(fs::exists(old_source));
+    EXPECT_TRUE(legacy.upgrade_scenes(true).empty());
+    EXPECT_TRUE(legacy.descriptor().scene_format);
+    EXPECT_EQ(legacy.descriptor().startup_level, campus_id);
+    ASSERT_TRUE(is_native_scene(legacy.startup_level()));
+    ASSERT_TRUE(legacy.asset_store().find(source)->metadata.scene_document);
+
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(descriptor));
+    ASSERT_EQ(session.open_level(session.project()->startup_level()), campus_id);
+    ASSERT_EQ(session.open_level(destination), source);
+    auto after = resolve_compositions(*session.find_level(campus_id)->document, *session.database()).graph;
+    EXPECT_FLOAT_EQ(after.get<LightComponent>(first).properties.intensity, 75);
+    EXPECT_FLOAT_EQ(after.get<LightComponent>(second).properties.intensity, 120);
+    EXPECT_FLOAT_EQ(after.record(first).position.x, 5);
+    EXPECT_FLOAT_EQ(after.record(second).position.x, -5);
+    auto const saved_host = session.project()->read_level(session.project()->startup_level()).contents;
+    auto       source_draft = *session.find_level(source)->document;
+    source_draft.patch<LightComponent>(bulb, [](auto& value) { value.properties.intensity = 160; });
+    session.commit({.level = source, .document = std::move(source_draft)});
+    ASSERT_TRUE(session.dirty(level(source)));
+    EXPECT_FALSE(session.dirty(level(campus_id)));
+    session.save(level(source));
+    EXPECT_EQ(session.project()->read_level(session.project()->startup_level()).contents, saved_host);
+    after = resolve_compositions(*session.find_level(campus_id)->document, *session.database()).graph;
+    EXPECT_FLOAT_EQ(after.get<LightComponent>(first).properties.intensity, 75);
+    EXPECT_FLOAT_EQ(after.get<LightComponent>(second).properties.intensity, 160);
+    session.set_startup_level(source);
+    EXPECT_EQ(NativeProject(descriptor).startup_level(), destination);
+    session.set_startup_level(campus_id);
+    EXPECT_EQ(NativeProject(descriptor).descriptor().startup_level, campus_id);
+}
+
+TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {
+    test::TestDirectory scratch;
+    auto const          descriptor = scratch.path() / L"Campus.tproject";
+    create_native_scene_project(descriptor, "Campus");
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(descriptor));
+    auto const campus = session.open_level(session.project()->startup_level());
+    ASSERT_TRUE(session.is_scene(campus));
+    SceneDocument lamp;
+    auto const    bulb = allocate_entity_id(lamp);
+    lamp.insert({.name = "Bulb", .position = {0, 2, 0}, .id = bulb});
+    lamp.set<LightComponent>(bulb, {.kind = LightKind::Point, .properties = {.intensity = 120}});
+    auto const source = session.add_level(std::move(lamp), "Streetlamp", scratch.path() / L"Content/Scenes/Streetlamp.tscene");
+    auto       campus_draft = *session.find_level(campus)->document;
+    auto const first = place_composition_instance(campus_draft, *session.database(), source, {5, 0, 0});
+    auto const second = place_composition_instance(campus_draft, *session.database(), source, {-5, 0, 0});
+    session.commit({.level = campus, .document = campus_draft});
+    session.save(level(campus));
+    EXPECT_FALSE(session.dirty(level(source)));
+    auto const host_path = session.project()->startup_level();
+    auto const host_bytes = session.project()->read_level(host_path).contents;
+    auto const projection = resolve_compositions(campus_draft, *session.database());
+    auto const first_member = std::ranges::find(projection.origins, first, &CompositionEntityOrigin::instance)->entity;
+    auto const second_member = std::ranges::find(projection.origins, second, &CompositionEntityOrigin::instance)->entity;
+    EXPECT_NE(first, first_member);
+    EXPECT_NE(second, second_member);
+
+    auto displayed = campus_draft;
+    static_cast<EntityWorld&>(displayed) = projection.graph;
+    auto preview = displayed;
+    set_world_position(preview, first_member, {5, 3, 0});
+    auto source_draft = *session.find_level(source)->document;
+    ASSERT_TRUE(store_source_context_edits(source_draft, projection, displayed, preview, first, *session.database()));
+    session.commit({.level = source, .document = std::move(source_draft)});
+    EXPECT_FLOAT_EQ(session.find_level(source)->document->record(bulb).position.y, 3);
+    EXPECT_FALSE(session.dirty(level(campus)));
+    ASSERT_FALSE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
+    EXPECT_FLOAT_EQ(session.find_level(source)->document->record(bulb).position.y, 2);
+    ASSERT_FALSE(session.restore(HistoryDirection::Redo, level(source)).documents.empty());
+    session.save(level(source));
+    EXPECT_EQ(session.project()->read_level(host_path).contents, host_bytes);
+    auto const             linked = resolve_compositions(*session.find_level(campus)->document, *session.database());
+    EntityTransforms const transforms(linked.graph);
+    EXPECT_FLOAT_EQ(transforms.position(*transforms.index(first_member)).x, 5);
+    EXPECT_FLOAT_EQ(transforms.position(*transforms.index(second_member)).x, -5);
+    EXPECT_FLOAT_EQ(transforms.position(*transforms.index(first_member)).y, 3);
+    EXPECT_FLOAT_EQ(transforms.position(*transforms.index(second_member)).y, 3);
 }
 
 TEST(SceneProjectAuthoringSession, FirstProjectSaveHistory) {

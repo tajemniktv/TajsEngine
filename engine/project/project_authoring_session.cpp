@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cwchar>
 #include <format>
+#include <iterator>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -57,7 +59,8 @@ bool authored_changes(AssetRecord const* before, AssetRecord const* after) {
     auto second = native_graph_json::encode(after->get<assets::CompositionAsset>()->graph);
     first.erase("next_entity_id");
     second.erase("next_entity_id");
-    return first != second;
+    return first != second || native_graph_json::encode_scene_settings(before->get<assets::CompositionAsset>()->graph) !=
+                                  native_graph_json::encode_scene_settings(after->get<assets::CompositionAsset>()->graph);
 }
 
 bool asset_render_inputs_changed(AssetRecord const* before, AssetRecord const* after) {
@@ -187,7 +190,8 @@ private:
         // Instance overrides are authored against the current source structure. Save its
         // changed definitions in the same transaction, including nested sources even when
         // their enclosing Composition itself is unchanged.
-        if (record && record->kind() == assets::AssetKind::Composition && required_compositions_.insert(id).second) {
+        if (record && !record->scene_document && record->kind() == assets::AssetKind::Composition &&
+            required_compositions_.insert(id).second) {
             include(id);
             level(record->get<assets::CompositionAsset>()->graph);
         }
@@ -246,6 +250,7 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     composition_entity_ids_.clear();
     asset_dirty_cache_.clear();
     levels_.clear();
+    scene_views_.clear();
     undo_.clear();
     redo_.clear();
     action_cursors_ = {};
@@ -293,7 +298,37 @@ AssetId ProjectAuthoringSession::publish_new_project(fs::path const& path, std::
 
 SessionLevel const* ProjectAuthoringSession::find_level(AssetId id) const {
     auto const found = levels_.find(id);
-    return found == levels_.end() ? nullptr : &found->second;
+    if (found != levels_.end()) {
+        return &found->second;
+    }
+    auto const* record = database_->find(id);
+    if (!record || !record->scene_document) {
+        return nullptr;
+    }
+    auto&       view = scene_views_[id];
+    auto const& graph = record->get<assets::CompositionAsset>()->graph;
+    if (view.document.get() != &graph || view.name != record->name) {
+        view.id = id;
+        view.name = record->name;
+        view.document = std::shared_ptr<LevelDocument const>(record->payload_data(), &graph);
+    }
+    if (project_) {
+        auto const& store = project_->asset_store();
+        if (auto const* entry = store.find(id)) {
+            view.path = entry->path;
+        } else {
+            auto filename = assets::native_asset_filename(record->name);
+            filename.replace_extension(L".tscene");
+            view.path = store.asset_folder_path(record->folder) / filename;
+        }
+    }
+    return &view;
+}
+
+bool ProjectAuthoringSession::is_scene(AssetId id) const {
+    auto const* record = database_->find(id);
+    auto const* saved = saved_database_->find(id);
+    return (record && record->scene_document) || (saved && saved->scene_document);
 }
 
 SessionLevel& ProjectAuthoringSession::require_level(AssetId id) {
@@ -321,6 +356,17 @@ std::uint64_t ProjectAuthoringSession::allocate_version() {
 AssetId ProjectAuthoringSession::add_level(LevelDocument document, std::string name, fs::path path, AssetId id, bool pristine) {
     if (document.composition_projection) {
         throw std::invalid_argument("Store linked Composition edits before adding a Level draft.");
+    }
+    if (project_ && !path.empty() && is_native_scene(path)) {
+        if (!project_->descriptor().scene_format) {
+            throw std::invalid_argument("Upgrade the project before creating a .tscene file.");
+        }
+        auto       catalog = std::make_shared<AssetDatabase>(*database_);
+        auto const folder = project_->asset_store().asset_folder(fs::absolute(path.parent_path()));
+        auto const created = catalog->create_with_id(id ? id : assets::new_asset_id(), std::move(name),
+                                                     assets::CompositionAsset{std::move(document)}, folder);
+        commit({.database = std::move(catalog)});
+        return created;
     }
     if (project_ && !path.empty()) {
         path = project_->checked_level_path(path);
@@ -385,7 +431,9 @@ SessionChange ProjectAuthoringSession::refresh() {
             throw std::runtime_error("The project identity changed on disk. Reopen the project.");
         }
         for (auto const id : project.changed_assets(*current)) {
-            change.documents.push_back({DocumentKind::Asset, id});
+            auto const* entry = current->asset_store().find(id);
+            change.documents.push_back(
+                {(entry && entry->metadata.scene_document) || is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset, id});
         }
         if (!project.same_descriptor(*current)) {
             change.documents.push_back(*settings_document());
@@ -427,6 +475,12 @@ SessionChange ProjectAuthoringSession::refresh() {
 
 AssetId ProjectAuthoringSession::open_level(NativeLevelSnapshot snapshot) {
     auto const id = snapshot.level.id;
+    if (is_native_scene(snapshot.path)) {
+        if (!is_scene(id)) {
+            throw std::invalid_argument("The Scene changed on disk. Refresh the project before opening it.");
+        }
+        return id;
+    }
     if (auto const* existing = find_level(id); existing && existing->document) {
         if (!same_path(existing->path, snapshot.path)) {
             throw std::invalid_argument("Two Level paths use the same identity.");
@@ -475,7 +529,7 @@ bool ProjectAuthoringSession::assets_dirty() const {
 }
 
 bool ProjectAuthoringSession::dirty(DocumentKey key) const {
-    if (key.kind == DocumentKind::Asset) {
+    if (key.kind == DocumentKind::Asset || (key.kind == DocumentKind::Level && is_scene(key.id))) {
         return asset_dirty(key.id);
     }
     if (key.kind == DocumentKind::ProjectSettings) {
@@ -524,9 +578,16 @@ void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey
 
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
     Transaction transaction;
-    auto const  stage_level = [&](AssetId id, LevelDocument document) {
+    transaction.history_owner = edit.history_owner;
+    auto const stage_level = [&](AssetId id, LevelDocument document) {
         if (document.composition_projection) {
             throw std::invalid_argument("Store linked Composition edits before committing a Level draft.");
+        }
+        if (is_scene(id)) {
+            auto catalog = std::make_shared<AssetDatabase>(edit.database ? *edit.database : *database_);
+            catalog->replace(id, assets::CompositionAsset{std::move(document)});
+            edit.database = std::move(catalog);
+            return;
         }
         auto const& level = require_level(id);
         if (std::ranges::contains(transaction.levels, id, &LevelChange::id)) {
@@ -544,6 +605,19 @@ SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
         stage_level(id, std::move(document));
     }
     if (edit.database && edit.database != database_) {
+        if (project_ && project_->descriptor().scene_format) {
+            AssetIds                                              canonical;
+            std::unordered_map<AssetId, AssetRecord, AssetIdHash> updated;
+            for (auto const& record : edit.database->records()) {
+                if (!record.scene_document && !database_->find(record.id) && record.kind() == assets::AssetKind::Composition) {
+                    auto scene = record;
+                    scene.scene_document = true;
+                    canonical.insert(scene.id);
+                    updated.emplace(scene.id, std::move(scene));
+                }
+            }
+            edit.database = replace_records(edit.database, canonical, [&](AssetId id) { return &updated.at(id); });
+        }
         for (auto const& record : edit.database->records()) {
             auto const* old = database_->find(record.id);
             if (changed(old, &record)) {
@@ -606,7 +680,7 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std:
                 (compositions_changed.contains(record.id) ||
                  (!assets_changed.empty() && depends_on(record.dependencies(), database, assets_changed)))) {
                 try {
-                    validate_authored_graph(record.get<assets::CompositionAsset>()->graph, database);
+                    validate_authored_level(record.get<assets::CompositionAsset>()->graph, database);
                 } catch (std::invalid_argument const& error) {
                     throw std::invalid_argument(std::format("Composition '{}': {}", record.name, error.what()));
                 }
@@ -627,7 +701,8 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std:
     if (project_ && !assets_changed.empty()) {
         project_->asset_store().with_read_lock([&] {
             for (auto const& entry : project_->levels()) {
-                if (!levels_.contains(entry.metadata.id) && depends_on(entry.metadata.dependencies, database, assets_changed)) {
+                if (!is_native_scene(entry.path) && !levels_.contains(entry.metadata.id) &&
+                    depends_on(entry.metadata.dependencies, database, assets_changed)) {
                     auto const snapshot = project_->read_level(entry.path);
                     validate_named_level(snapshot.level.document, entry.metadata.name, database);
                 }
@@ -647,7 +722,10 @@ SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCat
             track_action(transaction, {DocumentKind::Level, level.id}, action);
         }
         for (auto const& asset : transaction.assets) {
-            track_action(transaction, {DocumentKind::Asset, asset.id}, action);
+            auto const kind = (asset.before && asset.before->scene_document) || (asset.after && asset.after->scene_document)
+                                  ? DocumentKind::Scene
+                                  : DocumentKind::Asset;
+            track_action(transaction, {kind, asset.id}, action);
         }
         if (transaction.settings_before && project_) {
             track_action(transaction, {DocumentKind::ProjectSettings, project_->descriptor().id}, action);
@@ -735,7 +813,9 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
     }
     validate_edit(transaction, versions, *database);
     for (auto const& edit : transaction.assets) {
-        DocumentKey const key{DocumentKind::Asset, edit.id};
+        auto const kind = (edit.before && edit.before->scene_document) || (edit.after && edit.after->scene_document) ? DocumentKind::Scene
+                                                                                                                     : DocumentKind::Asset;
+        DocumentKey const key{kind, edit.id};
         result.documents.push_back(key);
         if (asset_render_inputs_changed(database_->find(edit.id), database->find(edit.id))) {
             result.render_inputs.push_back(key);
@@ -780,18 +860,46 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
     return result;
 }
 
-SessionChange ProjectAuthoringSession::restore(HistoryDirection direction) {
+std::deque<ProjectAuthoringSession::Transaction>::const_reverse_iterator
+ProjectAuthoringSession::find_restore(std::deque<Transaction> const& history, std::optional<DocumentKey> target) {
+    if (!target) {
+        return history.rbegin();
+    }
+    auto const found = std::ranges::find_if(history | std::views::reverse, [&](Transaction const& transaction) {
+        return std::ranges::contains(transaction.actions, *target, &ActionChange::key);
+    });
+    if (found != history.rend() && found->actions.size() == 1) {
+        return found;
+    }
+    if (found != history.rend() && found->history_owner == target && std::none_of(history.rbegin(), found, [&](Transaction const& later) {
+            return std::ranges::any_of(later.actions, [&](ActionChange const& action) {
+                return std::ranges::contains(found->actions, action.key, &ActionChange::key);
+            });
+        })) {
+        return found;
+    }
+    return history.rend();
+}
+
+bool ProjectAuthoringSession::can_restore(HistoryDirection direction, std::optional<DocumentKey> target) const {
+    auto const& history = direction == HistoryDirection::Redo ? redo_ : undo_;
+    return find_restore(history, target) != history.rend();
+}
+
+SessionChange ProjectAuthoringSession::restore(HistoryDirection direction, std::optional<DocumentKey> target) {
     bool const forward = direction == HistoryDirection::Redo;
     auto&      from = forward ? redo_ : undo_;
     auto&      to = forward ? undo_ : redo_;
-    if (from.empty()) {
+    auto const found = find_restore(from, target);
+    if (found == from.crend()) {
         return {};
     }
+    auto const transaction = from.begin() + std::distance(from.cbegin(), std::prev(found.base()));
     to.emplace_back();
     try {
-        auto result = apply(from.back(), forward, {});
-        to.back() = std::move(from.back());
-        from.pop_back();
+        auto result = apply(*transaction, forward, {});
+        to.back() = std::move(*transaction);
+        from.erase(transaction);
         return result;
     } catch (...) {
         to.pop_back();
@@ -805,7 +913,7 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
     }
     Transaction transaction;
     transaction.discard = true;
-    if (key.kind == DocumentKind::Level) {
+    if (key.kind == DocumentKind::Level && !is_scene(key.id)) {
         auto const& level = levels_.at(key.id);
         transaction.levels.push_back({key.id, {level.document, level.version}, {}});
     } else if (key.kind == DocumentKind::ProjectSettings) {
@@ -864,8 +972,10 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
             }
             continue;
         }
-        if (key.kind == DocumentKind::Asset) {
-            if (!destination.empty()) {
+        bool const scene = is_scene(key.id);
+        if (key.kind == DocumentKind::Asset || scene) {
+            auto const* opened = scene && !destination.empty() ? find_level(key.id) : nullptr;
+            if (!destination.empty() && (!opened || !same_path(opened->path, project.checked_level_path(destination)))) {
                 throw std::invalid_argument("Move or rename the asset to change its destination.");
             }
             if (!database_->find(key.id) && !saved_database_->find(key.id)) {
@@ -915,7 +1025,7 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     auto       sorted = std::vector<AssetId>(selected.begin(), selected.end());
     std::ranges::sort(sorted);
     for (auto const id : sorted) {
-        result.documents.push_back({DocumentKind::Asset, id});
+        result.documents.push_back({is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset, id});
     }
     if (result.documents.empty()) {
         return {};
@@ -945,7 +1055,23 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
 }
 
 AssetId ProjectAuthoringSession::save_level_as(AssetId id, fs::path const& destination) {
-    auto const  path = require_project().checked_level_path(destination);
+    auto const path = require_project().checked_level_path(destination);
+    if (is_scene(id)) {
+        auto const* scene = find_level(id);
+        if (!scene || !is_native_scene(path)) {
+            throw std::invalid_argument("Save a Scene to a .tscene file.");
+        }
+        if (same_path(scene->path, path)) {
+            save({DocumentKind::Asset, id});
+            return id;
+        }
+        if (fs::exists(path)) {
+            throw std::invalid_argument("Choose an unused Scene destination.");
+        }
+        auto const copy = add_level(*scene->document, path_name(path), path);
+        save({DocumentKind::Asset, copy});
+        return copy;
+    }
     auto const& level = require_level(id);
     if (!level.saved || same_path(level.path, path)) {
         save({DocumentKind::Level, id}, path);
@@ -962,7 +1088,8 @@ AssetId ProjectAuthoringSession::save_level_as(AssetId id, fs::path const& desti
 }
 
 NativeLevelSnapshot ProjectAuthoringSession::saved_level(AssetId id) {
-    if (auto const* level = find_level(id)) {
+    if (auto const entry = levels_.find(id); entry != levels_.end()) {
+        auto const* level = &entry->second;
         if (!level->saved) {
             throw std::invalid_argument("Save the Level before changing its file.");
         }
@@ -985,6 +1112,21 @@ AssetId ProjectAuthoringSession::relocate_level(AssetId id, fs::path const& dest
     auto&      project = require_project();
     auto const path = project.checked_level_path(destination);
     auto const source = saved_level(id);
+    if (is_scene(id)) {
+        if (!is_native_scene(path) || dirty({DocumentKind::Asset, id})) {
+            throw std::invalid_argument("Save the Scene before moving it to a .tscene path.");
+        }
+        auto       catalog = std::make_shared<AssetDatabase>(*database_);
+        auto const next_name = name.value_or(path_name(path));
+        auto const next_id = duplicate ? catalog->duplicate(id, next_name) : id;
+        if (!duplicate && name) {
+            catalog->rename(id, next_name);
+        }
+        catalog->move(next_id, project.asset_store().asset_folder(path.parent_path()));
+        commit({.database = std::move(catalog)});
+        save({DocumentKind::Asset, next_id});
+        return next_id;
+    }
     if (duplicate && dirty({DocumentKind::Level, id})) {
         throw std::invalid_argument("Save the Level's changes before duplicating it.");
     }
@@ -1018,7 +1160,22 @@ void ProjectAuthoringSession::delete_level(AssetId id, AssetId replacement) {
     if (dirty({DocumentKind::Level, id})) {
         throw std::invalid_argument("Save or undo the Level's changes before deleting it.");
     }
+    if (is_scene(id) && !database_->references_to(id).empty()) {
+        throw std::invalid_argument("A Scene draft still links to this Scene.");
+    }
     project.delete_level(saved_level(id), replacement);
+    if (is_scene(id)) {
+        auto const remove = [](AssetId) -> AssetRecord const* { return nullptr; };
+        saved_database_ = replace_records(saved_database_, AssetIds{id}, remove);
+        database_ = replace_records(database_, AssetIds{id}, remove);
+        asset_dirty_cache_.erase(id);
+        scene_views_.erase(id);
+        auto const affected = [id](Transaction const& transaction) {
+            return std::ranges::contains(transaction.assets, id, &AssetChange::id);
+        };
+        std::erase_if(undo_, affected);
+        std::erase_if(redo_, affected);
+    }
     levels_.erase(id);
     action_cursors_[static_cast<unsigned>(DocumentKind::Level)].erase(id);
     unsaved_actions_.reset();

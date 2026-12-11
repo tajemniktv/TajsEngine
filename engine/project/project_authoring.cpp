@@ -12,7 +12,7 @@
 namespace tajs::scene {
 bool same_authored_asset(assets::AssetRecord const& left, assets::AssetRecord const& right) {
     return left.name == right.name && left.folder == right.folder && left.source == right.source && left.source_key == right.source_key &&
-           left.import_provenance == right.import_provenance && left.shares_payload(right);
+           left.import_provenance == right.import_provenance && left.scene_document == right.scene_document && left.shares_payload(right);
 }
 
 namespace {
@@ -96,6 +96,13 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
             for (auto const owner : draft_assets->references_to(target)) {
                 auto const& record = *draft_assets->find(owner);
                 auto const* saved = store != nullptr ? store->find(owner) : nullptr;
+                if (record.scene_document) {
+                    if (auto const* scene = record.get<assets::CompositionAsset>()) {
+                        collect_entity_references({record.id, record.name, saved ? saved->path : std::filesystem::path{}, &scene->graph},
+                                                  target, result);
+                    }
+                    continue;
+                }
                 result.push_back({.kind = ProjectReferenceKind::Asset,
                                   .owner = owner,
                                   .name = record.name,
@@ -105,6 +112,9 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
         } else if (store != nullptr) {
             for (auto const owner : store->references_to(target)) {
                 auto const& entry = *store->find(owner);
+                if (entry.metadata.scene_document) {
+                    continue;
+                }
                 result.push_back({.kind = ProjectReferenceKind::Asset,
                                   .owner = owner,
                                   .name = entry.metadata.name,
@@ -114,9 +124,9 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
         }
         if (project != nullptr) {
             for (auto const& level : project->levels()) {
-                if (!std::ranges::contains(level.metadata.dependencies, target) || std::ranges::any_of(drafts, [&](auto const& draft) {
-                        return draft.id == level.metadata.id || same_path(draft.path, level.path);
-                    })) {
+                if ((draft_assets && is_native_scene(level.path)) || !std::ranges::contains(level.metadata.dependencies, target) ||
+                    std::ranges::any_of(
+                        drafts, [&](auto const& draft) { return draft.id == level.metadata.id || same_path(draft.path, level.path); })) {
                     continue;
                 }
                 auto const snapshot = project->read_level(level.path);

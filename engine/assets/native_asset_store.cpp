@@ -70,12 +70,16 @@ void NativeAssetStore::scan() {
                 walk.disable_recursion_pending();
                 continue;
             }
-            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || !same_path(path.extension(), L".tasset")) {
+            bool const scene_file = same_path(path.extension(), L".tscene");
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || (!scene_file && !same_path(path.extension(), L".tasset"))) {
                 continue;
             }
             try {
                 auto const manifest = read_text(path);
                 auto       metadata = inspect_native_asset(manifest);
+                if (metadata.scene_document != scene_file) {
+                    throw std::invalid_argument("Scene documents use .tscene files.");
+                }
                 static_cast<void>(fingerprints.emplace(metadata.id, std::hash<std::string_view>{}(manifest)));
                 if (!metadata.source.empty() && metadata.source.is_relative()) {
                     metadata.source = (root_ / metadata.source).lexically_normal();
@@ -107,11 +111,12 @@ void NativeAssetStore::scan() {
 
 fs::path NativeAssetStore::asset_path(fs::path const& path) const {
     auto full = project_path(root_, path);
-    if (!same_path(full.extension(), L".tasset") || std::ranges::none_of(content_roots_, [&](auto const& root) {
+    if ((!same_path(full.extension(), L".tasset") && !same_path(full.extension(), L".tscene")) ||
+        std::ranges::none_of(content_roots_, [&](auto const& root) {
             auto const relative = relative_to(full, root);
             return relative && !relative->empty();
         })) {
-        throw std::invalid_argument("An asset needs a .tasset path inside a project content root: " + path_text(path));
+        throw std::invalid_argument("Choose a .tasset or .tscene path inside a project content root: " + path_text(path));
     }
     return full;
 }
@@ -199,6 +204,7 @@ AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
         .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload),
                                                                    metadata.texture_compression),
         .import_provenance = metadata.import_provenance,
+        .scene_document = metadata.scene_document,
     };
 }
 
@@ -256,7 +262,8 @@ NativeAssetStore::AssetRelocations NativeAssetStore::stage_folder_move(fs::path 
         }
         if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
             auto const extension = entry.path().extension();
-            if (same_path(extension, L".tproject") || (same_path(extension, L".tasset") && !moved_assets.contains(entry.path()))) {
+            if (same_path(extension, L".tproject") ||
+                ((same_path(extension, L".tasset") || same_path(extension, L".tscene")) && !moved_assets.contains(entry.path()))) {
                 throw std::invalid_argument("A nested project or an untracked native asset prevents moving this folder.");
             }
         }
@@ -317,8 +324,9 @@ fs::path NativeAssetStore::asset_folder(fs::path const& absolute_folder) const {
 
 fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
     auto const& entry = require(id);
-    auto const  filename = name == entry.metadata.name ? entry.path.filename() : native_asset_filename(name);
-    auto const  destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
+    auto        filename = name == entry.metadata.name ? entry.path.filename() : native_asset_filename(name);
+    filename.replace_extension(entry.path.extension());
+    auto const destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
     return asset_path(destination / filename);
 }
 
@@ -372,9 +380,17 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
                 destination = original->path;
             } else {
                 destination = asset_folder_path(record.folder) / native_asset_filename(record.name);
+                if (record.scene_document) {
+                    destination.replace_extension(L".tscene");
+                }
             }
         }
         destination = asset_path(destination);
+        bool const scene_file = same_path(destination.extension(), L".tscene");
+        if ((scene_file && record.kind() != AssetKind::Composition) || record.scene_document != scene_file ||
+            (original && original->metadata.scene_document != scene_file)) {
+            throw std::invalid_argument("A Scene write must preserve its document format.");
+        }
         record.folder = folder_for(destination);
         if (record.is_deferred()) {
             record.payload = record.payload_data();
@@ -506,7 +522,8 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
 void NativeAssetStore::encode(StagedAssets& staged) const {
     // The codec writes immutable, content-addressed bulk before its referring descriptor.
     for (std::size_t index = 0; index < staged.records.size(); ++index) {
-        staged.files[index].contents = encode_native_asset(staged.records[index], root_);
+        auto& file = staged.files[index];
+        file.contents = encode_native_asset(staged.records[index], root_, same_path(file.destination.extension(), L".tscene"));
     }
 }
 

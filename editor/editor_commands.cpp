@@ -9,8 +9,9 @@ using enum Action;
 
 constexpr std::array commands{
     EditorCommand{.action = OpenFile, .id = "open-file", .label = L"Open...", .shortcut = KeyChord{.key = 'O', .control = true}},
-    EditorCommand{.action = NewLevel, .id = "new-level", .label = L"New Level"},
-    EditorCommand{.action = Save, .id = "save", .label = L"Save All", .icon = 0xe74e, .shortcut = KeyChord{.key = 'S', .control = true}},
+    EditorCommand{.action = NewLevel, .id = "new-level", .label = L"New Scene"},
+    EditorCommand{.action = Save, .id = "save", .label = L"Save", .icon = 0xe74e, .shortcut = KeyChord{.key = 'S', .control = true}},
+    EditorCommand{.action = SaveAll, .id = "save-all", .label = L"Save All"},
     EditorCommand{
         .action = SaveAs, .id = "save-as", .label = L"Save Level As...", .shortcut = KeyChord{.key = 'S', .control = true, .shift = true}},
     EditorCommand{.action = Undo, .id = "undo", .label = L"Undo", .icon = 0xe7a7, .shortcut = KeyChord{.key = 'Z', .control = true}},

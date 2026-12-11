@@ -43,6 +43,7 @@ add_library(tajs_engine STATIC
         core/diagnostics/session_perfetto.cpp
         entity_graph/entity_graph.cpp
         entity_graph/native_graph.cpp
+        entity_graph/native_scene_settings.cpp
         entity_graph/transforms.cpp
         graphics/commands/command_queue.cpp
         graphics/d3d12/device.cpp

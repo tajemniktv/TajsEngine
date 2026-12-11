@@ -21,10 +21,11 @@ checked by [CMake](../cmake/CheckEngineBoundary.cmake).
 
 ## Boundaries
 
-1. **Authored state:** World defines Levels, entities and Compositions. Assets
-   owns reusable content identities and payloads. Project coordinates draft
-   edits and publishes durable changes. Editor is a client of those services.
-2. **Rendering:** World extracts evaluated data; the host supplies a view;
+1. **Authored state.** Scene and entity graph define authored Scenes, entities,
+   links and overrides. Assets indexes content identities and payloads.
+   Project coordinates drafts and publishes durable changes. Editor is a
+   client of those services.
+2. **Rendering.** Scene publication extracts evaluated data. The host supplies a view.
    Renderer selects passes and publishes image products; Graphics owns native
    resources, submissions, fences, and presentation primitives. Renderer does
    not write changes back to the authored world.

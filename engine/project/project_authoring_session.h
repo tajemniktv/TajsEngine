@@ -31,6 +31,7 @@ struct SessionEdit {
     AssetCatalog                                           database{};
     std::optional<ProjectRenderSettings>                   settings{};
     std::vector<std::pair<assets::AssetId, LevelDocument>> additional_levels{};
+    std::optional<DocumentKey>                             history_owner{};
 };
 
 struct SessionChange {
@@ -61,13 +62,16 @@ public:
 
     [[nodiscard]] Levels const& levels() const { return levels_; }
     [[nodiscard]] SessionLevel const* find_level(assets::AssetId id) const;
+    [[nodiscard]] bool is_scene(assets::AssetId id) const;
     assets::AssetId open_level(std::filesystem::path const& path);
     assets::AssetId open_level(NativeLevelSnapshot snapshot);
     assets::AssetId add_level(LevelDocument document, std::string name, std::filesystem::path path = {}, assets::AssetId id = {},
                               bool pristine = false);
 
     SessionChange commit(SessionEdit edit);
-    SessionChange restore(HistoryDirection direction);
+    // A scoped restore can skip unrelated transactions while preserving atomic actions.
+    SessionChange restore(HistoryDirection direction, std::optional<DocumentKey> target = {});
+    [[nodiscard]] bool can_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
     SessionChange discard(DocumentKey key);
     // Reload changed saved documents as a single snapshot. A dirty session
     // keeps its drafts and reports a conflict instead of overwriting them.
@@ -104,11 +108,12 @@ private:
         std::size_t before, after;
     };
     struct Transaction {
-        std::vector<LevelChange>  levels;
-        std::vector<AssetChange>  assets;
-        SettingsVersion           settings_before, settings_after;
-        std::vector<ActionChange> actions;
-        bool                      discard = false;
+        std::vector<LevelChange>   levels;
+        std::vector<AssetChange>   assets;
+        SettingsVersion            settings_before, settings_after;
+        std::vector<ActionChange>  actions;
+        std::optional<DocumentKey> history_owner{};
+        bool                       discard = false;
     };
     struct ActionRevision {
         std::uint64_t action;
@@ -128,6 +133,8 @@ private:
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
+    static std::deque<Transaction>::const_reverse_iterator find_restore(std::deque<Transaction> const& history,
+                                                                        std::optional<DocumentKey>     target);
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
     void track_action(Transaction& transaction, DocumentKey key, std::uint64_t action);
 
@@ -140,6 +147,7 @@ private:
     std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>     composition_entity_ids_;
     mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;
     Levels                                                                 levels_;
+    mutable Levels                                                         scene_views_;
     std::deque<Transaction>                                                undo_, redo_;
     std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3> action_cursors_;
     std::vector<ActionRevision>                                                           action_revisions_;

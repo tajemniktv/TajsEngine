@@ -351,6 +351,8 @@ struct Workspace::State {
     std::vector<OutlinerRow>                                 outliner;
     std::unordered_map<scene::EntityId, scene::EntityId>     entity_parents;
     std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
+    std::wstring                                             source_edit_name;
+    std::unordered_set<scene::EntityId>                      local_source_entities;
     scene::MaterialVariantOptions                            material_variants;
     ContentBrowser                                           content;
     bool                                                     content_action_available = false;

@@ -1,53 +1,42 @@
-# Levels and Compositions
+# Scenes and linked instances
 
-[World](README.md) · [Authoring and file formats](../../guides/asset-authoring.md)
+[World](README.md) · [Scene authoring](../../guides/asset-authoring.md)
 
-A **Level** is an authored place: it owns its placed entities and scene
-selections. A **Composition** is a reusable authored entity graph: place it
-where needed, preserve the link, and override individual properties without
-copying or editing the source for every placement.
+A Scene is an authored entity graph with optional active camera, environment,
+directional light, and terrain foliage settings. A Scene can open in its own
+viewport, serve as the startup Scene, and appear as a linked instance. Each
+role uses the same durable 128-bit Scene ID and project draft.
 
-## Current contract
-
-- Levels and Compositions use the same ECS-backed graph storage. Levels add
-  active camera, environment, and directional light selections. Durable
-  authored IDs survive serialization; process-local ECS handles do not.
-- An authored Level stores local entities and linked placements with source IDs
-  and sparse property overrides. Link resolution creates a transient view.
-  With one source root, that root resolves to the local placement ID. With
-  multiple roots, the local placement remains a wrapper; resolved source members
-  use IDs derived from the placement and nested source path. Do not rely on the
-  same resolved root ID across a change in source root count. The editor writes
-  edits through authored operations, not by saving the resolved graph.
-- Source structure stays authoritative while linked. A local override affects
-  its placement; reverting restores the source value. Detachment deliberately
-  converts the placement into local authored entities.
-- Identity and transform belong to the entity, not its component sections. In the
-  Outliner, blank-space Add creates a local root; Add child creates a local
-  entity at its parent's origin where local structure is editable. Inherited
-  members retain source-owned structure.
-- Project authoring owns undo, validation, and revision-checked saves. The
-  renderer receives an evaluated snapshot and does not maintain a second
-  authored graph. A Level's identity and placement are independent of any open
-  editor tab.
-- Terrain foliage belongs to a specific local terrain placement in a Level.
-  The Level stores durable instance IDs, mesh references and terrain-local
-  positions. World extraction resolves the current height and publishes shared
-  Static Mesh instances. Holes suppress those instances without removing their
+- A containing Scene owns each placement's local entity ID, pose, and sparse
+  property overrides. The source Scene owns its entity IDs and structure.
+  New Scene placements have an anchor for their local pose. A legacy
+  single-root placement retains its merged root and local pose after upgrade.
+- A resolved member's identity derives from the placement ID and the path of
+  authored Scene and entity IDs. Process-local ECS handles belong to the live
+  graph. A resolved projection supplies evaluated entities for editing and
+  publication. Saves retain the authored graph, source IDs, and overrides.
+- Local property edits use the containing draft. Edit Source in Context
+  presents the selected placement using its source values in the containing
+  viewport. Edits resolve back to the source draft. Preview invalidation flows
+  to dependent views through the link graph.
+- Project authoring owns revisions, history, validation, and publication.
+  A source-scoped undo can skip unrelated transactions and keeps
+  multi-document transactions atomic. Save targets the edited Scene, with
+  required dependencies included for a valid saved snapshot.
+- Terrain foliage records contain durable instance IDs, mesh references and
+  terrain-local positions. Publication resolves the terrain height and shares
+  mesh resources. Holes suppress those instances without removing their
   authored placements.
+
+The project reader supports legacy Levels and Composition assets. Explicit
+upgrade publishes `.tscene` documents and the startup Scene reference together
+using the native project transaction. The graph schema preserves existing
+placement identity, pose and override paths through conversion.
 
 ## Source interfaces
 
-- [Level document](../../../engine/scene/document.h) and
-  [graph storage](../../../engine/entity_graph/entity_graph.h).
-- [Composition resolution and authored edits](../../../engine/scene/composition.cpp),
+- [Scene document](../../../engine/entity_graph/scene_document.h) and
+  [graph storage](../../../engine/entity_graph/entity_graph.h)
+- [Linked Scene resolution](../../../engine/scene/composition.cpp),
   [project authoring session](../../../engine/project/project_authoring_session.cpp),
-  and [render-world extraction](../../../engine/scene/render_world.cpp).
-
-## Intended design, not current behavior
-
-A running World will be instantiated from authored data, with its own lifetime
-and runtime handles. A large World may stream cells without making each cell a
-separate Level in the editor. See the [World partition](partition.md)
-rather than treating today's Level/Composition file formats as a runtime or
-partitioning spec.
+  and [render-world extraction](../../../engine/scene/render_world.cpp)

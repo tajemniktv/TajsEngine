@@ -583,6 +583,9 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         textures(instance->overrides, instance->overridden);
     } else if (auto const* composition = get<CompositionAsset>()) {
         ids = scene::graph_asset_references(composition->graph);
+        for (auto const& placement : composition->graph.foliage) {
+            ids.push_back(placement.mesh);
+        }
     } else if (auto const* animation = get<AnimationSetAsset>()) {
         ids = animation->materials;
     }

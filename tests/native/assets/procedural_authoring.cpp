@@ -104,7 +104,7 @@ void composition_sky() {
     auto const alternate = create_entity(graph, database, EntityTemplate::DirectionalLight, {});
     reparent(graph, alternate, root);
     apply_property_edit(graph, {alternate, "light.intensity", "5"});
-    auto const  source = database.create("Daylight fixture", CompositionAsset{.graph = graph});
+    auto const  source = database.create("Daylight fixture", CompositionAsset{.graph = scene::SceneDocument{graph}});
     EntityWorld placed;
     static_cast<void>(place_composition_instance(placed, database, source));
 

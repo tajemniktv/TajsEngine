@@ -23,6 +23,7 @@ struct NativeProjectDescriptor {
     assets::AssetId       startup_level;
     ProjectRenderSettings render_settings;
     ProjectContentLayout  layout;
+    bool                  scene_format = false;
 };
 
 struct NativeLevelEntry {
@@ -42,8 +43,14 @@ struct OpenedLevel {
     RenderSettings        render_settings{};
 };
 
+struct SceneUpgrade {
+    std::filesystem::path source;
+    std::filesystem::path destination;
+};
+
 bool is_native_project(std::filesystem::path const& path);
 bool is_native_level(std::filesystem::path const& path);
+bool is_native_scene(std::filesystem::path const& path);
 std::optional<std::filesystem::path> find_native_project(std::filesystem::path const& level);
 
 class NativeProject {
@@ -73,10 +80,12 @@ public:
                std::span<assets::NativeAssetDelete const> deletions = {});
     void set_startup_level(assets::AssetId id);
     void delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement = {});
+    std::vector<SceneUpgrade> upgrade_scenes(bool publish);
 
 private:
     friend class ProjectAuthoringSession;
     friend void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout);
+    friend void create_native_scene_project(std::filesystem::path const& destination, std::string name);
     friend void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
                                       assets::AssetDatabase const& database);
 
@@ -93,9 +102,10 @@ private:
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
     static std::pair<std::unique_ptr<NativeProject>, NativeLevelSnapshot> create(std::filesystem::path const& destination, std::string name,
                                                                                  NativeLevel level, assets::AssetDatabase const& database,
-                                                                                 ProjectContentLayout layout);
+                                                                                 ProjectContentLayout layout, bool scene_format = false);
     [[nodiscard]] std::vector<std::filesystem::path> level_roots() const;
     [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
+    [[nodiscard]] std::vector<NativeLevelEntry> legacy_levels_locked() const;
     [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;
     void validate_documents(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
                             assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup, bool require_startup) const;
@@ -107,6 +117,7 @@ private:
 };
 
 void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout = {});
+void create_native_scene_project(std::filesystem::path const& destination, std::string name);
 void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
                            assets::AssetDatabase const& database);
 OpenedLevel open_level(std::filesystem::path const& source);

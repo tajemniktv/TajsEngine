@@ -302,23 +302,27 @@ std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& d
     if (mounted) {
         for (auto const& entry : asset_paths_) {
             native_paths.insert(entry.path);
-            if (auto const* record = database.find(entry.id)) {
+            if (auto const* record = database.find(entry.id); record && !record->scene_document) {
                 add_asset(*record, entry.path);
             }
         }
     } else {
         for (auto const& record : database.records()) {
-            add_asset(record, record.folder);
+            if (!record.scene_document) {
+                add_asset(record, record.folder);
+            }
         }
     }
     for (auto const& level : levels_) {
         native_paths.insert(level.path);
         if (include(level.path) && (filter_ == ContentFilter::All || filter_ == ContentFilter::Levels)) {
+            bool const canonical = scene::is_native_scene(level.path);
             result.push_back({.path = level.path,
                               .kind = ContentEntryKind::Level,
                               .id = level.metadata.id,
                               .name = wide(level.metadata.name),
-                              .subtitle = level.metadata.id == startup_ ? L"Startup Level" : L"Level"});
+                              .subtitle = canonical ? (level.metadata.id == startup_ ? L"Startup Scene" : L"Scene")
+                                                    : (level.metadata.id == startup_ ? L"Startup Level" : L"Level")});
         }
     }
     if (mounted) {

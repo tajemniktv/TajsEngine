@@ -47,7 +47,7 @@ std::string hash_text(std::string_view const text) {
 
 std::string graph_fingerprint(scene::EntityWorld const& graph) { return hash_text(scene::encode_native_graph(graph)); }
 
-scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId first) {
+scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId first, scene::EntityId* active_environment = nullptr) {
     std::unordered_map<scene::EntityId, scene::EntityId> ids;
     graph.next_entity_id = first;
     auto records = graph.records();
@@ -62,6 +62,9 @@ scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId fir
         }
     }
     auto const next = graph.next_entity_id;
+    if (active_environment && *active_environment) {
+        *active_environment = ids.at(*active_environment);
+    }
     graph.replace_all(std::move(records));
     graph.next_entity_id = next;
     return graph;
@@ -441,7 +444,9 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
             definition.insert(std::move(component));
         }
     }
-    return {.graph = scene::capture_subgraph(definition, root_id)};
+    auto graph = scene::SceneDocument{scene::capture_subgraph(definition, root_id)};
+    scene::select_graph_environment(graph);
+    return {.graph = std::move(graph)};
 }
 } // namespace
 
@@ -889,7 +894,8 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
             } else {
                 // glTF node array indices and display names are not persistent identities.
                 // Replacing the graph must never reuse a removed member's override target.
-                incoming.graph = remap_graph_ids(std::move(incoming.graph), current->graph.next_entity_id);
+                static_cast<scene::EntityWorld&>(incoming.graph) =
+                    remap_graph_ids(std::move(incoming.graph), current->graph.next_entity_id, &incoming.graph.active_environment);
                 result.replace_hierarchy = ImportHierarchyReplacement{.asset = record->id,
                                                                       .composition = std::move(incoming),
                                                                       .expected_graph = current_hash,

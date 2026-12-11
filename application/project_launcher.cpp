@@ -73,7 +73,7 @@ struct Launcher {
         if (std::filesystem::exists(path)) {
             throw std::invalid_argument("A project already uses this file name. Choose a new project file.");
         }
-        scene::create_native_project(path, editor::utf8(path.stem().native()));
+        scene::create_native_scene_project(path, editor::utf8(path.stem().native()));
         open(dialog, path);
     }
 };

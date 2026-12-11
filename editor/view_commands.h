@@ -46,6 +46,8 @@ enum class AssetAction {
     AlignCameraToView,
     AssignMesh,
     UpdateComposition,
+    EditSourceInContext,
+    ExitSourceContext,
     RevertCompositionOverrides,
     DetachComposition,
     SetEntityProperty,

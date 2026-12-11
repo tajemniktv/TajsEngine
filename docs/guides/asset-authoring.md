@@ -1,10 +1,19 @@
-# Asset and level authoring
+# Scene and asset authoring
 
-Select an asset in the Content Browser, then double-click or press Enter to open its dedicated editor in the document tab strip. A single Content Browser selection leaves the active document and Details unchanged. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a supported model source to create native meshes, Materials, Texture assets, animation data where supported, and a Composition for the source hierarchy. Place a Composition to add a linked instance of its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
+Use **New Scene** to create a Scene in a new or upgraded project. Open it from
+Content to edit it in the viewport. Choose **Set as Startup Scene** on a saved
+Scene, or open another Scene and use **Place Linked Instance** on the source
+in Content. Dragging its Content card into the viewport also places a link.
+A Scene keeps its ID when it moves, changes names, or opens in another viewport.
 
-Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` among the project's content roots preserves references. Native Levels open and render after an import source is removed.
+Content opens assets in their document tabs. An asset view can detach into a
+separate window and dock back into the workspace. Both hosts edit the same
+project draft. In a Scene project, imported model hierarchies become Scenes
+alongside shared meshes, Materials, Textures, and supported animation data.
 
-The Content Browser can rename or move a folder containing native assets, Levels, and ordinary files. Save pending asset and Level edits before moving such a folder. Native IDs and startup Level selection follow the folder, and asset destinations must remain inside a content root. Duplicate or delete native documents through their own commands. If moving a folder also moves an external import source, use **Relink source** to update its optional reimport path.
+Save pending edits before moving a content folder. Native IDs and startup
+Scene selection follow the folder. If moving the folder also moves an external
+import source, use **Relink source** to update its reimport path.
 
 ## Source import and reimport
 
@@ -56,38 +65,56 @@ The FBX parser is the unmodified, vendored **ufbx 0.23.1** source under its MIT 
 | Parent reference and sparse overrides | Material Instance |
 | Encoded pixels, image dimensions, color space, compression, and mip policy | Texture 2D |
 | Linear HDR source | Environment Texture |
-| Reusable authored hierarchy, including nested Composition instances | Composition |
-| Local entities, linked instance roots and overrides, and active world selections | Level |
+| Authored entities, active scene selections, linked placements and local overrides | Scene |
 
 A Static Mesh Component references a Static Mesh asset by ID. Each named slot can inherit the mesh default or point to a different Material or Material Instance. A Material Instance resolves its parent before applying its overrides. An explicit zero or disabled value overrides inheritance, and a texture can be explicitly cleared. The renderer shares geometry and texture allocations and retains stable entity IDs for picking.
 
 Material assets record the engine's `pbr` shading model. Texture 2D dimensions are available in the asset manifest when the asset has been saved with extent metadata. The Static Mesh editor can set exact vertex welding for the next reimport and adjust the padding in meters used for shared bounds collision. A Static Mesh Component controls whether its placement participates in collision.
 
-Create a Composition from a selected hierarchy. A Composition can contain one entity with several components, a full fixture, or nested instances of other Compositions. Its dedicated editor uses the same Outliner, entity selection, Transform fields, and component sections in Details as a Level. The same Entity owns the transform for its components; a separately positioned light or mesh belongs on a child Entity.
+### Linked Scenes
 
-### Linked Composition instances
+A link has a local placement and references the source Scene by ID. The
+containing Scene stores the placement pose and sparse local overrides.
+Unmodified source properties continue to propagate through nested links.
+**Revert overrides** restores inherited values. **Detach instance** makes the
+evaluated entities local and keeps their shared asset references.
 
-Placing a Composition creates a source reference and a local instance root. Its resolved children appear in the Outliner and viewport without being copied into the Level's authored entity list. The source can contain a single root or several roots; several source roots appear beneath a local instance container. Meshes, materials, and textures remain shared asset references.
-
-An instance's name, parent, position, rotation, and scale belong to its local root. Initial placement preserves a single source root's transform and adds the requested position offset; subsequent root placement remains local. Source component values and child transforms are inherited. Editing an inherited entity records sparse property overrides in the containing Level or Composition. Other source properties continue to propagate, including edits through nested Composition definitions. An explicit override remains pinned even if the source temporarily takes the same value. Translation coordinates are overridden separately; rotation and scale share the stored affine basis so shear is preserved.
-
-Source edits immediately affect open dependent previews and remain subject to the source document's Undo and Save. They do not dirty or rewrite dependent Levels. Saving a Level includes changed Composition sources in its dependency closure, so a local override targeting a newly added source entity reopens against the same source definition. Unrelated drafts remain unsaved.
-
-Reverting a selected inherited member removes that member's overrides; reverting the instance root removes its instance overrides. Revert preserves local root placement. Detaching an instance materializes ordinary local entities, preserves the root ID, allocates local IDs for children, and keeps shared asset references. Later source changes no longer affect those detached entities.
-
-Use **Place linked instance** from a Composition asset. **Edit source**, **Revert overrides**, and **Detach instance** are available from linked entity Details and the Outliner context menu. Detach acts on the outer authored instance containing the selected member. An inherited camera, environment, or directional light can be selected as the Level's active component; detaching remaps that selection to the corresponding local entity.
-
-Adding, deleting, or reparenting inherited entities requires editing their source or detaching their owning instance first. Source additions and removals propagate to linked placements; surviving members keep stable resolved IDs. Overrides for removed source members or removed components remain dormant, allowing source undo or restoration to recover the local intent. Cyclic Composition references and incompatible or missing source assets are rejected.
-
-Older Levels containing independent copied entities remain ordinary local entities. They are not silently converted into links to a guessed source.
+Select a linked entity and choose **Edit Source in Context** in Details or the
+Outliner menu. The viewport stays in the containing Scene. Details shows the
+source name and the chosen placement displays source values. Edits, Undo,
+Redo, and **Save Source Scene** target that source. **Exit Source Editing**
+returns to local instance editing. **Edit source** also opens the source in
+its own tab. Legacy single-root placements keep their local root pose after
+upgrade. Use the source tab to edit that source root.
 
 Entities can carry mesh, animation, light, camera, environment, collider and script components. Terrain recipes belong to Static Mesh assets and sky recipes belong to Environment Texture assets; entities reference them through ordinary Static Mesh and Environment components. Camera, directional light, and environment components can be selected as the level defaults. Imported animation supports clip playback, skinning and morphs with previous-pose motion. Native terrain supports heightfield editing and import; sky evaluates an atmospheric environment with ozone absorption and optional approximate multiple scattering. See [sky and terrain](terrain-and-sky.md). Collider dimensions use meters. Collider and script components persist authored data and references for future physics and gameplay runtimes. Particle systems, audio, terrain streaming and node-based material authoring remain future capabilities.
 
 ## Persistence and derived data
 
-The `.tproject` descriptor identifies the project and its startup Level by ID. By default, `Content/` holds `.tasset` documents and newly created Levels go in `Content/Levels/`. The descriptor can specify multiple project-relative `content_roots` and a `levels_root` for newly saved Levels. Levels can be moved or renamed anywhere within these roots without changing their IDs. A duplicate gets a new Level ID and retains the original asset references. Deleting the startup Level requires a saved replacement. These documents are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `Bulk/` directory, addressed by content hash. Keep the descriptor, configured content and Level directories, and `Bulk/` together when copying a project. `Sources/` is a conventional location for optional original imports. Asset and Level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
+The `.tproject` descriptor stores the startup Scene ID. New Scenes go in
+`Content/Scenes/` by default. Mesh and image payloads live in the project-owned
+`Bulk/` directory, while the documents hold references by ID. Keep the
+descriptor, configured content roots, and Bulk together when copying a
+project. Deleting the startup Scene requires a saved replacement.
 
-Asset, entity, and project settings edits share project undo and redo. **Save Document** writes the focused document and the dependencies it needs for a valid saved state. **Save All** writes all dirty Level drafts, assets, and project settings in one transaction. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** opens a results pane with dependent assets and the owning Level, entity, and field for Level references. Select a row to inspect the asset or open the Level and select the entity. Open drafts take precedence over their saved Levels. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
+**Save** publishes the active Scene and the new dependencies it needs.
+**Save All** publishes all dirty project documents. Saves detect stale
+revisions, validate affected references, and recover interrupted transactions
+when a project reopens. **Find references** locates dependencies by document
+and entity.
+
+### Upgrade a legacy project
+
+Legacy Levels and Composition assets remain readable. Close the project in
+the editor, preview the conversion, run the upgrade, and reopen the project.
+The upgrade replaces the legacy Scene files in one project transaction and
+preserves the startup selection, source and entity IDs, placement transforms,
+overrides, and import metadata. Ordinary opens leave legacy files in place.
+
+```powershell
+TajsEngine --project Study/Study.tproject --preview-scene-upgrade
+TajsEngine --project Study/Study.tproject --upgrade-scenes
+```
 
 The **Derived Data Cache** section in **Editor Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
 

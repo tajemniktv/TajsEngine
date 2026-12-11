@@ -4,11 +4,11 @@
 
 ## Intended
 
-One logical World should be able to host independently resident regions without
-requiring each region to be an Editor Level. World owns region membership and
-entity activation. Assets supplies data; Renderer chooses visible representations;
-Graphics controls native GPU allocation and residency. Runtime drives the live
-simulation lifecycle without becoming the authority on authored placement.
+One live World can host independently resident regions. Streamed cells
+contribute entities to the session's World, which owns region membership and
+entity activation. Assets supplies data. Renderer chooses visible
+representations, and Graphics controls native GPU allocation and residency.
+Runtime drives the live simulation lifecycle.
 
 No cell file format or streaming scheduler is implied by today's Level or
 Composition format. The behavior of independently resident cells remains planned

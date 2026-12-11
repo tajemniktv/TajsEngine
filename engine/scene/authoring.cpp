@@ -593,8 +593,13 @@ void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId 
     if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
         throw std::invalid_argument("Select a Composition.");
     }
-    validate_authored_graph(graph, database);
-    database.replace(id, assets::CompositionAsset{.graph = std::move(graph)});
+    auto next = *record->get<assets::CompositionAsset>();
+    static_cast<EntityWorld&>(next.graph) = std::move(graph);
+    if (!record->scene_document) {
+        select_graph_environment(next.graph);
+    }
+    validate_authored_level(next.graph, database);
+    database.replace(id, std::move(next));
 }
 
 bool asset_edit_requires_graph(AssetEdit const& edit) {

@@ -266,6 +266,9 @@ bool Workspace::State::structure_editable(scene::EntityId const entity) const {
     if (!entity_parents.contains(entity)) {
         return false;
     }
+    if (!source_edit_name.empty()) {
+        return local_source_entities.contains(entity);
+    }
     auto const linked = composition_context.find(entity);
     return linked == composition_context.end() || linked->second.instance == entity;
 }
@@ -343,6 +346,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::ProjectLevels:
             return project_open;
         case Action::Save:
+        case Action::SaveAll:
             return project_open || active_document(scene::DocumentKind::Level) || unsaved_actions > 0;
         case Action::Undo:
             return can_undo;
@@ -366,6 +370,7 @@ void Workspace::State::send(Event event) {
     switch (event.action) {
         case Action::SaveAs:
         case Action::Save:
+        case Action::SaveAll:
         case Action::DetachDocument:
         case Action::RedockDocument:
         case Action::NewLevelViewport:
@@ -581,7 +586,7 @@ void Workspace::State::build_document_tabs(Item& root) {
                      Icon::List, false, true, true);
         x += action_width;
     }
-    style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Level", Action::NewLevel),
+    style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Scene", Action::NewLevel),
                  Icon::Plus, false, true, true);
     ui::bind_tabs(tabs, tree, index ? key("document.tab", active_view) : std::string{});
 }
@@ -910,6 +915,17 @@ void Workspace::State::build_viewport(Item& root) {
         surface(out, b, viewport_overlay, true);
         caption(out, {.x = b.x + 9.0F, .y = b.y, .width = b.width - 18.0F, .height = b.height}, self.label, warning);
     };
+    if (!source_edit_name.empty() && available >= 250.F) {
+        float const width = std::min(390.F, available);
+        auto&       context =
+            group("viewport.source_edit", {.x = left, .y = fallback_top + (fallback.empty() ? 0.F : band), .width = width, .height = band},
+                  L"Source editing");
+        label(context, "viewport.source_edit.name", {.x = 9.F, .y = 0.F, .width = width - 63.F, .height = band},
+              L"Editing source · " + source_edit_name, accent);
+        button(context, "viewport.source_edit.exit", {.x = width - 55.F, .y = 4.F, .width = 48.F, .height = 27.F}, L"Exit",
+               [this] { send_asset({.action = AssetAction::ExitSourceContext}); });
+        tooltips["viewport.source_edit.name"] = L"Edits and Save target the source Scene. Linked instances pick up the changes.";
+    }
 
     constexpr float footer_width = 72.0F;
     constexpr float sample_width = 124.0F;
@@ -2020,11 +2036,22 @@ void Workspace::show_open_menu() {
                                .choose = [&s, action] { s.send({.action = action}); },
                                .enabled = s.command_available(action)};
     };
-    s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
-                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
-                 entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
-                 entry(Action::ProjectSettings), entry(Action::NewLevelViewport), entry(Action::DetachDocument),
-                 entry(Action::RedockDocument), entry(Action::UiGallery)});
+    auto const                   level = s.active_document(scene::DocumentKind::Scene);
+    auto const*                  record = level ? s.native_assets().find(level) : nullptr;
+    bool const                   source_edit = !s.source_edit_name.empty();
+    bool const                   scene_save = source_edit || (record && record->scene_document);
+    std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::NewLevel),
+                                       entry(Action::Save, source_edit  ? L"Save Source Scene"
+                                                           : scene_save ? L"Save Scene"
+                                                                        : L"Save All")};
+    if (scene_save) {
+        items.push_back(entry(Action::SaveAll));
+    }
+    items.insert(items.end(),
+                 {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
+                  entry(Action::ProjectLevels, L"Project scenes\u2026"), entry(Action::ProjectSettings), entry(Action::NewLevelViewport),
+                  entry(Action::DetachDocument), entry(Action::RedockDocument), entry(Action::UiGallery)});
+    s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, std::move(items));
 }
 
 void Workspace::show_add_menu() {

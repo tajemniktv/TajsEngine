@@ -1,12 +1,12 @@
 #pragma once
 
 #include "engine/assets/asset_database.h"
+#include "engine/scene/document.h"
 
 #include <optional>
 #include <vector>
 
 namespace tajs::scene {
-struct LevelDocument;
 struct CompositionEntityOrigin {
     EntityId                          entity = 0;
     EntityId                          instance = 0;
@@ -16,6 +16,7 @@ struct CompositionEntityOrigin {
 struct ResolvedCompositionGraph {
     EntityWorld                          graph;
     std::vector<CompositionEntityOrigin> origins{};
+    std::vector<TerrainFoliageInstance>  foliage{};
 };
 
 // Resolves source definitions and sparse overrides without modifying any authored document.
@@ -34,4 +35,8 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
 bool revert_composition_overrides(EntityWorld& graph, assets::AssetDatabase const& database, EntityId entity);
 bool detach_composition_instance(EntityWorld& graph, assets::AssetDatabase const& database, EntityId instance);
 bool detach_composition_instance(LevelDocument& level, assets::AssetDatabase const& database, EntityId instance);
+
+// Translate changes to a mounted source projection back to its authored Scene.
+bool store_source_context_edits(LevelDocument& source, ResolvedCompositionGraph const& context, LevelDocument const& displayed,
+                                LevelDocument const& edited, EntityId placement, assets::AssetDatabase const& database);
 } // namespace tajs::scene

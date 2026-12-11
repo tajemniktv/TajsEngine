@@ -50,6 +50,12 @@ struct ProjectSettingsViewState {
 
 enum class OutlinerFilter { All, Visible, Hidden };
 
+struct SourceEditContext {
+    assets::AssetId source;
+    scene::EntityId placement;
+    bool operator==(SourceEditContext const&) const = default;
+};
+
 struct LevelDocumentViewState {
     scene::EntityId                     selected_entity = 0;
     std::string                         selected_component;
@@ -75,6 +81,7 @@ struct LevelDocumentViewState {
     scene::EntityId                     inspected_entity = 0;
     std::string                         inspected_component;
     bool                                focus_component = false;
+    std::optional<SourceEditContext>    source_edit{};
 
     [[nodiscard]] renderer::Output render_output() const { return reference_override ? renderer::Output::PathReference : output; }
 };

@@ -109,8 +109,10 @@ public:
     void focus_document_tab(ViewId view);
     void focus_panel_tab(DockPanel panel);
     void set_graph(scene::EntityWorld const& graph, std::span<std::uint8_t const> hidden);
-    void set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved);
+    void set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved,
+                                 scene::EntityId source_placement = 0);
     void clear_composition_context();
+    void set_source_edit_name(std::wstring name);
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
     void set_inspector(scene::EntityWorld const& document, int selection);
     void reveal_selection();

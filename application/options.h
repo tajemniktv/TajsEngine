@@ -44,6 +44,7 @@ struct Options {
     bool                                                                   replace_imported_hierarchy = false;
     std::filesystem::path                                                  native_project;
     std::optional<std::string>                                             initialize_project;
+    std::optional<bool>                                                    upgrade_scenes;
     std::vector<std::filesystem::path>                                     content_roots;
     std::filesystem::path                                                  levels_root;
     std::optional<assets::AssetId>                                         place_asset;

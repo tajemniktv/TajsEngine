@@ -404,12 +404,31 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                               level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                                    }}};
+    if (auto const* record = level ? native_assets().find(entry.id) : nullptr) {
+        auto const choose = [this, id = entry.id](AssetAction action) { send_asset({.action = action, .asset = id}); };
+        actions.push_back({.id = "browser.place_scene",
+                           .label = L"Place Linked Instance",
+                           .choose = [choose] { choose(AssetAction::Place); },
+                           .enabled = static_cast<bool>(active_document(scene::DocumentKind::Scene))});
+        actions.push_back(
+            {.id = "browser.scene_references", .label = L"Find references", .choose = [choose] { choose(AssetAction::FindReferences); }});
+        if (!record->source.empty()) {
+            actions.push_back({.id = "browser.scene_reimport",
+                               .label = L"Reimport",
+                               .choose = [choose] { choose(AssetAction::Reimport); },
+                               .enabled = !assets_busy});
+            actions.push_back({.id = "browser.scene_relink",
+                               .label = L"Relink source",
+                               .choose = [choose] { choose(AssetAction::Relink); },
+                               .enabled = !assets_busy});
+        }
+    }
     if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
             return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
         })) {
-        actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Level", .choose = [this, id = entry.id] {
-                               send_asset({.action = AssetAction::SetStartupLevel, .asset = id});
-                           }});
+        actions.push_back({.id = "browser.set_startup",
+                           .label = scene::is_native_scene(entry.path) ? L"Set as Startup Scene" : L"Set as Startup Level",
+                           .choose = [this, id = entry.id] { send_asset({.action = AssetAction::SetStartupLevel, .asset = id}); }});
     }
     append_content_removal_actions(actions, entry);
     return actions;
@@ -615,7 +634,8 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         bind_drag(
             tile, content_drag,
             [this, entry](std::optional<Point> point) {
-                if (entry.kind == ContentEntryKind::Asset && asset_drag_router) {
+                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Level && native_assets().find(entry.id))) &&
+                    asset_drag_router) {
                     asset_drag_router(entry, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
                     return;
                 }
@@ -629,7 +649,8 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                 }
             },
             [this, entry](Point point) {
-                if (entry.kind == ContentEntryKind::Asset && asset_drag_router) {
+                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Level && native_assets().find(entry.id))) &&
+                    asset_drag_router) {
                     asset_drag_router(entry, point, AssetDragPhase::Drop);
                     return;
                 }

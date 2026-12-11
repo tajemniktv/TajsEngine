@@ -160,7 +160,7 @@ public:
             if (roots.empty()) {
                 throw std::invalid_argument("A linked Composition needs at least one root entity.");
             }
-            bool const                                                   merge_root = roots.size() == 1U;
+            bool const                                                   merge_root = roots.size() == 1U && !instance.preserve_source_pose;
             std::unordered_map<EntityId, EntityId>                       remapping;
             std::unordered_map<EntityId, Path>                           paths;
             std::unordered_map<EntityId, CompositionEntityOrigin const*> source_origins;
@@ -177,6 +177,15 @@ public:
                 }
                 remapping.emplace(entity.id, id);
                 paths.emplace(entity.id, std::move(path));
+            }
+            for (auto const& instance_foliage : source.foliage) {
+                auto foliage = instance_foliage;
+                foliage.id = member_id(local.id, {{instance.source, foliage.id}});
+                foliage.terrain = remapping.at(foliage.terrain);
+                if (!used.insert(foliage.id).second) {
+                    throw std::invalid_argument("Linked Scene foliage identity collides with another placement.");
+                }
+                result.foliage.push_back(std::move(foliage));
             }
             if (!merge_root) {
                 auto root = local;
@@ -244,6 +253,7 @@ private:
         }
         active_.insert(id);
         auto resolved = graph(composition->graph);
+        resolved.foliage.insert(resolved.foliage.end(), composition->graph.foliage.begin(), composition->graph.foliage.end());
         active_.erase(id);
         return cache_.emplace(id, std::move(resolved)).first->second;
     }
@@ -314,13 +324,13 @@ EntityId place_composition_instance(EntityWorld& graph, assets::AssetDatabase co
             ++roots;
         }
     }
-    if (roots == 1U) {
+    if (roots == 1U && !record->scene_document) {
         entity.position = {position.x + source_root->position.x, position.y + source_root->position.y,
                            position.z + source_root->position.z};
         entity.local_basis = source_root->local_basis;
         entity.authored_rotation_degrees = source_root->authored_rotation_degrees;
     }
-    entity.composition = CompositionInstance{.source = source};
+    entity.composition = CompositionInstance{.source = source, .preserve_source_pose = record->scene_document};
     auto const id = entity.id;
     staged.insert(std::move(entity));
     if (!staged.composition_projection) {
@@ -430,7 +440,9 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
     staged.active_environment = edited.active_environment;
     staged.active_sun = edited.active_sun;
     staged.foliage = edited.foliage;
-    std::erase_if(staged.foliage, [&](auto const& instance) { return !staged.has<StaticMeshComponent>(instance.terrain); });
+    std::erase_if(staged.foliage, [&](auto const& instance) {
+        return instance.id >= first_composition_entity_id || !staged.has<StaticMeshComponent>(instance.terrain);
+    });
     for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
         auto const* origin = composition_origin(before, *active);
         if (origin != nullptr && !staged.contains(origin->instance)) {
@@ -469,7 +481,8 @@ bool revert_composition_overrides(EntityWorld& graph, assets::AssetDatabase cons
 
 namespace {
 bool detach_instance(EntityWorld& graph, assets::AssetDatabase const& database, EntityId instance,
-                     std::unordered_map<EntityId, EntityId>* detached_ids) {
+                     std::unordered_map<EntityId, EntityId>* detached_ids,
+                     std::vector<TerrainFoliageInstance>*    detached_foliage = nullptr) {
     auto const* owner = graph.try_get<CompositionInstance>(instance);
     if (owner == nullptr) {
         throw std::invalid_argument("Select the linked Composition root to detach.");
@@ -502,6 +515,15 @@ bool detach_instance(EntityWorld& graph, assets::AssetDatabase const& database, 
     static_cast<void>(validate_graph(staged));
     graph = std::move(staged);
     if (detached_ids != nullptr) {
+        if (detached_foliage) {
+            for (auto foliage : resolved.foliage) {
+                if (auto const terrain = remapping.find(foliage.terrain); terrain != remapping.end()) {
+                    foliage.id = allocate_entity_id(graph);
+                    foliage.terrain = terrain->second;
+                    detached_foliage->push_back(foliage);
+                }
+            }
+        }
         *detached_ids = std::move(remapping);
     }
     return true;
@@ -515,7 +537,7 @@ bool detach_composition_instance(EntityWorld& graph, assets::AssetDatabase const
 bool detach_composition_instance(LevelDocument& level, assets::AssetDatabase const& database, EntityId instance) {
     auto                                   staged = level;
     std::unordered_map<EntityId, EntityId> remapping;
-    auto const                             changed = detach_instance(staged, database, instance, &remapping);
+    auto const                             changed = detach_instance(staged, database, instance, &remapping, &staged.foliage);
     for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
         if (auto const found = remapping.find(*active); found != remapping.end()) {
             *active = found->second;
@@ -523,5 +545,106 @@ bool detach_composition_instance(LevelDocument& level, assets::AssetDatabase con
     }
     level = std::move(staged);
     return changed;
+}
+
+bool store_source_context_edits(LevelDocument& source, ResolvedCompositionGraph const& context, LevelDocument const& displayed,
+                                LevelDocument const& edited, EntityId placement, assets::AssetDatabase const& database) {
+    auto const resolved = resolve_compositions(source, database);
+    auto       draft = source;
+    static_cast<EntityWorld&>(draft) = resolved.graph;
+    std::unordered_map<EntityId, EntityId> members;
+    for (auto const& origin : context.origins) {
+        if (origin.instance != placement || origin.path.empty()) {
+            continue;
+        }
+        auto const& first = origin.path.front();
+        if (origin.path.size() == 1) {
+            members.emplace(origin.entity, first.entity);
+        } else {
+            auto const path = std::span(origin.path).subspan(1);
+            auto const nested = std::ranges::find_if(resolved.origins, [&](CompositionEntityOrigin const& candidate) {
+                return candidate.instance == first.entity && std::ranges::equal(candidate.path, path);
+            });
+            if (nested != resolved.origins.end()) {
+                members.emplace(origin.entity, nested->entity);
+            }
+        }
+    }
+
+    for (auto const& entity : edited.records()) {
+        if (!context.graph.contains(entity.id)) {
+            members.emplace(entity.id, allocate_entity_id(draft));
+        }
+    }
+    auto const local_parent = [&](EntityId id) -> EntityId {
+        if (!id) {
+            return 0;
+        }
+        if (auto const parent = members.find(id); parent != members.end()) {
+            return parent->second;
+        }
+        if (id == placement) {
+            return 0;
+        }
+        throw std::invalid_argument("Choose a parent in the source Scene.");
+    };
+    for (auto const& previous : context.graph.records()) {
+        auto const next = find_entity(edited, previous.id);
+        auto const before = native_graph_json::encode_entity(previous);
+        auto const after = next ? native_graph_json::encode_entity(*next) : Json{};
+        if (before == after) {
+            continue;
+        }
+        auto const member = members.find(previous.id);
+        if (member == members.end()) {
+            throw std::invalid_argument("Select a member of the source Scene or exit source editing.");
+        }
+        if (!next) {
+            draft.erase(member->second);
+            continue;
+        }
+        auto                                     entity = draft.record(member->second);
+        auto                                     authored = native_graph_json::encode_entity(entity);
+        std::vector<CompositionPropertyOverride> changes;
+        collect_differences(before, after, "", changes);
+        for (auto const& change : changes) {
+            if (change.property == "/parent") {
+                entity.parent = local_parent(next->parent);
+                continue;
+            }
+            if (previous.id == placement &&
+                (change.property.starts_with("/position") || change.property == "/basis" || change.property == "/rotation_degrees")) {
+                throw std::invalid_argument("This legacy instance owns its root pose. Open the source Scene to edit the root pose.");
+            }
+            apply_override(authored, change);
+        }
+        auto local = native_graph_json::decode_entity(authored);
+        local.parent = entity.parent;
+        draft.replace(std::move(local));
+    }
+    for (auto const& entity : edited.records()) {
+        if (!context.graph.contains(entity.id)) {
+            auto local = entity;
+            local.id = members.at(entity.id);
+            local.parent = local_parent(entity.parent);
+            draft.insert(std::move(local));
+        }
+    }
+    for (auto const selector : {&LevelDocument::active_camera, &LevelDocument::active_environment, &LevelDocument::active_sun}) {
+        auto const id = edited.*selector;
+        if (id != displayed.*selector) {
+            if (id) {
+                auto const member = members.find(id);
+                if (member == members.end()) {
+                    throw std::invalid_argument("Select an active component from the source Scene.");
+                }
+                draft.*selector = member->second;
+            } else if (auto const member = members.find(displayed.*selector);
+                       member != members.end() && draft.*selector == member->second) {
+                draft.*selector = 0;
+            }
+        }
+    }
+    return store_composition_edits(source, resolved, draft);
 }
 } // namespace tajs::scene

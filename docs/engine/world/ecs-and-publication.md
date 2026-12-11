@@ -11,6 +11,6 @@ resolves parents first, rejects invalid hierarchies, and publishes immutable
 results keyed by transform-relevant revisions. Reparenting and parent deletion
 validate the proposed world placement before committing graph changes.
 
-For rendering, World resolves authored links and extracts evaluated values and
-asset handles in a snapshot. The snapshot can outlive subsequent authoring edits
-and does not become an alternative authored graph. See the [ECS API reference](../../reference/tajs-ecs.md).
+Scene publication resolves authored links and extracts evaluated values and
+asset handles in a render snapshot. The snapshot can outlive subsequent
+authoring edits. See the [ECS API reference](../../reference/tajs-ecs.md).
