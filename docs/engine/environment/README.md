@@ -15,7 +15,11 @@ ray visibility, picking, and mesh-triangle collision.
 
 Painted foliage belongs to the Level. It uses ordinary mesh geometry and
 materials, with placement heights evaluated against the current terrain.
-Terrain streaming, global weather simulation and water remain future scope.
+Terrain regions use separate mesh assets and durable placement identities.
+A grid shares dimensions, border samples and normal stencils. Region cells
+select the active terrain, child props and foliage for rendering and picking.
+Static collision uses the same World policy. Global weather and water remain
+future scope.
 
 The Level Environment owns the civil clock and finite-segment atmosphere
 controls. An environment texture asset owns the procedural sky recipe. Each

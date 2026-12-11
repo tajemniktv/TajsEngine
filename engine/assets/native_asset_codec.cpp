@@ -446,6 +446,10 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
             if (auto const paint = payload.find("paint"); paint != payload.end()) {
                 dependencies.push_back(read_id(paint->at("material")));
             }
+            if (auto const layers = payload.find("paint_layers"); layers != payload.end()) {
+                for (auto const& layer : read_array(*layers))
+                    dependencies.push_back(read_id(layer.at("material")));
+            }
             auto const slots = read_material_slots(payload);
             for (auto const& slot : slots) {
                 dependencies.push_back(slot.material);
@@ -500,6 +504,10 @@ Json write_terrain(TerrainSource const& source, std::filesystem::path const& pro
                 {"uv_tile_m", source.uv_tile_m},
                 {"chunk_cells", source.chunk_cells},
                 {"lod_error_pixels", source.lod_error_pixels}};
+    if (source.uv_origin_m != std::array<float, 2>{} || std::ranges::any_of(source.halo, [](auto const& edge) { return !edge.empty(); })) {
+        result["uv_origin_m"] = source.uv_origin_m;
+        result["halo"] = source.halo;
+    }
     if (!source.heights.empty()) {
         std::vector<std::uint8_t> bytes(source.heights.size() * sizeof(float));
         for (std::size_t index = 0U; index < source.heights.size(); ++index) {
@@ -530,6 +538,22 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
                          .heights = {},
                          .chunk_cells = version == 1U ? 1024U : static_cast<unsigned>(read_unsigned(recipe.at("chunk_cells"), 1024U)),
                          .lod_error_pixels = version == 1U ? 0.0F : read_number(recipe.at("lod_error_pixels"))};
+    if (auto const halo = recipe.find("halo"); halo != recipe.end()) {
+        auto const& origin = recipe.at("uv_origin_m");
+        if (!halo->is_array() || halo->size() != 4 || !origin.is_array() || origin.size() != 2) {
+            throw std::invalid_argument("Invalid region data.");
+        }
+        source.uv_origin_m = {read_number(origin.at(0)), read_number(origin.at(1))};
+        for (unsigned i = 0; i < 4; ++i) {
+            auto const& edge = halo->at(i);
+            if (!edge.is_array() || edge.size() > 1025) {
+                throw std::invalid_argument("Invalid region border size.");
+            }
+            for (auto const& sample : edge) {
+                source.halo[i].push_back(read_number(sample));
+            }
+        }
+    }
     validate_terrain(source);
     if (auto const data = recipe.find("heights_f32le"); data != recipe.end()) {
         auto const bytes = load_bulk(project_root, *data);
@@ -659,7 +683,33 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
         if (!paint->weights.empty()) {
             layer["weights_u8"] = publish_bulk(project_root, paint->weights);
         }
+        if (paint->slope_enabled) {
+            layer["slope"] = {paint->slope_low_degrees, paint->slope_high_degrees};
+            if (!paint->override_weights.empty())
+                layer["override_u8"] = publish_bulk(project_root, paint->override_weights);
+        }
         payload["paint"] = std::move(layer);
+    }
+    if (!asset.paint_layers.empty()) {
+        auto layers = Json::array();
+        for (auto const& paint : asset.paint_layers) {
+            Json layer{{"material", asset_id_string(paint.material)}, {"columns", paint.columns}, {"rows", paint.rows}};
+            if (!paint.weights.empty())
+                layer["weights_u8"] = publish_bulk(project_root, paint.weights);
+            if (paint.slope_enabled) {
+                layer["slope"] = {paint.slope_low_degrees, paint.slope_high_degrees};
+                if (!paint.override_weights.empty())
+                    layer["override_u8"] = publish_bulk(project_root, paint.override_weights);
+            }
+            layers.push_back(std::move(layer));
+        }
+        payload["paint_layers"] = std::move(layers);
+    }
+    if (auto const& modifiers = asset.paint_modifiers) {
+        Json value{{"columns", modifiers->columns}, {"rows", modifiers->rows}};
+        if (!modifiers->rgba.empty())
+            value["rgba_u8"] = publish_bulk(project_root, modifiers->rgba);
+        payload["paint_modifiers"] = std::move(value);
     }
     if (!asset.variants.empty()) {
         auto variants = Json::array();
@@ -740,7 +790,40 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
         if (auto const weights = paint->find("weights_u8"); weights != paint->end()) {
             asset.paint->weights = load_bulk(project_root, *weights);
         }
-        rebuild_painted_mesh_mask(*asset.paint);
+        if (auto const slope = paint->find("slope"); slope != paint->end()) {
+            asset.paint->slope_enabled = true;
+            asset.paint->slope_low_degrees = slope->at(0).get<float>();
+            asset.paint->slope_high_degrees = slope->at(1).get<float>();
+            if (auto const overrides = paint->find("override_u8"); overrides != paint->end())
+                asset.paint->override_weights = load_bulk(project_root, *overrides);
+        }
+        rebuild_painted_mesh_mask(*asset.paint, asset.terrain ? &*asset.terrain : nullptr);
+    }
+    if (auto const layers = payload.find("paint_layers"); layers != payload.end()) {
+        for (auto const& layer : read_array(*layers)) {
+            PaintedMeshSurface paint{.material = read_id(layer.at("material")),
+                                     .columns = static_cast<unsigned>(read_unsigned(layer.at("columns"), 1025U)),
+                                     .rows = static_cast<unsigned>(read_unsigned(layer.at("rows"), 1025U))};
+            if (auto const weights = layer.find("weights_u8"); weights != layer.end())
+                paint.weights = load_bulk(project_root, *weights);
+            if (auto const slope = layer.find("slope"); slope != layer.end()) {
+                paint.slope_enabled = true;
+                paint.slope_low_degrees = slope->at(0).get<float>();
+                paint.slope_high_degrees = slope->at(1).get<float>();
+                if (auto const overrides = layer.find("override_u8"); overrides != layer.end())
+                    paint.override_weights = load_bulk(project_root, *overrides);
+            }
+            rebuild_painted_mesh_mask(paint, asset.terrain ? &*asset.terrain : nullptr);
+            asset.paint_layers.push_back(std::move(paint));
+        }
+    }
+    if (auto const value = payload.find("paint_modifiers"); value != payload.end()) {
+        PaintedMeshModifiers modifiers{.columns = static_cast<unsigned>(read_unsigned(value->at("columns"), 1025U)),
+                                       .rows = static_cast<unsigned>(read_unsigned(value->at("rows"), 1025U))};
+        if (auto const rgba = value->find("rgba_u8"); rgba != value->end())
+            modifiers.rgba = load_bulk(project_root, *rgba);
+        rebuild_painted_mesh_modifiers(modifiers);
+        asset.paint_modifiers = std::move(modifiers);
     }
     return asset;
 }

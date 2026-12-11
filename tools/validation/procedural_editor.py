@@ -279,8 +279,8 @@ def main():
     cli("--project", project, "--set-asset-property", paint_material["id"], "color", "0.12,0.44,0.16")
     execute("paint-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True),
-        perform("asset_inspector.terrain.paint_material"), perform(f"asset.choice.{paint_material['id']}"),
-        value("asset_inspector.terrain.paint_material", paint_material["name"]), perform("command.101"),
+        perform("asset_inspector.terrain.paint_material.0"), perform(f"asset.choice.{paint_material['id']}"),
+        value("asset_inspector.terrain.paint_material.0", paint_material["name"]), perform("command.101"),
         perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.7"), value("viewport.terrain.mode.7", "On"),
         perform("viewport.terrain.radius", "set-value", "3"), perform("viewport.terrain.paint_strength", "set-value", "0.5"),
@@ -295,9 +295,22 @@ def main():
     assert paint["material"] == paint_material["id"] and (paint["columns"], paint["rows"]) == (33, 25)
     assert sha256(weight_bulk) == paint["weights_u8"]["sha256"] and sum(bool(weight) for weight in weight_bulk.read_bytes()) > 10
     assert painted["payload"]["terrain"] == sloped and baked_path.read_bytes() == baked_bytes
+    second = read(project.parent / "Content" / "Materials" / "Default Surface.tasset")
+    first_layer, second_layer = (f"asset_inspector.terrain.paint_material.{index}" for index in range(2))
+    execute("blend-and-reorder", [
+        *open_asset(painted, show_content=True), value(first_layer, paint_material["name"]),
+        perform(second_layer), perform(f"asset.choice.{second['id']}"), value(second_layer, second["name"]),
+        perform(second_layer + ".slope"), label(second_layer + ".slope", "Slope blend · On"),
+        perform("asset_inspector.terrain.paint_swap"), value(first_layer, second["name"]),
+        perform("command.109"), value(first_layer, paint_material["name"]),
+        perform("command.110"), value(second_layer, paint_material["name"]), perform("command.101"),
+    ])
+    painted = read(terrain_path)
+    assert painted["payload"]["paint_layers"] == [paint] and "slope" in painted["payload"]["paint"]
     painted_bytes = terrain_path.read_bytes()
     execute("reopen-painted-terrain", [
-        *open_asset(painted, show_content=True), value("asset_inspector.terrain.paint_material", paint_material["name"]),
+        *open_asset(painted, show_content=True), value(second_layer, paint_material["name"]),
+        value(first_layer, second["name"]), label(first_layer + ".slope", "Slope blend · On"),
         perform("document.tab.1"), *sculpt_view(), "wait-state\tscene_frames\tge\t1",
     ])
     assert terrain_path.read_bytes() == painted_bytes
@@ -362,7 +375,7 @@ def main():
     print("PASS terrain cutouts: live preview, one Undo/Redo, native save and fill after reopen.", flush=True)
     print("PASS terrain baking: independent native Static Mesh retains the cutout geometry.", flush=True)
     print("PASS slope: live preview between sampled heights, one Undo/Redo and native save.", flush=True)
-    print("PASS material painting: live preview, one Undo/Redo and material mask save/reopen.", flush=True)
+    print("PASS material painting, slope blending, layer reorder, Undo/Redo and mask save/reopen.", flush=True)
     print("PASS Level foliage: live preview, one Undo/Redo, durable placement and duplicate-free repaint.", flush=True)
     print("PASS brush masks: project texture blocks sculpting, and selecting the round brush restores sculpting.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)

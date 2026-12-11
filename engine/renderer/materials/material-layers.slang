@@ -31,6 +31,10 @@ public struct GpuAdvancedMaterial
     public float4 masked_color_roughness;
     public float4 masked_factors;
     public uint4 masked_maps;
+    public float4 masked2_color_roughness;
+    public float4 masked2_factors;
+    public uint4 masked2_maps;
+    public uint4 paint_modifier_maps;
 };
 
 // Source SceneInstance rows are shared by raster, visibility reconstruction,
@@ -104,6 +108,28 @@ public MaskedSurfaceSample sample_masked_surface(GpuAdvancedMaterial material, f
                 layer_sample(material.masked_maps.z, coordinates).gb);
     }
     return result;
+}
+
+public MaskedSurfaceSample sample_masked_surface2(GpuAdvancedMaterial material, float4 uv, bool trace,
+        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+{
+    material.masked_color_roughness = material.masked2_color_roughness;
+    material.masked_factors = material.masked2_factors;
+    material.masked_maps = material.masked2_maps;
+    return sample_masked_surface(material, uv, trace, dx, dy, explicit_gradients);
+}
+
+public float4 sample_paint_modifiers(GpuAdvancedMaterial material, float4 uv, bool trace,
+        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+{
+    if (material.paint_modifier_maps.x == 0u) return float4(1.0, 1.0, 1.0, 128.0 / 255.0);
+    const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
+    return layer_sample(material.paint_modifier_maps.x, coordinates);
+}
+
+public float paint_roughness(float roughness, float modifier)
+{
+    return saturate(roughness + (modifier * 255.0 - 128.0) / 127.0);
 }
 
 public float3 blend_masked_normal(float3 base_normal, float3 overlay_normal, float weight)

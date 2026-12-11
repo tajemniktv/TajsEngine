@@ -23,6 +23,19 @@ role uses the same durable 128-bit Scene ID and project draft.
   A source-scoped undo can skip unrelated transactions and keeps
   multi-document transactions atomic. Save targets the edited Scene, with
   required dependencies included for a valid saved snapshot.
+- A sparse terrain grid groups sibling Static Mesh placements at signed cell
+  coordinates. The placement ID identifies the cell across moves, history and
+  reload. Each cell retains its own terrain recipe. A prop anchor uses the
+  parent relationship and a reference height. Extraction, navigation and
+  physics apply the current height delta to a temporary graph.
+- [World cells](../../../engine/scene/world_cells.h) rank regions by horizontal
+  distance from the focus to their world bounds, breaking ties by placement ID.
+  Admission charges the fine vertex and index bytes once per region. Its
+  descendants and foliage follow the owner's residency. Inactive placements
+  retain authored IDs and links. Source assets and the CPU section catalog
+  remain available for editing and republication. Render history follows the
+  normal scene replacement path. Static bodies are removed and recreated as
+  the active set changes.
 - Terrain foliage records contain durable instance IDs, mesh references and
   terrain-local positions. Publication resolves the terrain height and shares
   mesh resources. Holes suppress those instances without removing their

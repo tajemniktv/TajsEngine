@@ -27,10 +27,16 @@ struct TerrainSource {
     // triangles of the corresponding cell in row-major order.
     std::vector<std::uint8_t> cutout_cells{};
 
+    // Signed one-sample halo from adjacent region interiors, ordered -X, +X, -Z, +Z.
+    std::array<std::vector<float>, 4> halo{};
+    std::array<float, 2>              uv_origin_m{};
+
     bool operator==(TerrainSource const&) const = default;
 };
 
 enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope, Paint, Foliage, ErasePaint, EraseFoliage };
+
+enum class TerrainPaintChannel { Material, Tint, Roughness };
 
 using TerrainStrokePoint = std::array<float, 2U>;
 
@@ -48,6 +54,10 @@ struct TerrainBrush {
     float                                  target_height_m = 0.0F;
     std::optional<TerrainSlope>            slope{};
     float                                  paint_strength = .5F;
+    unsigned                               paint_layer = 0U;
+    TerrainPaintChannel                    paint_channel = TerrainPaintChannel::Material;
+    std::array<float, 3U>                  paint_tint{.5F, .5F, .5F};
+    float                                  paint_roughness = .25F;
     std::shared_ptr<core::RgbaImage const> mask{};
 };
 

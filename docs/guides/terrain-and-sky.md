@@ -4,6 +4,14 @@ Terrain and procedural sky are editable native asset recipes. Their generated
 products use the existing Static Mesh and Environment Texture paths, so the
 editor, renderer and saved Level agree on one asset identity.
 
+## Walk the Hillside sample
+
+Open [Hillside.tproject](../../projects/Hillside/Hillside.tproject). Its active
+camera faces the cave from the trail. Click **Walk**, use **WASD** and hold
+the right mouse button to look around. Follow the trail forward to walk from
+the heightfield onto the separate stone floor. The far end of the passage is
+under intact terrain. Press **Escape** to return to editing.
+
 ## Terrain workflow
 
 Use **Add → Terrain** in the hierarchy to create a terrain asset and place it in
@@ -72,8 +80,15 @@ same opening reaches picking, raster, rays and mesh-triangle collision.
 When changing the grid resolution, the new cell centers sample the old cutout
 map. For a completely cut terrain, select it in the Outliner before filling.
 
-Choose a **Paint material** in the terrain asset inspector. Select **Paint**
-in the Level viewport and drag to apply it. Control-drag erases paint.
+Choose up to two paint materials in the terrain asset inspector and select a layer.
+Select **Paint** and the layer in the Level viewport, then drag to apply it.
+Control-drag erases paint. Swap layer order in the asset inspector. Later layers
+blend over earlier layers. Enable slope blend on a layer and set start and end
+angles to derive its weight from terrain slope. Painting and erasing create
+local overrides without modifying the automatic slope settings. Select **Tint**
+or **Roughness** in the paint toolbar to paint those channels independently of
+material weights. Tint multiplies the linear surface color; roughness is a
+signed offset. Control-drag restores the selected channel to neutral.
 The shared mask blends base color, roughness, metallic, and shading normals.
 The original surface still owns coverage and optical boundary settings.
 Paint is shared by every placement of the terrain, with the same preview,
@@ -83,7 +98,8 @@ Use **Import weights** in the terrain asset to replace the paint with a
 grayscale image. Black selects the base material and white selects the paint
 material. The input resamples to the existing paint grid and the change is
 undoable. **Export weights** writes the linear values to a single-channel
-OpenEXR image.
+OpenEXR image. With slope blending enabled, weight exchange uses the manual
+weight map; importing makes it a full-surface override of the automatic blend.
 
 For sculpting and material painting, use **Round brush** to choose a project
 texture as the brush shape. The texture's luminance and alpha scale the dab
@@ -117,6 +133,50 @@ the ordinary `surface` slot, initially assigned to the project's Default Surface
 Terrain uses ordinary indexed geometry in raster, VisBuffer, ray visibility,
 path transport, picking, shadows and shared mesh-triangle collision geometry.
 
+### Regions and props
+
+Set the terrain dimensions first. Select its Scene placement, open the Static
+Mesh component and choose **Add region**. Enter an X, Z offset in whole cells.
+For example, `1, 0` adds a neighbor to the right and `0, -3` leaves a gap.
+The first addition creates a common parent that retains the original placement.
+Transform the parent to move, rotate or scale the landscape as a unit.
+Each region must fit the 32 MiB geometry budget. A 513 × 513 heightfield
+with 64 cells per chunk fits. Reduce the sample count before adding larger
+meshes to a grid.
+Use **Move region** for a relative grid move and delete the selected entity
+to remove its region. The underlying mesh asset remains in Content.
+
+Each region has its own asset. Open it for signed EXR exchange or baking.
+Adjacent regions share border samples and one extra row for shading normals.
+Import changes the selected region and matching borders. New and moved
+regions inherit existing borders. Height resolution, material order and slope
+settings apply across the grid. Sculpt, paint and scatter foliage across
+neighbors with one stroke. Undo restores the whole operation.
+
+To make a prop follow height changes, place its origin above a solid terrain
+cell. In its Static Mesh component, choose **Anchor to terrain** and select
+the placement. The prop becomes a child of that region and keeps its vertical
+offset in terrain-local metres. Over a cutout the prop uses its original local
+pose until the surface returns. **Detach from terrain** keeps the displayed
+world pose. Deleting the terrain promotes the prop with its authored pose.
+Foliage instead disappears over cutouts.
+
+### Navigation
+
+**Nav…** sets the lower and upper XYZ limits of the bake, cell size, agent
+height, radius, step and maximum slope. Enter world metres and degrees.
+The grid accepts up to 256 columns on each axis. Turn on shared triangle
+collision for the terrain and cave. Separate floor and roof triangles allow
+walkable ground at more than one height. Select an obstacle and click
+**Exclude** to remove its bounds from navigation. **Clear** removes exclusions.
+Exclusions limit routing, while physical walls require colliders.
+
+**Bake** refreshes the saved navigation samples. Save the Scene to persist
+them. After changing collision or heights, **Walk** checks the inputs and
+refreshes stale navigation in the walking session. Use **Bake** again before
+saving to replace the stored version. Walk starts at the current viewport
+camera, with feet 90% of the agent height below the eye.
+
 ### Chunks and camera LOD
 
 The source remains one editable heightfield with 2–1025 samples per axis. It is
@@ -148,11 +208,13 @@ camera and viewport extent. Picking and mesh-triangle collision always retain
 the authored fine meshes. Independent **Path Reference** explicitly restores
 full geometry; ordinary path transport follows the live LOD policy.
 
-All source samples and derived chunk levels remain resident on the CPU. This is
-camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
-rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
-hysteresis. Terrain supports one painted overlay. Additional paint layers,
-automatic slope texturing, erosion and foliage wind remain future work.
+The live view and physics select nearby World cells under a 32 MiB budget
+for fine terrain vertices and indices. The budget excludes the CPU authoring
+catalog, textures, foliage, props and acceleration structures. All source
+samples and derived chunk levels remain in the catalog. Cell and LOD changes
+can rebuild GPU geometry and ray acceleration. There is no geomorphing or
+hysteresis. Terrain supports two painted overlays. Erosion and foliage wind
+remain future work.
 
 ## Sky workflow
 
@@ -331,6 +393,32 @@ It checks viewport and inspector-map pointer capture across presented frames,
 live 3D preview, one-step Undo/Redo, Escape and capture cancellation, LOD and sky
 controls, native save/reopen and preservation of unrelated documents. Omit
 `--hardware` to use WARP.
+
+### Outdoor scene checks
+
+Run these editor workflows with the Development executable. They use isolated
+profiles and disposable projects. The region workflow also opens a copy of
+the checked-in Hillside sample.
+
+```powershell
+$engine = "cmake-build-clang-development/TajsEngine.exe"
+python tests/workflows/terrain_regions_editor.py $engine --hardware
+python tests/workflows/navigation_authoring.py $engine --hardware
+```
+
+The native CPU gate includes `SceneOutdoor`, `SceneNavigation` and
+`PhysicsWorld`. The three-region residency test sets a 402,504-byte limit
+for one uncut 65 × 65 region, moves the camera to its neighbor and returns.
+It checks visible selection, unloaded picking, prop residency and border
+normals. A separate physics test drops characters on a loaded cell, after
+eviction and again after reloading. The cave test reopens the project, checks
+routes both ways and walks a character 20 metres into the passage and back.
+
+`RendererOutdoorHardware` exercises both regions and foliage in raster,
+visibility-buffer and software primary views. It then admits one region at
+a time and checks surface IDs after each change. `RendererTerrainGpu` checks
+LOD changes and history. `RendererMaterialExtensionsGpu` checks material
+agreement across rendering paths.
 
 ### Recorded terrain/editor verification — 2026-12-08
 

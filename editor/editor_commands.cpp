@@ -31,6 +31,7 @@ constexpr std::array commands{
     EditorCommand{.action = ToggleViewportFocus, .id = "toggle-viewport-focus", .label = L"Focus", .shortcut = KeyChord{.key = VK_F11}},
     EditorCommand{.action = Capture, .id = "capture", .label = L"Save Snapshot PNG", .shortcut = KeyChord{.key = VK_F12}},
     EditorCommand{.action = CaptureConverged, .id = "capture-converged", .label = L"Export Converged PNG…"},
+    EditorCommand{.action = ToggleWalking, .id = "toggle-walking", .label = L"Walk", .scope = ShortcutScope::Viewport},
     EditorCommand{.action = SelectTool,
                   .id = "select-tool",
                   .label = L"Select tool",

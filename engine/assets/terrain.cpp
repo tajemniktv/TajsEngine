@@ -61,6 +61,18 @@ void validate_terrain(TerrainSource const& source) {
         !std::ranges::all_of(source.heights, [](float value) { return std::isfinite(value) && std::abs(value) <= 10'000.0F; })) {
         throw std::invalid_argument("Terrain dimensions and heights must be finite and within supported scene ranges.");
     }
+    for (unsigned side = 0; side < 4; ++side) {
+        auto const& edge = source.halo[side];
+        if (!edge.empty() && (edge.size() != (side < 2 ? source.rows : source.columns) ||
+                              !std::ranges::all_of(edge, [](float value) { return std::isfinite(value) && std::abs(value) <= 10000.F; }))) {
+            throw std::invalid_argument("Invalid terrain region border.");
+        }
+    }
+    for (float origin : source.uv_origin_m) {
+        if (!std::isfinite(origin) || std::abs(origin) > 4.e9F) {
+            throw std::invalid_argument("Invalid terrain texture origin.");
+        }
+    }
     if (!source.cutout_cells.empty() && (source.cutout_cells.size() != static_cast<std::size_t>(source.columns - 1U) * (source.rows - 1U) ||
                                          !std::ranges::all_of(source.cutout_cells, [](auto cell) { return cell <= 1U; }))) {
         throw std::invalid_argument("A terrain cutout map needs one binary value per cell.");
@@ -70,6 +82,7 @@ void validate_terrain(TerrainSource const& source) {
 TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsigned rows) {
     validate_terrain(source);
     TerrainSource result = source;
+    result.halo = {};
     result.columns = columns;
     result.rows = rows;
     result.heights.clear();
@@ -426,7 +439,9 @@ bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source
     }
     std::vector<float> work(count, 0.F);
     std::ranges::copy(paint.weights, work.begin());
-    float const amount = (brush.mode == TerrainBrushMode::Paint ? 255.F : -255.F) * brush.paint_strength;
+    float const        amount = (brush.mode == TerrainBrushMode::Paint ? 255.F : -255.F) * brush.paint_strength;
+    std::vector<float> coverage(count, 0.F);
+    std::ranges::copy(paint.override_weights, coverage.begin());
     for (auto const& point : dabs) {
         auto dab = brush;
         dab.x_m = point[0];
@@ -441,8 +456,17 @@ bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source
                 double const dz = (static_cast<double>(z) / (grid.rows - 1U) - .5) * grid.depth_m - dab.z_m;
                 auto const   distance2 = (dx * dx + dz * dz) / (static_cast<double>(brush.radius_m) * brush.radius_m);
                 auto const   falloff = std::max(0.0, 1.0 - distance2);
-                work[static_cast<std::size_t>(z) * grid.columns + x] +=
-                    amount * static_cast<float>(falloff * falloff) * brush_mask_weight(brush, dx, dz);
+                auto const   index = static_cast<std::size_t>(z) * grid.columns + x;
+                auto const   influence = brush.paint_strength * static_cast<float>(falloff * falloff) * brush_mask_weight(brush, dx, dz);
+                if (paint.slope_enabled && influence > 0.F) {
+                    float const old_alpha = coverage[index] / 255.F;
+                    float const new_alpha = old_alpha + influence * (1.F - old_alpha);
+                    float const target = brush.mode == TerrainBrushMode::Paint ? 255.F : 0.F;
+                    work[index] = new_alpha > 0.F ? (work[index] * old_alpha * (1.F - influence) + target * influence) / new_alpha : 0.F;
+                    coverage[index] = 255.F * new_alpha;
+                } else if (!paint.slope_enabled) {
+                    work[index] += amount * static_cast<float>(falloff * falloff) * brush_mask_weight(brush, dx, dz);
+                }
             }
         }
     }
@@ -452,12 +476,21 @@ bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source
     if (std::ranges::none_of(weights, [](auto value) { return value != 0; })) {
         weights.clear();
     }
-    if (weights == paint.weights) {
+    std::vector<std::uint8_t> overrides;
+    if (paint.slope_enabled) {
+        overrides.resize(count);
+        std::ranges::transform(coverage, overrides.begin(),
+                               [](float v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.F, 255.F))); });
+        if (std::ranges::none_of(overrides, [](auto v) { return v != 0U; }))
+            overrides.clear();
+    }
+    if (weights == paint.weights && overrides == paint.override_weights) {
         return false;
     }
     auto next = paint;
     next.weights = std::move(weights);
-    rebuild_painted_mesh_mask(next);
+    next.override_weights = std::move(overrides);
+    rebuild_painted_mesh_mask(next, &source);
     paint = std::move(next);
     return true;
 }

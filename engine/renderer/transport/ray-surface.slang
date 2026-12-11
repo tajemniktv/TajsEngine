@@ -152,12 +152,15 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     const float2 packed = ray_surface_texture(source.textures.y, hit).gb;
     const GpuAdvancedMaterial advanced = advanced_materials[hit.instance];
     const MaskedSurfaceSample overlay = sample_masked_surface(advanced, float4(hit.uv0, hit.uv1), true);
-    const float3 color = lerp(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb,
-            overlay.color, overlay.weight) * hit.vertex_color.rgb;
+    const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced, float4(hit.uv0, hit.uv1), true);
+    const float4 modifiers = sample_paint_modifiers(advanced, float4(hit.uv0, hit.uv1), true);
+    const float3 color = modifiers.rgb * lerp(lerp(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb,
+            overlay.color, overlay.weight), overlay2.color, overlay2.weight) * hit.vertex_color.rgb;
     const float2 base_factors = material_uses_specular_glossiness(advanced) ?
             float2(1.0 - saturate(advanced.anisotropy_glossiness.z * ray_surface_texture(advanced.maps.w, hit).a), 0.0) :
             saturate(source.material_factors.xy * packed);
-    const float2 factors = lerp(base_factors, overlay.roughness_metallic, overlay.weight);
+    float2 factors = lerp(lerp(base_factors, overlay.roughness_metallic, overlay.weight), overlay2.roughness_metallic, overlay2.weight);
+    factors.x = paint_roughness(factors.x, modifiers.a);
     material.geometric_normal = dot(hit.geometric_normal,
             view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
     const float3 surface_normal = ray_surface_bump(hit, ray_surface_normal(hit, material.geometric_normal), advanced);
@@ -167,6 +170,11 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     {
         const float3 mapped = ray_surface_map(hit, surface_normal, advanced.masked_maps.w, advanced.masked_factors.y, true);
         normal = blend_masked_normal(normal, mapped, overlay.weight);
+    }
+    if (advanced.masked2_maps.x != 0u)
+    {
+        const float3 mapped = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true);
+        normal = blend_masked_normal(normal, mapped, overlay2.weight);
     }
     if (dot(normal, view) <= 0.0 || dot(normal, material.geometric_normal) <= 0.0)
     {

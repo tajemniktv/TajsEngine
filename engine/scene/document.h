@@ -9,11 +9,6 @@ struct MeshAsset;
 namespace tajs::scene {
 using LevelDocument = SceneDocument;
 
-struct Bounds {
-    DirectX::XMFLOAT3 min;
-    DirectX::XMFLOAT3 max;
-};
-
 LevelDocument create_default_level(Camera camera = {});
 void remove_entity(LevelDocument& document, EntityId entity);
 void validate_level_foliage(LevelDocument const& document);

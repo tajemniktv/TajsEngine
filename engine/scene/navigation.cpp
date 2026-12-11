@@ -2,9 +2,12 @@
 
 #include "engine/assets/asset_database.h"
 #include "engine/scene/composition.h"
+#include "engine/scene/world_cells.h"
+#include "engine/entity_graph/native_graph_json.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <queue>
@@ -21,6 +24,16 @@ constexpr auto maximum_columns_per_axis = 256U;
 constexpr auto maximum_raster_samples = 8'000'000U;
 constexpr auto maximum_column_hits = 128U;
 constexpr auto floor_tolerance = .0001F;
+
+NavigationSettings settings_without_bake(NavigationSettings const& settings) {
+    return {.bounds = settings.bounds,
+            .cell_m = settings.cell_m,
+            .agent_height_m = settings.agent_height_m,
+            .agent_radius_m = settings.agent_radius_m,
+            .step_m = settings.step_m,
+            .slope_degrees = settings.slope_degrees,
+            .exclusions = settings.exclusions};
+}
 
 bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
 
@@ -67,6 +80,12 @@ Grid make_grid(NavigationSettings const& settings) {
     double const rows = std::ceil((static_cast<double>(high.z) - low.z) / settings.cell_m);
     if (columns > maximum_columns_per_axis || rows > maximum_columns_per_axis) {
         throw std::invalid_argument("Navigation prototype supports up to 256 columns per axis. Use smaller bounds or a larger cell size.");
+    }
+    if (settings.exclusions.size() > 4096U || std::ranges::any_of(settings.exclusions, [](Bounds const& area) {
+            return !finite(area.min) || !finite(area.max) || area.min.x >= area.max.x || area.min.y >= area.max.y ||
+                   area.min.z >= area.max.z;
+        })) {
+        throw std::invalid_argument("Navigation exclusion volumes must have finite, increasing bounds.");
     }
     return {settings, static_cast<unsigned>(columns), static_cast<unsigned>(rows)};
 }
@@ -302,8 +321,9 @@ template <typename Add> void append_floors(Column& column, NavigationSettings co
 } // namespace
 
 NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings) {
-    auto const      grid = make_grid(settings);
-    auto const      resolved = resolve_compositions(level, database);
+    auto const grid = make_grid(settings);
+    auto       resolved = resolve_compositions(level, database);
+    evaluate_terrain_anchors(resolved.graph, database);
     auto const&     graph = resolved.graph;
     auto const      transforms = validate_graph(graph);
     CollisionRaster raster(grid);
@@ -312,17 +332,123 @@ NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatab
     }
 
     NavigationSurface result;
-    result.settings_ = settings;
+    result.settings_ = settings_without_bake(settings);
     result.columns_ = grid.columns;
     result.rows_ = grid.rows;
     result.column_starts_.reserve(raster.columns().size() + 1U);
     for (std::size_t i = 0; i < raster.columns().size(); ++i) {
         result.column_starts_.push_back(static_cast<std::uint32_t>(result.samples_.size()));
-        append_floors(raster.columns()[i], settings,
-                      [&](float floor) { result.samples_.push_back({static_cast<std::uint32_t>(i), floor}); });
+        auto const point = grid.center(static_cast<unsigned>(i) % grid.columns, static_cast<unsigned>(i) / grid.columns);
+        append_floors(raster.columns()[i], settings, [&](float floor) {
+            if (std::ranges::none_of(settings.exclusions, [&](Bounds const& area) {
+                    return point.x >= area.min.x && point.x <= area.max.x && point.y >= area.min.z && point.y <= area.max.z &&
+                           floor >= area.min.y && floor <= area.max.y;
+                })) {
+                result.samples_.push_back({static_cast<std::uint32_t>(i), floor});
+            }
+        });
     }
     result.column_starts_.push_back(static_cast<std::uint32_t>(result.samples_.size()));
     return result;
+}
+
+namespace {
+class SourceHash {
+public:
+    void byte(std::uint8_t b) { value_ = (value_ ^ b) * 1099511628211ULL; }
+    void integer(std::uint64_t value) {
+        for (unsigned i = 0; i != 8; ++i)
+            byte(static_cast<std::uint8_t>(value >> (i * 8)));
+    }
+    void number(float value) { integer(std::bit_cast<std::uint32_t>(value)); }
+    void text(std::string const& value) {
+        integer(value.size());
+        for (unsigned char c : value)
+            byte(c);
+    }
+    [[nodiscard]] std::uint64_t value() const { return value_; }
+
+private:
+    std::uint64_t value_ = 14695981039346656037ULL;
+};
+
+std::uint64_t navigation_source_key(LevelDocument const& level, assets::AssetDatabase const& database) {
+    auto resolved = resolve_compositions(level, database);
+    evaluate_terrain_anchors(resolved.graph, database);
+    SourceHash hash;
+    // Bump this when raster semantics change so persisted samples cannot be
+    // mistaken for a bake produced by the new algorithm.
+    hash.text("navigation-raster-v1");
+    hash.text(native_graph_json::encode(resolved.graph).dump());
+    SceneDocument settings;
+    settings.navigation = settings_without_bake(*level.navigation);
+    hash.text(native_graph_json::encode_scene_settings(settings).dump());
+    for (auto const id : resolved.graph.entities()) {
+        auto const* placement = resolved.graph.try_get<StaticMeshComponent>(id);
+        auto const* collider = resolved.graph.try_get<ColliderComponent>(id);
+        auto const  asset_id = collider && collider->kind == ColliderComponent::Kind::Mesh ? collider->mesh
+                               : placement                                                 ? placement->mesh
+                                                                                           : assets::AssetId{};
+        auto const* record = asset_id ? database.find(asset_id) : nullptr;
+        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        hash.integer(id);
+        if (!asset) {
+            hash.integer(0);
+            continue;
+        }
+        hash.integer(1);
+        hash.integer(static_cast<unsigned>(asset->collision));
+        hash.number(asset->collision_padding_m);
+        hash.integer(asset->primitives.size());
+        for (auto const& primitive : asset->primitives) {
+            auto const& mesh = *primitive.mesh;
+            hash.integer(static_cast<unsigned>(mesh.topology));
+            hash.integer(mesh.vertices.size());
+            for (auto const& vertex : mesh.vertices) {
+                hash.number(vertex.position.x);
+                hash.number(vertex.position.y);
+                hash.number(vertex.position.z);
+            }
+            hash.integer(mesh.indices.size());
+            for (auto index : mesh.indices)
+                hash.integer(index);
+            for (auto value : {mesh.min.x, mesh.min.y, mesh.min.z, mesh.max.x, mesh.max.y, mesh.max.z})
+                hash.number(value);
+        }
+    }
+    return hash.value();
+}
+} // namespace
+
+NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database) {
+    if (!level.navigation)
+        throw std::invalid_argument("The Level has no authored navigation settings.");
+    auto const        grid = make_grid(*level.navigation);
+    auto const        key = navigation_source_key(level, database);
+    auto const&       cached = level.navigation->bake;
+    std::size_t const columns = static_cast<std::size_t>(grid.columns) * grid.rows;
+    if (cached && cached->source_key == key && cached->column_starts.size() == columns + 1U && cached->column_starts.front() == 0U &&
+        cached->column_starts.back() == cached->heights.size() && std::ranges::is_sorted(cached->column_starts) &&
+        std::ranges::all_of(cached->heights, [](float height) { return std::isfinite(height); })) {
+        NavigationSurface surface;
+        surface.settings_ = settings_without_bake(*level.navigation);
+        surface.columns_ = grid.columns;
+        surface.rows_ = grid.rows;
+        surface.column_starts_ = cached->column_starts;
+        surface.samples_.reserve(cached->heights.size());
+        for (std::size_t column = 0; column < columns; ++column) {
+            for (auto i = cached->column_starts[column]; i < cached->column_starts[column + 1U]; ++i)
+                surface.samples_.push_back({static_cast<std::uint32_t>(column), cached->heights[i]});
+        }
+        return surface;
+    }
+    auto           surface = bake_navigation(level, database, *level.navigation);
+    NavigationBake bake{.source_key = key, .column_starts = surface.column_starts_};
+    bake.heights.reserve(surface.samples_.size());
+    for (auto const& sample : surface.samples_)
+        bake.heights.push_back(sample.height);
+    level.navigation->bake = std::move(bake);
+    return surface;
 }
 
 std::vector<XMFLOAT3> NavigationSurface::path(XMFLOAT3 start, XMFLOAT3 goal) const {

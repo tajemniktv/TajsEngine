@@ -135,16 +135,39 @@ void check_payload(AssetPayload const& payload) {
     std::visit(
         []<class T>(T const& asset) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-                if (auto const& paint = asset.paint) {
-                    if (!paint->material || paint->columns < 2U || paint->rows < 2U || paint->columns > 1025U || paint->rows > 1025U ||
-                        (paint->weights.empty()
-                             ? static_cast<bool>(paint->mask)
-                             : !paint->mask || paint->weights.size() != static_cast<std::size_t>(paint->columns) * paint->rows) ||
+                auto const validate_paint = [&](PaintedMeshSurface const* paint) {
+                    if ((paint->slope_enabled && !asset.terrain) || !paint->material || paint->columns < 2U || paint->rows < 2U ||
+                        paint->columns > 1025U || paint->rows > 1025U ||
+                        (!paint->weights.empty() && paint->weights.size() != static_cast<std::size_t>(paint->columns) * paint->rows) ||
+                        (!paint->override_weights.empty() &&
+                         paint->override_weights.size() != static_cast<std::size_t>(paint->columns) * paint->rows) ||
+                        !(paint->slope_low_degrees >= 0.F && paint->slope_high_degrees <= 90.F &&
+                          paint->slope_low_degrees < paint->slope_high_degrees) ||
+                        (!paint->slope_enabled && (paint->weights.empty() != !paint->mask)) ||
                         std::ranges::any_of(asset.primitives, [](auto const& primitive) {
                             return !primitive.mesh || (primitive.mesh->texcoord_mask & 2U) == 0U;
                         })) {
                         throw std::invalid_argument("A painted mesh needs a material, valid weights and UV1.");
                     }
+                };
+                if (asset.paint)
+                    validate_paint(&*asset.paint);
+                for (auto const& paint : asset.paint_layers)
+                    validate_paint(&paint);
+                if (asset.paint_layers.size() > 1U) {
+                    throw std::invalid_argument("A painted mesh supports at most two overlay layers.");
+                }
+                if (!asset.paint && !asset.paint_layers.empty()) {
+                    throw std::invalid_argument("Additional paint layers require a first layer.");
+                }
+                if (auto const& modifiers = asset.paint_modifiers) {
+                    if (modifiers->columns < 2U || modifiers->rows < 2U || modifiers->columns > 1025U || modifiers->rows > 1025U ||
+                        (!modifiers->rgba.empty() &&
+                         modifiers->rgba.size() != static_cast<std::size_t>(modifiers->columns) * modifiers->rows * 4U) ||
+                        (modifiers->rgba.empty() != !modifiers->image) || std::ranges::any_of(asset.primitives, [](auto const& primitive) {
+                            return !primitive.mesh || (primitive.mesh->texcoord_mask & 2U) == 0U;
+                        }))
+                        throw std::invalid_argument("A painted modifier map needs a valid grid and UV1.");
                 }
                 if (asset.terrain) {
                     validate_terrain(*asset.terrain);
@@ -303,6 +326,11 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         if (mesh->paint && !is_material(require_input(mesh->paint->material))) {
             throw std::invalid_argument("A painted mesh layer must reference a material or material instance.");
         }
+        for (auto const& layer : mesh->paint_layers) {
+            if (!is_material(require_input(layer.material))) {
+                throw std::invalid_argument("A painted mesh layer must reference a material or material instance.");
+            }
+        }
         for (auto const& slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
                 throw std::invalid_argument("A mesh slot must reference a material or material instance.");
@@ -453,13 +481,73 @@ std::uint64_t next_revision(std::uint64_t const current) {
 }
 } // namespace
 
-void rebuild_painted_mesh_mask(PaintedMeshSurface& paint) {
-    if (paint.weights.empty()) {
-        paint.mask.reset();
-    } else {
-        paint.mask =
-            std::make_shared<ImageAsset const>(ImageAsset{platform::encode_grayscale_tga({paint.columns, paint.rows}, paint.weights)});
+std::vector<std::uint8_t> terrain_paint_effective_weights(PaintedMeshSurface const& paint, TerrainSource const* terrain) {
+    auto       weights = paint.weights;
+    auto const size = static_cast<std::size_t>(paint.columns) * paint.rows;
+    if (paint.columns < 2U || paint.rows < 2U || (!paint.weights.empty() && paint.weights.size() != size) ||
+        (!paint.override_weights.empty() && paint.override_weights.size() != size) ||
+        !(paint.slope_low_degrees >= 0.F && paint.slope_high_degrees <= 90.F && paint.slope_low_degrees < paint.slope_high_degrees))
+        throw std::invalid_argument("Invalid terrain paint grid or slope thresholds.");
+    if (paint.slope_enabled && terrain) {
+        auto const count = static_cast<std::size_t>(paint.columns) * paint.rows;
+        weights.resize(count);
+        auto const height = [&](unsigned x, unsigned z) {
+            return terrain->heights.empty()
+                       ? 0.F
+                       : terrain->heights[static_cast<std::size_t>(z) * terrain->columns + x] * terrain->height_scale_m;
+        };
+        for (unsigned z = 0; z < paint.rows; ++z) {
+            for (unsigned x = 0; x < paint.columns; ++x) {
+                unsigned const tx =
+                    static_cast<unsigned>(std::lround(static_cast<double>(x) * (terrain->columns - 1U) / (paint.columns - 1U)));
+                unsigned const tz = static_cast<unsigned>(std::lround(static_cast<double>(z) * (terrain->rows - 1U) / (paint.rows - 1U)));
+                auto const     left = tx == 0 ? 0U : tx - 1U, right = std::min(tx + 1U, terrain->columns - 1U);
+                auto const     top = tz == 0 ? 0U : tz - 1U, bottom = std::min(tz + 1U, terrain->rows - 1U);
+                auto const     derivative = [&](unsigned side, unsigned index, bool first, bool last, float low, float high, float step) {
+                    if (first && !terrain->halo[side].empty()) {
+                        low = terrain->halo[side][index] * terrain->height_scale_m;
+                        first = false;
+                    }
+                    if (last && !terrain->halo[side + 1U].empty()) {
+                        high = terrain->halo[side + 1U][index] * terrain->height_scale_m;
+                        last = false;
+                    }
+                    return (high - low) / ((first || last ? 1.F : 2.F) * step);
+                };
+                float const dx = derivative(0U, tz, left == tx, right == tx, height(left, tz), height(right, tz),
+                                            terrain->width_m / (terrain->columns - 1U));
+                float const dz = derivative(2U, tx, top == tz, bottom == tz, height(tx, top), height(tx, bottom),
+                                            terrain->depth_m / (terrain->rows - 1U));
+                float const degrees = std::atan(std::hypot(dx, dz)) * (180.F / 3.14159265358979323846F);
+                float const t =
+                    std::clamp((degrees - paint.slope_low_degrees) / (paint.slope_high_degrees - paint.slope_low_degrees), 0.F, 1.F);
+                float const automatic = t * t * (3.F - 2.F * t);
+                auto const  i = static_cast<std::size_t>(z) * paint.columns + x;
+                float const alpha = paint.override_weights.empty() ? 0.F : paint.override_weights[i] / 255.F;
+                float const manual = paint.weights.empty() ? 0.F : paint.weights[i] / 255.F;
+                weights[i] = static_cast<std::uint8_t>(std::lround(255.F * (automatic * (1.F - alpha) + manual * alpha)));
+            }
+        }
+        if (std::ranges::none_of(weights, [](auto v) { return v != 0U; }))
+            weights.clear();
     }
+    return weights;
+}
+
+void rebuild_painted_mesh_mask(PaintedMeshSurface& paint, TerrainSource const* terrain) {
+    auto const weights = terrain_paint_effective_weights(paint, terrain);
+    if (weights.empty())
+        paint.mask.reset();
+    else
+        paint.mask = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_grayscale_tga({paint.columns, paint.rows}, weights)});
+}
+
+void rebuild_painted_mesh_modifiers(PaintedMeshModifiers& modifiers) {
+    if (modifiers.rgba.empty())
+        modifiers.image.reset();
+    else
+        modifiers.image =
+            std::make_shared<ImageAsset const>(ImageAsset{platform::encode_rgba_tga({modifiers.columns, modifiers.rows}, modifiers.rgba)});
 }
 
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset) {
@@ -568,6 +656,8 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         if (mesh->paint) {
             ids.push_back(mesh->paint->material);
         }
+        for (auto const& layer : mesh->paint_layers)
+            ids.push_back(layer.material);
         for (auto const& slot : mesh->slots) {
             ids.push_back(slot.material);
         }

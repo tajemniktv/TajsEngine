@@ -293,6 +293,30 @@ void verify_materials(renderer::Renderer& viewer) {
                 "Masked substrate normals use the weighted overlay tangent frame in every primary provider.");
     }
 
+    auto const first_overlay_material = material;
+    material.masked_layer2 =
+        assets::MaskedSurfaceLayer{.mask = {.image = texel({128, 0, 0, 255})}, .color = {.9F, .1F, .3F}, .roughness = .4F, .metallic = .2F};
+    material.paint_modifiers = {.image = texel({128, 192, 255, 160}), .color_space = assets::TextureColorSpace::Linear};
+    Rgb const  composed{std::lerp(wanted[0], .9, weight) * (128.0 / 255.0), std::lerp(wanted[1], .1, weight) * (192.0 / 255.0),
+                        std::lerp(wanted[2], .3, weight)};
+    auto const composed_roughness = std::min(1.0, std::lerp(blended_roughness, .4, weight) + 32.0 / 127.0);
+    static_cast<void>(test::publish(viewer, world, true));
+    for (auto const& mode : provider_modes) {
+        viewer.draw(world.camera, mode);
+        auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
+                                                                                                  : renderer::Output::Lighting;
+        expect(center(viewer.capture_linear(output)), composed, .006, "Ordered overlays and independent tint agree across providers");
+    }
+    for (auto mode : std::span(provider_modes).first(3)) {
+        mode.output = renderer::Output::Normals;
+        viewer.draw(world.camera, mode);
+        auto const linear = viewer.capture_linear(mode.output);
+        auto const pixel = (static_cast<std::size_t>(height / 2U) * width + width / 2U) * 4U;
+        require(std::abs(linear.pixels[pixel + 3U] - composed_roughness) < .006,
+                "Independent roughness modification follows both overlays across primary providers.");
+    }
+    material = first_overlay_material;
+
     // Aim the specular half vector near the blended normal. At one bounce the
     // direct-light response exposes the normal and both metallic-roughness factors.
     world.lights.front().properties.direction = {1.F, 0.F, -1.F};

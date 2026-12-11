@@ -337,6 +337,116 @@ void native_and_history(std::filesystem::path const& root) {
                 !apply_asset_edit(cut_catalog, import_weights).changed,
             "The EXR weight map must restore the exact paint bytes without rebuilding terrain or republishing identical weights.");
 
+    MaterialAsset sand_material;
+    sand_material.surface.base_color = {.8F, .6F, .3F};
+    auto const sand = cut_catalog.create("Sand", std::move(sand_material));
+    apply_asset_edit(cut_catalog, {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = id, .reference = sand, .property = "1"});
+    paint.terrain_brush->mode = TerrainBrushMode::Paint;
+    paint.terrain_brush->paint_layer = 1U;
+    require(apply_asset_edit(cut_catalog, paint).changed, "The second overlay must accept independent paint.");
+    auto const* layered = cut_catalog.find(id)->get<StaticMeshAsset>();
+    auto const  first_weights = layered->paint->weights;
+    auto const  second_weights = layered->paint_layers.front().weights;
+    auto const  layered_json = encode_native_asset(*cut_catalog.find(id), directory);
+    auto const  layered_metadata = inspect_native_asset(layered_json);
+    require(std::ranges::contains(layered_metadata.dependencies, sand), "Additional overlay materials must remain native dependencies.");
+    auto const layered_record = decode_native_asset(layered_json, directory);
+    require(layered_record.get<StaticMeshAsset>()->paint_layers.front().weights == second_weights &&
+                layered_record.get<StaticMeshAsset>()->paint->weights == first_weights,
+            "Both ordered paint maps must survive native serialization.");
+    auto const second_image = directory / "Second paint weights.exr";
+    export_terrain_paint_weights(cut_catalog, id, second_image, 1U);
+    paint.terrain_brush->mode = TerrainBrushMode::ErasePaint;
+    require(apply_asset_edit(cut_catalog, paint).changed, "The selected second layer must erase independently.");
+    auto const second_name = second_image.u8string();
+    require(apply_asset_edit(cut_catalog, {.operation = AssetOperation::ImportTerrainPaintWeights,
+                                           .asset = id,
+                                           .property = "1",
+                                           .value = std::string(second_name.begin(), second_name.end())})
+                    .changed &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint_layers.front().weights == second_weights &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint->weights == first_weights,
+            "Second-layer EXR exchange must preserve the first layer.");
+    paint.terrain_brush->mode = TerrainBrushMode::Paint;
+    auto const layered_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    require(layered_world.sections.front().material.masked_layer2 && layered_world.sections.front().material.masked_layer2->color.x == .8F,
+            "The second overlay must reach the render material.");
+    auto const baked_layered_id =
+        apply_asset_edit(cut_catalog, {.operation = AssetOperation::BakeTerrainMesh, .asset = id, .value = "Layered bake"}).selected;
+    auto const* baked_layered = cut_catalog.find(baked_layered_id)->get<StaticMeshAsset>();
+    require(!baked_layered->terrain && baked_layered->paint_layers.front().weights == second_weights,
+            "Baking must preserve both overlays.");
+    apply_asset_edit(cut_catalog, {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = id, .property = "swap"});
+    layered = cut_catalog.find(id)->get<StaticMeshAsset>();
+    require(layered->paint->material == sand && layered->paint_layers.front().material == overlay &&
+                layered->paint->weights == second_weights && layered->paint_layers.front().weights == first_weights,
+            "Reordering must move each material together with its weights.");
+
+    apply_asset_edit(cut_catalog,
+                     {.operation = AssetOperation::SetTerrainParameter, .asset = id, .property = "paint0.slope_enabled", .value = "true"});
+    auto const slope_before = *cut_catalog.find(id)->get<StaticMeshAsset>()->paint;
+    auto const slope_source = *cut_catalog.find(id)->get<StaticMeshAsset>()->terrain;
+    auto       slope_changed = slope_source;
+    slope_changed.heights.resize(static_cast<std::size_t>(slope_changed.columns) * slope_changed.rows);
+    for (unsigned z = 0U; z < slope_changed.rows; ++z)
+        for (unsigned x = 0U; x < slope_changed.columns; ++x)
+            slope_changed.heights[static_cast<std::size_t>(z) * slope_changed.columns + x] = static_cast<float>(x);
+    auto const automatic_before = terrain_paint_effective_weights(slope_before, &slope_source);
+    auto const automatic_after = terrain_paint_effective_weights(slope_before, &slope_changed);
+    require(automatic_before != automatic_after && slope_before.weights == cut_catalog.find(id)->get<StaticMeshAsset>()->paint->weights,
+            "Changing the terrain slope must change automatic weights while retaining manual weights.");
+    auto const slope_reopened = decode_native_asset(encode_native_asset(*cut_catalog.find(id), directory), directory);
+    require(slope_reopened.get<StaticMeshAsset>()->paint->slope_enabled &&
+                slope_reopened.get<StaticMeshAsset>()->paint->override_weights == slope_before.override_weights,
+            "Slope settings and painted overrides must round-trip.");
+    auto const baked_slope_id =
+        apply_asset_edit(cut_catalog, {.operation = AssetOperation::BakeTerrainMesh, .asset = id, .value = "Slope bake"}).selected;
+    auto const* baked_slope = cut_catalog.find(baked_slope_id)->get<StaticMeshAsset>();
+    require(!baked_slope->paint->slope_enabled && baked_slope->paint->weights == automatic_before,
+            "Baking must freeze the evaluated slope mask.");
+
+    paint.terrain_brush->paint_channel = TerrainPaintChannel::Tint;
+    paint.terrain_brush->paint_tint = {.2F, .4F, .6F};
+    paint.terrain_brush->paint_strength = 1.F;
+    require(apply_asset_edit(cut_catalog, paint).changed, "Tint painting must create an independent modifier map.");
+    auto const tint = cut_catalog.find(id)->get<StaticMeshAsset>()->paint_modifiers->rgba;
+    auto const center = (8U * 17U + 10U) * 4U;
+    require(tint[center] == 51U && tint[center + 1U] == 102U && tint[center + 2U] == 153U && tint[center + 3U] == 128U,
+            "Tint painting must leave roughness neutral.");
+    paint.terrain_brush->paint_channel = TerrainPaintChannel::Roughness;
+    paint.terrain_brush->paint_roughness = .5F;
+    require(apply_asset_edit(cut_catalog, paint).changed, "Roughness painting must update its own channel.");
+    auto const modifiers = *cut_catalog.find(id)->get<StaticMeshAsset>()->paint_modifiers;
+    require(modifiers.rgba[center] == tint[center] && modifiers.rgba[center + 3U] == 192U, "Roughness painting must preserve tint.");
+    require(platform::decode_tga_image(modifiers.image->encoded).pixels == modifiers.rgba,
+            "The published linear texture must preserve all modifier channels.");
+    auto const modifiers_reopened = decode_native_asset(encode_native_asset(*cut_catalog.find(id), directory), directory);
+    require(modifiers_reopened.get<StaticMeshAsset>()->paint_modifiers->rgba == modifiers.rgba,
+            "Tint and roughness must round-trip in the native asset.");
+    auto const modifiers_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    require(modifiers_world.sections.front().material.paint_modifiers.image == modifiers.image,
+            "The modifier map must reach the shared render material.");
+    paint.terrain_brush->mode = TerrainBrushMode::ErasePaint;
+    require(apply_asset_edit(cut_catalog, paint).changed &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint_modifiers->rgba[center + 3U] == 128U &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint_modifiers->rgba[center] == tint[center],
+            "Erasing roughness must retain tint.");
+
+    session.commit({.database = std::make_shared<AssetDatabase>(cut_catalog)});
+    auto history_catalog = std::make_shared<AssetDatabase>(*session.database());
+    paint.terrain_brush->paint_channel = TerrainPaintChannel::Material;
+    paint.terrain_brush->paint_layer = 1U;
+    auto const prior_weights = history_catalog->find(id)->get<StaticMeshAsset>()->paint_layers.front().weights;
+    require(apply_asset_edit(*history_catalog, paint).changed, "The second overlay erase must form a history edit.");
+    auto const erased_weights = history_catalog->find(id)->get<StaticMeshAsset>()->paint_layers.front().weights;
+    session.commit({.database = std::move(history_catalog)});
+    session.restore(HistoryDirection::Undo);
+    require(session.database()->find(id)->get<StaticMeshAsset>()->paint_layers.front().weights == prior_weights,
+            "Undo must restore the selected overlay weights.");
+    session.restore(HistoryDirection::Redo);
+    require(session.database()->find(id)->get<StaticMeshAsset>()->paint_layers.front().weights == erased_weights,
+            "Redo must restore the selected overlay erase.");
+
     auto             foliage_level = *reopened.find_level(reopened_level)->document;
     auto const       plant = cut_catalog.create("Test plant", StaticMeshAsset{.primitives = {{.mesh = primitive_mesh(PrimitiveKind::Box)}},
                                                                               .slots = {{.name = "Plant", .material = {}}}});

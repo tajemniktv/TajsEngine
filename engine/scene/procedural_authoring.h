@@ -7,7 +7,8 @@ assets::AssetId create_terrain_asset(assets::AssetDatabase& database, std::strin
 assets::AssetId create_sky_asset(assets::AssetDatabase& database, std::string name);
 AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit const& edit);
 void export_terrain_heightmap(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path);
-void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path);
+void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path,
+                                  unsigned layer = 0U);
 struct TerrainFoliageStroke {
     EntityId                                    terrain;
     assets::AssetId                             mesh;

@@ -137,6 +137,9 @@ void Workspace::State::refresh_outliner() {
 }
 
 void Workspace::set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden) {
+    state_->navigation_settings = document.navigation;
+    if (state_->navigation_settings)
+        state_->navigation_settings->bake.reset();
     state_->active_camera_entity = document.active_camera;
     state_->active_environment_entity = document.active_environment;
     state_->active_sun_entity = document.active_sun;
@@ -237,6 +240,7 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
                               .name = std::move(title),
                               .glyph = glyph,
                               .hidden = hidden_in_viewport,
+                              .mesh = object.components.static_mesh ? object.components.static_mesh->mesh : assets::AssetId{},
                               .expandable = has_components || parents.contains(object.id)});
         for (auto const& descriptor : scene::component_descriptors) {
             if (!scene::has_component(object.components, descriptor.family)) {

@@ -5,9 +5,8 @@
 ## Current
 
 Native ECS worlds and copies exist, and animation data and scene playback have
-implemented paths. Collider and script components can hold authored data.
-These facts do not imply an implemented physics engine, game scripting runtime,
-or independent Play lifecycle.
+implemented paths. Collider and script components can hold authored data. A
+physics scene is available independently of a game scripting runtime.
 
 [`LevelSimulation`](../../../engine/runtime/level_simulation.h) owns the live
 Level, its tick counter, and pending fixed time on the host's calling thread.
@@ -22,6 +21,24 @@ once after each frame's fixed work and receive a read-only Level and timing
 state for presentation. A system exception faults the simulation. The host
 can inspect its state and must discard it before restarting.
 
+[`PhysicsWorld`](../../../engine/physics/physics_world.h) owns a transient Jolt
+5.3.0 scene and a copy of the asset catalog with shared immutable payloads.
+The host calls `step` once per fixed tick; no physics state is written to the
+authored Level. Gravity, dynamic boxes and a virtual capsule character use
+metres and seconds. Character positions denote the feet; the caller sets
+horizontal velocity before each step. Slope and stair limits are configurable.
+Static collision uses resolved, terrain-anchored entities, fine mesh triangles
+and terrain cutouts; authored primitive and bounds colliders are approximated
+by world-axis-aligned boxes, as in navigation. The cached World-cell selection
+adds or removes static bodies as the host moves the streaming focus. Its budget
+and reported residency are logical terrain mesh bytes, not total physics
+memory. Editing the source Level or assets requires constructing a new physics
+snapshot. The adapter exposes dynamic boxes, fixed joints, layer pair filters
+and box sensor enter/exit events for rigid bodies and virtual characters.
+Dynamic boxes stay awake so a sleeping body does not produce a false sensor
+exit. Character sensor contacts are discrete and may miss a very thin sensor
+crossed entirely between ticks. Dynamic body authoring is not yet exposed.
+
 The active sky clock advances from its playback origin using fixed elapsed
 time, preserving small increments between representable civil hours. A live
 clock edit or an active Environment change starts a new playback origin.
@@ -30,18 +47,21 @@ keeps its existing asynchronous publication path and can finish on a different
 frame from the simulation update. The editor's authoring preview owns its own
 scrubbing and playback.
 
-The CPU navigation prototype under [#150](https://github.com/tajemniktv/TajsEngine/issues/150)
-bakes an in-memory query surface for one bounded Level area. Mesh colliders use
+The CPU navigation prototype bakes a query surface for one bounded Level area. Mesh colliders use
 fine triangles, including authored terrain cutouts and vertical wall spans.
 An explicit Collider takes precedence over shared Static Mesh collision, which
 honors the placement's collision-enabled flag. A 2.5D grid keeps separate floor
 heights when a column has headroom, applies slope and step limits, and blocks
 cells whose footprints overlap the padded bounds of box, sphere, and bounds
 colliders.
-Results are cell-center waypoints. The bake and its queries run without
-starting the editor, graphics or physics. This prototype approximates
-obstacles at the grid resolution and has no persisted navigation regions
-or runtime agent controller.
+Results are cell-center waypoints. A Scene can store its bounds, agent
+dimensions and world-space exclusion volumes along with the baked samples.
+`ensure_navigation` checks the resolved graph, settings and collision mesh
+data before reusing those samples; changed inputs cause a rebuild. The editor
+offers settings, bake, exclusion of selected bounds, and a transient walking
+mode backed by physics. The bake and queries run without graphics or physics.
+This prototype approximates obstacles at grid resolution, supports at most 256
+columns per axis, and is not a general-purpose polygon navmesh or agent system.
 
 ## Intended
 
@@ -53,6 +73,6 @@ runs headlessly today. Application composes the host and Editor supplies Play
 controls. Stopping Play discards the live simulation, keeping authored files
 and authoring history separate.
 
-Future subsystems include gameplay and input actions, scripting, physics, audio,
+Future subsystems include gameplay and input actions, scripting, audio,
 and broader animation. Networking, replay files, and game-save formats remain
 design questions.

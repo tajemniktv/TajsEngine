@@ -224,6 +224,17 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
                 ? textures.binding(layer->normal_map, TextureColorSpace::Linear)
                 : 0U};
     }
+    if (auto const& layer = material.masked_layer2) {
+        result.masked2_color_roughness = {layer->color.x, layer->color.y, layer->color.z, layer->roughness};
+        result.masked2_factors = {layer->metallic, layer->normal_scale, 0.F, 0.F};
+        result.masked2_maps = {
+            textures.binding(layer->mask, TextureColorSpace::Linear), textures.binding(layer->color_map, TextureColorSpace::SRgb),
+            textures.binding(layer->metallic_roughness_map, TextureColorSpace::Linear),
+            instance.mesh->shading == assets::MeshShading::Surface && instance.mesh->topology == assets::MeshTopology::Triangles
+                ? textures.binding(layer->normal_map, TextureColorSpace::Linear)
+                : 0U};
+    }
+    result.paint_modifier_maps[0] = textures.binding(material.paint_modifiers, TextureColorSpace::Linear);
     return result;
 }
 } // namespace

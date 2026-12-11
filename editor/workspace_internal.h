@@ -114,6 +114,7 @@ struct Workspace::State {
         std::wstring    name;
         Icon            glyph = Icon::Group;
         bool            hidden = false;
+        assets::AssetId mesh{};
         std::string     component{};
         bool            expandable = false;
     };
@@ -312,16 +313,17 @@ struct Workspace::State {
     bool                               assets_busy = false;
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
-    std::wstring                       pipeline_status;
-    bool                               capture_pending = false;
-    bool                               pipeline_failed = false;
-    platform::SystemLoad               system_load;
-    renderer::FrameOptions             frame;
-    scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
-    std::vector<DocumentTab>           document_tabs;
-    ViewId                             active_view = 0;
-    bool                               detached_document = false;
-    LevelDocumentViewState             empty_level_view;
+    std::optional<scene::NavigationSettings>     navigation_settings;
+    std::wstring                                 pipeline_status;
+    bool                                         capture_pending = false;
+    bool                                         pipeline_failed = false;
+    platform::SystemLoad                         system_load;
+    renderer::FrameOptions                       frame;
+    scene::EntityId                              active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
+    std::vector<DocumentTab>                     document_tabs;
+    ViewId                                       active_view = 0;
+    bool                                         detached_document = false;
+    LevelDocumentViewState                       empty_level_view;
     std::shared_ptr<assets::AssetDatabase const> asset_catalog;
     [[nodiscard]] assets::AssetDatabase const& native_assets() const;
     struct TextureMetadata {

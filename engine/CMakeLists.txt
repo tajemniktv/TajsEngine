@@ -1,3 +1,16 @@
+# Jolt otherwise exports _HAS_EXCEPTIONS=0 through its public target, changing the
+# MSVC standard library ABI across the engine/application boundary.
+set(CPP_EXCEPTIONS_ENABLED ON)
+set(OVERRIDE_CXX_FLAGS OFF)
+set(INTERPROCEDURAL_OPTIMIZATION OFF)
+set(ENABLE_ALL_WARNINGS OFF)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF)
+set(ENABLE_INSTALL OFF)
+foreach(feature IN ITEMS SSE4_1 SSE4_2 AVX AVX2 LZCNT TZCNT F16C FMADD)
+    set(USE_${feature} OFF)
+endforeach()
+add_subdirectory("${PROJECT_SOURCE_DIR}/thirdparty/jolt/Build" "${CMAKE_BINARY_DIR}/thirdparty/jolt" EXCLUDE_FROM_ALL)
+
 add_library(tajs_ufbx STATIC "${PROJECT_SOURCE_DIR}/thirdparty/ufbx/ufbx.c")
 set_source_files_properties("${PROJECT_SOURCE_DIR}/thirdparty/ufbx/ufbx.c" PROPERTIES LANGUAGE CXX)
 target_compile_features(tajs_ufbx PRIVATE cxx_std_11)
@@ -76,6 +89,7 @@ add_library(tajs_engine STATIC
         platform/subprocess.cpp
         platform/texture_container.cpp
         platform/png.cpp
+        physics/physics_world.cpp
         platform/system_utilization.cpp
         platform/diagnostics/clock.cpp
         platform/diagnostics/process_metrics.cpp
@@ -116,6 +130,8 @@ add_library(tajs_engine STATIC
         scene/component_edit.cpp
         scene/components.cpp
         scene/composition.cpp
+        scene/world_cells.cpp
+        scene/terrain_regions.cpp
         scene/document.cpp
         scene/document_validation.cpp
         scene/render_world.cpp
@@ -151,7 +167,7 @@ add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)
-target_link_libraries(tajs_engine PRIVATE tajs_ufbx tajs_meshopt_decoder tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
+target_link_libraries(tajs_engine PRIVATE Jolt tajs_ufbx tajs_meshopt_decoder tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -11,15 +11,6 @@ class AssetDatabase;
 }
 
 namespace tajs::scene {
-struct NavigationSettings {
-    Bounds bounds{};
-    float  cell_m = .25F;
-    float  agent_height_m = 1.8F;
-    float  agent_radius_m = .3F;
-    float  step_m = .3F;
-    float  slope_degrees = 45.F;
-};
-
 // Immutable, CPU-only query surface baked from the current authored collision
 // geometry. Paths are floor positions at cell centers in world metres.
 class NavigationSurface {
@@ -29,6 +20,7 @@ public:
 
 private:
     friend NavigationSurface bake_navigation(LevelDocument const&, assets::AssetDatabase const&, NavigationSettings const&);
+    friend NavigationSurface ensure_navigation(LevelDocument&, assets::AssetDatabase const&);
 
     NavigationSurface() = default;
 
@@ -45,4 +37,7 @@ private:
 
 [[nodiscard]] NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database,
                                                 NavigationSettings const& settings);
+// Reuses the persisted bake only when the resolved collision source and settings
+// still match. Mutates the document when an invalidated bake must be rebuilt.
+[[nodiscard]] NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database);
 } // namespace tajs::scene

@@ -87,7 +87,12 @@ template <typename Visit> void visit_material_bindings(assets::SurfaceMaterial c
             visit(binding, slot.color_space, slot.normal);
         }
     }
-    if (auto const& layer = material.masked_layer) {
+    if (material.paint_modifiers.image)
+        visit(material.paint_modifiers, TextureColorSpace::Linear, false);
+    for (auto const* layer_ptr : {&material.masked_layer, &material.masked_layer2}) {
+        auto const& layer = *layer_ptr;
+        if (!layer)
+            continue;
         for (auto const& [binding, space] :
              {std::pair{&layer->mask, TextureColorSpace::Linear}, std::pair{&layer->color_map, TextureColorSpace::SRgb},
               std::pair{&layer->metallic_roughness_map, TextureColorSpace::Linear}}) {
@@ -204,7 +209,10 @@ MaterialTextures::MaterialTextures(RenderResources& resources, graphics::Descrip
 void MaterialTextures::validate_bindings(std::span<SceneInstance const> const instances) {
     for (auto const& instance : instances) {
         visit_material_bindings(instance.material, [](auto const& binding, auto, bool) { validate_sampler(binding); });
-        if (auto const& layer = instance.material.masked_layer) {
+        for (auto const* layer_ptr : {&instance.material.masked_layer, &instance.material.masked_layer2}) {
+            auto const& layer = *layer_ptr;
+            if (!layer)
+                continue;
             auto const unit = [](float value) { return value >= 0.F && value <= 1.F; };
             if (!layer->mask.image || !unit(layer->roughness) || !unit(layer->metallic) || !std::isfinite(layer->normal_scale) ||
                 !unit(layer->color.x) || !unit(layer->color.y) || !unit(layer->color.z) || instance.material.specular_glossiness ||

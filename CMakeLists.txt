@@ -167,7 +167,8 @@ foreach(notice IN ITEMS
     "tinyexr/LICENSE"
     "tinyexr/LICENSE-APACHE-2.0.txt"
     "tinyexr/NOTICE"
-    "pbrt_spectra/LICENSE.txt")
+    "pbrt_spectra/LICENSE.txt"
+    "jolt/LICENSE")
     string(REPLACE "/" "-" notice_name "${notice}")
     configure_file("thirdparty/${notice}" "${CMAKE_CURRENT_BINARY_DIR}/generated/${notice_name}.txt" COPYONLY)
     list(APPEND viewer_assets "${CMAKE_CURRENT_BINARY_DIR}/generated/${notice_name}.txt")

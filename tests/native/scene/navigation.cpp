@@ -3,6 +3,7 @@
 #include "engine/assets/terrain.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/navigation.h"
+#include "engine/scene/native_level.h"
 
 #include <algorithm>
 #include <cmath>
@@ -56,9 +57,9 @@ TEST(SceneNavigation, TerrainCaveSeam) {
                                                                                 .collision = assets::SharedCollision::MeshTriangles});
     auto       level = scene::create_default_level();
     scene::place_asset(level, database, terrain_id);
-    constexpr scene::NavigationSettings settings{.bounds = {{-4, -1, -6}, {4, 3, 4}}};
-    constexpr XMFLOAT3                  start{.125F, 0, 3.625F}, goal{.125F, -.15F, -5.625F};
-    auto const                          cut = scene::bake_navigation(level, database, settings);
+    scene::NavigationSettings const settings{.bounds = {{-4, -1, -6}, {4, 3, 4}}};
+    constexpr XMFLOAT3              start{.125F, 0, 3.625F}, goal{.125F, -.15F, -5.625F};
+    auto const                      cut = scene::bake_navigation(level, database, settings);
     EXPECT_EQ(cut.sample_count(), 512U);
     EXPECT_TRUE(cut.path(start, goal).empty());
     EXPECT_TRUE(cut.path(start, {.125F, 0.F, -1.125F}).empty());
@@ -104,9 +105,9 @@ TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
     auto const            floor = collision_mesh(database, "Floor", floor_mesh());
     auto const            wall = collision_mesh(database, "Wall", wall_mesh());
     scene::place_asset(level, database, floor);
-    constexpr scene::NavigationSettings settings{.bounds = {{-2, -1, -6}, {2, 3, 0}}, .agent_radius_m = 0};
-    constexpr XMFLOAT3                  start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
-    auto const                          route = [&] { return scene::bake_navigation(level, database, settings).path(start, goal); };
+    scene::NavigationSettings const settings{.bounds = {{-2, -1, -6}, {2, 3, 0}}, .agent_radius_m = 0};
+    constexpr XMFLOAT3              start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
+    auto const                      route = [&] { return scene::bake_navigation(level, database, settings).path(start, goal); };
     ASSERT_FALSE(route().empty());
 
     auto const thin = box(level, {0, .75F, -3.F}, {.04F, 1.5F, 6.F});
@@ -123,4 +124,38 @@ TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
 
     scene::place_asset(level, database, wall, {0, 2.F, 0});
     EXPECT_FALSE(route().empty()) << "A vertical surface above the agent leaves the lower floor walkable.";
+}
+
+TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
+    assets::AssetDatabase database;
+    auto                  level = scene::create_default_level();
+    auto const            floor = collision_mesh(database, "Floor", floor_mesh());
+    scene::place_asset(level, database, floor);
+    level.navigation = scene::NavigationSettings{.bounds = {{-2, -1, -6}, {2, 3, 0}}, .agent_radius_m = 0};
+    constexpr XMFLOAT3 start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
+    ASSERT_FALSE(scene::bake_navigation(level, database, *level.navigation).path(start, goal).empty());
+    level.navigation->exclusions.push_back({{-.2F, -1.F, -6.F}, {.2F, 1.F, 0.F}});
+    EXPECT_TRUE(scene::ensure_navigation(level, database).path(start, goal).empty());
+    ASSERT_TRUE(level.navigation->bake.has_value());
+    auto const old_key = level.navigation->bake->source_key;
+    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Navigation", 1U, level});
+    auto       restored = scene::decode_native_level(encoded).document;
+    ASSERT_TRUE(restored.navigation.has_value());
+    ASSERT_EQ(restored.navigation->exclusions.size(), 1U);
+    ASSERT_TRUE(restored.navigation->bake.has_value());
+    EXPECT_TRUE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    EXPECT_EQ(restored.navigation->bake->source_key, old_key);
+    restored.navigation->exclusions.clear();
+    EXPECT_FALSE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    EXPECT_NE(restored.navigation->bake->source_key, old_key);
+    auto const obstacle = box(restored, {0, .75F, -3.F}, {.2F, 1.5F, 6.F});
+    EXPECT_TRUE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    scene::remove_entity(restored, obstacle);
+    EXPECT_FALSE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    auto const floor_key = restored.navigation->bake->source_key;
+    database.replace(floor, assets::StaticMeshAsset{.primitives = {{.mesh = wall_mesh()}},
+                                                    .slots = {{.name = "Surface", .material = {}}},
+                                                    .collision = assets::SharedCollision::MeshTriangles});
+    EXPECT_TRUE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    EXPECT_NE(restored.navigation->bake->source_key, floor_key);
 }

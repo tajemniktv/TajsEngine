@@ -62,9 +62,20 @@ struct PaintedMeshSurface {
     unsigned                          columns = 0, rows = 0;
     std::vector<std::uint8_t>         weights{};
     std::shared_ptr<ImageAsset const> mask{};
+    bool                              slope_enabled = false;
+    float                             slope_low_degrees = 30.F, slope_high_degrees = 60.F;
+    std::vector<std::uint8_t>         override_weights{};
 };
 
-void rebuild_painted_mesh_mask(PaintedMeshSurface& paint);
+std::vector<std::uint8_t> terrain_paint_effective_weights(PaintedMeshSurface const& paint, TerrainSource const* terrain);
+void rebuild_painted_mesh_mask(PaintedMeshSurface& paint, TerrainSource const* terrain = nullptr);
+
+struct PaintedMeshModifiers {
+    unsigned                          columns = 0, rows = 0;
+    std::vector<std::uint8_t>         rgba{};
+    std::shared_ptr<ImageAsset const> image{};
+};
+void rebuild_painted_mesh_modifiers(PaintedMeshModifiers& modifiers);
 
 struct StaticMeshAsset {
     std::vector<StaticMeshPrimitive> primitives;
@@ -74,9 +85,11 @@ struct StaticMeshAsset {
     float                            collision_padding_m = 0;
     // Authoring source for a generated mesh. Placements keep the ordinary
     // Static Mesh component and share its material and collision contract.
-    std::optional<TerrainSource>      terrain{};
-    std::vector<MaterialVariant>      variants{};
-    std::optional<PaintedMeshSurface> paint{};
+    std::optional<TerrainSource>        terrain{};
+    std::vector<MaterialVariant>        variants{};
+    std::optional<PaintedMeshSurface>   paint{};
+    std::vector<PaintedMeshSurface>     paint_layers{};
+    std::optional<PaintedMeshModifiers> paint_modifiers{};
 };
 
 struct SharedCollisionGeometry {
