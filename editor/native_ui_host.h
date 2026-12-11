@@ -23,6 +23,7 @@ public:
     using TreeQuery = std::function<ui::Tree&()>;
     using HitQuery = std::function<bool(ui::Point)>;
 
+    explicit NativeUiHost(HWND owner);
     NativeUiHost(graphics::Device& device, HWND owner, std::optional<SIZE> initial_size = {});
     ~NativeUiHost();
     void bind_ui(TreeQuery tree, platform::Window::UiHandler input, platform::Window::CaretQuery caret, HitQuery viewport = {},

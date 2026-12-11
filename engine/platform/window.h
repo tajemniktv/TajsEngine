@@ -46,6 +46,7 @@ public:
     void show(bool activate = true) const;
     void hide() const;
     void set_enabled(bool enabled) const;
+    void set_quit_on_destroy(bool enabled) { quit_on_destroy_ = enabled; }
     using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
     void set_handler(Handler handler);
     using PointTest = std::function<bool(POINT)>;
@@ -57,6 +58,7 @@ public:
     void set_move_completed(MoveCompleted callback);
     void set_move_preview(MovePreview callback);
     void place_near(core::Point screen) const;
+    void center_compact(SIZE client_dips) const;
     [[nodiscard]] std::optional<core::Point> screen_point(core::Point dip) const;
     [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
@@ -132,6 +134,7 @@ private:
     bool                               raw_mouse_registered_ = false;
     bool                               looking_ = false;
     bool                               tool_window_ = false;
+    bool                               quit_on_destroy_ = true;
     bool                               dragging_ = false;
     bool                               ui_capture_ = false;
     bool                               track_mouse_ = false;

@@ -170,6 +170,31 @@ void Window::place_near(core::Point screen) const {
     SetWindowPos(window_, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+void Window::center_compact(SIZE client_dips) const {
+    auto const style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE)) & ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    if (auto const error = set_window_long(window_, GWL_STYLE, style); error != ERROR_SUCCESS) {
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Could not set the compact window style");
+    }
+
+    auto const  dpi = GetDpiForWindow(window_);
+    RECT        bounds{0, 0, MulDiv(client_dips.cx, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI),
+                       MulDiv(client_dips.cy, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI)};
+    auto const  extended = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!AdjustWindowRectExForDpi(&bounds, style, FALSE, extended, dpi) ||
+        !GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Could not size the compact window");
+    }
+    auto const& work = monitor.rcWork;
+    auto const  width = std::min(bounds.right - bounds.left, work.right - work.left);
+    auto const  height = std::min(bounds.bottom - bounds.top, work.bottom - work.top);
+    if (!SetWindowPos(window_, nullptr, work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2,
+                      width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Could not center the compact window");
+    }
+}
+
 std::optional<core::Point> Window::screen_point(core::Point dip) const {
     auto const dpi = dpi_scale();
     POINT      point{std::lround(dip.x * dpi), std::lround(dip.y * dpi)};
@@ -584,7 +609,7 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             }
             return 0;
         case WM_DESTROY:
-            if (!tool_window_) {
+            if (!tool_window_ && quit_on_destroy_) {
                 PostQuitMessage(0);
             }
             return 0;

@@ -6,6 +6,8 @@
 #include <UIAutomation.h>
 
 namespace tajs::editor {
+NativeUiHost::NativeUiHost(HWND owner) : window(nullptr, owner), automation(window.handle()) {}
+
 NativeUiHost::NativeUiHost(graphics::Device& device, HWND owner, std::optional<SIZE> initial_size)
     : window(nullptr, owner, initial_size), automation(window.handle()), surface(device.create_presentation_surface(window.handle())) {}
 

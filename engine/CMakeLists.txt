@@ -134,6 +134,7 @@ add_library(tajs_engine STATIC
         scene/render_settings_codec.cpp
         scene/diagnostics_settings.cpp
         ui/tajs_ui.cpp
+        ui/software_compositor.cpp
         ui/gallery.cpp
         ui/gallery_examples.cpp
         ui/controls/containers.cpp
@@ -158,7 +159,7 @@ target_compile_definitions(tajs_engine PRIVATE "$<$<CONFIG:Debug>:TAJS_D3D12_DEB
 if(TAJS_PACKAGED_WARP)
     set_source_files_properties(graphics/d3d12/device.cpp PROPERTIES COMPILE_DEFINITIONS "TAJS_WARP_VERSION=\"${TAJS_WARP_VERSION}\"")
 endif()
-target_link_libraries(tajs_engine PRIVATE bcrypt d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
+target_link_libraries(tajs_engine PRIVATE bcrypt d2d1 d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
 target_link_libraries(tajs_engine PRIVATE psapi dbghelp)
 tajs_configure_diagnostics(tajs_engine)
 tajs_configure_profiler_adapters(tajs_engine)

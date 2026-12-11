@@ -12,8 +12,8 @@ a graphics device. Editor and offscreen capture construct the graphics
 services they need. The [capture host](../../tools/capture/) drives the shared
 Renderer and returns products to its caller; it is not a persistence owner.
 
-An argument-free launch selects or creates a native project in a CPU-only
-window. The launcher uses the native project API and the editor's per-user
-recent projects list. After selection, a compact startup window reports work
-needed to display the editor shell. Explicit command-line modes bypass both
-windows. A standalone player remains a future host role.
+An argument-free launch selects or creates a native project in a TajsUI window
+with software composition. The launcher uses the native project API and the
+editor's per-user recent projects list. After selection, a compact startup
+window reports work needed to display the editor shell. Explicit command-line
+modes bypass both windows. A standalone player remains a future host role.
