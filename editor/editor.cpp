@@ -26,6 +26,7 @@
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
 #include "engine/platform/window.h"
+#include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/material_variants.h"
@@ -209,6 +210,7 @@ public:
             if (closed_ || (script && script->done())) {
                 break;
             }
+            tick_capture(tick);
             reclaim_inactive_render_views(tick);
             record_secondary_frames(elapsed);
             auto const input = update_frame_input(elapsed);
@@ -254,6 +256,19 @@ private:
     };
 
     using Clock = platform::MessageTimer::Clock;
+
+    struct ViewportCapture {
+        std::filesystem::path                    path;
+        std::shared_ptr<Renderer>                renderer;
+        CaptureRefinement                        refinement;
+        Camera                                   camera;
+        SIZE                                     extent;
+        HostId                                   host;
+        Clock::time_point                        last_progress;
+        std::uint64_t                            submission = 0;
+        bool                                     refined = false;
+        std::optional<graphics::TextureReadback> readback{};
+    };
 
     struct FrameInput {
         WindowExtent extent;
@@ -561,6 +576,7 @@ private:
     }
 
     void bind_commands(Workspace& workspace, HostId host) {
+        workspace.set_capture_pending(viewport_capture_.has_value());
         workspace.set_terrain_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
             HostScope const scope(context_host_, host);
             return terrain_pointer(event, bounds);
@@ -961,8 +977,8 @@ private:
         bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
             return !window->closing && window->viewport_pending && window->window.presentable();
         });
-        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending || work.live_updates ||
-                                     work.pipelines.state == PipelinePreparation::State::Pending ||
+        bool const background_work = viewport_capture_ || import_pending() || thumbnails_.pending() || detached_viewport_pending ||
+                                     work.live_updates || work.pipelines.state == PipelinePreparation::State::Pending ||
                                      std::ranges::any_of(windows_.secondary(), [](auto const& window) {
                                          return window->closing || (window->dirty && window->window.presentable());
                                      });
@@ -971,11 +987,11 @@ private:
                 host.last_present = {};
                 host.present_seconds = 0.0;
             }
-            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 4ms
-                                    : work.live_updates                                      ? 16ms
-                                    : background_work                                        ? 32ms
-                                    : project_.session().settings().diagnostics.enabled      ? 200ms
-                                                                                             : 1000ms;
+            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending || viewport_capture_ ? 4ms
+                                    : work.live_updates                                                           ? 16ms
+                                    : background_work                                                             ? 32ms
+                                    : project_.session().settings().diagnostics.enabled                           ? 200ms
+                                                                                                                  : 1000ms;
             auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
             TAJS_PROFILE_WAIT("Editor idle event wait");
             platform::Window::wait_for_events(static_cast<DWORD>(delay.count()));
@@ -3266,20 +3282,136 @@ private:
         open_document({DocumentKind::Level, id});
     }
 
-    void capture() {
-        if (!active_level_id() || !level_runtime().viewport.available() || level_runtime().viewport.failed()) {
+    void capture(bool converged) {
+        if (!active_level_id()) {
             return;
         }
-        auto const        index = static_cast<unsigned>(level_runtime().viewport.frame().output);
-        auto const* const shadow_name = techniques[static_cast<unsigned>(level_runtime().viewport.frame().technique)].file_stem;
-        auto const path = context_window().select_capture(level_name() + L"-" + shadow_name + L"-" + outputs[index].file_stem + L".png");
-        SIZE const size = context_window().viewport_size();
+        auto& viewport = level_runtime().viewport;
+        if (viewport.publication_pending()) {
+            refresh_level_render();
+        }
+        if (!viewport.available() || viewport.failed()) {
+            return;
+        }
+        if (converged && viewport_capture_) {
+            context_workspace().set_status(L"A converged PNG export is already running.");
+            return;
+        }
+        auto const        frame = viewport.frame();
+        auto const        camera = level_view().camera;
+        auto const        index = static_cast<unsigned>(frame.output);
+        auto const* const shadow_name = techniques[static_cast<unsigned>(frame.technique)].file_stem;
+        auto              path = context_window().select_capture(level_name() + L"-" + shadow_name + L"-" + outputs[index].file_stem +
+                                                                 (converged ? L"-converged.png" : L".png"));
+        SIZE const        size = context_window().viewport_size();
         if (path.empty() || size.cx <= 0 || size.cy <= 0) {
             return;
         }
-        platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy),
-                            level_runtime().viewport.capture(size, level_view().camera));
-        context_workspace().set_status(L"Saved " + path.filename().wstring());
+        if (!converged) {
+            platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), viewport.capture(size, camera));
+            context_workspace().set_status(L"Saved " + path.filename().wstring());
+            return;
+        }
+
+        auto renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
+                                                   RendererLifetime::SubmissionOwned);
+        renderer->set_world(viewport.world(), frame_needs_ray_scene(frame));
+        renderer->resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+        viewport_capture_.emplace(
+            ViewportCapture{std::move(path), std::move(renderer), CaptureRefinement(frame), camera, size, context_host_, Clock::now()});
+        update_capture_status(context_host_, L"Rendering converged PNG…");
+    }
+
+    void update_capture_status(HostId origin, std::wstring status) {
+        bool const pending = viewport_capture_.has_value();
+        main_window().workspace.set_capture_pending(pending);
+        main_window().workspace.set_status(status);
+        for (auto const& window : windows_.secondary()) {
+            if (!window->closing) {
+                window->workspace.set_capture_pending(pending);
+                if (window->host == origin) {
+                    window->workspace.set_status(status);
+                }
+            }
+        }
+    }
+
+    void finish_capture(HostId origin, std::wstring status) {
+        viewport_capture_.reset();
+        update_capture_status(origin, std::move(status));
+    }
+
+    void tick_capture(Clock::time_point now) {
+        if (!viewport_capture_) {
+            return;
+        }
+        auto&      job = *viewport_capture_;
+        auto const origin = job.host;
+        try {
+            auto& renderer = *job.renderer;
+            if (job.submission) {
+                if (!graphics_.submission_complete(job.submission)) {
+                    if (now - job.last_progress >= std::chrono::seconds(30)) {
+                        throw std::runtime_error(job.readback ? "The PNG readback did not finish within 30 seconds."
+                                                              : "The converged PNG frame did not finish within 30 seconds.");
+                    }
+                    return;
+                }
+                if (job.readback) {
+                    platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
+                                        job.readback->pixels());
+                    auto status = L"Saved " + job.path.filename().wstring();
+                    if (auto const samples = renderer.path_samples()) {
+                        status += std::format(L" ({} samples/pixel)", samples);
+                    }
+                    finish_capture(origin, std::move(status));
+                    return;
+                }
+                job.submission = 0;
+                job.last_progress = now;
+                job.refined = job.refinement.complete(renderer);
+            }
+            if (now - job.last_progress >= std::chrono::seconds(30)) {
+                throw std::runtime_error("The converged PNG export could not submit work within 30 seconds.");
+            }
+            auto const& frame = job.refinement.options();
+            if (!job.refined) {
+                renderer.prepare(job.camera, frame);
+                auto const pipelines = renderer.poll_pipelines(job.camera, frame);
+                if (pipelines.state == PipelinePreparation::State::Failed) {
+                    throw std::runtime_error(std::string(pipelines.detail));
+                }
+                if (pipelines.state == PipelinePreparation::State::Pending) {
+                    return;
+                }
+            }
+            if (!graphics_.try_begin_frame()) {
+                return;
+            }
+            try {
+                graphics_.retain_recording_owner(job.renderer);
+                if (job.refined) {
+                    auto const preview = renderer.preview_texture();
+                    if (!preview.resource) {
+                        throw std::logic_error("The converged PNG frame has no preview to read back.");
+                    }
+                    job.readback.emplace(graphics_.record_texture_readback(*preview.resource, PreviewTexture::state));
+                } else {
+                    renderer.record(job.camera, frame);
+                }
+                graphics_.submit(false);
+            } catch (...) {
+                if (graphics_.is_recording()) {
+                    graphics_.cancel_recording();
+                }
+                throw;
+            }
+            job.submission = graphics_.last_submission();
+            job.last_progress = Clock::now();
+        } catch (std::exception const& error) {
+            finish_capture(origin, L"PNG export failed. " + wide(error.what()));
+            core::log_format(core::LogLevel::Warning, "editor", "PNG export failed: {}", error.what());
+        }
     }
 
     void choose_document_file() {
@@ -3453,7 +3585,7 @@ private:
         if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
             return;
         }
-        if (event.action != Action::Save) {
+        if (event.action != Action::Save && event.action != Action::CancelCapture) {
             finish_move(false);
         }
         switch (event.action) {
@@ -3581,7 +3713,16 @@ private:
                 toggle_transform_option(event.action);
                 break;
             case Action::Capture:
-                capture();
+            case Action::CaptureConverged:
+                capture(event.action == Action::CaptureConverged);
+                break;
+            case Action::CaptureMenu:
+                context_workspace().show_capture_menu(viewport_capture_.has_value());
+                break;
+            case Action::CancelCapture:
+                if (viewport_capture_) {
+                    finish_capture(viewport_capture_->host, L"Converged PNG export canceled.");
+                }
                 break;
             case Action::Inspector:
                 context_workspace().show_inspector();
@@ -4122,7 +4263,9 @@ private:
             auto const* const mode = local_transform_ ? L"Local" : L"World";
             auto const        handle = axis ? std::wstring(1ULL, L"XYZ"[*axis]) : tool == TransformTool::Move ? L"XZ" : L"XYZ";
             if (tool == TransformTool::Move) {
-                auto const format = [&](float const meters) { return scene::format_distance_meters(meters, preferences_.always_meters); };
+                auto const format = [unit = preferences_.distance_unit](float const meters) {
+                    return format_display_distance(meters, unit) + L" " + wide(distance_unit_names[static_cast<std::size_t>(unit)]);
+                };
                 context_workspace().set_status(std::format(L"{} {}    World position  X {}   Y {}   Z {}", mode, handle, format(world.x),
                                                            format(world.y), format(world.z)));
             } else if (tool == TransformTool::Rotate) {
@@ -4247,6 +4390,7 @@ private:
     EditorWindows                                                     windows_;
     platform::SystemUtilization                                       utilization_;
     std::shared_ptr<RenderResources>                                  render_resources_;
+    std::optional<ViewportCapture>                                    viewport_capture_;
     ui::D3D12Compositor                                               compositor_;
     AssetThumbnails                                                   thumbnails_;
     EditorDiagnostics                                                 diagnostics_;

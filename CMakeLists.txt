@@ -28,6 +28,13 @@ if(NOT target_architecture MATCHES "^(x64|x86_64|amd64)$")
     message(FATAL_ERROR "TajsEngine requires a Windows x64 target.")
 endif()
 
+set(tajs_default_testing ON)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(tajs_default_testing OFF)
+endif()
+option(BUILD_TESTING "Compile and register TajsEngine tests" "${tajs_default_testing}")
+option(TAJS_PACKAGED_WARP "Stage the NuGet WARP runtime for development and testing" "${tajs_default_testing}")
+
 include(cmake/TajsToolchain.cmake)
 include(cmake/TajsCoverage.cmake)
 include(cmake/TajsSanitizers.cmake)
@@ -77,6 +84,7 @@ add_executable(TajsEngine
     editor/recent_projects.cpp
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
+    editor/distance_units.cpp
     editor/scene_tools.cpp
     editor/transform_gizmo.cpp
     application/tajsengine.manifest
@@ -264,11 +272,6 @@ tajs_shader("${shader_frame_dir}/viewport_overlay.slang" OverlayPixel fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeVertex vertex)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositePixel fragment)
 
-set(tajs_default_testing ON)
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(tajs_default_testing OFF)
-endif()
-option(BUILD_TESTING "Compile and register TajsEngine tests" "${tajs_default_testing}")
 include(CTest)
 if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_counter_diagnostics.slang" ValidateRayCounters compute)
@@ -315,6 +318,11 @@ install(FILES ${viewer_assets} DESTINATION assets)
 install(FILES "${TAJS_AGILITY_RUNTIME_DIR}/D3D12Core.dll" DESTINATION D3D12)
 install(FILES "${TAJS_AGILITY_ROOT}/LICENSE.txt" DESTINATION D3D12 RENAME Agility.LICENSE.txt)
 install(FILES "${TAJS_AGILITY_ROOT}/LICENSE-CODE.txt" DESTINATION D3D12 RENAME Agility.LICENSE-CODE.txt)
+if(TAJS_PACKAGED_WARP)
+    install(FILES "${TAJS_WARP_DLL}" DESTINATION WARP COMPONENT LocalWARPDevelopment EXCLUDE_FROM_ALL)
+    install(FILES "${TAJS_WARP_ROOT}/LICENSE.TXT" DESTINATION WARP RENAME WARP.LICENSE.txt
+            COMPONENT LocalWARPDevelopment EXCLUDE_FROM_ALL)
+endif()
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

@@ -57,6 +57,11 @@ skipped, unavailable, interrupted, and not requested. An empty selection is
 unavailable. A D3D12 capability skip remains visible in GoogleTest, CTest, and
 JUnit. A missing required fixture or a fence timeout is a failure.
 
+After CPU coverage collection, the Windows CI job runs a separate WARP smoke
+with Developer Mode enabled for the test. The smoke verifies the pinned NuGet
+module, device creation, bounded texture sampling, and submission ownership. Run the same cases
+locally, or select the `warp` profile for broader rendering qualification.
+
 ## Build lifetime and storage
 
 Development is the canonical persistent editor and development build. Keep Debug

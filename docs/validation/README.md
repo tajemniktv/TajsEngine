@@ -10,6 +10,7 @@ Results apply to the revision, workload and backend that were actually exercised
 - [glTF render checks](gltf-render-validation.md): corpus procedure and recorded coverage.
 - [Project settings and transport](settings-path-validation.md): dated measurements and findings.
 - [Outdoor sky and atmosphere](outdoor-sky.md): matched captures, sky update timings, and editor clock checks.
+- [WARP timeout recheck](warp-timeouts.md): bounded software-renderer cases and hardware controls.
 
 ## Historical records
 

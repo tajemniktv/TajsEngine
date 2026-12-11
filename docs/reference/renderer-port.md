@@ -340,9 +340,11 @@ the last batch, the normal eight-phase TAA sequence finishes. The offscreen capt
 for probe and applicable TAA completion. `capture_linear(Output::ProbeDiffuse)`
 reads the actual HDR diagnostic only when the current frame produced it.
 
-The editor's **Save PNG** action saves the current viewport after drawing its next
-frame. It does not drive the remaining path budget, probe updates, or TAA sequence
-to completion. Use offscreen CLI capture when a finished finite render is needed.
+**Save Snapshot PNG** saves the viewport after drawing its next frame.
+**Export Converged PNG** uses an independent render view with the chosen viewport's
+scene, camera, extent and render options. It shares the offscreen CLI's finite
+sample and temporal completion policy, including for continuously accumulating
+viewports. Both actions omit editor overlays.
 
 ## Editor scheduling
 

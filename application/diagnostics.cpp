@@ -208,7 +208,10 @@ int write_graphics_info(Options const& options, int argc, wchar_t** argv) {
         }
     }
     tajs::graphics::Device device(capture.warp, capture.validation);
-    auto const&            caps = device.capabilities();
+    if (capture.warp) {
+        std::cout << "WARP runtime: " << device.warp_runtime() << '\n';
+    }
+    auto const& caps = device.capabilities();
     std::cout << std::format("Agility SDK {}\nShader Model {}.{} (renderer target 6.8)\nResource binding tier {}\n"
                              "Wave operations: {} ({}-{} lanes)\nNative 16-bit arithmetic: {}\n"
                              "Enhanced barriers: {}\nDXR tier: {}\nMesh shader tier: {}\n",

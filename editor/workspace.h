@@ -122,6 +122,7 @@ public:
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value);
+    void set_capture_pending(bool pending);
     void set_pipeline_status(std::wstring detail, bool failed);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);
@@ -170,6 +171,7 @@ public:
     void refresh_asset_previews();
     void set_assets_busy(bool busy);
     void show_open_menu();
+    void show_capture_menu(bool exporting);
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");

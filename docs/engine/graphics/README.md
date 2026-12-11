@@ -13,4 +13,9 @@ provides GPU primitives and the presentation adapter; it has no authority over
 authored entities, render settings, or simulation ticks. Native shader loading
 belongs here; technique shaders stay with their renderer owner.
 
+For WARP devices, Graphics loads the packaged software renderer by absolute
+path before initializing D3D12. It keeps the module loaded for the process
+lifetime and reports the observed runtime. Windows WARP remains available when
+the system rejects the package.
+
 [Presentation and frame generation reference](../../reference/frame-generation.md)

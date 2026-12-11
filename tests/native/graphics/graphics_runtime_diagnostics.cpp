@@ -448,6 +448,38 @@ void counter_overflow(Device& device, std::filesystem::path const& assets) {
 }
 } // namespace
 
+TEST(GraphicsRuntimeDiagnosticsGpu, RecordingRetainsOwner) {
+    if (tajs::test::execute_in_fresh_process())
+        return;
+    Device                 device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::CommandQueue queue(device.native());
+    auto                   owner = std::make_shared<int>(17);
+    std::weak_ptr<int>     weak = owner;
+
+    queue.begin();
+    queue.retain_recording_owner(owner);
+    queue.cancel_recording();
+    EXPECT_EQ(owner.use_count(), 1);
+
+    ComPtr<ID3D12Fence> dependency;
+    graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&dependency)), "Create retirement test fence");
+    graphics::check(queue.native().Wait(dependency.Get(), 1), "Hold retirement test submission");
+    try {
+        queue.begin();
+        queue.retain_recording_owner(std::move(owner));
+        queue.execute();
+        queue.retire(false);
+        queue.collect_diagnostics();
+        EXPECT_FALSE(weak.expired());
+    } catch (...) {
+        static_cast<void>(dependency->Signal(1));
+        throw;
+    }
+    graphics::check(dependency->Signal(1), "Release retirement test submission");
+    queue.wait_idle();
+    EXPECT_TRUE(weak.expired());
+}
+
 TEST(GraphicsRuntimeDiagnosticsGpu, Contracts) {
     if (tajs::test::execute_in_fresh_process())
         return;

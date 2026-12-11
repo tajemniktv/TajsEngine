@@ -101,6 +101,8 @@ template <auto Member> decltype(auto) field(auto& preferences) {
 template <class Enum> constexpr auto enum_names() {
     if constexpr (std::is_same_v<Enum, DockSide>) {
         return dock_sides;
+    } else if constexpr (std::is_same_v<Enum, DistanceUnit>) {
+        return distance_unit_names;
     } else {
         return dock_panels;
     }
@@ -133,8 +135,8 @@ EditorSetting editor_setting(std::string_view const key, std::string_view const 
 std::array const schema{
     editor_setting<&EditorPreferences::gpu_timings>("gpu_timings", "Show GPU timings",
                                                     "Shows GPU pass timing in the viewport and diagnostics.", "prefs.timings"),
-    editor_setting<&EditorPreferences::always_meters>("always_meters", "Always display distances in meters",
-                                                      "Keeps the same unit for small and large distances.", "prefs.meters"),
+    editor_setting<&EditorPreferences::distance_unit>("distance_unit", "Distance units", "Displays and edits distances in one fixed unit.",
+                                                      "prefs.distance_unit", {}, core::SettingChoices(distance_unit_names)),
     editor_setting<&EditorPreferences::vsync>("vsync", "V-Sync", "Synchronizes viewport presentation with the display.", "prefs.vsync"),
     editor_setting<&EditorPreferences::frame_limit>("frame_limit", "Editor frame limit", "Limits window presentation. Zero is unlimited.",
                                                     "prefs.cap", "fps",

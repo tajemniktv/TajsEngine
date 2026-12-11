@@ -39,6 +39,20 @@ void verify_png_in_mta(const std::filesystem::path& target) {
 }
 }
 
+TEST(RendererCaptureReport, FailedPngReplacementPreservesExistingFile) {
+    tajs::test::TestDirectory temp;
+    auto const                target = temp.path() / "existing.png";
+    tajs::platform::write_png(target, 1, 1, {23, 71, 119, 255});
+
+    // Hold a reader without delete sharing so Windows rejects replacement.
+    std::ifstream locked(target, std::ios::binary);
+    ASSERT_TRUE(locked);
+    EXPECT_THROW(tajs::platform::write_png(target, 1, 1, {212, 150, 88, 255}), std::filesystem::filesystem_error);
+    const std::vector<std::uint8_t> encoded(std::istreambuf_iterator<char>(locked), {});
+    EXPECT_EQ(tajs::platform::decode_texture_image(encoded).pixels, (std::vector<std::uint8_t>{23, 71, 119, 255}));
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(temp.path()), std::filesystem::directory_iterator{}), 1);
+}
+
 TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     tajs::test::TestDirectory temp;
     using namespace tajs;

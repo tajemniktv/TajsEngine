@@ -38,7 +38,7 @@ template <class F> void expect_invalid(F&& action, const char* message) {
 void check_editor(const std::filesystem::path& root) {
     const auto path = root / "editor.ini";
     std::ofstream(path, std::ios::binary | std::ios::trunc)
-        << "\xEF\xBB\xBFgpu_timings=0\nrealtime_viewport=0\nvsync=false\nframe_limit=120\n"
+        << "\xEF\xBB\xBFgpu_timings=0\nrealtime_viewport=0\nalways_meters=0\nvsync=false\nframe_limit=120\n"
         << "camera_speed_mps=3.4\noutliner_width=271\ndetails_width=403\nswap_sides=1\n"
         << "right_dock_width=318\ncontent_dock=bottom\nleft_dock_tab=content\n";
     auto preferences = editor::load_editor_preferences(path);
@@ -57,8 +57,13 @@ void check_editor(const std::filesystem::path& root) {
                    "Editor frame limit must reject input outside the schema.");
     expect(preferences.frame_limit == 120, "Rejected input must preserve the authored value.");
     editor::edit_editor_setting(preferences, *limit, std::nullopt);
+    auto const units = std::ranges::find(schema, "distance_unit", &editor::EditorSetting::key);
+    ASSERT_NE(units, schema.end());
+    EXPECT_EQ(preferences.distance_unit, editor::DistanceUnit::Meters);
+    editor::edit_editor_setting(preferences, *units, "cm");
     editor::save_editor_preferences(path, preferences);
     const auto reopened = editor::load_editor_preferences(path);
+    EXPECT_EQ(reopened.distance_unit, editor::DistanceUnit::Centimeters);
     expect(reopened.frame_limit == 0 && reopened.workspace == preferences.workspace,
            "Reset should persist the default without changing layout.");
 }
@@ -358,4 +363,18 @@ TEST(SettingsTypedScopes, Contracts) {
     check_render_pipeline_settings(root);
     check_legacy_migration(root);
     check_diagnostics(root);
+}
+
+TEST(SettingsTypedScopes, EditorDistanceRoundTrip) {
+    using namespace tajs::editor;
+    EXPECT_EQ(format_display_distance(.25F, DistanceUnit::Meters), L"0.25");
+    EXPECT_EQ(format_display_distance(.25F, DistanceUnit::Centimeters), L"25");
+    EXPECT_EQ(format_display_distance(-.25F, DistanceUnit::Millimeters), L"-250");
+    EXPECT_EQ(parse_display_distance(L"  -25  ", DistanceUnit::Centimeters), -.25F);
+    EXPECT_THROW(static_cast<void>(parse_display_distance(L"25 cm", DistanceUnit::Centimeters)), std::invalid_argument);
+    for (auto unit : {DistanceUnit::Meters, DistanceUnit::Centimeters, DistanceUnit::Millimeters}) {
+        for (auto meters : {-.123456789F, .00000001234567F, std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::max()}) {
+            EXPECT_EQ(parse_display_distance(format_display_distance(meters, unit), unit), meters);
+        }
+    }
 }

@@ -149,6 +149,31 @@ jobs:
       - name: Test Python diagnostics workflows
         if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/CTestTestfile.cmake') != ''
         run: python tools/tajs.py test --preset coverage --type python --filter '^python\.diagnostics_'
+      - name: Verify the packaged WARP runtime
+        if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/TajsEngine.exe') != ''
+        env:
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/tajs-warp-%p.profraw
+        shell: pwsh
+        run: |
+          # Enable side-loading the developer-only WARP DLL on this hosted test VM.
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          $name = 'AllowDevelopmentWithoutDevLicense'
+          $previous = Get-ItemPropertyValue -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+          if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key | Out-Null }
+          try {
+            if ($previous -ne 1) {
+              New-ItemProperty -LiteralPath $key -Name $name -Value 1 -PropertyType DWord -Force | Out-Null
+            }
+            python tools/tajs.py test --preset coverage --environment warp --filter '^(graphics\.shader_model_6_8|RendererTextureSamplingGpu\.BoundedDescriptors|GraphicsRuntimeDiagnosticsGpu\.RecordingRetainsOwner)$'
+            $testExit = $LASTEXITCODE
+          } finally {
+            if ($null -eq $previous) {
+              Remove-ItemProperty -LiteralPath $key -Name $name
+            } elseif ($previous -ne 1) {
+              Set-ItemProperty -LiteralPath $key -Name $name -Value $previous
+            }
+          }
+          exit $testExit
       - name: Preserve coverage and diagnostics
         id: evidence
         if: always() && !cancelled()

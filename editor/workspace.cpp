@@ -215,6 +215,28 @@ Workspace::State::Item& Workspace::State::edit_field(Item& parent, std::string i
     return parent.add(std::move(item));
 }
 
+Workspace::State::Box Workspace::State::distance_field_bounds(Item& parent, std::string const& id, Box b) {
+    float const width = std::min(b.width * .4F, 25.F);
+    b.width -= width;
+    label(parent, id + ".unit", {.x = b.right() + 3.F, .y = b.y, .width = width - 3.F, .height = b.height},
+          wide(distance_unit_names[static_cast<std::size_t>(distance_unit)]), muted);
+    return b;
+}
+
+void Workspace::State::distance_field(Item& parent, std::string id, Box b, std::wstring title, float meters, ui::Controls::SetText commit,
+                                      bool enabled) {
+    b = distance_field_bounds(parent, id, b);
+    auto item = node(std::move(id), Role::TextField, b, std::move(title));
+    item.enabled = enabled;
+    ui::Controls::EditPolicy policy{};
+    policy.validate = [unit = distance_unit](std::wstring_view input) { return try_parse_display_distance(input, unit).has_value(); };
+    controls.bind_text(
+        item, format_display_distance(meters, distance_unit),
+        [unit = distance_unit, commit = std::move(commit)](std::wstring input) { commit(canonical_distance(input, unit)); },
+        std::move(policy));
+    parent.add(std::move(item));
+}
+
 void Workspace::State::slider(Item& parent, std::string id, Box b, std::wstring title, float value, std::function<void(float)> commit,
                               bool enabled) {
     auto item = node(std::move(id), Role::Slider, b, std::move(title));
@@ -306,11 +328,15 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return tab && detached_document && !detached_panel;
         case Action::RetryViewportPipelines:
             return level && pipeline_failed;
+        case Action::CancelCapture:
+            return capture_pending;
         case Action::SaveAs:
         case Action::NewLevelViewport:
         case Action::ViewModeMenu:
         case Action::SetOutput:
         case Action::Capture:
+        case Action::CaptureMenu:
+        case Action::CaptureConverged:
         case Action::Bookmark:
         case Action::RestoreCamera:
         case Action::ResetCamera:
@@ -387,7 +413,7 @@ void Workspace::State::send(Event event) {
         default:
             break;
     }
-    if (!event.view) {
+    if (!event.view && event.action != Action::CancelCapture) {
         event.view = active_view;
     }
     if (command_sink) {
@@ -710,20 +736,23 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
         bounds.y += 14.F;
         bounds.height = 21.F;
         bool const weight = member == &assets::TerrainBrush::paint_strength;
-        edit_field(terrain, key, bounds, name,
-                   weight ? number(level.terrain_brush.*member) : scene::format_distance_meters(level.terrain_brush.*member, meters),
-                   [this, &level, member, weight](std::wstring next) {
-                       float const value = weight ? scene::parse_finite_number(utf8(next)) : scene::parse_distance_meters(utf8(next));
-                       if (weight && (value < 0.F || value > 1.F)) {
-                           throw std::invalid_argument("Enter a paint weight between zero and one.");
-                       }
-                       if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
-                           (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
-                           throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
-                       }
-                       level.terrain_brush.*member = value;
-                       request();
-                   });
+        auto       commit = [this, &level, member, weight](std::wstring next) {
+            float const value = scene::parse_finite_number(utf8(next));
+            if (weight && (value < 0.F || value > 1.F)) {
+                throw std::invalid_argument("Enter a paint weight between zero and one.");
+            }
+            if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
+                (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
+                throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+            }
+            level.terrain_brush.*member = value;
+            request();
+        };
+        if (weight) {
+            edit_field(terrain, key, bounds, name, number(level.terrain_brush.*member), std::move(commit));
+        } else {
+            distance_field(terrain, key, bounds, name, level.terrain_brush.*member, std::move(commit));
+        }
     };
     float const field_width = (width - 12.F) * .5F;
     field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
@@ -733,15 +762,15 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
     } else if (foliage) {
         Box const box{.x = 9.F + field_width, .y = field_top, .width = field_width, .height = 13.F};
         label(terrain, "viewport.terrain.foliage_spacing.label", box, L"Spacing");
-        edit_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
-                   L"Foliage spacing", scene::format_distance_meters(level.foliage_spacing_m, meters), [this, &level](std::wstring next) {
-                       auto const spacing = scene::parse_distance_meters(utf8(next));
-                       if (spacing < .25F || spacing > 100'000.F) {
-                           throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
-                       }
-                       level.foliage_spacing_m = spacing;
-                       request();
-                   });
+        distance_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
+                       L"Foliage spacing", level.foliage_spacing_m, [this, &level](std::wstring next) {
+                           auto const spacing = scene::parse_finite_number(utf8(next));
+                           if (spacing < .25F || spacing > 100'000.F) {
+                               throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+                           }
+                           level.foliage_spacing_m = spacing;
+                           request();
+                       });
     } else if (!cutout) {
         field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
               {.x = 9.F + field_width, .y = field_top, .width = field_width});
@@ -938,8 +967,8 @@ void Workspace::State::build_viewport(Item& root) {
                                     .width = footer_width,
                                     .height = band},
                                    L"Viewport actions");
-    icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::Capture, Icon::Camera, L"Save PNG",
-                L"Save viewport image as PNG");
+    icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CaptureMenu, Icon::Camera, L"Capture PNG",
+                L"Save a snapshot or export a converged PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
     if (path) {
@@ -1178,7 +1207,12 @@ void Workspace::State::build_status(Item& root) {
         out.rectangle(self.bounds, header);
         out.rectangle({.x = 0.0F, .y = self.bounds.y, .width = self.bounds.width, .height = 1.0F}, border);
     };
-    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = std::max(0.0F, width - 310.0F), .height = 27.0F}, status, muted);
+    float const message_width = std::max(0.0F, width - (capture_pending ? 421.0F : 310.0F));
+    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
+    if (capture_pending) {
+        button(footer, "status.capture.cancel", {14.F + message_width, 2.F, 104.F, 23.F}, L"Cancel export",
+               [this] { send({.action = Action::CancelCapture}); });
+    }
     label(footer, "status.save", {.x = width - 293.F, .y = 0.F, .width = 106.F, .height = 27.F},
           unsaved_actions ? std::format(L"Unsaved ({})", unsaved_actions) : L"Saved", unsaved_actions ? warning : muted);
     label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = 27.0F},
@@ -1670,7 +1704,13 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.can_redo = can_redo;
     s.frame = frame;
     s.gpu_timings = preferences.gpu_timings;
-    s.meters = preferences.always_meters;
+    if (s.distance_unit != preferences.distance_unit) {
+        if (auto const* focused = s.tree.focused(); focused && s.tree.find(focused->id + ".unit")) {
+            s.tree.cancel();
+            s.flush_edit();
+        }
+        s.distance_unit = preferences.distance_unit;
+    }
     s.project_open = project_open;
     s.keybindings = preferences.keybindings;
     if (!s.gpu_timings) {
@@ -1698,6 +1738,13 @@ void Workspace::set_status(std::wstring value) {
         readout->label = s.status;
     }
     s.request(false);
+}
+
+void Workspace::set_capture_pending(bool pending) {
+    if (state_->capture_pending != pending) {
+        state_->capture_pending = pending;
+        state_->request();
+    }
 }
 
 void Workspace::set_pipeline_status(std::wstring detail, bool failed) {
@@ -2024,6 +2071,29 @@ void Workspace::restore_layout(WorkspacePreferences preferences) {
     state_->apply_layout(preferences, false);
 }
 WorkspacePreferences const& Workspace::layout_preferences() const { return state_->layout; }
+
+void Workspace::show_capture_menu(bool exporting) {
+    auto&       s = *state_;
+    auto const* anchor = s.tree.find(action_id(Action::CaptureMenu));
+    if (!anchor) {
+        return;
+    }
+    std::vector<State::MenuItem> items{
+        {.id = "viewport.capture.snapshot",
+         .label = command_menu_label(Action::Capture, s.keybindings),
+         .choose = [&s] { s.send({.action = Action::Capture}); }},
+        {.id = "viewport.capture.converged",
+         .label = command_menu_label(Action::CaptureConverged, s.keybindings),
+         .choose = [&s] { s.send({.action = Action::CaptureConverged}); },
+         .enabled = !exporting},
+    };
+    if (exporting) {
+        items.push_back({.id = "viewport.capture.cancel", .label = L"Cancel Converged Export", .choose = [&s] {
+                             s.send({.action = Action::CancelCapture});
+                         }});
+    }
+    s.open_menu("menu.viewport.capture", anchor->bounds, std::move(items), false, true);
+}
 
 void Workspace::show_open_menu() {
     auto&      s = *state_;

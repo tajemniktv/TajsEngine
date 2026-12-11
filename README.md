@@ -63,7 +63,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | Settings or Ctrl+,                       | Open the settings window. Use Project for render defaults and quality profiles or Editor for preferences and cache controls   |
 | View mode or F7                           | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views         |
 | 1–9                                       | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting                                                     |
-| Save PNG or F12                           | Save the current viewport output as a PNG; use offscreen capture for a completed finite render                                                  |
+| Viewport camera menu or F12               | Save a snapshot with F12 or choose **Export Converged PNG** for a completed finite render. Cancel an active export from the status bar.           |
 
 Launch TajsEngine without arguments to browse to a `.tproject`, create a project, or reopen a recent one. Use **Remove** to clear a recent
 entry. Use `--open FILE` to go directly to the editor or `--editor` to start with an untitled Level. The viewport shows progress while a

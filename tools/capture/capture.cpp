@@ -1,4 +1,5 @@
 #include "tools/capture/capture.h"
+#include "engine/renderer/frame/capture_refinement.h"
 #include "tools/capture/source_model.h"
 
 #include "engine/assets/native_import.h"
@@ -181,35 +182,12 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, FrameOptions frame, const std::filesystem::path& stem,
                           const CaptureOptions& options) {
-    const bool reference = frame_uses_path_transport(frame);
-    // A headless capture has no presentation cadence to fill with idle frames.
-    auto const requested_rate = frame.reference_samples_per_frame;
-    if (reference) {
-        frame.reference_samples_per_frame = std::max(1.F, requested_rate);
-    }
-    frame.continuous_reference = false;
-    unsigned accumulated = 0;
-    for (;;) {
-        renderer.draw(camera, frame);
-        if (!renderer.frame_plan().available()) {
-            throw std::runtime_error(reference ? "The path reference requires a published ray scene."
-                                               : "The selected output requires a published ray scene.");
-        }
-        auto const samples = renderer.path_samples();
-        auto const target = renderer.frame_plan().effective.reference_samples;
-        if (!reference || samples == target) {
-            break;
-        }
-        if (samples > target || samples <= accumulated) {
-            throw std::runtime_error(
-                std::format("Path capture did not advance toward its {} SPP target ({} before, {} after).", target, accumulated, samples));
-        }
-        accumulated = samples;
-    }
-    while (renderer.probes_pending() != 0U || (!reference && frame.output == Output::Lighting &&
-                                               (frame.temporal_antialiasing || frame.fsr_quality != 0U) && renderer.temporal_pending())) {
-        renderer.draw(camera, frame);
-    }
+    const bool        reference = frame_uses_path_transport(frame);
+    auto const        requested_rate = frame.reference_samples_per_frame;
+    CaptureRefinement refinement(frame);
+    do {
+        renderer.draw(camera, refinement.options());
+    } while (!refinement.complete(renderer));
 
     FrameReport report{
         .plan = renderer.frame_plan(),

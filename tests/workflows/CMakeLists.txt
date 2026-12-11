@@ -4,9 +4,15 @@ add_test(NAME renderer.warp_capture
 set_tests_properties(renderer.warp_capture PROPERTIES
     LABELS "workflow;renderer;gpu;warp;offscreen;expensive" RESOURCE_LOCK graphics_device TIMEOUT 900)
 
-add_test(NAME graphics.shader_model_6_8 COMMAND TajsEngine --graphics-info --warp)
+if(TAJS_PACKAGED_WARP)
+    add_test(NAME graphics.shader_model_6_8
+        COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>" "-DWARP_VERSION=${TAJS_WARP_VERSION}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/packaged_warp.cmake")
+else()
+    add_test(NAME graphics.shader_model_6_8 COMMAND TajsEngine --graphics-info --warp)
+endif()
 set_tests_properties(graphics.shader_model_6_8 PROPERTIES
-    LABELS "workflow;graphics;gpu;warp;offscreen;small" RESOURCE_LOCK graphics_device TIMEOUT 120)
+    LABELS "workflow;graphics;gpu;warp;offscreen;small" RESOURCE_LOCK graphics_device TIMEOUT 60)
 
 add_test(NAME scene.property_authoring
     COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"

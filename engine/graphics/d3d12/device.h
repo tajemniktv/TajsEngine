@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace tajs::graphics {
@@ -39,6 +40,19 @@ struct UploadStagingStats {
     std::uint64_t reuses = 0;
     std::uint64_t transient_allocations = 0;
     std::size_t   deferred_resources = 0;
+};
+
+class TextureReadback {
+public:
+    // Read only after the recording's submission has completed.
+    [[nodiscard]] std::vector<std::uint8_t> pixels() const;
+
+private:
+    friend class Device;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer_;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT     footprint_{};
+    UINT64                                 bytes_ = 0, row_bytes_ = 0;
+    unsigned                               rows_ = 0;
 };
 
 struct DeviceCapabilities {
@@ -81,6 +95,8 @@ public:
     HRESULT check_feature_support(D3D12_FEATURE feature, void* data, UINT size) const;
     DeviceCapabilities const& capabilities() const { return capabilities_; }
     DeviceDiagnosticsStatus const& diagnostics_status() const { return diagnostics_status_; }
+    // Empty for hardware devices. Reports a packaged runtime only when its module is verified.
+    [[nodiscard]] std::string_view warp_runtime() const { return warp_runtime_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList& begin();
@@ -88,6 +104,8 @@ public:
     ID3D12GraphicsCommandList* try_begin_frame();
     ID3D12GraphicsCommandList& recording_list() const { return commands_->recording_list(); }
     void observe_recording(CommandQueue::CompletionObserver observer) { commands_->observe_recording(std::move(observer)); }
+    // Keep an owner alive until this recording is canceled or its GPU work retires.
+    void retain_recording_owner(std::shared_ptr<void const> owner) { commands_->retain_recording_owner(std::move(owner)); }
     SubmissionSnapshot recording_snapshot() const { return commands_->recording_snapshot(); }
     SubmissionSnapshot last_submission_snapshot() const { return commands_->last_submission_snapshot(); }
     bool is_recording() const { return commands_->is_recording(); }
@@ -119,6 +137,7 @@ public:
     std::vector<std::uint8_t> read_rgba(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state = D3D12_RESOURCE_STATE_COPY_SOURCE);
     // Returns tightly packed rows from the base mip of a single-plane uncompressed texture.
     std::vector<std::uint8_t> read_texture_2d(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state);
+    [[nodiscard]] TextureReadback record_texture_readback(ID3D12Resource& image, D3D12_RESOURCE_STATES current_state);
 
     static void transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, D3D12_RESOURCE_STATES before,
                            D3D12_RESOURCE_STATES after);
@@ -130,6 +149,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device16>                                       device_;
     DeviceCapabilities                                                           capabilities_;
     DeviceDiagnosticsStatus                                                      diagnostics_status_;
+    std::string_view                                                             warp_runtime_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;

@@ -168,6 +168,9 @@ struct Workspace::State {
     Item& command(Item& parent, Box b, std::wstring title, Action action, bool enabled = true, bool active = false);
     Item& edit_field(Item& parent, std::string id, Box b, std::wstring title, std::wstring value, std::function<void(std::wstring)> commit,
                      bool enabled = true, bool live_edit = false);
+    Box distance_field_bounds(Item& parent, std::string const& id, Box b);
+    void distance_field(Item& parent, std::string id, Box b, std::wstring title, float meters, ui::Controls::SetText commit,
+                        bool enabled = true);
     void slider(Item& parent, std::string id, Box b, std::wstring title, float value, std::function<void(float)> commit, bool enabled);
     Item& scroll(Item& parent, std::string id, Box b, std::wstring title, float& offset, float content_height);
     void scrollbar(Item& parent, std::string id, Box b, float& offset, float content_height);
@@ -302,15 +305,18 @@ struct Workspace::State {
     GraphInputFocus                                               graph_input_focus = GraphInputFocus::None;
     bool                                                          pin_log = true;
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
+    DirectX::XMFLOAT3                                             position_fields{};
     void set_transform_fields(scene::EntityRecord const& value);
     std::optional<scene::EntityRecord> object;
     int                                selection = no_selection;
     TransformTool                      transform_tool = TransformTool::Select;
     bool                               dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
-    bool                               meters = false, assets_busy = false;
+    DistanceUnit                       distance_unit = DistanceUnit::Meters;
+    bool                               assets_busy = false;
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     std::wstring                       pipeline_status;
+    bool                               capture_pending = false;
     bool                               pipeline_failed = false;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;

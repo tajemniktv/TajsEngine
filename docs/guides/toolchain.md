@@ -7,12 +7,15 @@ The Windows build compiles every Slang entry and material-binding variant to **S
 | Package | Version | Purpose |
 | --- | --- | --- |
 | Direct3D 12 Agility SDK | `1.722.1-preview`, exported SDK version `722` | Headers and application-local D3D12 runtime |
+| Direct3D WARP | `1.0.13` | Application-local x64 software renderer for development and CI |
 | Slang | `2026.23.1` | Source modules and shader compilation |
 | DirectX Shader Compiler | `1.10.2611` | The explicitly selected DXIL backend for Slang |
 
 `cmake/TajsGraphicsToolchain.cmake` pins archive SHA-256 values and stages the packages under `.codex/tools/graphics`. `TAJS_GRAPHICS_TOOLCHAIN_DIR` selects another cache; `TAJS_GRAPHICS_DOWNLOADS=OFF` requires the pinned archives to be present. Configuring does not change the machine-wide SDK or PATH. Version upgrades must update both the version and verified archive hash. These versions were selected from the public releases available on December 8, 2026. [Agility releases](https://devblogs.microsoft.com/directx/directx12agility/) · [DXC release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) · [Slang release](https://github.com/shader-slang/slang/releases/tag/v2026.23.1)
 
 Developer executable directories receive `D3D12/D3D12Core.dll` and the matching validation layer. Installation includes the core runtime and its notices, and omits the developer validation DLL. The application exports the matching SDK version and relative path. [Agility integration](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
+
+Developer builds stage `WARP/d3d10warp.dll` next to the `D3D12` subdirectory. WARP 1.0.13 is the newest package that passed the engine's bounded texture test in the SDK 722 comparison. It is licensed for development and testing. A local development installation can add it with the `LocalWARPDevelopment` install component after the ordinary install. For an explicit comparison with Windows WARP, configure with `TAJS_PACKAGED_WARP=OFF`. `TajsEngine --graphics-info --warp` reports the runtime source. [Microsoft WARP package](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.13) · [WARP comparison](../validation/warp-timeouts.md)
 
 `TajsEngine --graphics-info` reports the selected adapter's shader model, binding tier, wave sizes, native 16-bit operations, enhanced barriers, DXR, and mesh-shader tiers. Use `--warp` to query WARP separately. Startup rejects adapters below SM 6.8 with a direct diagnostic. Software tracing works independently of DXR or mesh-shader support; a newer runtime does not manufacture those hardware capabilities.
 
