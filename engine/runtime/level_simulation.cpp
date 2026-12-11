@@ -35,16 +35,16 @@ void LevelSimulation::advance(std::chrono::nanoseconds elapsed) {
             }
             FixedTick const tick{completed_ticks_ + 1, schedule_.fixed_step};
             advance_sky(tick);
-            for (auto const& system : systems_.fixed) {
-                system(level_, tick);
+            for (auto const& fixed_system : systems_.fixed) {
+                fixed_system(level_, tick);
             }
             pending_ -= tick.step;
             completed_ticks_ = tick.index;
         }
 
         VariableTick const tick{elapsed, pending_, completed_ticks_};
-        for (auto const& system : systems_.variable) {
-            system(level_, tick);
+        for (auto const& variable_system : systems_.variable) {
+            variable_system(level_, tick);
         }
     } catch (...) {
         faulted_ = true;
