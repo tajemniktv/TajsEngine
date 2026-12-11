@@ -16,18 +16,6 @@
 namespace tajs::platform {
 [[nodiscard]] std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename = {});
 
-// Standard Win32 dialog controls and dialog-unit layout used by CPU-only hosts.
-enum class DialogControlClass : WORD { Button = 0x80, Edit = 0x81, Static = 0x82, ListBox = 0x83 };
-struct DialogControl {
-    DialogControlClass type;
-    WORD               id;
-    DWORD              style;
-    WORD               x, y, width, height;
-    std::wstring_view  title;
-};
-[[nodiscard]] std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height,
-                                                 std::span<DialogControl const> controls);
-
 enum class PointerPhase { Press, Drag, Release, Cancel };
 
 struct PointerEvent {
@@ -58,7 +46,7 @@ public:
     void set_move_completed(MoveCompleted callback);
     void set_move_preview(MovePreview callback);
     void place_near(core::Point screen) const;
-    void center_compact(SIZE client_dips) const;
+    void center_compact(SIZE client_dips, bool close_button = true) const;
     [[nodiscard]] std::optional<core::Point> screen_point(core::Point dip) const;
     [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);

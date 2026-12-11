@@ -16,6 +16,7 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace tajs::application {
 namespace {
@@ -105,11 +106,12 @@ int run_application(int const argc, wchar_t** argv) {
             interactive = true;
             hide_private_console();
             core::log(core::LogLevel::Info, "launcher", "Waiting for project selection");
-            options.capture.input = select_project();
-            if (capture.input.empty())
+            auto selection = select_project();
+            if (selection.path.empty())
                 return 0;
+            options.capture.input = std::move(selection.path);
             core::log_path(core::LogLevel::Info, "launcher", "Selected project", capture.input);
-            startup.emplace();
+            startup.emplace(std::move(selection.name));
         }
         static_cast<void>(platform::diagnostics::install_native_clock());
         tracy.emplace();
@@ -128,12 +130,7 @@ int run_application(int const argc, wchar_t** argv) {
             tajs::editor::run(
                 assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
                 [&capture] { launch_ui_gallery(capture.warp, capture.validation); },
-                startup ? editor::StartupProgress{[&startup](wchar_t const* stage) {
-                    if (stage)
-                        startup->show_stage(stage);
-                    else
-                        startup->close();
-                }}
+                startup ? editor::StartupProgress{[&startup](editor::StartupStage stage) { startup->update(stage); }}
                         : editor::StartupProgress{});
         } else {
             auto const report = tajs::capture::capture_batch(capture, assets, &std::wcout);

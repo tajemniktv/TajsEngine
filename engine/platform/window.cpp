@@ -14,7 +14,6 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
-#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -170,8 +169,11 @@ void Window::place_near(core::Point screen) const {
     SetWindowPos(window_, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-void Window::center_compact(SIZE client_dips) const {
-    auto const style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE)) & ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+void Window::center_compact(SIZE client_dips, bool close_button) const {
+    auto style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE)) & ~(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    if (!close_button) {
+        style &= ~WS_SYSMENU;
+    }
     if (auto const error = set_window_long(window_, GWL_STYLE, style); error != ERROR_SUCCESS) {
         throw std::system_error(static_cast<int>(error), std::system_category(), "Could not set the compact window style");
     }
@@ -415,39 +417,6 @@ std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstr
     return pick_file(owner, save, native_project_filter, L"tproject", filename);
 }
 
-std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height, std::span<DialogControl const> controls) {
-    std::vector<WORD> words;
-    auto const        append_dword = [&](DWORD value) {
-        words.push_back(LOWORD(value));
-        words.push_back(HIWORD(value));
-    };
-    auto const append_text = [&](std::wstring_view text) {
-        words.insert(words.end(), text.begin(), text.end());
-        words.push_back(0);
-    };
-    // DLGTEMPLATE header, then menu, predefined dialog class, title and font.
-    append_dword(style | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION);
-    append_dword(0);
-    words.insert(words.end(), {static_cast<WORD>(controls.size()), 0, 0, width, height, 0, 0});
-    append_text(title);
-    words.push_back(9);
-    append_text(L"Segoe UI");
-    for (auto const& control : controls) {
-        if (words.size() % 2 != 0)
-            words.push_back(0);
-        append_dword(control.style | WS_CHILD | WS_VISIBLE);
-        append_dword(0);
-        words.insert(words.end(),
-                     {control.x, control.y, control.width, control.height, control.id, 0xFFFF, static_cast<WORD>(control.type)});
-        append_text(control.title);
-        words.push_back(0);
-    }
-    // Each DLGITEMTEMPLATE and the buffer itself must be DWORD-aligned.
-    std::vector<DWORD> bytes((words.size() + 1) / 2);
-    std::memcpy(bytes.data(), words.data(), words.size() * sizeof(WORD));
-    return bytes;
-}
-
 namespace {
 std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) {
     std::array<wchar_t, 32'768U> buffer{};
@@ -620,6 +589,10 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             return DefWindowProcW(handle, message, wparam, lparam);
         }
         case WM_GETMINMAXINFO: {
+            auto const style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
+            if ((style & WS_THICKFRAME) == 0U) {
+                return DefWindowProcW(window_, message, wparam, lparam);
+            }
             auto&      limits = *reinterpret_cast<MINMAXINFO*>(lparam);
             UINT const window_dpi = GetDpiForWindow(window_);
             int const  dpi = window_dpi > 0U && window_dpi <= static_cast<UINT>(std::numeric_limits<int>::max())
@@ -634,7 +607,6 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
                 if (caption_drag_) {
                     // Windows still insets the client area by the resize frame with a custom caption.
                     // Maximize those invisible margins beyond the work area so the client reaches its edges.
-                    auto const style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
                     if (auto const extended_style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
                         AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr ? TRUE : FALSE, extended_style,
                                                  static_cast<UINT>(dpi)) == FALSE) {

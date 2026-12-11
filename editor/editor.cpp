@@ -110,8 +110,9 @@ std::filesystem::path diagnostics_capture_root() {
 }
 
 graphics::Device& compositor_device(graphics::Device& device, StartupProgress const& startup) {
-    if (startup)
-        startup(L"Preparing editor graphics…");
+    if (startup) {
+        startup(StartupStage::EditorGraphics);
+    }
     return device;
 }
 
@@ -126,8 +127,9 @@ public:
           diagnostics_(graphics_, diagnostics_capture_root(), assets), no_ao_override_(!ambient_occlusion), remember_projects_(!scripted),
           launch_gallery_(std::move(launch_gallery)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
-        if (startup)
-            startup(L"Opening project…");
+        if (startup) {
+            startup(StartupStage::OpeningProject);
+        }
         bind_host(main_window());
         std::wstring preference_issue;
         try {
@@ -170,8 +172,9 @@ public:
         UiScriptState script_state;
         activate_tool_windows_ = !script;
         main_window().window.show(!script);
-        if (startup)
-            startup(nullptr);
+        if (startup) {
+            startup(StartupStage::Ready);
+        }
         diagnostics::instant("Editor window shown", diagnostics::Category::Startup);
         platform::MessageTimer timer;
         auto                   previous_tick = Clock::now();
@@ -4432,8 +4435,9 @@ private:
 void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
          bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery,
          StartupProgress startup) {
-    if (startup)
-        startup(L"Initializing graphics device…");
+    if (startup) {
+        startup(StartupStage::GraphicsDevice);
+    }
     Editor(assets, scene, warp, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), startup)
         .run(ui_script, startup);
 }

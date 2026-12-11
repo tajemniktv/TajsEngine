@@ -1,5 +1,6 @@
 #include "application/project_launcher.h"
 
+#include "editor/editor.h"
 #include "editor/native_ui_host.h"
 #include "editor/recent_projects.h"
 #include "editor/scene_tools.h"
@@ -13,6 +14,7 @@
 #include "engine/ui/text_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -39,12 +41,83 @@ void add_label(ui::Widget& parent, std::string id, ui::Rect bounds, std::wstring
     parent.add(std::move(label));
 }
 
+class SoftwareWindow : public editor::NativeUiHost {
+public:
+    SoftwareWindow(std::wstring const& title, SIZE size, bool close_button = true) : NativeUiHost(nullptr) {
+        window.set_quit_on_destroy(false);
+        window.title(title);
+        window.center_compact(size, close_button);
+    }
+
+    void bind(ui::Tree& tree, std::function<void()> arrange, platform::Window::UiHandler input, std::function<void()> close = {}) {
+        bind_ui(
+            [&tree]() -> ui::Tree& { return tree; }, std::move(input), {}, {},
+            [this, &tree, arrange = std::move(arrange), close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                switch (message) {
+                    case WM_CLOSE:
+                        if (close) {
+                            close();
+                        }
+                        return 0;
+                    case WM_SIZE:
+                        tree.invalidate(ui::Dirty::Layout);
+                        invalidate();
+                        return 0;
+                    case WM_PAINT:
+                        paint(tree, arrange);
+                        return 0;
+                    default:
+                        return std::nullopt;
+                }
+            });
+    }
+
+    void invalidate() { InvalidateRect(window.handle(), nullptr, FALSE); }
+
+    void repaint() {
+        RedrawWindow(window.handle(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        check_paint();
+    }
+
+    void check_paint() const {
+        if (paint_error_) {
+            std::rethrow_exception(paint_error_);
+        }
+    }
+
+private:
+    void paint(ui::Tree& tree, std::function<void()> const& arrange) {
+        auto const  hwnd = window.handle();
+        PAINTSTRUCT paint{};
+        auto const  dc = BeginPaint(hwnd, &paint);
+        bool        painted = true;
+        try {
+            auto const [pixels, dpi] = client();
+            if (dc && pixels.cx > 0 && pixels.cy > 0 && !paint_error_) {
+                arrange();
+                draw_.clear();
+                tree.draw(draw_);
+                painted = compositor_.paint(dc, {0, 0, pixels.cx, pixels.cy}, dpi, draw_, editor_theme.canvas);
+                publish_ui(tree);
+                tree.clear_dirty(ui::Dirty::Paint | ui::Dirty::Present);
+            }
+        } catch (...) {
+            paint_error_ = std::current_exception();
+        }
+        EndPaint(hwnd, &paint);
+        if (!painted) {
+            invalidate();
+        }
+    }
+
+    std::exception_ptr     paint_error_;
+    ui::DrawList           draw_;
+    ui::SoftwareCompositor compositor_;
+};
+
 class Launcher {
 public:
     Launcher() {
-        host_.window.set_quit_on_destroy(false);
-        host_.window.title(L"TajsEngine Projects");
-        host_.window.center_compact({.cx = 728, .cy = 476});
         try {
             reload();
         } catch (std::exception const& error) {
@@ -53,29 +126,27 @@ public:
         }
         focus_selection_ = true;
         arrange();
-        host_.bind_ui([this]() -> ui::Tree& { return tree_; }, [this](ui::InputEvent const& event) { return input(event); }, {}, {},
-                      [this](UINT message, WPARAM, LPARAM) { return on_message(message); });
+        host_.bind(
+            tree_, [this] { arrange(); }, [this](ui::InputEvent const& event) { return input(event); }, [this] { queue(Command::Close); });
     }
 
-    std::filesystem::path run() {
+    SelectedProject run() {
         host_.window.show();
         while (host_.window.poll()) {
-            if (paint_error_) {
-                std::rethrow_exception(paint_error_);
-            }
+            host_.check_paint();
             auto const command = std::exchange(pending_, Command::None);
             if (command == Command::Close) {
                 break;
             }
             if (command != Command::None) {
                 execute(command);
-                if (!project_.empty()) {
+                if (!project_.path.empty()) {
                     break;
                 }
                 continue;
             }
             if (host_.window.presentable() && ui::has(tree_.dirty(), ui::Dirty::Present)) {
-                InvalidateRect(host_.window.handle(), nullptr, FALSE);
+                host_.invalidate();
                 continue;
             }
             platform::Window::wait_for_events();
@@ -104,7 +175,8 @@ private:
     void open(std::filesystem::path const& path) {
         if (!path.empty()) {
             scene::NativeProject const project(path);
-            project_ = project.path();
+            auto name = project.descriptor().name.empty() ? project.path().stem().wstring() : editor::wide(project.descriptor().name);
+            project_ = {.path = project.path(), .name = std::move(name)};
         }
     }
 
@@ -149,7 +221,7 @@ private:
             error_ = editor::wide(error.what());
         }
         tree_.invalidate(ui::Dirty::Layout);
-        InvalidateRect(owner, nullptr, FALSE);
+        host_.invalidate();
     }
 
     void add_button(ui::Widget& root, std::string id, ui::Rect bounds, std::wstring label, Command command, ui::ButtonStyle style = {},
@@ -313,47 +385,9 @@ private:
         arrange();
         bool const handled = tree_.dispatch(event);
         if (ui::has(tree_.dirty(), ui::Dirty::Present)) {
-            InvalidateRect(host_.window.handle(), nullptr, FALSE);
+            host_.invalidate();
         }
         return handled;
-    }
-
-    std::optional<LRESULT> on_message(UINT message) {
-        auto const window = host_.window.handle();
-        if (message == WM_CLOSE) {
-            queue(Command::Close);
-            return 0;
-        }
-        if (message == WM_SIZE) {
-            tree_.invalidate(ui::Dirty::Layout);
-            InvalidateRect(window, nullptr, FALSE);
-            return 0;
-        }
-        if (message != WM_PAINT) {
-            return std::nullopt;
-        }
-
-        PAINTSTRUCT paint{};
-        auto const  dc = BeginPaint(window, &paint);
-        bool        painted = true;
-        try {
-            auto const [pixels, dpi] = host_.client();
-            if (dc && pixels.cx > 0 && pixels.cy > 0 && !paint_error_) {
-                arrange();
-                draw_.clear();
-                tree_.draw(draw_);
-                painted = compositor_.paint(dc, {0, 0, pixels.cx, pixels.cy}, dpi, draw_, editor_theme.canvas);
-                host_.publish_ui(tree_);
-                tree_.clear_dirty(ui::Dirty::Paint | ui::Dirty::Present);
-            }
-        } catch (...) {
-            paint_error_ = std::current_exception();
-        }
-        EndPaint(window, &paint);
-        if (!painted) {
-            InvalidateRect(window, nullptr, FALSE);
-        }
-        return 0;
     }
 
     std::vector<editor::RecentProject> recent_;
@@ -362,47 +396,89 @@ private:
     bool                               reveal_selection_ = false;
     bool                               focus_selection_ = false;
     std::wstring                       error_;
-    std::filesystem::path              project_;
-    std::exception_ptr                 paint_error_;
+    SelectedProject                    project_;
     Command                            pending_ = Command::None;
     ui::Tree                           tree_;
     ui::CollectionView                 collection_;
-    ui::Controls controls_{tree_, editor_theme, [this](bool layout) { tree_.invalidate(layout ? ui::Dirty::Layout : ui::Dirty::Paint); }};
-    ui::DrawList draw_;
-    ui::SoftwareCompositor compositor_;
-    editor::NativeUiHost   host_{nullptr};
+    ui::Controls   controls_{tree_, editor_theme, [this](bool layout) { tree_.invalidate(layout ? ui::Dirty::Layout : ui::Dirty::Paint); }};
+    SoftwareWindow host_{L"TajsEngine Projects", {.cx = 728, .cy = 476}};
 };
-
-constexpr WORD       startup_status = 1001;
-constexpr std::array startup_controls{
-    platform::DialogControl{platform::DialogControlClass::Static, startup_status, SS_LEFT, 13, 20, 210, 16, L""},
-};
-
-INT_PTR CALLBACK startup_proc(HWND, UINT, WPARAM, LPARAM) { return FALSE; }
 } // namespace
 
-std::filesystem::path select_project() { return Launcher().run(); }
+SelectedProject select_project() { return Launcher().run(); }
 
-EditorStartupWindow::EditorStartupWindow() {
-    auto const layout = platform::dialog_template(L"Starting TajsEngine", 0, 236, 56, startup_controls);
-    window_ = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), reinterpret_cast<DLGTEMPLATE const*>(layout.data()), nullptr,
-                                         startup_proc, 0);
-}
+struct EditorStartupWindow::View {
+    explicit View(std::wstring name) : name_(std::move(name)) {
+        arrange();
+        host_.bind(tree_, [this] { arrange(); }, [](ui::InputEvent const&) { return false; });
+        host_.window.show();
+        host_.repaint();
+    }
 
-EditorStartupWindow::~EditorStartupWindow() { close(); }
+    void update(editor::StartupStage stage) {
+        stage_ = stage;
+        tree_.invalidate(ui::Dirty::Layout);
+        // Editor initialization runs on this thread. Paint the stage before
+        // entering the next blocking operation.
+        host_.repaint();
+    }
 
-void EditorStartupWindow::show_stage(wchar_t const* stage) {
-    if (window_) {
-        SetDlgItemTextW(window_, startup_status, stage);
-        ShowWindow(window_, SW_SHOWNORMAL);
-        RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+private:
+    void arrange() {
+        if (!ui::has(tree_.dirty(), ui::Dirty::Layout)) {
+            return;
+        }
+        constexpr std::array stages{L"Initializing graphics device…", L"Preparing editor graphics…", L"Opening project…"};
+        auto const           active = stage_ ? static_cast<int>(*stage_) : -1;
+        auto const           size = host_.client().dips();
+        auto                 root = ui::control_widget("startup", ui::Role::Window, {}, L"Starting TajsEngine");
+        root.on_paint = [active](ui::Widget const& self, ui::DrawList& out) {
+            auto const     bounds = self.bounds;
+            ui::Rect const icon{margin, margin, 46.F, 46.F};
+            out.rectangle(icon, editor_theme.panel, editor_theme.panel_radius, editor_theme.border);
+            out.text(icon, folder_icon, 20.F, editor_theme.accent, false, ui::Font::Symbol);
+            constexpr float gap = 5.F;
+            auto const      width = (bounds.width - 2.F * (margin + gap)) / 3.F;
+            for (int step = 0; step < 3; ++step) {
+                auto const color = step == active ? editor_theme.accent : step < active ? editor_theme.selection : editor_theme.border;
+                out.rectangle({margin + static_cast<float>(step) * (width + gap), bounds.height - margin - 5.F, width, 5.F}, color, 2.5F);
+            }
+        };
+        constexpr float text_x = margin + 62.F;
+        auto const      text_width = size.width - text_x - margin;
+        add_label(root, "startup.project", {text_x, margin - 2.F, text_width, 29.F}, name_, 22.F, editor_theme.text, true);
+        auto const status = active >= 0 ? stages[static_cast<std::size_t>(active)] : L"Starting editor…";
+        add_label(root, "startup.stage", {text_x, margin + 29.F, text_width, 22.F}, status, 14.F, editor_theme.muted);
+        tree_.replace(std::move(root));
+        tree_.arrange({0.F, 0.F, size.width, size.height});
+    }
+
+    std::wstring                        name_;
+    std::optional<editor::StartupStage> stage_;
+    ui::Tree                            tree_;
+    SoftwareWindow                      host_{L"Starting TajsEngine", {.cx = 460, .cy = 118}, false};
+};
+
+EditorStartupWindow::EditorStartupWindow(std::wstring name) {
+    try {
+        view_ = std::make_unique<View>(std::move(name));
+    } catch (std::exception const& error) {
+        core::log_format(core::LogLevel::Warning, "launcher", "Could not show editor startup progress: {}", error.what());
     }
 }
 
-void EditorStartupWindow::close() {
-    if (window_) {
-        DestroyWindow(window_);
-        window_ = nullptr;
+EditorStartupWindow::~EditorStartupWindow() = default;
+
+void EditorStartupWindow::update(editor::StartupStage stage) {
+    if (stage == editor::StartupStage::Ready) {
+        view_.reset();
+    } else if (view_) {
+        try {
+            view_->update(stage);
+        } catch (std::exception const& error) {
+            core::log_format(core::LogLevel::Warning, "launcher", "Could not show editor startup progress: {}", error.what());
+            view_.reset();
+        }
     }
 }
 } // namespace tajs::application

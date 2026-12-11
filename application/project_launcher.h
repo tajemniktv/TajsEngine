@@ -1,23 +1,32 @@
 #pragma once
 
-#include <windows.h>
-
 #include <filesystem>
+#include <memory>
+#include <string>
+
+namespace tajs::editor {
+enum class StartupStage;
+}
 
 namespace tajs::application {
-std::filesystem::path select_project();
+struct SelectedProject {
+    std::filesystem::path path;
+    std::wstring          name;
+};
+
+SelectedProject select_project();
 
 class EditorStartupWindow {
 public:
-    explicit EditorStartupWindow();
+    explicit EditorStartupWindow(std::wstring name);
     ~EditorStartupWindow();
     EditorStartupWindow(EditorStartupWindow const&) = delete;
     EditorStartupWindow& operator=(EditorStartupWindow const&) = delete;
 
-    void show_stage(wchar_t const* stage);
-    void close();
+    void update(editor::StartupStage stage);
 
 private:
-    HWND window_{};
+    struct View;
+    std::unique_ptr<View> view_;
 };
 } // namespace tajs::application

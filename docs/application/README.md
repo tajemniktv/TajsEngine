@@ -14,6 +14,7 @@ Renderer and returns products to its caller; it is not a persistence owner.
 
 An argument-free launch selects or creates a native project in a TajsUI window
 with software composition. The launcher uses the native project API and the
-editor's per-user recent projects list. After selection, a compact startup
-window reports work needed to display the editor shell. Explicit command-line
-modes bypass both windows. A standalone player remains a future host role.
+editor's per-user recent projects list. After selection, a compact TajsUI startup
+window displays the selected project and the current initialization stage.
+Explicit command-line modes bypass both windows. A standalone player remains a
+future host role.
