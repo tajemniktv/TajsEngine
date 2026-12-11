@@ -1,0 +1,77 @@
+#include "engine/runtime/level_simulation.h"
+
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace tajs::runtime {
+LevelSimulation::LevelSimulation(scene::LevelDocument level, TickSchedule schedule, TickSystems systems)
+    : level_(std::move(level)), schedule_(schedule), systems_(std::move(systems)) {
+    if (schedule_.fixed_step <= std::chrono::nanoseconds::zero() || schedule_.max_fixed_ticks_per_frame == 0) {
+        throw std::invalid_argument("Runtime needs a positive fixed step and catch-up budget.");
+    }
+    if (!level_.composition_projection && level_.registry().count<scene::CompositionInstance>() != 0) {
+        throw std::invalid_argument("Runtime needs a Level with linked entities already resolved.");
+    }
+}
+
+void LevelSimulation::advance(std::chrono::nanoseconds elapsed) {
+    if (advancing_ || faulted_) {
+        throw std::logic_error("Cannot advance a running or faulted simulation.");
+    }
+    if (elapsed < std::chrono::nanoseconds::zero()) {
+        throw std::invalid_argument("Runtime elapsed time must be nonnegative.");
+    }
+    if (elapsed > std::chrono::nanoseconds::max() - pending_) {
+        throw std::overflow_error("Runtime pending time exceeded its range.");
+    }
+
+    pending_ += elapsed;
+    advancing_ = true;
+    try {
+        for (unsigned steps = 0; steps < schedule_.max_fixed_ticks_per_frame && pending_ >= schedule_.fixed_step; ++steps) {
+            if (completed_ticks_ == std::numeric_limits<std::uint64_t>::max()) {
+                throw std::overflow_error("Runtime fixed tick index exceeded its range.");
+            }
+            FixedTick const tick{completed_ticks_ + 1, schedule_.fixed_step};
+            advance_sky(tick);
+            for (auto const& system : systems_.fixed) {
+                system(level_, tick);
+            }
+            pending_ -= tick.step;
+            completed_ticks_ = tick.index;
+        }
+
+        VariableTick const tick{elapsed, pending_, completed_ticks_};
+        for (auto const& system : systems_.variable) {
+            system(level_, tick);
+        }
+    } catch (...) {
+        faulted_ = true;
+        advancing_ = false;
+        throw;
+    }
+    advancing_ = false;
+}
+
+void LevelSimulation::advance_sky(FixedTick const& tick) {
+    auto const  entity = level_.active_environment;
+    auto const* environment = level_.try_get<scene::Environment>(entity);
+    if (!environment || !environment->sky_clock || !environment->sky_clock->playing) {
+        sky_.reset();
+        return;
+    }
+
+    auto const& current = *environment->sky_clock;
+    if (!sky_ || sky_->entity != entity || sky_->last_sample != current) {
+        sky_ = SkyPlayback{entity, tick.index - 1, current, current};
+    }
+    // Derive civil time from the playback origin so small steps survive float-hour rounding.
+    double const seconds = std::chrono::duration<double>(tick.step).count() * static_cast<double>(tick.index - sky_->starting_tick);
+    auto const   next = scene::advance_sky_clock(sky_->origin, seconds * sky_->origin.minutes_per_second);
+    if (next != current) {
+        level_.patch<scene::Environment>(entity, [&](auto& value) { value.sky_clock = next; });
+        sky_->last_sample = next;
+    }
+}
+} // namespace tajs::runtime
