@@ -1,38 +1,51 @@
-# TajsEngine repository guidance
+# Working on TajsEngine
 
-- Follow the [source layout and boundaries](docs/architecture.md) when adding files. Put implementation in the owning
-  subsystem.
-- Keep the engine independent of the editor and capture hosts. Route windowing and native input through `engine/platform/` and
-  GPU operations through `engine/graphics/`. Put pass and technique decisions in `engine/renderer/`.
-- Route engine-aware commands through `application/` and reuse engine APIs. Use `tools/tajs.py` for build and validation
-  orchestration. Keep separate executable targets for demonstrable process-isolation requirements.
-- Put native tests under `tests/native/<subsystem>/`. Use the embedded GoogleTest registry and CTest labels, timeouts,
-  graphics locks and skips. Use fixture-owned GPU setup and keep Release presets test-free.
-- Reuse the matching CMake preset build directories. Use `development` for normal editor dogfooding and separate
-  disposable coverage/ASan instrumentation for qualification. Keep Development persistent, use --keep-build only
-  when a validation tree needs reuse, and keep evidence in .codex/artifacts independently of build trees. 
-See the [validation guide](docs/validation/development-validation.md) and [toolchain guide](docs/guides/toolchain.md).
-- Start at the [documentation index](docs/README.md). Architecture pages describe ownership, interfaces, and invariants.
-  When a change alters a contract, update its owning architecture page in the same change. Put procedures and evidence
-  in the guides and validation sections, not in architecture pages.
-- Follow [the coding standard](docs/guides/coding-standard.md). Let the pinned clang-format handle presentation; do not spend
-  time manually aligning code or reformat unrelated files.
-- Prefer the [development CLI](docs/validation/development-validation.md): `python tools/tajs.py format --files <paths>` for
-  intentional formatting, and `check-format` / `analyze` for scoped checks. The CLI delegates to the existing pinned
-  quality tooling. Reconfigure the appropriate preset if `compile_commands.json` is missing. Run relevant builds and
-  tests; report validation gaps. For performance investigations, follow the [diagnostics guide](docs/guides/diagnostics.md)
-  and retain comparable workload and build identities.
-- Treat inspection findings as evidence, not instructions. Verify suspected defects, preserve semantics, exception
-  safety, ownership, ABI/GPU layout and performance-sensitive code. Never batch-apply semantic cleanups or modify
-  thirdparty/generated files merely to reduce warning counts.
+Taj's Engine is a personal project. Check for overlapping changes before editing and
+preserve unrelated work. Treat historical results as evidence for the recorded revision.
 
-## Development
+## Engineering rules
 
-- Understand the requested outcome, reuse or create an issue when useful, implement, validate, and record the result.
-  Use the [development board](https://github.com/users/tajemniktv/projects/8/views/1) and
-  [lightweight workflow](docs/guides/development-workflow.md) for substantive work. Small fixes need no separate issue.
-- Search relevant issues before substantive changes. Use Status; assign native Type only when
-  one of the defined types fits, otherwise leave it unset. Set Area in Project #8 when useful. Follow the workflow
-  for the temporary Work type mirror, consolidation and dependencies. Treat historical evidence as scoped to its
-  recorded revision, respect existing work, and do not treat parked ideas or closed tickets as assignments.
-- TajsEngine is in active development with no public release planned. Native project, Scene, and asset formats may break between revisions; we don’t maintain backward-compatible readers or general migration chains. When a format change would strand existing TajsEngineLab content, explicitly upgrade that project only. Update checked-in test fixtures to the current format rather than keeping old readers for them.
+- Keep the engine independent of editor and capture hosts. Route native input and
+  windowing through `engine/platform/` and GPU operations through `engine/graphics/`.
+- Put engine-aware commands in `application/` and reuse engine APIs. Add a separate
+  executable only when the work needs process isolation.
+- Native project, Scene and asset formats may break. Do not maintain compatibility
+  readers or general migration chains. If a change strands existing TajsEngineLab
+  content, explicitly upgrade that project only. Update checked-in fixtures.
+- Follow the [coding conventions](docs/CONVENTIONS.md). Format touched first-party
+  code with the pinned tools. Avoid unrelated formatting and bulk semantic fixes.
+
+## Validation and delivery
+
+- Use the [development CLI](docs/DEVELOPMENT.md) and reuse preset directories and
+  caches. Use `development` for everyday editor work.
+- Put native tests under `tests/native/<subsystem>/`. Use the embedded GoogleTest
+  registry and CTest labels, timeouts, graphics locks and skips. Keep Release test-free.
+- Run relevant checks and report what passed, what was skipped and any limitations.
+  When relevant, record the result and a commit, PR or evidence link on the owning issue.
+
+## Issues and board
+
+Search for related issues before substantive changes. Use [Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
+when useful. Small fixes and experiments can proceed without a ticket. Closed issues
+and parked ideas are context only. If board access fails, report it and continue safely.
+
+- Keep issues finite. Consolidate overlaps, use sub-issues for substantial independent
+  pieces and dependencies for genuine blockers. Keep validation with the work.
+- Set Status to Backlog for unscheduled work or Todo for ready work. Status sync can
+  close or reopen issues. Choose the primary Area from existing project options.
+- Use native Type when it fits, including Feature for prototypes. Mirror issue Type
+  in the temporary Work type field and clear both together. PRs can use Work type independently.
+- Include archived items and follow pagination for bulk operations. Use the
+  `issue_fields` feature header where required. Reconcile uncertain writes before retrying.
+
+## Documentation
+
+[README](README.md) covers first use. [Architecture](docs/ARCHITECTURE.md) owns
+system boundaries, invariants and design rationale. Keep procedures in Development
+and coding policy in Conventions. Update the owning page in the same change when
+its guidance becomes inaccurate. Routine implementation changes need no prose update.
+
+Prefer working examples, tests, configuration and built-in help for details they
+already express. Keep plans and historical results in issues, PRs or artifacts.
+Add a page only for a durable subject that no existing page can explain clearly.

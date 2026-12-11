@@ -1,0 +1,114 @@
+# Development
+
+Run commands from the repository root in an x64 Visual Studio Developer PowerShell.
+Start with the [build requirements](../README.md#build-and-launch).
+[tools/tajs.py](../tools/tajs.py) drives CMake, CTest and the quality tools.
+
+## Choose a build
+
+```powershell
+python tools/tajs.py doctor
+python tools/tajs.py build --preset development
+$exe = '.\cmake-build-clang-development\TajsEngine.exe'
+& $exe --help
+```
+
+`build` configures and builds in the directory from [CMakePresets.json](../CMakePresets.json).
+Reuse that tree for incremental work. Development combines optimization, debug information
+and assertions. Use Debug for stepping through unoptimized code and Release for performance
+measurements. Release excludes tests.
+
+The default clang-cl and LLD presets target Zen 3. For baseline x64 use
+`python tools/tajs.py build --preset msvc-development` and run
+`.\cmake-build-development\TajsEngine.exe`. Pass the same preset to subsequent test commands.
+
+[Graphics toolchain setup](../cmake/TajsGraphicsToolchain.cmake) pins archives and hashes.
+For offline configuration, populate `.codex/tools/graphics` first, then pass
+`--cmake-arg=-DTAJS_GRAPHICS_DOWNLOADS=OFF` to `build`. Set `TAJS_GRAPHICS_TOOLCHAIN_DIR`
+to reuse a different cache. CMake remembers these options in the preset's build tree.
+
+To install a validated Development build with its shaders and runtime libraries, close
+the installed editor and run the install command.
+
+```powershell
+cmake --install cmake-build-clang-development --prefix "$env:LOCALAPPDATA\Programs\TajemnikTV\TajsEngine"
+```
+
+## Check a change
+
+```powershell
+python tools/tajs.py check-format
+python tools/tajs.py analyze --files engine/core/log.cpp
+```
+
+The default scope covers local first-party changes against HEAD. Run `format` to
+rewrite formatting, `--files` to select paths or `--base HEAD^1` to include the last
+commit. Header or build configuration changes can expand analysis to all translation
+units. Reconfigure the preset if `compile_commands.json` is missing or stale.
+Use `--build-dir` for another compilation database. Detailed analysis logs go under
+`.codex/temp/analysis`.
+
+## Test
+
+`test` uses an existing build. `validate` builds first and runs a profile.
+List the selection before running an expensive suite.
+
+```powershell
+python tools/tajs.py test --list --environment cpu
+python tools/tajs.py test --subsystem scene --environment cpu
+python tools/tajs.py validate --profile cpu
+```
+
+Use `--filter` with a CTest name regex to narrow a failure. Check the labels and
+skip reason when a case needs graphics hardware or an interactive desktop.
+A successful CPU run leaves those paths untested. For a viewport change, exercise
+the affected editor interaction as well as the renderer.
+
+See `python tools/tajs.py test --help` for selection options and `python tools/tajs.py --help`
+for sanitizer, coverage and cleanup commands.
+
+## Diagnose a problem
+
+With `$exe` set to the Development executable above, isolate the failing layer.
+
+```powershell
+& $exe --open .\tests\fixtures\rendering\Lab.tproject --list-entities
+& $exe --graphics-info
+& $exe --graphics-info --warp
+& $exe --ui-gallery
+```
+
+- **Project data** — List entities before creating a graphics device. Open a specific
+  `.tlevel` to distinguish a startup selection problem from a Level loading failure.
+- **Device or driver** — Compare the hardware and WARP capability reports. Add
+  `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
+  Graphics Tools if the debug layer is unavailable. WARP can be much slower.
+- **Editor** — Check Output Log (**Ctrl+L**) for subsystem messages. Use the Gallery
+  to reproduce widget behavior outside the workspace.
+- **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
+  Reproduce with the same Level, camera, size and settings before comparing captures.
+
+## Capture and compare
+
+Use the checked-in [rendering fixture](../tests/fixtures/rendering/README.md)
+so local Lab edits cannot change the input. The following commands use `$exe` from
+[Choose a build](#choose-a-build).
+
+```powershell
+$level = '.\tests\fixtures\rendering\Content\Levels\Cornell.tlevel'
+& $exe --open $level --size 320x180 --capture-dir .codex/temp/docs-capture --capture-report .codex/temp/docs-capture/report.json
+```
+
+For a path-traced reference specify `--path-samples` and optionally `--path-bounces`.
+That mode selects its own technique and output. Use `--linear` for comparisons before
+display exposure. Keep the report with the output so the workload can be identified.
+
+```powershell
+python tools/tajs.py benchmark lab --exe $exe --reference-level $level --out .codex/temp/docs-bench
+```
+
+The benchmark checks reference replay and measures raster error against the reference.
+Pass `--scale-scene` for the optional culling comparison. Use
+`python tools/tajs.py benchmark lab --help` for sampling and trial controls.
+For performance comparisons use the same Release binary configuration, adapter,
+inputs and warmups, with graphics validation disabled.
