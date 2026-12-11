@@ -3,6 +3,10 @@
 TajsEngine is a standalone Direct3D 12 editor for real-time rendering experiments. Edit a scene in the live engine viewport, then inspect
 the passes that produce its image.
 
+> TajsEngine is in active development with no public release planned. Native project, Scene, and asset formats may break between revisions; we don’t maintain backward-compatible readers or general migration chains. When a format change would strand existing TajsEngineLab content, explicitly upgrade that project only. Update checked-in test fixtures to the current format rather than keeping old readers for them.
+
+---
+
 Scenes use **TajsECS**, the engine's dependency-free C++23 entity/component storage. Levels, linked Compositions, editor previews, and
 offscreen rendering share the same native world model. See the [TajsECS guide](docs/reference/tajs-ecs.md) for API examples, lifetime contracts,
 extension points, and the portable core build.

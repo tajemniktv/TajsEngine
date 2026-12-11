@@ -10,9 +10,8 @@
   graphics locks and skips. Use fixture-owned GPU setup and keep Release presets test-free.
 - Reuse the matching CMake preset build directories. Use `development` for normal editor dogfooding and separate
   disposable coverage/ASan instrumentation for qualification. Keep Development persistent, use --keep-build only
-  when a validation tree needs reuse, and keep evidence in .codex/artifacts independently of build trees.
-  Preview cleanup and never remove active IDE/build trees. See the [validation guide](docs/validation/development-validation.md)
-  and [toolchain guide](docs/guides/toolchain.md).
+  when a validation tree needs reuse, and keep evidence in .codex/artifacts independently of build trees. 
+See the [validation guide](docs/validation/development-validation.md) and [toolchain guide](docs/guides/toolchain.md).
 - Start at the [documentation index](docs/README.md). Architecture pages describe ownership, interfaces, and invariants.
   When a change alters a contract, update its owning architecture page in the same change. Put procedures and evidence
   in the guides and validation sections, not in architecture pages.
@@ -36,3 +35,4 @@
   one of the defined types fits, otherwise leave it unset. Set Area in Project #8 when useful. Follow the workflow
   for the temporary Work type mirror, consolidation and dependencies. Treat historical evidence as scoped to its
   recorded revision, respect existing work, and do not treat parked ideas or closed tickets as assignments.
+- TajsEngine is in active development with no public release planned. Native project, Scene, and asset formats may break between revisions; we don’t maintain backward-compatible readers or general migration chains. When a format change would strand existing TajsEngineLab content, explicitly upgrade that project only. Update checked-in test fixtures to the current format rather than keeping old readers for them.
