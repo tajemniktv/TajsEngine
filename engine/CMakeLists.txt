@@ -111,6 +111,7 @@ add_library(tajs_engine STATIC
         renderer/visibility/frustum_culling.cpp
         renderer/visibility/visibility_geometry.cpp
         renderer/visibility/depth_pyramid.cpp
+        runtime/level_simulation.cpp
         scene/authoring.cpp
         scene/component_edit.cpp
         scene/components.cpp

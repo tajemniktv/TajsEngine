@@ -84,6 +84,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/view_layers.cpp
     native/renderer/visibility_pipeline.cpp
     native/renderer/volume_sampling.cpp
+    native/runtime/level_simulation.cpp
     native/scene/animation.cpp
     native/scene/camera_environment.cpp
     native/scene/composition_instances.cpp
