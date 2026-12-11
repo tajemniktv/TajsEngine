@@ -43,8 +43,8 @@ bypasses display denoising, TAA, FSR and frame generation. The per-view Referenc
 preserves Project Settings and returns to the previous ordinary output when toggled off.
 This keeps an independently evaluated comparison available while composable
 providers evolve. Full-ray Final lighting and Path Reference use the same physical
-integrator. A renderer owns one path accumulation history for its current view;
-selecting another output is not a request to create a second independent viewport.
+integrator. Each renderer owns one path accumulation history for its view.
+Use **File → Open another viewport** to compare independent views of the same Level.
 
 Native points and lines have no authored physical ray thickness. Scenes containing
 these primitives explicitly report raster-primary fallback for full-ray requests;

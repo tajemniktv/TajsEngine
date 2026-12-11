@@ -212,7 +212,7 @@ public:
             reclaim_inactive_render_views(tick);
             record_secondary_frames(elapsed);
             auto const input = update_frame_input(elapsed);
-            tick_level_animation(elapsed);
+            tick_level_animation(input.extent, elapsed);
             auto* const preview = prepare_asset_document(main_window().workspace, {}, input.extent.dpi);
             if (preview) {
                 preview->tick_animation(elapsed);
@@ -225,8 +225,10 @@ public:
             }
             // A paced present can carry both pending UI and a ready scene frame.
             bool const prioritize_ui = preferences_.frame_limit == 0U && main_window().dirty;
-            auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
-                                                            main_window().viewport_waits_for_ui);
+            auto       work = input.extent.client.cx > 0 && input.extent.client.cy > 0
+                                  ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
+                                                                  main_window().viewport_waits_for_ui)
+                                  : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
@@ -293,16 +295,17 @@ private:
     };
 
     struct LevelRuntime {
-        LevelViewport                                viewport;
-        LevelTransformGesture                        gesture;
-        std::optional<Bounds>                        selection_bounds;
-        std::optional<XMFLOAT4X4>                    selection_world;
-        std::vector<OverlayTriangle>                 overlay;
-        std::optional<TerrainGesture>                terrain_gesture;
-        std::optional<TerrainCursor>                 terrain_cursor;
-        std::uint64_t                                terrain_preview_revision = 0;
-        std::shared_ptr<assets::TerrainSource const> terrain_fill_source{};
-        std::shared_ptr<assets::MeshAsset const>     terrain_fill_mesh{};
+        LevelViewport                                         viewport;
+        LevelTransformGesture                                 gesture;
+        std::optional<Bounds>                                 selection_bounds;
+        std::optional<XMFLOAT4X4>                             selection_world;
+        std::vector<OverlayTriangle>                          overlay;
+        std::optional<TerrainGesture>                         terrain_gesture;
+        std::optional<TerrainCursor>                          terrain_cursor;
+        std::uint64_t                                         terrain_preview_revision = 0;
+        std::shared_ptr<assets::TerrainSource const>          terrain_fill_source{};
+        std::shared_ptr<assets::MeshAsset const>              terrain_fill_mesh{};
+        std::shared_ptr<renderer::CompletedRenderFrame const> completed_frame;
     };
 
     struct GraphProjection {
@@ -385,8 +388,14 @@ private:
             completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
             diagnostics_.consume(completed);
             auto const* view = views_.find(completed->context.view_id);
-            if (view && views_.active(view->host) == view->id) {
-                host_workspace(view->host).set_completed_frame(completed);
+            if (view && view->document.kind == DocumentKind::Level) {
+                auto& runtime = level_runtimes_.at(view->id);
+                if (completed->renderer_id == runtime.viewport.diagnostics_id()) {
+                    runtime.completed_frame = completed;
+                    if (views_.active(view->host) == view->id) {
+                        host_workspace(view->host).set_completed_frame(completed);
+                    }
+                }
             }
         }
         bool const diagnostics_open =
@@ -740,7 +749,10 @@ private:
 
     FrameInput measure_host(EditorWindow& host, float elapsed) {
         auto const extent = host.measure();
-        bool       moving = false;
+        if (extent.client.cx > 0 && extent.client.cy > 0 && active_level_id() && level_runtime().viewport.publication_pending()) {
+            sync_level_host(host.host);
+        }
+        bool moving = false;
         if (actions_.transition() || !host.workspace.viewport_input_allowed()) {
             host.window.suspend_scene_input();
             if (active_level_id()) {
@@ -881,12 +893,12 @@ private:
         auto&      host = main_window();
         auto const client = input.extent.client;
         bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
-            return !window->closing && window->viewport_pending && !IsIconic(window->window.handle());
+            return !window->closing && window->viewport_pending && window->window.presentable();
         });
-        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending || work.sky_updates ||
+        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending || work.live_updates ||
                                      work.pipelines.state == PipelinePreparation::State::Pending ||
                                      std::ranges::any_of(windows_.secondary(), [](auto const& window) {
-                                         return window->closing || (window->dirty && !IsIconic(window->window.handle()));
+                                         return window->closing || (window->dirty && window->window.presentable());
                                      });
         if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
@@ -894,6 +906,7 @@ private:
                 host.present_seconds = 0.0;
             }
             auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 4ms
+                                    : work.live_updates                                      ? 16ms
                                     : background_work                                        ? 32ms
                                     : project_.session().settings().diagnostics.enabled      ? 200ms
                                                                                              : 1000ms;
@@ -1083,7 +1096,7 @@ private:
 
     void open_asset_document(assets::AssetId asset) { open_document({DocumentKind::Asset, asset}); }
 
-    void open_document(DocumentKey key, bool activate = true) {
+    ViewId open_document(DocumentKey key, bool activate = true) {
         if (key.kind == DocumentKind::Level) {
             key.id = project_.load_level(key.id);
         } else if (!document_exists(key)) {
@@ -1093,7 +1106,8 @@ private:
             throw std::invalid_argument("The asset is no longer in the project.");
         }
         auto const* asset_record = key.kind == DocumentKind::Asset ? project_.session().database()->find(key.id) : nullptr;
-        auto const  id = views_.open(key, false, asset_record && asset_record->kind() == assets::AssetKind::Composition);
+        auto const* local = views_.find(key, context_host_);
+        auto const id = local ? local->id : views_.open(key, false, asset_record && asset_record->kind() == assets::AssetKind::Composition);
         if (views_.find(id)->level_state) {
             level_runtimes_.try_emplace(id);
         }
@@ -1102,6 +1116,7 @@ private:
         } else {
             sync_active_document();
         }
+        return id;
     }
 
     void activate_document(ViewId id) {
@@ -1126,8 +1141,21 @@ private:
             return;
         }
         finish_move(false);
+        attach_detached_document(id, create_window(WindowRole::Document), screen_drop);
+    }
+
+    void open_level_viewport(ViewId source) {
         auto       tool = create_window(WindowRole::Document);
-        auto const host = tool->host;
+        auto const id = views_.duplicate_level(source);
+        if (id) {
+            level_runtimes_.try_emplace(id);
+            attach_detached_document(id, std::move(tool), std::nullopt);
+        }
+    }
+
+    void attach_detached_document(ViewId id, std::unique_ptr<EditorWindow> tool, std::optional<core::Point> screen_drop) {
+        auto const* view = views_.find(id);
+        auto const  host = tool->host;
         if (view->level_state) {
             tool->workspace.restore_layout(preferences_.workspace);
         }
@@ -1164,7 +1192,7 @@ private:
         main_window().window.show(activate_tool_windows_);
     }
 
-    void close_document(ViewId id) {
+    void erase_document_view(ViewId id) {
         auto const* view = views_.find(id);
         if (!view) {
             return;
@@ -1181,7 +1209,17 @@ private:
         if (auto* tool = windows_.secondary(host); tool && !views_.active(host)) {
             windows_.retire(*tool);
         }
+    }
+
+    void close_document(ViewId id) {
+        erase_document_view(id);
         sync_active_document();
+    }
+
+    void erase_document_views(DocumentKey key) {
+        while (auto const* view = views_.find(key)) {
+            erase_document_view(view->id);
+        }
     }
 
     bool document_exists(DocumentKey key) const {
@@ -1214,7 +1252,7 @@ private:
             return;
         }
         auto const key = view->document;
-        if (!project_.session().dirty(key)) {
+        if (views_.has_other_view(key, id) || !project_.session().dirty(key)) {
             close_document(id);
             return;
         }
@@ -1248,13 +1286,13 @@ private:
     void record_secondary_frames(float elapsed) {
         windows_.collect();
         for (auto& host : windows_.secondary()) {
-            if (host->closing || IsIconic(host->window.handle()) != FALSE) {
+            if (host->closing || !host->window.presentable()) {
                 continue;
             }
             HostScope const scope(context_host_, host->host);
             host->workspace.poll();
             auto const input = measure_host(*host, elapsed);
-            tick_level_animation(elapsed);
+            tick_level_animation(input.extent, elapsed);
             auto const [client, viewport, dpi] = input.extent;
             if (client.cx <= 0 || client.cy <= 0) {
                 continue;
@@ -1287,8 +1325,9 @@ private:
         }
     }
 
-    void tick_level_animation(float elapsed) {
-        if (!active_level_id() || level_runtime().gesture || level_runtime().terrain_gesture) {
+    void tick_level_animation(WindowExtent const& extent, float elapsed) {
+        if (extent.client.cx <= 0 || extent.client.cy <= 0 || extent.viewport.cx <= 0 || extent.viewport.cy <= 0 || !active_level_id() ||
+            level_runtime().gesture || level_runtime().terrain_gesture) {
             return;
         }
         auto& viewport = level_runtime().viewport;
@@ -2444,9 +2483,7 @@ private:
         }
         if (event.action == AssetAction::DeleteLevel) {
             project_.session().delete_level(event.asset, event.reference);
-            if (auto const* view = views_.find(DocumentKey{DocumentKind::Level, event.asset})) {
-                close_document(view->id);
-            }
+            erase_document_views({DocumentKind::Level, event.asset});
         } else {
             auto const&                source = level->path;
             std::filesystem::path      destination;
@@ -2473,7 +2510,7 @@ private:
         }
         list_native_levels();
         set_asset_catalog();
-        sync_view();
+        sync_active_document();
     }
 
     void sync_project_content(scene::SessionChange const& changed) {
@@ -2547,8 +2584,8 @@ private:
             return;
         }
         DocumentKey const key{DocumentKind::Level, reference.owner};
-        open_document(key);
-        HostScope const scope(context_host_, views_.find(key)->host);
+        auto const        id = open_document(key);
+        HostScope const   scope(context_host_, views_.find(id)->host);
         if (!level_document().contains(reference.entity)) {
             throw std::invalid_argument("The Level entity is no longer available.");
         }
@@ -2684,9 +2721,13 @@ private:
         auto const               active = views_.active(host);
         for (auto const& view : views_.ordered()) {
             if (view.host == host && document_exists(view.document)) {
+                auto title = document_name(view.document);
+                if (view.level_view_number > 1) {
+                    title += std::format(L" · View {}", view.level_view_number);
+                }
                 tabs.push_back({.view = view.id,
                                 .document = view.document,
-                                .title = document_name(view.document),
+                                .title = std::move(title),
                                 .dirty = project_.session().dirty(view.document),
                                 .asset_state = view.asset_state,
                                 .level_state = view.level_state,
@@ -2697,11 +2738,13 @@ private:
         }
         auto const* view = views_.find(active);
         bool const  dirty = view && project_.session().dirty(view->document);
-        workspace.set_view(view ? document_name(view->document) : L"", project_name(), dirty,
+        auto const  active_tab = std::ranges::find(tabs, active, &DocumentTab::view);
+        workspace.set_view(active_tab != tabs.end() ? active_tab->title : L"", project_name(), dirty,
                            view && view->level_state ? level_view().transform_tool : TransformTool::Select, project_.session().can_undo(),
                            project_.session().can_redo(), level_runtime().viewport.frame(), preferences_,
                            static_cast<bool>(native_project()));
         workspace.set_document_tabs(std::move(tabs), active, detached);
+        workspace.set_completed_frame(level_runtime().completed_frame);
         workspace.set_unsaved_actions(project_.session().unsaved_actions());
         workspace.bind_preferences(preferences_view_);
         try {
@@ -2733,7 +2776,7 @@ private:
 
     void sync_level_host(HostId host) {
         HostScope const scope(context_host_, host);
-        if (!active_level_id()) {
+        if (!active_level_id() || IsIconic(context_window().handle())) {
             return;
         }
         if (level_runtime().viewport.publication_pending()) {
@@ -2761,7 +2804,7 @@ private:
         for (auto const key : edited.documents) {
             auto const* view = views_.find(key);
             if (view && !document_exists(key)) {
-                close_document(view->id);
+                erase_document_views(key);
             } else if (!view && reopen_dirty && document_exists(key) && project_.session().dirty(key)) {
                 open_document(key, !views_.active(main_document_host));
             }
@@ -2811,10 +2854,15 @@ private:
         if (!active_level_id()) {
             return;
         }
-        auto& viewport = level_runtime().viewport;
+        auto& runtime = level_runtime();
+        auto& viewport = runtime.viewport;
         try {
+            auto const previous_renderer = viewport.diagnostics_id();
             viewport.refresh(level_document(), *project_.session().database(), level_view(),
                              effective_frame(&project_.session().settings()), shader_assets_, render_resources_);
+            if (previous_renderer != viewport.diagnostics_id()) {
+                runtime.completed_frame.reset();
+            }
         } catch (std::exception const& error) {
             viewport.publication_failed();
             core::log_format(core::LogLevel::Warning, "editor", "Viewport publish failed: {}", error.what());
@@ -2986,10 +3034,11 @@ private:
         auto const edited = project_.session().commit({.level = active_level_id(), .document = authored_level_edit(document)});
         level_view().selected_entity = selection.id;
         context_workspace().set_status({});
-        if (!edited.render_inputs.empty() || level_runtime().viewport.failed()) {
-            refresh_level_render();
+        invalidate_level_views(edited);
+        if (level_runtime().viewport.failed()) {
+            level_runtime().viewport.invalidate_publication();
         }
-        sync_document();
+        sync_active_document();
     }
 
     void restore(scene::HistoryDirection direction) {
@@ -3260,6 +3309,9 @@ private:
                 break;
             case Action::DetachDocument:
                 detach_document(views_.active(context_host_), std::nullopt);
+                break;
+            case Action::NewLevelViewport:
+                open_level_viewport(views_.active(context_host_));
                 break;
             case Action::RedockDocument:
                 dock_document(views_.active(context_host_));
@@ -3975,7 +4027,8 @@ private:
             bool            committed = false;
             try {
                 if (result.level) {
-                    static_cast<void>(project_.session().commit({.level = result.key.id, .document = std::move(*result.level)}));
+                    auto const edited = project_.session().commit({.level = result.key.id, .document = std::move(*result.level)});
+                    invalidate_level_views(edited);
                     committed = true;
                 } else if (result.graph) {
                     auto database = *project_.session().database();
@@ -3988,15 +4041,17 @@ private:
             } catch (std::exception const& error) {
                 context_workspace().set_status(wide(error.what()));
             }
-            if (result.changed) {
-                refresh_level_render();
-            }
             if (result.key.kind == DocumentKind::Asset) {
                 if (auto const found = document_previews_.find(result.view); found != document_previews_.end()) {
                     found->second->clear_stage(committed);
                 }
             }
-            sync_document();
+            if (result.changed && result.key.kind == DocumentKind::Level) {
+                level_runtime().viewport.invalidate_publication();
+                sync_active_document();
+            } else {
+                sync_document();
+            }
             level_runtime().viewport.invalidate_overlay();
         }
     }

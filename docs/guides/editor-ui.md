@@ -48,6 +48,8 @@ Details exposes parent-local position, XYZ rotation in degrees, and entity scale
 
 Viewport navigation and camera bookmarks belong to the Level view. Activating a Camera changes the authored Level camera used for offscreen captures. **Look through camera** copies the selected Camera's current view to the viewport. **Align camera to viewport** edits the selected Camera entity's transform and keeps its authored lens settings.
 
+Choose **File → Open another viewport** to open a floating view of the current Level. It starts at the same camera and can navigate, change its output, and resize independently. Both views show edits to the same Level and assets. Closing one view keeps any unsaved Level changes available in the other.
+
 ## Property editing and transactions
 
 `engine/assets/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the project authoring session.
@@ -95,7 +97,7 @@ Project Settings separates **Primary visibility** (Raster, Visibility buffer or 
 
 The viewport's **Reference** command is a temporary per-view override. It preserves the previous ordinary output and the project's method selections. Selecting it again restores that output. Reference uses raw path accumulation, bypassing display denoising, TAA, FSR and frame generation, while sharing the project's path budget. Choosing another output leaves Reference without changing Project Settings.
 
-Static views stop recording scene frames after their path budget or active probe and TAA updates finish. Opening and closing **Output** reuses a settled viewport image without changing its extent or sample count. Selection can update display overlays without resampling the scene. Camera movement, authored changes, and output changes request the necessary scene work; continuous path views keep refining while enabled.
+Static views stop recording scene frames after their path budget or active probe and TAA updates finish. Opening and closing **Output** reuses a settled viewport image without changing its extent or sample count. Selection updates display overlays without resampling the scene. Camera movement, authored changes, animation, and sky playback request new scene frames as their inputs change. **Continuous accumulation** lets a path view keep refining a static image. Minimized windows suspend viewport updates until restored.
 
 **Save PNG** renders one frame from the current viewport state and saves it without editor overlays. It does not wait for the path sample limit or remaining probe and TAA updates. Offscreen CLI captures complete their configured finite path budget and applicable probe/TAA refinement before saving.
 
@@ -131,13 +133,14 @@ there is no separate asset editing mode in Level Details.
 
 ## Ownership checks
 
-- `editor.document_views`: one view per document, rehosting preserves its identity, and closing the last view leaves an empty host.
+- `editor.document_views` checks that normal document opens reuse a view, rehosting preserves its identity, and closing the last view leaves an empty host.
 - `scene.project_authoring_session`: project operations without a window or renderer, targeted saves, project-wide history, stable IDs on moves, and dependency-aware commits.
 - `scene.composition_instances`: source propagation, local override intent, nested assemblies, stable resolved IDs, detach/revert, source-only saves, and coherent dependency saves.
 - `editor.command_queue`: dialog ordering and rejection of commands queued for an earlier project.
 - `editor.material_pending_save` (interactive): Browser selection stays separate from editor activation; one Save persists pending text from either host; Cancel, Discard, and Save-close target the Material without writing the Level.
 - `editor.composition_authoring` (interactive): component selection, pending Details edits followed by a gizmo drag, source edits in docked and detached hosts, local overrides, reopen, Revert, and Detach use an isolated project.
 - `editor.cross_window_drag` uses Windows mouse input to float and redock a document tab, check native preview positioning and focus, and drag an asset from floating Content into the main Level viewport.
+- `editor.multi_viewport` runs two real Level windows on hardware and reads native frame records to verify settled image reuse, animation and pause, minimize and restore, independent camera and resize, and shared asset edits and drafts.
 
 The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 

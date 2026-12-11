@@ -259,9 +259,10 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const     path_pending = available && path && renderer_->path_samples() < limit;
     bool const     temporal_pending = available && !path && frame_.output == renderer::Output::Lighting &&
                                       (frame_.temporal_antialiasing || frame_.fsr_quality != 0U) && renderer_->temporal_pending();
-    bool const     scene_pending =
-        !ready || changed || animation_pending_ || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
-    bool const sky_updates = sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();
+    bool const     scene_pending = !ready || changed || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
+    // Playback and publication can wake a settled view before they produce a new scene.
+    bool const live_updates =
+        animation_.playing() || animation_pending_ || sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
     auto       pipelines = renderer::PipelinePreparation{};
@@ -270,16 +271,16 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
         pipelines = renderer_->poll_pipelines(world_.camera, frame_);
         if (pipelines.state != renderer::PipelinePreparation::State::Ready) {
             return {.pipelines = pipelines,
-                    .pending = sky_updates || pipelines.state == renderer::PipelinePreparation::State::Pending,
-                    .sky_updates = sky_updates};
+                    .pending = live_updates || pipelines.state == renderer::PipelinePreparation::State::Pending,
+                    .live_updates = live_updates};
         }
     }
     return {.render = can_record && scene_pending && (!ready || urgent || !ui_pending),
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
-            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_),
+            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_ || animation_pending_),
             .pipelines = pipelines,
-            .pending = scene_pending || overlay_dirty_ || sky_updates,
-            .sky_updates = sky_updates};
+            .pending = scene_pending || overlay_dirty_ || live_updates,
+            .live_updates = live_updates};
 }
 
 void LevelViewport::resize(SIZE viewport) {

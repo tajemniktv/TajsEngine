@@ -328,6 +328,8 @@ SIZE Window::client_size() const {
     return {.cx = rect.right, .cy = rect.bottom};
 }
 
+bool Window::presentable() const { return IsWindowVisible(window_) != FALSE && IsIconic(window_) == FALSE; }
+
 float Window::dpi_scale() const {
     auto const dpi = GetDpiForWindow(window_);
     return dpi != 0U ? static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI) : 1.0f;

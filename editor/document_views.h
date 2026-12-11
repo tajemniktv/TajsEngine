@@ -86,6 +86,7 @@ struct DocumentView {
     std::shared_ptr<AssetDocumentViewState>   asset_state;
     std::shared_ptr<LevelDocumentViewState>   level_state;
     std::shared_ptr<ProjectSettingsViewState> project_settings_state;
+    unsigned                                  level_view_number = 1;
 };
 
 struct DocumentTab {
@@ -101,7 +102,7 @@ struct DocumentTab {
     bool operator==(DocumentTab const&) const = default;
 };
 
-// Each document has one editor view. Host changes keep the view's identity and state.
+// Normal opens reuse a view. Extra Level views share the document key and own their view state.
 class DocumentViews {
 public:
     [[nodiscard]] DocumentView const* find(ViewId view) const {
@@ -112,6 +113,19 @@ public:
     [[nodiscard]] DocumentView const* find(scene::DocumentKey document) const {
         auto const found = std::ranges::find(views_, document, &DocumentView::document);
         return found == views_.end() ? nullptr : &*found;
+    }
+
+    [[nodiscard]] DocumentView const* find(scene::DocumentKey document, HostId host) const {
+        if (auto const* selected = find(active(host)); selected && selected->document == document) {
+            return selected;
+        }
+        auto const found =
+            std::ranges::find_if(views_, [&](DocumentView const& view) { return view.document == document && view.host == host; });
+        return found == views_.end() ? nullptr : &*found;
+    }
+
+    [[nodiscard]] bool has_other_view(scene::DocumentKey document, ViewId except) const {
+        return std::ranges::any_of(views_, [&](DocumentView const& view) { return view.document == document && view.id != except; });
     }
 
     ViewId open(scene::DocumentKey document, bool activate_view = true, bool graph_asset = false) {
@@ -135,6 +149,35 @@ public:
             activate(view);
         }
         return view;
+    }
+
+    ViewId duplicate_level(ViewId source) {
+        auto const* original = find(source);
+        if (!original || original->document.kind != scene::DocumentKind::Level) {
+            return {};
+        }
+        auto const& previous = *original->level_state;
+        auto        state = std::make_shared<LevelDocumentViewState>();
+        state->camera = previous.camera;
+        state->bookmark = previous.bookmark;
+        state->framed = previous.framed;
+        state->output = previous.output;
+        state->reference_override = previous.reference_override;
+        unsigned number = 1;
+        for (auto const& view : views_) {
+            if (view.document == original->document) {
+                number = std::max(number, view.level_view_number);
+            }
+        }
+        auto const id = next_view_++;
+        views_.push_back({.id = id,
+                          .document = original->document,
+                          .host = main_document_host,
+                          .asset_state = {},
+                          .level_state = std::move(state),
+                          .project_settings_state = {},
+                          .level_view_number = number + 1});
+        return id;
     }
 
     bool activate(ViewId view) {

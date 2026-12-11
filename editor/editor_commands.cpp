@@ -107,6 +107,7 @@ constexpr std::array commands{
                   .scope = ShortcutScope::Content,
                   .shortcut = KeyChord{.key = 'A', .control = true, .shift = true}},
     EditorCommand{.action = DetachDocument, .id = "detach-document", .label = L"Detach active document"},
+    EditorCommand{.action = NewLevelViewport, .id = "new-level-viewport", .label = L"Open another viewport"},
     EditorCommand{.action = RedockDocument, .id = "redock-document", .label = L"Redock active document"},
 };
 } // namespace

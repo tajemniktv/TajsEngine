@@ -14,7 +14,7 @@ struct ViewportWork {
     renderer::PipelinePreparation pipelines;
     // Actual scene or overlay demand, including work yielding this presentation to UI.
     bool pending = false;
-    bool sky_updates = false;
+    bool live_updates = false;
 };
 
 scene::Camera frame_level_bounds(scene::Bounds const& bounds);

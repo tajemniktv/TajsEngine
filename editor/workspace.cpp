@@ -304,6 +304,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::RetryViewportPipelines:
             return level && pipeline_failed;
         case Action::SaveAs:
+        case Action::NewLevelViewport:
         case Action::ViewModeMenu:
         case Action::SetOutput:
         case Action::Capture:
@@ -367,6 +368,7 @@ void Workspace::State::send(Event event) {
         case Action::Save:
         case Action::DetachDocument:
         case Action::RedockDocument:
+        case Action::NewLevelViewport:
         case Action::Close:
         case Action::NewLevel:
         case Action::OpenFile:
@@ -1725,32 +1727,30 @@ void Workspace::set_presentation_rate(double fps) {
 }
 
 void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> completed) {
-    if (!completed) {
-        return;
-    }
     auto& s = *state_;
     if (s.completed_frame == completed) {
         return;
     }
     s.completed_frame = std::move(completed);
-    auto const&  timings = s.completed_frame->timings;
-    auto const&  plan = s.completed_frame->plan;
-    auto const   samples = s.completed_frame->path_samples_total;
     std::wstring gpu_timing = L"Scene GPU —";
     std::wstring sample_progress;
-    if (plan.available() && plan.path_transport) {
-        sample_progress = std::format(L"{} spp", samples);
-    }
-    if (plan.available() && s.gpu_timings) {
-        if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
-            gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
-        }
-    }
     std::wstring fallback;
-    for (auto const& choice : {plan.output_producer, plan.primary, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse}) {
-        if (choice.fallback != renderer::FrameFallback::None) {
-            fallback = renderer::fallback_label(choice.fallback);
-            break;
+    if (s.completed_frame) {
+        auto const& timings = s.completed_frame->timings;
+        auto const& plan = s.completed_frame->plan;
+        if (plan.available() && plan.path_transport) {
+            sample_progress = std::format(L"{} spp", s.completed_frame->path_samples_total);
+        }
+        if (plan.available() && s.gpu_timings) {
+            if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
+                gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
+            }
+        }
+        for (auto const& choice : {plan.output_producer, plan.primary, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse}) {
+            if (choice.fallback != renderer::FrameFallback::None) {
+                fallback = renderer::fallback_label(choice.fallback);
+                break;
+            }
         }
     }
     if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {
@@ -2023,7 +2023,8 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
                 {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
                  entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
-                 entry(Action::ProjectSettings), entry(Action::DetachDocument), entry(Action::RedockDocument), entry(Action::UiGallery)});
+                 entry(Action::ProjectSettings), entry(Action::NewLevelViewport), entry(Action::DetachDocument),
+                 entry(Action::RedockDocument), entry(Action::UiGallery)});
 }
 
 void Workspace::show_add_menu() {

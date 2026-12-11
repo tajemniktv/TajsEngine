@@ -10,9 +10,13 @@ authoritative edits. Content Browser listing and selection are not the workspace
 layout.
 
 A Level view owns camera and display state and asks Renderer for new scene
-products when its inputs or refinement demand change. Scene rendering and UI
-presentation advance independently. Renderer snapshots and products are not a
-second copy of the authored document.
+products when its inputs or refinement demand change. Visible active views
+schedule animation and other time-driven edits even after the sample budget is
+met. A settled scene image can be presented again with new overlays or UI.
+Minimized hosts suspend viewport updates. Inactive tabs can relinquish their
+view-specific render resources. Active views share device resources and the
+bounded submission queue, and each view waits for its own scene submission
+before updating its targets.
 
 Viewport terrain sculpting picks against the Level's fine authored geometry.
 A captured gesture owns its starting recipe and displays a render-only draft
