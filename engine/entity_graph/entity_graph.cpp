@@ -1,6 +1,7 @@
 #include "engine/entity_graph/entity_graph.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -429,12 +430,62 @@ void validate_light(LightKind const kind, LightProperties const& light) {
     }
 }
 
+std::int64_t sky_clock_days(std::uint32_t const date) {
+    using namespace std::chrono;
+    auto const year_number = date / 10000U;
+    if (year_number < 1900U || year_number > 2100U) {
+        throw std::invalid_argument("Sky clock dates must use years from 1900 through 2100.");
+    }
+    year_month_day const civil{year{static_cast<int>(year_number)}, month{date / 100U % 100U}, day{date % 100U}};
+    if (!civil.ok()) {
+        throw std::invalid_argument("The sky clock needs a valid Gregorian date.");
+    }
+    return sys_days{civil}.time_since_epoch().count();
+}
+
+SkyClock advance_sky_clock(SkyClock clock, double const minutes) {
+    using namespace std::chrono;
+    if (!std::isfinite(minutes) || !(clock.hours >= 0.0F && clock.hours < 24.0F)) {
+        throw std::invalid_argument("Sky clock elapsed minutes and hours must be finite and in range.");
+    }
+    auto const   current_day = sky_clock_days(clock.date);
+    double const hours = std::clamp(clock.hours + minutes / 60.0, static_cast<double>(sky_clock_days(19000101U) - current_day) * 24.0,
+                                    static_cast<double>(sky_clock_days(21001231U) - current_day) * 24.0 + std::nextafter(24.0F, 0.0F));
+    auto const   days_elapsed = static_cast<std::int64_t>(std::floor(hours / 24.0));
+    year_month_day const day{sys_days{days{current_day + days_elapsed}}};
+    clock.date = static_cast<unsigned>(static_cast<int>(day.year())) * 10000U + static_cast<unsigned>(day.month()) * 100U +
+                 static_cast<unsigned>(day.day());
+    clock.hours = std::min(static_cast<float>(hours - static_cast<double>(days_elapsed) * 24.0), std::nextafter(24.0F, 0.0F));
+    return clock;
+}
+
 void validate_environment(Environment const& environment) {
     if (!std::isfinite(environment.strength) || environment.strength < 0.0F) {
         throw std::runtime_error("Environment strength must be finite and nonnegative.");
     }
     if (!std::isfinite(environment.yaw_degrees) || !std::isfinite(environment.pitch_degrees) || !std::isfinite(environment.roll_degrees)) {
         throw std::runtime_error("Environment rotation must be finite.");
+    }
+    if (environment.sky_clock) {
+        auto const& clock = *environment.sky_clock;
+        static_cast<void>(sky_clock_days(clock.date));
+        if (!(clock.hours >= 0.0F && clock.hours < 24.0F && std::abs(clock.latitude_degrees) <= 90.0F &&
+              std::abs(clock.longitude_degrees) <= 180.0F && std::abs(clock.utc_offset_hours) <= 14.0F && clock.sun_lux >= 0.0F &&
+              clock.sun_lux <= 1e6F && clock.moon_lux >= 0.0F && clock.moon_lux <= 1e6F && clock.minutes_per_second > 0.0F &&
+              clock.minutes_per_second <= 240.0F)) {
+            throw std::invalid_argument(
+                "Sky clock needs an hour in [0, 24), valid location and UTC offset, nonnegative lux, and positive playback speed.");
+        }
+    }
+    if (!(environment.aerial_strength >= 0.0F && environment.aerial_strength <= 16.0F)) {
+        throw std::runtime_error("Aerial perspective strength must be between 0 and 16.");
+    }
+    if (!(environment.fog_density_per_m >= 0.0F && environment.fog_density_per_m <= 10.0F) ||
+        !std::isfinite(environment.fog_base_height_m) ||
+        !(environment.fog_height_falloff_m >= 0.01F && environment.fog_height_falloff_m <= 10000.0F) ||
+        !(environment.fog_range_m >= 0.0F && environment.fog_range_m <= 100000.0F)) {
+        throw std::runtime_error(
+            "Fog requires density from 0 to 10 per meter, a finite base height, height falloff from 0.01 to 10000 m, and range from 0 to 100000 m.");
     }
 }
 

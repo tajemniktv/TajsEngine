@@ -4,6 +4,7 @@
 #include "editor/scene_tools.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/animation.h"
+#include "engine/scene/sky_bake_queue.h"
 
 namespace tajs::editor {
 struct ViewportWork {
@@ -13,6 +14,7 @@ struct ViewportWork {
     renderer::PipelinePreparation pipelines;
     // Actual scene or overlay demand, including work yielding this presentation to UI.
     bool pending = false;
+    bool sky_updates = false;
 };
 
 scene::Camera frame_level_bounds(scene::Bounds const& bounds);
@@ -41,6 +43,11 @@ public:
     void animation_seek(scene::EntityId player, float seconds);
     void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
+    [[nodiscard]] scene::CelestialSky const* displayed_sky_clock(scene::EntityId entity) const;
+    [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::LevelDocument const& document) const;
+    scene::SkyBakeQueue& sky_preview_queue() { return *sky_preview_bake_; }
+    void begin_sky_preview();
+    void end_sky_preview() { sky_preview_bake_->reset(); }
 
     void invalidate_publication() { publication_pending_ = true; }
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
@@ -92,19 +99,27 @@ public:
 private:
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
                  std::unique_ptr<renderer::Renderer> replacement = {});
+    void sync_sky_clock(scene::LevelDocument const& document, assets::AssetDatabase const& database);
+    scene::RenderWorldSnapshot extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database);
 
-    std::unique_ptr<renderer::Renderer> renderer_;
-    ViewportScene                       visibility_;
-    scene::RenderWorldSnapshot          world_;
-    renderer::FrameOptions              frame_;
-    scene::AnimationSystem              animation_;
-    bool                                animation_pending_ = false;
-    bool                                dirty_ = true;
-    SIZE                                extent_{};
-    std::uint64_t                       submission_ = 0;
-    std::uint64_t                       drag_revision_ = 0;
-    bool                                overlay_dirty_ = true;
-    bool                                failed_ = false;
-    bool                                publication_pending_ = true;
+    std::unique_ptr<renderer::Renderer>  renderer_;
+    ViewportScene                        visibility_;
+    scene::RenderWorldSnapshot           world_;
+    renderer::FrameOptions               frame_;
+    scene::AnimationSystem               animation_;
+    std::unique_ptr<scene::SkyBakeQueue> sky_bake_ = std::make_unique<scene::SkyBakeQueue>();
+    std::unique_ptr<scene::SkyBakeQueue> sky_preview_bake_ = std::make_unique<scene::SkyBakeQueue>();
+    scene::EntityId                      clock_entity_ = 0;
+    std::optional<scene::SkyClock>       authored_clock_, playback_clock_;
+    double                               playback_minutes_ = 0.0;
+    float                                playback_sample_elapsed_ = 0.F;
+    bool                                 animation_pending_ = false;
+    bool                                 dirty_ = true;
+    SIZE                                 extent_{};
+    std::uint64_t                        submission_ = 0;
+    std::uint64_t                        drag_revision_ = 0;
+    bool                                 overlay_dirty_ = true;
+    bool                                 failed_ = false;
+    bool                                 publication_pending_ = true;
 };
 } // namespace tajs::editor

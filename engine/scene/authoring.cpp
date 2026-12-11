@@ -53,7 +53,73 @@ constexpr std::array environment_properties{
     NumericComponentProperty<Environment>{"environment.yaw", &Environment::yaw_degrees},
     NumericComponentProperty<Environment>{"environment.pitch", &Environment::pitch_degrees},
     NumericComponentProperty<Environment>{"environment.roll", &Environment::roll_degrees},
+    NumericComponentProperty<Environment>{"environment.aerial_strength", &Environment::aerial_strength},
+    NumericComponentProperty<Environment>{"environment.fog_density", &Environment::fog_density_per_m},
+    NumericComponentProperty<Environment>{"environment.fog_base_height", &Environment::fog_base_height_m, true},
+    NumericComponentProperty<Environment>{"environment.fog_height_falloff", &Environment::fog_height_falloff_m, true},
+    NumericComponentProperty<Environment>{"environment.fog_range", &Environment::fog_range_m, true},
 };
+
+constexpr std::array clock_properties{
+    NumericComponentProperty<SkyClock>{"hours", &SkyClock::hours},
+    NumericComponentProperty<SkyClock>{"latitude", &SkyClock::latitude_degrees},
+    NumericComponentProperty<SkyClock>{"longitude", &SkyClock::longitude_degrees},
+    NumericComponentProperty<SkyClock>{"utc_offset", &SkyClock::utc_offset_hours},
+    NumericComponentProperty<SkyClock>{"sun_lux", &SkyClock::sun_lux},
+    NumericComponentProperty<SkyClock>{"moon_lux", &SkyClock::moon_lux},
+    NumericComponentProperty<SkyClock>{"minutes_per_second", &SkyClock::minutes_per_second},
+};
+
+std::uint32_t parse_sky_date(std::string_view const input) {
+    auto const digits = [](std::string_view part) {
+        std::uint32_t value{};
+        auto const [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (error != std::errc{} || end != part.data() + part.size()) {
+            throw std::invalid_argument("Enter the sky clock date as YYYY-MM-DD.");
+        }
+        return value;
+    };
+    if (input.size() != 10U || input[4U] != '-' || input[7U] != '-') {
+        throw std::invalid_argument("Enter the sky clock date as YYYY-MM-DD.");
+    }
+    return digits(input.substr(0U, 4U)) * 10000U + digits(input.substr(5U, 2U)) * 100U + digits(input.substr(8U, 2U));
+}
+
+bool edit_sky_clock(EntityWorld& document, EntityId entity, std::string_view key, std::string_view input) {
+    auto const& current = document.get<Environment>(entity);
+    auto        staged = current;
+    auto const  toggle = [&] {
+        if (input != "true" && input != "false") {
+            throw std::invalid_argument("Enter true or false for the sky clock toggle.");
+        }
+        return input == "true";
+    };
+    if (key == "enabled") {
+        staged.sky_clock = toggle() ? std::optional{current.sky_clock.value_or(SkyClock{})} : std::nullopt;
+    } else if (!staged.sky_clock) {
+        throw std::invalid_argument("Enable the sky clock before setting its controls.");
+    } else if (key == "playing") {
+        staged.sky_clock->playing = toggle();
+    } else if (key == "date") {
+        staged.sky_clock->date = parse_sky_date(input);
+    } else if (key == "step_minutes" && staged.sky_clock->playing) {
+        throw std::invalid_argument("Pause the sky clock before stepping.");
+    } else if (key == "step_minutes") {
+        staged.sky_clock = advance_sky_clock(*staged.sky_clock, parse_finite_number(input));
+    } else if (auto const property = std::ranges::find(clock_properties, key, &NumericComponentProperty<SkyClock>::key);
+               property != clock_properties.end()) {
+        (*staged.sky_clock).*property->member = parse_finite_number(input);
+        staged.sky_clock->playing = staged.sky_clock->playing && key != "hours";
+    } else {
+        throw std::invalid_argument("Unknown sky clock property.");
+    }
+    if (staged.sky_clock == current.sky_clock) {
+        return false;
+    }
+    validate_environment(staged);
+    document.set<Environment>(entity, std::move(staged));
+    return true;
+}
 
 template <class Component, std::size_t Count>
 bool edit_component_number(EntityWorld& document, EntityId entity, std::array<NumericComponentProperty<Component>, Count> const& properties,
@@ -263,6 +329,10 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
                 }
             }
             return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
+        }
+        constexpr std::string_view clock_prefix = "environment.clock.";
+        if (edit.property.starts_with(clock_prefix)) {
+            return edit_sky_clock(document, edit.entity, edit.property.substr(clock_prefix.size()), value);
         }
         if (edit.property.starts_with("environment.")) {
             return edit_component_number(document, edit.entity, environment_properties, edit.property, value, validate_environment);

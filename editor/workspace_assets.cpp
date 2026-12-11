@@ -1773,6 +1773,16 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             }
             procedural_parameter(AssetAction::SetSkyParameter, "width", L"Bake width", std::to_wstring(sky.width));
             procedural_parameter(AssetAction::SetSkyParameter, "height", L"Bake height", std::to_wstring(sky.height));
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_coverage", L"Cloud coverage",
+                                 std::format(L"{:.6g}", sky.cloud_coverage));
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_height_m", L"Cloud altitude",
+                                 scene::format_distance_meters(sky.cloud_height_m, meters));
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_drift_mps", L"Cloud drift (m/s)",
+                                 std::format(L"{:.6g}", sky.cloud_drift_mps));
+            procedural_parameter(AssetAction::SetSkyParameter, "star_strength", L"Star intensity",
+                                 std::format(L"{:.6g}", sky.star_strength));
+            procedural_parameter(AssetAction::SetSkyParameter, "night_exposure_ev", L"Night exposure (EV)",
+                                 std::format(L"{:.6g}", sky.night_exposure_ev));
         }
         readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
     }

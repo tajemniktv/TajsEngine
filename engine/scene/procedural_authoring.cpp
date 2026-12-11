@@ -67,6 +67,16 @@ void sky_parameter(assets::ProceduralSkyParameters& source, std::string_view pro
         source.multiple_scattering = value ? *value == "true" : defaults.multiple_scattering;
     } else if (property == "observer_altitude_m") {
         source.observer_altitude_m = value ? parse_distance_meters(*value) : defaults.observer_altitude_m;
+    } else if (property == "cloud_coverage") {
+        source.cloud_coverage = value ? parse_finite_number(*value) : defaults.cloud_coverage;
+    } else if (property == "cloud_height_m") {
+        source.cloud_height_m = value ? parse_distance_meters(*value) : defaults.cloud_height_m;
+    } else if (property == "cloud_drift_mps") {
+        source.cloud_drift_mps = value ? parse_finite_number(*value) : defaults.cloud_drift_mps;
+    } else if (property == "star_strength") {
+        source.star_strength = value ? parse_finite_number(*value) : defaults.star_strength;
+    } else if (property == "night_exposure_ev") {
+        source.night_exposure_ev = value ? parse_finite_number(*value) : defaults.night_exposure_ev;
     } else if (property == "ground.r" || property == "ground.g" || property == "ground.b") {
         unsigned const channel = property == "ground.r" ? 0U : property == "ground.g" ? 1U : 2U;
         source.ground_albedo[channel] = value ? parse_finite_number(*value) : defaults.ground_albedo[channel];

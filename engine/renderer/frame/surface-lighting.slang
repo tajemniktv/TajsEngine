@@ -2,6 +2,7 @@ module surface_lighting;
 
 import frame.frame_data;
 import frame.raster_surface;
+import frame.atmosphere_view;
 import materials.surface_eval;
 import materials.pbr;
 import materials.environment_lighting;
@@ -21,8 +22,12 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     material.pbr.scatter_volume = false;
     if (material.pbr.unlit)
     {
-        return show_probe_diffuse != 0u ? float3(0.0) :
-                material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
+        if (show_probe_diffuse != 0u)
+        {
+            return 0.0;
+        }
+        const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
+        return screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
     }
     float3 ambient = material_environment(material.pbr, view);
     if (screen_transmission)
@@ -96,5 +101,6 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     }
     const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(
                     material.pbr.coat_normal, view));
-    return ambient *(material.ao * openness) + direct + material.emission * emission_weight;
+    const float3 radiance = ambient * (material.ao * openness) + direct + material.emission * emission_weight;
+    return screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
 }

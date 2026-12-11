@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <numbers>
 #include <stdexcept>
+#include <thread>
 
 namespace tajs::assets {
 namespace {
@@ -17,6 +19,31 @@ constexpr double atmosphere_radius = planet_radius + 80'000.0;
 constexpr Vector rayleigh_coefficients{5.802e-6, 13.558e-6, 33.1e-6};
 constexpr double mie_scattering = 3.996e-6;
 constexpr double mie_extinction = 4.44e-6;
+constexpr double cloud_cell_m = 1'600.0;
+constexpr double cloud_tile_cells = 256.0;
+
+double smooth_unit(double value) {
+    value = std::clamp(value, 0.0, 1.0);
+    return value * value * (3.0 - 2.0 * value);
+}
+
+double cloud_hash(int x, int z) {
+    // The shader uses the same tiled integer hash when obscuring visible bodies.
+    auto value = (static_cast<std::uint32_t>(x) & 255U) * 0x8da6b343U ^ (static_cast<std::uint32_t>(z) & 255U) * 0xd8163841U;
+    value ^= value >> 16U;
+    value *= 0x7feb352dU;
+    value ^= value >> 15U;
+    return static_cast<double>(value & 65535U) / 65535.0;
+}
+
+double cloud_noise(double x, double z) {
+    auto const cell_x = static_cast<int>(std::floor(x));
+    auto const cell_z = static_cast<int>(std::floor(z));
+    auto const tx = smooth_unit(x - cell_x);
+    auto const tz = smooth_unit(z - cell_z);
+    return std::lerp(std::lerp(cloud_hash(cell_x, cell_z), cloud_hash(cell_x + 1, cell_z), tx),
+                     std::lerp(cloud_hash(cell_x, cell_z + 1), cloud_hash(cell_x + 1, cell_z + 1), tx), tz);
+}
 
 double dot(Vector const& a, Vector const& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 Vector along(Vector const& origin, Vector const& direction, double distance) {
@@ -46,6 +73,29 @@ double ground_distance(Vector const& origin, Vector const& direction) {
         return -1.0;
     }
     return -projected - std::sqrt(discriminant);
+}
+
+double cloud_opacity(ProceduralSkyParameters const& sky, Vector const& direction, double drift, bool ground_hit) {
+    if (sky.cloud_coverage == 0.0F) {
+        return 0.0;
+    }
+    double const eye_radius = planet_radius + sky.observer_altitude_m;
+    double const layer_radius = planet_radius + sky.cloud_height_m;
+    double const delta = (layer_radius - eye_radius) * (layer_radius + eye_radius);
+    double const projected = eye_radius * direction[1];
+    double const discriminant = projected * projected + delta;
+    if (discriminant <= 0.0 || (delta < 0.0 && projected >= 0.0) || (delta >= 0.0 && ground_hit)) {
+        return 0.0;
+    }
+    double const root = std::sqrt(discriminant);
+    double const distance = delta < 0.0 ? -delta / (root - projected) : (projected > 0.0 ? delta / (projected + root) : root - projected);
+    double const x = direction[0] * distance / cloud_cell_m + drift;
+    double const z = direction[2] * distance / cloud_cell_m + drift;
+    double const noise =
+        0.62 * cloud_noise(x, z) + 0.27 * cloud_noise(2.0 * x + 17.0, 2.0 * z + 29.0) + 0.11 * cloud_noise(4.0 * x - 11.0, 4.0 * z + 7.0);
+    double const density = smooth_unit((noise + sky.cloud_coverage - 0.94) / 0.12);
+    double const grazing = std::max(0.20, root / layer_radius);
+    return -std::expm1(-4.5 * density / grazing);
 }
 
 constexpr Vector ozone_coefficients{0.650e-6, 1.881e-6, 0.085e-6};
@@ -280,49 +330,112 @@ void validate_procedural_sky(ProceduralSkyParameters const& parameters) {
     };
     if (!in_range(parameters.rayleigh_density, 0.0F, 20.0F) || !in_range(parameters.mie_density, 0.0F, 20.0F) ||
         !in_range(parameters.ozone_density, 0.0F, 20.0F) || !in_range(parameters.mie_anisotropy, 0.0F, 0.95F) ||
-        !in_range(parameters.observer_altitude_m, 0.01F, 70'000.0F) ||
+        !in_range(parameters.observer_altitude_m, 0.01F, 70'000.0F) || !in_range(parameters.cloud_coverage, 0.0F, 1.0F) ||
+        !in_range(parameters.cloud_height_m, 100.0F, 15'000.0F) || !in_range(parameters.cloud_drift_mps, -100.0F, 100.0F) ||
+        !in_range(parameters.star_strength, 0.0F, 16.0F) || !in_range(parameters.night_exposure_ev, -8.0F, 12.0F) ||
         !std::ranges::all_of(parameters.ground_albedo, [&](float value) { return in_range(value, 0.0F, 1.0F); }) ||
         parameters.width < 16U || parameters.width > 1024U || parameters.height < 8U || parameters.height > 512U) {
         throw std::invalid_argument("Procedural sky parameters are outside their finite supported ranges.");
     }
 }
 
-core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun) {
+float procedural_night_weight(float sun_altitude_sine) { return static_cast<float>(smooth_unit((-0.08 - sun_altitude_sine) / 0.18)); }
+
+float procedural_cloud_drift(float speed_mps, double elapsed_hours) {
+    constexpr double meters_to_cells = 1.0 / (cloud_cell_m * std::numbers::sqrt2);
+    return static_cast<float>(std::fmod(speed_mps * (elapsed_hours * 3600.0) * meters_to_cells, cloud_tile_cells));
+}
+
+core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun,
+                                      ProceduralSkyState const& state) {
     TAJS_PROFILE_SCOPE_CATEGORY("Sky.Bake", tajs::diagnostics::Category::Asset);
     validate_procedural_sky(parameters);
-    if (!std::isfinite(sun.illuminance) || sun.illuminance < 0.0F || sun.illuminance > 1e9F ||
-        !std::ranges::all_of(sun.color, [](float value) { return std::isfinite(value) && value >= 0.0F; })) {
-        throw std::invalid_argument("The procedural sky requires a finite nonnegative directional light.");
+    auto const color_for = [](ProceduralSkySun const& light) -> Vector {
+        if (!std::isfinite(light.illuminance) || light.illuminance < 0.0F || light.illuminance > 1e9F ||
+            !std::ranges::all_of(light.color, [](float value) { return std::isfinite(value) && value >= 0.0F; })) {
+            throw std::invalid_argument("The procedural sky requires finite nonnegative directional lights.");
+        }
+        double const luminance = std::max(1e-12, 0.2126 * light.color[0] + 0.7152 * light.color[1] + 0.0722 * light.color[2]);
+        double const exposure = light.illuminance / luminance;
+        return {light.color[0] * exposure, light.color[1] * exposure, light.color[2] * exposure};
+    };
+    if (!std::isfinite(state.elapsed_hours) || std::abs(state.elapsed_hours) > 1e9 || !std::isfinite(state.night) || state.night < 0.0F ||
+        state.night > 1.0F) {
+        throw std::invalid_argument("The procedural sky requires a finite clock and twilight weight.");
     }
-    auto const        light = normalized({sun.direction[0], sun.direction[1], sun.direction[2]});
+    auto const   light = normalized({sun.direction[0], sun.direction[1], sun.direction[2]});
+    auto const   moon = state.moon.illuminance > 0.0F
+                            ? normalized({state.moon.direction[0], state.moon.direction[1], state.moon.direction[2]})
+                            : Vector{0.0, 1.0, 0.0};
+    auto         sun_color = color_for(sun);
+    auto const   moon_color = color_for(state.moon);
+    double const daylight = 1.0 - smooth_unit((state.night - 0.8) / 0.2);
+    for (auto& channel : sun_color) {
+        channel *= daylight;
+    }
+    bool const        sun_scattering = sun.illuminance > 0.0F && state.night < 1.0F;
+    bool const        moon_scattering = state.moon.illuminance > 0.0F;
     core::LinearImage image{.width = parameters.width,
                             .height = parameters.height,
                             .pixels = std::vector<float>(static_cast<std::size_t>(parameters.width) * parameters.height * 4U)};
-    auto const        tables = atmosphere_tables(parameters);
+    auto const        tables = sun_scattering || moon_scattering ? atmosphere_tables(parameters) : nullptr;
     Vector const      origin{0.0, planet_radius + parameters.observer_altitude_m, 0.0};
-    double const      color_luminance = std::max(1e-12, 0.2126 * sun.color[0] + 0.7152 * sun.color[1] + 0.0722 * sun.color[2]);
-    for (unsigned y = 0U; y < parameters.height; ++y) {
-        double const theta = (static_cast<double>(y) + 0.5) / parameters.height * std::numbers::pi;
-        for (unsigned x = 0U; x < parameters.width; ++x) {
-            double const phi = ((static_cast<double>(x) + 0.5) / parameters.width - 0.5) * 2.0 * std::numbers::pi;
-            Vector const direction{std::sin(phi) * std::sin(theta), std::cos(theta), -std::cos(phi) * std::sin(theta)};
-            auto const   radiance = tables->integrate(origin, direction, light, false, 48U).radiance;
-            auto*        pixel = image.pixels.data() + (static_cast<std::size_t>(y) * parameters.width + x) * 4U;
-            for (unsigned channel = 0U; channel < 3U; ++channel) {
-                pixel[channel] =
-                    static_cast<float>(std::max(0.0, radiance[channel]) * sun.illuminance * sun.color[channel] / color_luminance);
+    double const      drift = procedural_cloud_drift(parameters.cloud_drift_mps, state.elapsed_hours);
+    double const      cloud_daylight = smooth_unit((light[1] + 0.07) / 0.30);
+    double const      cloud_moonlight = smooth_unit((moon[1] + 0.03) / 0.30);
+    double const      night_exposure = std::exp2(parameters.night_exposure_ev * state.night);
+    auto const        samples = static_cast<std::size_t>(parameters.width) * parameters.height;
+    unsigned const    lanes = tables && samples >= 16'384U ? std::clamp(std::thread::hardware_concurrency(), 1U, 4U) : 1U;
+    // Interleave latitude rows to distribute expensive near-horizon rays. Each
+    // pixel keeps the same integration order and is written by only one lane.
+    auto const integrate_rows = [&](unsigned first_row) {
+        for (unsigned y = first_row; y < parameters.height; y += lanes) {
+            double const theta = (static_cast<double>(y) + 0.5) / parameters.height * std::numbers::pi;
+            double const vertical = std::cos(theta), horizontal = std::sin(theta);
+            for (unsigned x = 0U; x < parameters.width; ++x) {
+                double const phi = ((static_cast<double>(x) + 0.5) / parameters.width - 0.5) * 2.0 * std::numbers::pi;
+                Vector const direction{std::sin(phi) * horizontal, vertical, -std::cos(phi) * horizontal};
+                auto const   solar = sun_scattering ? tables->integrate(origin, direction, light, false, 48U).radiance : Vector{};
+                auto const   lunar = moon_scattering ? tables->integrate(origin, direction, moon, false, 32U).radiance : Vector{};
+                auto*        pixel = image.pixels.data() + (static_cast<std::size_t>(y) * parameters.width + x) * 4U;
+                bool const   ground_hit =
+                    (state.night > 0.0F || parameters.cloud_coverage > 0.0F) && ground_distance(origin, direction) >= 0.0;
+                double const cloud = cloud_opacity(parameters, direction, drift, ground_hit);
+                double const sun_glow =
+                    cloud > 0.0 ? cloud_daylight * (0.18 + 0.18 * std::pow(std::max(0.0, dot(direction, light)), 6.0)) : 0.0;
+                constexpr Vector night_zenith{0.00028, 0.00040, 0.00066};
+                constexpr Vector night_horizon{0.00060, 0.00056, 0.00057};
+                double const     night_weight = ground_hit ? 0.0 : state.night;
+                for (unsigned channel = 0U; channel < 3U; ++channel) {
+                    double const night =
+                        night_weight * std::lerp(night_horizon[channel], night_zenith[channel], std::clamp(vertical, 0.0, 1.0));
+                    double const sky =
+                        std::max(0.0, solar[channel]) * sun_color[channel] + std::max(0.0, lunar[channel]) * moon_color[channel] + night;
+                    double const cloud_radiance =
+                        sun_glow * sun_color[channel] + 0.22 * cloud_moonlight * moon_color[channel] + 0.28 * night;
+                    pixel[channel] = static_cast<float>(night_exposure * std::lerp(sky, cloud_radiance, cloud));
+                }
+                pixel[3] = 1.0F;
             }
-            pixel[3] = 1.0F;
         }
+    };
+    {
+        std::vector<std::jthread> workers;
+        workers.reserve(lanes - 1U);
+        for (unsigned lane = 1U; lane < lanes; ++lane) {
+            workers.emplace_back(integrate_rows, lane);
+        }
+        integrate_rows(0U);
     }
     return image;
 }
 
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
-                                                                            ProceduralSkySun const&        sun) {
+                                                                            ProceduralSkySun const& sun, ProceduralSkyState const& state) {
     struct CachedSky {
         ProceduralSkyParameters                        parameters;
         ProceduralSkySun                               sun;
+        ProceduralSkyState                             state;
         std::weak_ptr<std::vector<std::uint8_t> const> image;
     };
     static std::mutex             mutex;
@@ -331,16 +444,17 @@ std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(Proc
         std::lock_guard lock(mutex);
         std::erase_if(cache, [](auto const& item) { return item.image.expired(); });
         for (auto const& item : cache) {
-            if (item.parameters == parameters && item.sun == sun) {
+            if (item.parameters == parameters && item.sun == sun && item.state == state) {
                 if (auto image = item.image.lock()) {
                     return image;
                 }
             }
         }
     }
-    auto image = std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(bake_procedural_sky(parameters, sun)));
+    auto image =
+        std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(bake_procedural_sky(parameters, sun, state)));
     std::lock_guard lock(mutex);
-    cache.push_back({.parameters = parameters, .sun = sun, .image = image});
+    cache.push_back({.parameters = parameters, .sun = sun, .state = state, .image = image});
     return image;
 }
 } // namespace tajs::assets

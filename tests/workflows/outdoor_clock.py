@@ -1,0 +1,153 @@
+"""Exercise the outdoor sky clock through the native editor's UI script entry point."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+def perform(widget, action="activate", value=None):
+    return "\t".join(["perform", widget, action] + ([] if value is None else [str(value)]))
+
+
+def test_state(counter, comparison, value, wait=False):
+    return f"{'wait' if wait else 'assert'}-state\t{counter}\t{comparison}\t{value}"
+
+
+def node_value(widget, expected):
+    return f"assert\t{widget}\tvalue\t{expected}"
+
+
+def load_json(path):
+    return json.loads(path.read_bytes())
+
+
+def sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--artifacts", type=Path, help="Create a directory for the project, UI traces, and report.")
+    parser.add_argument("--hardware", action="store_true", help="Use the default hardware adapter instead of WARP.")
+    args = parser.parse_args()
+    run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-outdoor-clock-"))
+    if args.artifacts:
+        run.mkdir(parents=True)
+    print(f"Artifacts: {run}", flush=True)
+    project = run / "Project" / "SkyClock.tproject"
+    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    phases = []
+
+    def cli(*arguments):
+        command = [str(args.exe), "--project", str(project), *map(str, arguments)]
+        log = subprocess.run(command, capture_output=True, text=True, timeout=90,
+                             env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")))
+        if log.returncode:
+            print(log.stdout + log.stderr)
+            log.check_returncode()
+
+    def execute(name, steps):
+        script = run / f"{name}.tsv"
+        script.write_text("\n".join(steps) + "\n", encoding="utf-8")
+        trace = run / f"{name}.jsonl"
+        command = [str(args.exe), "--open", str(project), *([] if args.hardware else ["--warp"]), "--ui-script", str(script)]
+        started = time.monotonic()
+        with trace.open("wb") as log:
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                                    env=dict(os.environ, LOCALAPPDATA=str(run / f"profile-{name}")))
+        lines = trace.read_text(encoding="utf-8", errors="replace").splitlines()
+        if result.returncode:
+            print("\n".join(line for line in lines if not line.startswith('{"op":"snapshot"'))[-7000:], flush=True)
+            result.check_returncode()
+        events = [json.loads(line) for line in lines if line.startswith('{"op":')]
+        assert any(event["op"] == "complete" for event in events), trace
+        phases.append({"name": name, "command": command, "seconds": time.monotonic() - started,
+                       "script_sha256": sha256(script), "trace_sha256": sha256(trace)})
+        print(f"{name}: passed", flush=True)
+        return {event["label"]: event for event in events if event["op"] == "snapshot"}
+
+    cli("--init-project", "Outdoor clock")
+    for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
+                         ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
+        cli("--set-render-setting", key, setting)
+    save = [perform("command.100"), perform("command.101.menu")]
+    execute("create-sky", [
+        perform("command.126"), perform("content.asset_search", "set-value", "__create_clock_sky__"),
+        "click\tcontent.entries\tright", perform("content.asset_new.sky"),
+        perform("modal.asset_value", "set-value", "Clock Sky"), perform("modal.apply"), *save,
+    ])
+    asset = next(load_json(path) for path in project.parent.rglob("*.tasset") if load_json(path)["name"] == "Clock Sky")
+    sky_tile = f"content.asset.{asset['id']}"
+    execute("assign-sky", [
+        perform("command.126"), perform("content.asset_search", "set-value", "Clock Sky"), perform(sky_tile),
+        perform("asset_inspector.procedural.width", "set-value", 64), perform("asset_inspector.procedural.height", "set-value", 32),
+        perform("command.101"), perform("document.tab.1"),
+        f"click\t{sky_tile}\tright", perform("asset.environment"), *save,
+    ])
+    environment = load_json(level)["settings"]["active_environment"]
+    authored = f"outliner.entity.{environment}"
+    clock = "details.environment.clock."
+    editor_clock = "sky_clock_seconds"
+    preview_clock = "sky_clock_preview_seconds"
+    active = [perform(authored)]
+    steps = [*active, perform(clock + "enabled"), *[perform(clock + key, "set-value", setting) for key, setting in [
+        ("date", "2026-04-02"), ("latitude", 34.25), ("longitude", -1.5), ("utc_offset", 1), ("minutes_per_second", 240),
+    ]], *save, test_state(editor_clock, "eq", 43200, True), "snapshot\tClock setup"]
+    setup = execute("author-clock", steps)["Clock setup"]
+    nodes = {node["id"]: node for node in setup["nodes"]}
+    field = clock + "hours"
+    # Scroll to the bottom if the Details panel has a scrollbar. The clock rows
+    # follow the environment fields and remain in its body after this scroll.
+    scroll = [perform("details.scroll", "set-value", 1000)] if "details.scroll" in nodes else []
+
+    def pointer(action, u):
+        return f"pointer\t{action}\t{field}\t{u}\t0.5"
+
+    day_field = clock + "date"
+    execute("scrub-step-play-and-save", [
+        *active, *scroll, test_state(editor_clock, "eq", 43200, True), "remember\tbase_frames\tscene_frames",
+        pointer("down", .2), pointer("move", .47), test_state(preview_clock, "gt", 43200, True),
+        "remember\tfirst_preview\t" + preview_clock,
+        pointer("move", .76), test_state(preview_clock, "gt", "$first_preview", True),
+        "remember\tlast_preview\t" + preview_clock,
+        test_state("scene_frames", "gt", "$base_frames", True), "assert\tdocument.tab.1\tlabel\tMain",
+        "snapshot\tTwo preview sky states published without changing the saved Level",
+        pointer("up", .76), "assert\tdocument.tab.1\tlabel\tMain *",
+        test_state(editor_clock, "eq", "$last_preview", True), test_state(preview_clock, "eq", 0),
+        perform("command.109"), "assert\tdocument.tab.1\tlabel\tMain", test_state(editor_clock, "eq", 43200, True),
+        perform("command.110"), test_state(editor_clock, "eq", "$last_preview", True),
+        perform(clock + "next"), test_state(editor_clock, "gt", "$last_preview", True),
+        "remember\tbefore_play\t" + editor_clock, perform(clock + "playing"),
+        test_state(editor_clock, "gt", "$before_play", True), perform(clock + "playing"),
+        f"wait-for\t{clock}playing\tlabel\tPlay sky clock", "remember\tpaused\t" + editor_clock,
+        "wait\t500", test_state(editor_clock, "eq", "$paused"),
+        "snapshot\tPlayback advanced and paused at the displayed clock time",
+        perform(field, "set-value", "23.9375"), perform(clock + "next"),
+        test_state(editor_clock, "eq", 75, True), node_value(day_field, "2026-04-03"), *save,
+        "assert\tdocument.tab.1\tlabel\tMain", "snapshot\tStep crossed midnight and saved the new date",
+    ])
+    saved = level.read_bytes()
+    native = next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["graph"]["entities"]
+                  if entity["id"] == environment)
+    assert native["date"] == 20260403 and abs(native["hours"] * 3600 - 75) < .001 and not native["playing"], native
+    assert (native["latitude_degrees"], native["longitude_degrees"], native["utc_offset_hours"], native["minutes_per_second"]) == (34.25, -1.5, 1, 240)
+    execute("reopen-clock", [
+        *active, node_value(day_field, "2026-04-03"), node_value(clock + "latitude", "34.25"),
+        node_value(clock + "longitude", "-1.5"), node_value(clock + "utc_offset", "1"),
+        test_state(editor_clock, "eq", 75, True), "assert\tdocument.tab.1\tlabel\tMain",
+        "snapshot\tReopened authoring state and scene match the saved clock",
+    ])
+    assert level.read_bytes() == saved
+    (run / "report.json").write_text(json.dumps({"exe_sha256": sha256(args.exe), "warp": not args.hardware,
+                                                "level_sha256": sha256(level), "clock": native, "phases": phases}, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

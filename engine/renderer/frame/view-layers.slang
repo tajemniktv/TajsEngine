@@ -1,5 +1,6 @@
 import frame.frame_data;
 import frame.raster_surface;
+import frame.atmosphere_view;
 import frame.surface_lighting;
 import frame.surface_history;
 import frame.surface_visibility;
@@ -124,8 +125,15 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
     const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale);
     float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
             trace_shadows, filter_shadows, local_shadow_maps, 0u, true);
-    if (!material.pbr.unlit)
+    if (material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)
     {
+        radiance = apply_surface_atmosphere(radiance, input.position.xy, input.world);
+    }
+    else
+    {
+        // The opaque source already contains camera haze. Attenuate only the
+        // radiance originating at the refractive surface.
+        radiance *= surface_atmosphere_transmittance(input.position.xy, input.position.z);
         radiance += screen_transmission(input, material.pbr, normalize(camera_position.xyz - input.world));
     }
     ViewLayerTargets output;

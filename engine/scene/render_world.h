@@ -4,6 +4,7 @@
 
 namespace tajs::scene {
 class AnimationSystem;
+class SkyBakeQueue;
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
     DirectX::XMFLOAT4X4                                 transform;
@@ -29,6 +30,35 @@ struct EvaluatedLight {
     EvaluatedLightProperties properties;
 };
 
+struct ViewAtmosphere {
+    float aerial_strength = 0;
+    float rayleigh_density = 0;
+    float mie_density = 0;
+    float observer_altitude_m = 0;
+    float fog_density_per_m = 0;
+    float fog_base_height_m = 0;
+    float fog_height_falloff_m = 12;
+    float fog_range_m = 1000;
+
+    bool operator==(ViewAtmosphere const&) const = default;
+};
+
+struct CelestialSky {
+    // World-space source directions. Source illuminance drives atmospheric scattering through twilight.
+    assets::ProceduralSkySun sun;
+    assets::ProceduralSkySun moon{.illuminance = 0.0F};
+    float                    sun_direct_illuminance = 0;
+    float                    moon_direct_illuminance = 0;
+    float                    moon_phase = 0;
+    float                    hours = 12;
+    std::uint32_t            date = 20260320U;
+    double                   elapsed_hours = 12;
+
+    bool operator==(CelestialSky const&) const = default;
+};
+
+CelestialSky evaluate_sky_clock(SkyClock const& clock);
+
 struct EvaluatedEnvironment {
     float                                            strength = 1;
     float                                            yaw_degrees = 0;
@@ -37,6 +67,10 @@ struct EvaluatedEnvironment {
     // Inverse orientation excluding the legacy yaw control, in xyzw order.
     std::array<float, 4>                                 world_to_environment{0, 0, 0, 1};
     std::shared_ptr<assets::ImageBasedEnvironment const> image_based{};
+    ViewAtmosphere                                       atmosphere{};
+    std::optional<CelestialSky>                          celestial{};
+    std::optional<assets::ProceduralSkyParameters>       sky{};
+    assets::ProceduralSkySun                             sky_sun{.illuminance = 0.0F};
 
     bool operator==(EvaluatedEnvironment const&) const = default;
 };
@@ -50,7 +84,8 @@ struct RenderWorldSnapshot {
 };
 
 RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {},
-                                         AnimationSystem* animation = nullptr);
+                                         AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
+                                         SkyClock const* playback_clock = nullptr);
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

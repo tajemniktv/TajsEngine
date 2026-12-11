@@ -42,6 +42,7 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
     tajs_desktop_workflow(entity_authoring 240)
     tajs_desktop_workflow(primitive_authoring 300)
     tajs_desktop_workflow(renderer_authoring 480)
+    tajs_desktop_workflow(outdoor_clock 300)
     tajs_desktop_workflow(model_import_workflow 480)
     add_test(NAME ui.gallery
         COMMAND TajsEngine --ui-gallery --warp --validate --ui-script "${CMAKE_CURRENT_SOURCE_DIR}/ui_gallery.tsv")

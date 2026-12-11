@@ -804,6 +804,13 @@ private:
         auto const& diagnostic = *diagnostics_.view();
         auto const  selected_render = diagnostic.selected_frame();
         auto const* selected_snapshot = diagnostic.snapshot();
+        auto const  clock_seconds = [](std::optional<scene::CelestialSky> const& sky) {
+            return sky ? static_cast<std::uint64_t>(std::lround(sky->hours * 3600.F)) : 0U;
+        };
+        auto const preview_clock =
+            asset_drag_scene_ && asset_drag_scene_->world && asset_drag_scene_->edit.property == "environment.clock.hours"
+                ? clock_seconds(asset_drag_scene_->world->environment.celestial)
+                : 0U;
         state.diagnostics = {{"diagnostics_open", panel_window(DockPanel::Diagnostics) != nullptr},
                              {"diagnostics_frozen", diagnostic.frozen},
                              {"diagnostics_snapshot_tick", selected_snapshot ? selected_snapshot->captured_at : 0},
@@ -817,6 +824,8 @@ private:
                              {"diagnostics_capture_truncated", diagnostic.session.truncated},
                              {"diagnostics_worker_busy", diagnostic.worker_busy},
                              {"active_view", views_.active(main_document_host)},
+                             {"sky_clock_seconds", clock_seconds(viewport.world().environment.celestial)},
+                             {"sky_clock_preview_seconds", preview_clock},
                              {"terrain_preview", level_runtime().terrain_gesture && level_runtime().terrain_gesture->preview}};
         auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
             auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
@@ -874,7 +883,7 @@ private:
         bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
             return !window->closing && window->viewport_pending && !IsIconic(window->window.handle());
         });
-        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending ||
+        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending || work.sky_updates ||
                                      work.pipelines.state == PipelinePreparation::State::Pending ||
                                      std::ranges::any_of(windows_.secondary(), [](auto const& window) {
                                          return window->closing || (window->dirty && !IsIconic(window->window.handle()));
@@ -1770,7 +1779,8 @@ private:
             L"Preview material · " + wide(slot.name)};
     }
 
-    scene::RenderWorldSnapshot build_drag_world(DocumentView const& view, AssetEvent const& edit, assets::AssetDatabase const& database) {
+    scene::RenderWorldSnapshot build_drag_world(DocumentView const& view, AssetEvent const& edit, assets::AssetDatabase const& database,
+                                                scene::SkyBakeQueue* sky_bake = nullptr) {
         if (edit.action == AssetAction::Place) {
             return std::get<scene::RenderWorldSnapshot>(build_asset_preview(database, edit.asset, 0, false));
         }
@@ -1799,14 +1809,19 @@ private:
             scene::set_level_environment(graph, database, environment);
         }
         if (view.document.kind == DocumentKind::Level) {
-            auto const visible = viewport_scene(graph, view.level_state->hidden);
-            return scene::extract_render_world(visible.document(graph), database);
+            auto const  visibility = viewport_scene(graph, view.level_state->hidden);
+            auto const& visible = visibility.document(graph);
+            auto const  runtime = level_runtimes_.find(view.id);
+            auto const  clock =
+                !sky_bake && runtime != level_runtimes_.end() ? runtime->second.viewport.edit_preview_clock(visible) : std::nullopt;
+            return scene::extract_render_world(visible, database, nullptr, sky_bake, clock ? &*clock : nullptr);
         }
         return build_composition_preview(graph, database, view.level_state->hidden);
     }
 
     void clear_drag_world(ViewId view) {
         if (auto const level = level_runtimes_.find(view); level != level_runtimes_.end()) {
+            level->second.viewport.end_sky_preview();
             level->second.viewport.set_drag_world(nullptr, 0);
             level->second.viewport.invalidate_overlay();
         }
@@ -1843,20 +1858,33 @@ private:
             return std::tie(edit.view, edit.action, edit.asset, edit.reference, edit.entity, edit.property, edit.value,
                             edit.texture_binding);
         };
-        auto const document = level ? level->document : nullptr;
-        bool const same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
-                          asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
+        auto const  document = level ? level->document : nullptr;
+        bool const  same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
+                           asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
+        bool const  clock_scrub = level && hover->action == AssetAction::SetEntityProperty && hover->property == "environment.clock.hours";
+        auto* const sky_preview = clock_scrub ? &level_runtimes_.at(view->id).viewport : nullptr;
         try {
-            if (!same) {
-                if (auto previous = std::exchange(asset_drag_scene_, std::nullopt)) {
+            if (!same || (sky_preview && sky_preview->sky_preview_queue().ready())) {
+                auto       previous = std::exchange(asset_drag_scene_, std::nullopt);
+                bool const continued_scrub = sky_preview && previous && previous->edit.view == view->id &&
+                                             previous->edit.entity == hover->entity && previous->edit.property == hover->property &&
+                                             previous->catalog == database && previous->level == document;
+                if (previous && !continued_scrub) {
                     clear_drag_world(previous->edit.view);
                 }
                 if (!active || !hover) {
                     return;
                 }
+                if (sky_preview && !continued_scrub) {
+                    sky_preview->begin_sky_preview();
+                }
                 asset_drag_scene_.emplace(
                     AssetDragScene{.edit = *hover, .catalog = database, .level = document, .revision = ++asset_drag_revision_});
-                asset_drag_scene_->world = build_drag_world(*view, asset_drag_scene_->edit, *database);
+                asset_drag_scene_->world =
+                    build_drag_world(*view, asset_drag_scene_->edit, *database, sky_preview ? &sky_preview->sky_preview_queue() : nullptr);
+                if (continued_scrub && previous->world && previous->world->environment == asset_drag_scene_->world->environment) {
+                    asset_drag_scene_->revision = previous->revision;
+                }
             }
             if (level && hover && asset_drag_scene_ && asset_drag_scene_->world) {
                 auto& preview = *asset_drag_scene_;
@@ -2083,6 +2111,24 @@ private:
         }
     }
 
+    bool pause_displayed_sky_clock(ViewId view, scene::EntityWorld& graph, scene::EntityId entity) {
+        auto const runtime = level_runtimes_.find(view);
+        if (runtime == level_runtimes_.end()) {
+            return false;
+        }
+        auto const* displayed = runtime->second.viewport.displayed_sky_clock(entity);
+        auto const* environment = graph.try_get<scene::Environment>(entity);
+        if (!displayed || !environment || !environment->sky_clock || !environment->sky_clock->playing) {
+            return false;
+        }
+        graph.patch<scene::Environment>(entity, [&](auto& value) {
+            value.sky_clock->date = displayed->date;
+            value.sky_clock->hours = displayed->hours;
+            value.sky_clock->playing = false;
+        });
+        return true;
+    }
+
     void dispatch_graph_edit(AssetEvent const& event) {
         auto const* view = views_.find(views_.active(context_host_));
         if (!view || !view->level_state) {
@@ -2095,6 +2141,10 @@ private:
         bool const changed = edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
             switch (event.action) {
                 case SetEntityProperty:
+                    if (level && event.property == "environment.clock.playing" && value == "false" &&
+                        pause_displayed_sky_clock(view->id, graph, event.entity)) {
+                        return selection;
+                    }
                     return scene::apply_property_edit(graph, {.entity = event.entity, .property = event.property, .value = value})
                                ? std::optional(selection)
                                : std::nullopt;

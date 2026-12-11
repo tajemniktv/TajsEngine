@@ -680,3 +680,36 @@ TEST(SceneProjectAuthoringSession, SavedLevelsProtectMaterialCompatibility) {
     tajs::test::TestDirectory temp;
     saved_levels_protect_material_compatibility(temp.path());
 }
+
+TEST(SceneProjectAuthoringSession, OutdoorAtmosphereUndoAndReopen) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const id = session.open_level(session.project()->startup_level());
+    auto       document = *session.find_level(id)->document;
+    auto       assets = *session.database();
+    auto const environment = create_entity(document, assets, EntityTemplate::Environment, {});
+    document.active_environment = environment;
+    session.commit({.level = id, .document = document});
+
+    auto const original = document.get<Environment>(environment);
+    ASSERT_TRUE(apply_property_edit(document, {environment, "environment.aerial_strength", "2.5"}));
+    ASSERT_TRUE(apply_property_edit(document, {environment, "environment.fog_density", "0.03"}));
+    ASSERT_TRUE(apply_property_edit(document, {environment, "environment.fog_base_height", "-5 m"}));
+    ASSERT_TRUE(apply_property_edit(document, {environment, "environment.fog_height_falloff", "8 m"}));
+    ASSERT_TRUE(apply_property_edit(document, {environment, "environment.fog_range", "1.5 km"}));
+    auto const authored = document.get<Environment>(environment);
+    EXPECT_THROW(apply_property_edit(document, {environment, "environment.fog_height_falloff", "0 m"}), std::runtime_error);
+    EXPECT_EQ(document.get<Environment>(environment), authored);
+    session.commit({.level = id, .document = std::move(document)});
+    session.restore(HistoryDirection::Undo);
+    EXPECT_EQ(session.find_level(id)->document->get<Environment>(environment), original);
+    session.restore(HistoryDirection::Redo);
+    EXPECT_EQ(session.find_level(id)->document->get<Environment>(environment), authored);
+    session.save(level(id));
+
+    NativeProject reopened(fixture.project);
+    auto const    saved = reopened.read_level(reopened.startup_level());
+    EXPECT_EQ(saved.level.document.get<Environment>(environment), authored);
+}

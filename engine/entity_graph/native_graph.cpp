@@ -136,6 +136,29 @@ Json write_environment(Environment const& environment) {
     if (environment.roll_degrees != 0.0F) {
         value["roll_degrees"] = environment.roll_degrees;
     }
+    if (environment.sky_clock) {
+        auto const& clock = *environment.sky_clock;
+        value["sky_clock"] = {{"date", clock.date},
+                              {"hours", clock.hours},
+                              {"latitude_degrees", clock.latitude_degrees},
+                              {"longitude_degrees", clock.longitude_degrees},
+                              {"utc_offset_hours", clock.utc_offset_hours},
+                              {"sun_lux", clock.sun_lux},
+                              {"moon_lux", clock.moon_lux},
+                              {"minutes_per_second", clock.minutes_per_second},
+                              {"playing", clock.playing}};
+    }
+    if (environment.aerial_strength != 0.0F) {
+        value["aerial_strength"] = environment.aerial_strength;
+    }
+    constexpr Environment defaults;
+    if (environment.fog_density_per_m != defaults.fog_density_per_m || environment.fog_base_height_m != defaults.fog_base_height_m ||
+        environment.fog_height_falloff_m != defaults.fog_height_falloff_m || environment.fog_range_m != defaults.fog_range_m) {
+        value["fog"] = {{"density_per_m", environment.fog_density_per_m},
+                        {"base_height_m", environment.fog_base_height_m},
+                        {"height_falloff_m", environment.fog_height_falloff_m},
+                        {"range_m", environment.fog_range_m}};
+    }
     if (environment.texture) {
         value["texture"] = assets::asset_id_string(environment.texture);
     }
@@ -143,12 +166,34 @@ Json write_environment(Environment const& environment) {
 }
 
 Environment read_environment(Json const& value) {
-    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees"});
+    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees", "sky_clock", "aerial_strength", "fog"});
     Environment environment;
     read_field(value, "strength", environment.strength);
     read_field(value, "yaw_degrees", environment.yaw_degrees);
     read_field(value, "pitch_degrees", environment.pitch_degrees);
     read_field(value, "roll_degrees", environment.roll_degrees);
+    if (auto const source = value.find("sky_clock"); source != value.end()) {
+        require_fields(*source, {"date", "hours", "latitude_degrees", "longitude_degrees", "utc_offset_hours", "sun_lux", "moon_lux",
+                                 "minutes_per_second", "playing"});
+        auto& clock = environment.sky_clock.emplace();
+        read_field(*source, "date", clock.date);
+        read_field(*source, "hours", clock.hours);
+        read_field(*source, "latitude_degrees", clock.latitude_degrees);
+        read_field(*source, "longitude_degrees", clock.longitude_degrees);
+        read_field(*source, "utc_offset_hours", clock.utc_offset_hours);
+        read_field(*source, "sun_lux", clock.sun_lux);
+        read_field(*source, "moon_lux", clock.moon_lux);
+        read_field(*source, "minutes_per_second", clock.minutes_per_second);
+        read_field(*source, "playing", clock.playing);
+    }
+    read_field(value, "aerial_strength", environment.aerial_strength);
+    if (auto const fog = value.find("fog"); fog != value.end()) {
+        require_fields(*fog, {"density_per_m", "base_height_m", "height_falloff_m", "range_m"});
+        read_field(*fog, "density_per_m", environment.fog_density_per_m);
+        read_field(*fog, "base_height_m", environment.fog_base_height_m);
+        read_field(*fog, "height_falloff_m", environment.fog_height_falloff_m);
+        read_field(*fog, "range_m", environment.fog_range_m);
+    }
     if (auto const texture = value.find("texture"); texture != value.end()) {
         environment.texture = read_id(*texture);
     }

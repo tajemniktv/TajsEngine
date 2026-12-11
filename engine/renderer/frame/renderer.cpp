@@ -1,5 +1,6 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/emitters/lights.h"
 
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/resources/resource.h"
@@ -29,6 +30,11 @@ using graphics::check;
 using graphics::Device;
 using scene::Bounds;
 using scene::Camera;
+
+bool needs_sky_background(RenderScene const& scene) {
+    auto const& atmosphere = scene.environment().atmosphere;
+    return scene.has_environment() || (atmosphere.fog_density_per_m > 0.0F && atmosphere.fog_range_m > 0.0F);
+}
 
 std::mutex                                              completed_history_mutex;
 std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
@@ -156,6 +162,14 @@ struct FrameConstants {
     std::array<XMFLOAT4, 9U>      environment_irradiance{};
     XMFLOAT4                      camera_medium_absorption;
     XMFLOAT4                      camera_medium_scattering;
+    XMFLOAT4                      sky_sun_direction;
+    XMFLOAT4                      sky_sun_radiance;
+    XMFLOAT4                      sky_moon_direction_phase;
+    XMFLOAT4                      sky_moon_radiance;
+    XMFLOAT4                      sky_cloud_controls;
+    XMFLOAT4                      sky_night_controls;
+    XMFLOAT4                      aerial_controls;
+    XMFLOAT4                      height_fog_controls;
 };
 
 static_assert(offsetof(FrameConstants, environment_controls) == 176U);
@@ -174,7 +188,15 @@ static_assert(offsetof(FrameConstants, environment_rotation) == 512U);
 static_assert(offsetof(FrameConstants, environment_irradiance) == 528U);
 static_assert(offsetof(FrameConstants, camera_medium_absorption) == 672U);
 static_assert(offsetof(FrameConstants, camera_medium_scattering) == 688U);
-static_assert(sizeof(FrameConstants) == 704U);
+static_assert(offsetof(FrameConstants, sky_sun_direction) == 704U);
+static_assert(offsetof(FrameConstants, sky_sun_radiance) == 720U);
+static_assert(offsetof(FrameConstants, sky_moon_direction_phase) == 736U);
+static_assert(offsetof(FrameConstants, sky_moon_radiance) == 752U);
+static_assert(offsetof(FrameConstants, sky_cloud_controls) == 768U);
+static_assert(offsetof(FrameConstants, sky_night_controls) == 784U);
+static_assert(offsetof(FrameConstants, aerial_controls) == 800U);
+static_assert(offsetof(FrameConstants, height_fog_controls) == 816U);
+static_assert(sizeof(FrameConstants) == 832U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
@@ -563,7 +585,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
     auto* const worker = resources_->pipeline_worker();
     auto const  graphics =
-        pipelines_.prepare(plan, scene_.has_environment(), scene_.has_nontriangles(), scene_.has_refractive_layers(),
+        pipelines_.prepare(plan, needs_sky_background(scene_), scene_.has_nontriangles(), scene_.has_refractive_layers(),
                            scene_.has_blended_refractive_layers(), graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
     auto const culling =
@@ -706,6 +728,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     frame.camera_medium_scattering = {
         camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
         static_cast<float>((scene_.has_medium_interfaces() ? 1U : 0U) | (scene_.has_complex_path_transport() ? 2U : 0U))};
+    auto const& atmosphere = scene_.environment().atmosphere;
+    frame.aerial_controls = {atmosphere.aerial_strength, atmosphere.rayleigh_density, atmosphere.mie_density,
+                             atmosphere.observer_altitude_m};
+    frame.height_fog_controls = {atmosphere.fog_density_per_m, atmosphere.fog_base_height_m, atmosphere.fog_height_falloff_m,
+                                 atmosphere.fog_range_m};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
@@ -722,6 +749,28 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         for (std::size_t index = 0; index < image_based->irradiance.size(); ++index) {
             auto const coefficient = image_based->irradiance[index];
             frame.environment_irradiance[index] = {coefficient.x, coefficient.y, coefficient.z, 0};
+        }
+    }
+    if (auto const& environment = scene_.environment(); environment.sky) {
+        auto const& sky = *environment.sky;
+        auto const& sun = environment.sky_sun;
+        auto const& celestial = environment.celestial;
+        auto const  solar_illuminance = celestial ? celestial->sun_direct_illuminance : sun.illuminance;
+        auto const  solar_radiance = photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, solar_illuminance / 6.78e-5F);
+        frame.sky_sun_direction = {sun.direction[0], sun.direction[1], sun.direction[2], 0.0F};
+        frame.sky_sun_radiance = {solar_radiance.x, solar_radiance.y, solar_radiance.z, 0.0F};
+        frame.sky_cloud_controls = {sky.cloud_coverage, sky.cloud_height_m, sky.observer_altitude_m,
+                                    assets::procedural_cloud_drift(sky.cloud_drift_mps, celestial ? celestial->elapsed_hours : 12.0)};
+        frame.sky_night_controls = {0.0F, sky.star_strength, 1.0F, 1.0F};
+        if (celestial) {
+            auto const& moon = celestial->moon;
+            auto const  moon_phase = celestial->moon_phase;
+            auto const  moon_peak = 18.0F * celestial->moon_direct_illuminance / std::max(0.06F, moon_phase);
+            auto const  lunar = photometric_rgb({moon.color[0], moon.color[1], moon.color[2]}, moon_peak);
+            frame.sky_moon_direction_phase = {moon.direction[0], moon.direction[1], moon.direction[2], moon_phase};
+            frame.sky_moon_radiance = {lunar.x, lunar.y, lunar.z, 0.0F};
+            frame.sky_night_controls.x = assets::procedural_night_weight(sun.direction[1]);
+            frame.sky_night_controls.w = std::exp2(sky.night_exposure_ev * frame.sky_night_controls.x);
         }
     }
     frame.path_options = {history_.path_samples(), options.reference_bounces, scene_.has_ray_geometry() ? 1U : 0U, samples_this_frame};
@@ -1261,7 +1310,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
     auto const& background = frame.output == Output::ProbeDiffuse ? empty_background : light_background;
     list.ClearRenderTargetView(target, background.data(), 0U, nullptr);
-    if (scene_.has_environment() && frame.output != Output::ProbeDiffuse) {
+    if (needs_sky_background(scene_) && frame.output != Output::ProbeDiffuse) {
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         draw_sky(list, centered_inverse_projection);
         list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
@@ -1359,6 +1408,7 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     list.SetPipelineState(pipelines_.composition_pipeline_.Get());
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
+    list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     std::array<std::uint32_t, pass_constant_count> const options{plan.composite_reflections ? 1U : 0U,
                                                                  std::bit_cast<std::uint32_t>(plan.effective.reflection_strength)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);

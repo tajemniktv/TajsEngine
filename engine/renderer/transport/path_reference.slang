@@ -3,6 +3,7 @@
 #endif
 
 import frame.frame_data;
+import frame.atmosphere_view;
 import diagnostics.ray_counters;
 import frame.primary_surface;
 import transport.ray_query;
@@ -138,6 +139,9 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
     uint null_crossings = 0u;
     bool first_segment = true;
     bool primary_leg = true;
+    const float3 primary_origin = origin;
+    const float3 primary_direction = direction;
+    float atmosphere_distance = -1.0;
     float2 visible_range = float2(primary_minimum, primary_maximum);
     // Null crossings are topology traversal, not BSDF/phase events. Give them
     // an independent finite budget so a depth-one path can cross an entire fog slab.
@@ -220,12 +224,16 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
                 if (flight.scattered)
                 {
                     ray_counter_add(11u);
+                    const float3 collision = origin + direction * flight.distance;
+                    if (primary_leg)
+                    {
+                        atmosphere_distance = max(0.0, dot(collision - primary_origin, primary_direction));
+                    }
                     const float strength = pbr_max_component(throughput);
                     if (!(strength > 0.0) || !all(isfinite(throughput)))
                     {
                         break;
                     }
-                    const float3 collision = origin + direction * flight.distance;
                     radiance += throughput * path_volume_direct(collision, direction, media, medium_count, background, random_state);
                     if (bounce + 1u == bounce_limit)
                     {
@@ -260,7 +268,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
         {
             if (!medium_transport || medium_count == 0u || incident_medium.explicit_extinction)
             {
-                radiance += throughput * environment_radiance(direction);
+                radiance += throughput * (primary_leg ? visible_environment_radiance(direction) : environment_radiance(direction));
             }
             break;
         }
@@ -281,6 +289,10 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
                 visible_range -= hit.distance + bias;
             }
             continue;
+        }
+        if (primary_leg)
+        {
+            atmosphere_distance = max(0.0, dot(hit.position - primary_origin, primary_direction));
         }
         radiance += throughput * material.emission;
         if (material.pbr.unlit)
@@ -376,6 +388,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
         origin = hit.position + material.geometric_normal * (changes_side ? -bias : bias);
         direction = continuation;
     }
+    radiance = view_atmosphere(radiance, primary_origin, primary_direction, atmosphere_distance);
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
 }
 
