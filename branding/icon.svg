@@ -19,15 +19,15 @@
   </linearGradient>
 </defs>
 <g id="monogram" fill="#363c4f">
-  <path id="letter-T" d="M389 355H781L543 442V712L471 809V467H283Z"/>
-  <path id="letter-E-upper" d="M778 365L947 416L894 485H660Z"/>
+  <path id="letter-T" d="M389 355H781L543 442V785L471 712V467H283Z"/>
+  <path id="letter-E-upper" d="M781 355L947 406.5L894 485H659.4Z"/>
   <path id="letter-E-lower" d="M639 508L627 542H856L801 622H665L615 689H900L821 785H543Z"/>
   <path id="prism-upper-face" fill="url(#prismTop)" d="M543 442L781 355L639 508Z"/>
   <path id="prism-lower-face" fill="url(#prismFace)" d="M543 442L639 508L543 785Z"/>
 </g>
 <g id="dispersed-light">
-  <path fill="url(#rayBlue)" d="M778 365L1118 200V278Z"/>
-  <path fill="url(#rayLavender)" d="M778 365L1118 278V355Z"/>
-  <path fill="url(#rayMint)" d="M778 365L1118 355V460Z"/>
+  <path fill="url(#rayBlue)" d="M781 355L1118 200V278Z"/>
+  <path fill="url(#rayLavender)" d="M781 355L1118 278V355Z"/>
+  <path fill="url(#rayMint)" d="M781 355L1118 355V460Z"/>
 </g>
 </svg>
