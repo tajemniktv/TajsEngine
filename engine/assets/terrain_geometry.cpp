@@ -21,16 +21,25 @@ float coordinate(float index, float extent, unsigned samples) {
 }
 
 MeshVertex grid_vertex(TerrainSource const& source, unsigned x, unsigned z) {
-    auto const   left = x == 0U ? 0U : x - 1U;
-    auto const   right = std::min(x + 1U, source.columns - 1U);
-    auto const   top = z == 0U ? 0U : z - 1U;
-    auto const   bottom = std::min(z + 1U, source.rows - 1U);
-    float const  step_x = source.width_m / static_cast<float>(source.columns - 1U);
-    float const  step_z = source.depth_m / static_cast<float>(source.rows - 1U);
-    double const dx = (static_cast<double>(sample(source, right, z)) - sample(source, left, z)) * source.height_scale_m /
-                      (static_cast<double>(right - left) * step_x);
-    double const dz = (static_cast<double>(sample(source, x, bottom)) - sample(source, x, top)) * source.height_scale_m /
-                      (static_cast<double>(bottom - top) * step_z);
+    auto const  left = x == 0U ? 0U : x - 1U;
+    auto const  right = std::min(x + 1U, source.columns - 1U);
+    auto const  top = z == 0U ? 0U : z - 1U;
+    auto const  bottom = std::min(z + 1U, source.rows - 1U);
+    float const step_x = source.width_m / static_cast<float>(source.columns - 1U);
+    float const step_z = source.depth_m / static_cast<float>(source.rows - 1U);
+    auto const  derivative = [&](unsigned side, unsigned index, bool first, bool last, double low, double high, float step) {
+        if (first && !source.halo[side].empty()) {
+            low = source.halo[side][index];
+            first = false;
+        }
+        if (last && !source.halo[side + 1].empty()) {
+            high = source.halo[side + 1][index];
+            last = false;
+        }
+        return (high - low) * source.height_scale_m / ((first || last ? 1. : 2.) * step);
+    };
+    double const dx = derivative(0, z, left == x, right == x, sample(source, left, z), sample(source, right, z), step_x);
+    double const dz = derivative(2, x, top == z, bottom == z, sample(source, x, top), sample(source, x, bottom), step_z);
     double const normal_length = std::hypot(dx, dz, 1.0);
     double const tangent_length = std::hypot(dx, 1.0);
     float const  world_x = static_cast<float>(x) * step_x;
@@ -38,7 +47,7 @@ MeshVertex grid_vertex(TerrainSource const& source, unsigned x, unsigned z) {
     return {.position = {world_x - source.width_m * .5F, elevation(source, x, z), world_z - source.depth_m * .5F},
             .normal = {static_cast<float>(-dx / normal_length), static_cast<float>(1.0 / normal_length),
                        static_cast<float>(-dz / normal_length)},
-            .uv = {world_x / source.uv_tile_m, world_z / source.uv_tile_m},
+            .uv = {(world_x + source.uv_origin_m[0]) / source.uv_tile_m, (world_z + source.uv_origin_m[1]) / source.uv_tile_m},
             .tangent = {static_cast<float>(1.0 / tangent_length), static_cast<float>(dx / tangent_length), 0, -1},
             .uv1 = {static_cast<float>(x) / static_cast<float>(source.columns - 1U),
                     static_cast<float>(z) / static_cast<float>(source.rows - 1U)}};
@@ -76,8 +85,8 @@ MeshVertex continuous_vertex(TerrainSource const& source, unsigned x_twice, unsi
     return {
         .position = {world_x, static_cast<float>(height), world_z},
         .normal = {static_cast<float>(nx / normal_length), static_cast<float>(ny / normal_length), static_cast<float>(nz / normal_length)},
-        .uv = {x * (source.width_m / static_cast<float>(source.columns - 1U)) / source.uv_tile_m,
-               z * (source.depth_m / static_cast<float>(source.rows - 1U)) / source.uv_tile_m},
+        .uv = {(source.uv_origin_m[0] + x * (source.width_m / static_cast<float>(source.columns - 1U))) / source.uv_tile_m,
+               (source.uv_origin_m[1] + z * (source.depth_m / static_cast<float>(source.rows - 1U))) / source.uv_tile_m},
         .tangent = {static_cast<float>(ny / tangent_length), static_cast<float>(-nx / tangent_length), 0, -1},
         .uv1 = {x / static_cast<float>(source.columns - 1U), z / static_cast<float>(source.rows - 1U)}};
 }
@@ -194,7 +203,7 @@ TerrainMeshLevel coarse_grid(TerrainSource const& source, TerrainChunkGeometry c
 bool reusable_chunk(TerrainSource const& source, TerrainSource const& previous, TerrainChunkGeometry const& chunk) {
     if (source.columns != previous.columns || source.rows != previous.rows || source.width_m != previous.width_m ||
         source.depth_m != previous.depth_m || source.height_scale_m != previous.height_scale_m || source.uv_tile_m != previous.uv_tile_m ||
-        source.chunk_cells != previous.chunk_cells) {
+        source.chunk_cells != previous.chunk_cells || source.uv_origin_m != previous.uv_origin_m || source.halo != previous.halo) {
         return false;
     }
     if (!source.cutout_cells.empty() || !previous.cutout_cells.empty()) {
@@ -305,5 +314,9 @@ void rebuild_terrain_geometry(StaticMeshAsset& asset, TerrainSource source) {
     }
     asset.primitives = std::move(primitives);
     asset.terrain = std::move(source);
+    if (asset.paint)
+        rebuild_painted_mesh_mask(*asset.paint, &*asset.terrain);
+    for (auto& paint : asset.paint_layers)
+        rebuild_painted_mesh_mask(paint, &*asset.terrain);
 }
 } // namespace tajs::assets

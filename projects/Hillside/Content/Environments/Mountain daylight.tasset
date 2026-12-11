@@ -1,0 +1,29 @@
+{
+  "id": "95f87b2b-a262-42ec-8e61-57091833482f",
+  "kind": "environment_texture",
+  "name": "Mountain daylight",
+  "payload": {
+    "image": {
+      "bytes": 132657,
+      "sha256": "7bd7f9dcc69df98208666c4ab53d223b687d620ed1dde800d43efc4d17561ae6"
+    },
+    "sky": {
+      "ground_albedo": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.20000000298023224
+      ],
+      "height": 128,
+      "mie_anisotropy": 0.800000011920929,
+      "mie_density": 1.0,
+      "multiple_scattering": true,
+      "observer_altitude_m": 2.0,
+      "ozone_density": 1.0,
+      "rayleigh_density": 1.0,
+      "version": 2,
+      "width": 256
+    }
+  },
+  "revision": 1,
+  "schema_version": 2
+}

@@ -1,0 +1,4 @@
+Jolt Physics 5.3.0
+Upstream: https://github.com/jrouwe/JoltPhysics
+Revision: 0373ec0dd762e4bc2f6acdb08371ee84fa23c6db (v5.3.0)
+Contents: upstream Jolt directory, Build/CMakeLists.txt and LICENSE, unmodified.

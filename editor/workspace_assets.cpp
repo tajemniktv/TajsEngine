@@ -684,6 +684,54 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
                      Icon::Check, current, false, true);
         y += 28.0F;
     }
+    if (mesh->terrain) {
+        auto const region_button = [&](AssetAction action, std::string key, std::wstring name) {
+            button(slots, key, {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F}, name, [this, action, entity] {
+                ask_asset_text(L"Region offset (X, Z)", L"1, 0", [this, entity, action](std::wstring input) {
+                    auto const [x, z] = texture_pair(input);
+                    if (std::trunc(x) != x || std::trunc(z) != z || std::abs(x) > 65535 || std::abs(z) > 65535) {
+                        throw std::invalid_argument("Enter two whole region offsets.");
+                    }
+                    send_asset({.action = action, .entity = entity, .region_dx = static_cast<int>(x), .region_dz = static_cast<int>(z)});
+                });
+            });
+            y += 28.F;
+        };
+        region_button(AssetAction::AddTerrainRegion, "details.region.add", L"Add region…");
+        if (auto const& cell = component.terrain_region) {
+            region_button(AssetAction::MoveTerrainRegion, "details.region.move", std::format(L"Move region ({}, {})…", cell->x, cell->z));
+            tooltips["details.region.move"] = L"Move in whole cells. Delete the selected entity to remove this region.";
+        }
+    } else {
+        button(slots, "details.terrain.anchor", {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F},
+               component.anchor_height_m ? L"Detach from terrain" : L"Anchor to terrain…",
+               [this, entity, attached = component.anchor_height_m.has_value()] {
+                   auto const choose = [this, entity](scene::EntityId target) {
+                       send_asset({.action = AssetAction::TerrainAnchor, .entity = entity, .terrain_target = target});
+                   };
+                   if (attached) {
+                       choose(0);
+                       return;
+                   }
+                   std::vector<MenuItem> items;
+                   for (auto const& row : outliner) {
+                       auto const* placement = row.mesh ? native_assets().find(row.mesh) : nullptr;
+                       auto const* surface = placement ? placement->get<assets::StaticMeshAsset>() : nullptr;
+                       if (surface && surface->terrain && row.component.empty() && row.entity < scene::first_composition_entity_id) {
+                           items.push_back({.id = "anchor." + std::to_string(row.entity),
+                                            .label = std::format(L"{} · {}", row.name, row.entity),
+                                            .choose = [choose, id = row.entity] { choose(id); }});
+                       }
+                   }
+                   if (items.empty()) {
+                       throw std::invalid_argument("Place a terrain in this Scene first.");
+                   }
+                   if (auto const* anchor = tree.find("details.terrain.anchor")) {
+                       open_menu("menu.terrain.anchor", anchor->bounds, std::move(items), true);
+                   }
+               });
+        y += 28.F;
+    }
     slots.placement.height = y + 5.0F;
     return slots.placement.height;
 }
@@ -1110,31 +1158,63 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                });
         tooltips["asset_inspector.terrain.bake"] = L"Create a separate static mesh from the current terrain surface and cutouts.";
         y += row;
-        auto const  layer_material = mesh->paint ? mesh->paint->material : AssetId{};
-        auto const* layer_record = native_assets().find(layer_material);
-        auto&       paint =
-            button(list, "asset_inspector.terrain.paint_material", {.x = 0.F, .y = y, .width = w, .height = 25.F},
-                   layer_record ? L"Paint material · " + wide(layer_record->name) : L"Choose paint material…", [this, id, layer_material] {
-                       auto const choose = [this, id](AssetId material) {
-                           send_asset({.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .reference = material});
-                       };
-                       std::vector<MenuItem> extra;
-                       if (layer_material) {
-                           extra.push_back(
-                               {.id = "asset.terrain.clear_paint", .label = L"Remove paint layer", .choose = [choose] { choose({}); }});
-                       }
-                       open_asset_choices(
-                           "menu.terrain.paint_material", "asset_inspector.terrain.paint_material",
-                           [](AssetRecord const& material) { return material_kind(material.kind()); }, choose, std::move(extra));
-                   });
-        paint.value = layer_record ? wide(layer_record->name) : L"None";
-        y += row;
-        if (layer_material) {
-            float const half = (w - 4.F) * .5F;
-            button(list, "asset_inspector.terrain.paint_weights.import", {.x = 0.F, .y = y, .width = half, .height = 25.F},
-                   L"Import weights…", [this, id] { send_asset({.action = AssetAction::ImportTerrainPaintWeights, .asset = id}); });
-            button(list, "asset_inspector.terrain.paint_weights.export", {.x = half + 4.F, .y = y, .width = half, .height = 25.F},
-                   L"Export weights…", [this, id] { send_asset({.action = AssetAction::ExportTerrainPaintWeights, .asset = id}); });
+        for (unsigned layer = 0U; layer < 2U; ++layer) {
+            auto const  layer_material = layer == 0U ? (mesh->paint ? mesh->paint->material : AssetId{})
+                                                     : (mesh->paint_layers.empty() ? AssetId{} : mesh->paint_layers.front().material);
+            auto const* layer_record = native_assets().find(layer_material);
+            auto const  key = "asset_inspector.terrain.paint_material." + std::to_string(layer);
+            auto const  property = std::to_string(layer);
+            auto&       paint = button(
+                list, key, {.x = 0.F, .y = y, .width = w, .height = 25.F},
+                layer_record ? L"Layer " + std::to_wstring(layer + 1U) + L" · " + wide(layer_record->name)
+                             : L"Choose layer " + std::to_wstring(layer + 1U) + L"…",
+                [this, id, key, property, layer_material] {
+                    auto const choose = [this, id, property](AssetId material) {
+                        send_asset(
+                            {.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .reference = material, .property = property});
+                    };
+                    std::vector<MenuItem> extra;
+                    if (layer_material)
+                        extra.push_back(
+                            {.id = "asset.terrain.clear_paint", .label = L"Remove paint layer", .choose = [choose] { choose({}); }});
+                    open_asset_choices(
+                        "menu.terrain.paint_material", key, [](AssetRecord const& material) { return material_kind(material.kind()); },
+                        choose, std::move(extra));
+                });
+            paint.value = layer_record ? wide(layer_record->name) : L"None";
+            y += row;
+            if (layer_material) {
+                auto const& authored = layer == 0U ? *mesh->paint : mesh->paint_layers.front();
+                auto const  prefix = "paint" + property + ".";
+                button(list, key + ".slope", {.x = 0.F, .y = y, .width = w, .height = 25.F},
+                       authored.slope_enabled ? L"Slope blend · On" : L"Slope blend · Off",
+                       [this, id, prefix, enabled = authored.slope_enabled] {
+                           send_asset({.action = AssetAction::SetTerrainParameter,
+                                       .asset = id,
+                                       .property = prefix + "slope_enabled",
+                                       .value = enabled ? L"false" : L"true"});
+                       });
+                y += row;
+                if (authored.slope_enabled) {
+                    procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_low", L"Slope start (deg)",
+                                         number(authored.slope_low_degrees));
+                    procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_high", L"Slope end (deg)",
+                                         number(authored.slope_high_degrees));
+                }
+                float const half = (w - 4.F) * .5F;
+                button(list, key + ".import", {.x = 0.F, .y = y, .width = half, .height = 25.F}, L"Import weights…", [this, id, property] {
+                    send_asset({.action = AssetAction::ImportTerrainPaintWeights, .asset = id, .property = property});
+                });
+                button(list, key + ".export", {.x = half + 4.F, .y = y, .width = half, .height = 25.F}, L"Export weights…",
+                       [this, id, property] {
+                           send_asset({.action = AssetAction::ExportTerrainPaintWeights, .asset = id, .property = property});
+                       });
+                y += row;
+            }
+        }
+        if (mesh->paint && !mesh->paint_layers.empty()) {
+            button(list, "asset_inspector.terrain.paint_swap", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Swap layer order",
+                   [this, id] { send_asset({.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .property = "swap"}); });
             y += row;
         }
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);

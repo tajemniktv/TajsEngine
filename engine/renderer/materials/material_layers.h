@@ -37,8 +37,12 @@ struct GpuAdvancedMaterial {
     DirectX::XMFLOAT4             masked_color_roughness{};    // Linear color RGB, perceptual roughness.
     DirectX::XMFLOAT4             masked_factors{};            // Metallic, normal scale, two reserved.
     std::array<std::uint32_t, 4U> masked_maps{};               // Linear red mask, color, packed roughness/metallic, normal.
+    DirectX::XMFLOAT4             masked2_color_roughness{};
+    DirectX::XMFLOAT4             masked2_factors{};
+    std::array<std::uint32_t, 4U> masked2_maps{};
+    std::array<std::uint32_t, 4U> paint_modifier_maps{};
 };
-static_assert(sizeof(GpuAdvancedMaterial) == 208U && alignof(GpuAdvancedMaterial) == 4U);
+static_assert(sizeof(GpuAdvancedMaterial) == 272U && alignof(GpuAdvancedMaterial) == 4U);
 static_assert(offsetof(GpuAdvancedMaterial, maps) == 32U);
 static_assert(offsetof(GpuAdvancedMaterial, scatter_retroreflection) == 48U);
 static_assert(offsetof(GpuAdvancedMaterial, multiscatter_color) == 64U);

@@ -91,6 +91,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/entity_duplication.cpp
     native/scene/material_variants.cpp
     native/scene/navigation.cpp
+    native/physics/physics_world.cpp
     native/scene/native_scene.cpp
     native/scene/primitive_authoring.cpp
     native/scene/project_authoring_session.cpp
@@ -100,6 +101,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/scene_units.cpp
     native/scene/sky_bake.cpp
     native/scene/terrain_lod.cpp
+    native/scene/outdoor.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp
 )

@@ -1,4 +1,5 @@
 #include "engine/scene/procedural_authoring.h"
+#include "engine/scene/world_cells.h"
 
 #include "engine/core/units.h"
 #include "engine/platform/exr_image.h"
@@ -115,34 +116,69 @@ AssetEditResult bake_terrain(assets::AssetDatabase& database, AssetEdit const& e
     for (auto& primitive : baked.primitives) {
         primitive.terrain_lods.reset();
     }
+    auto const freeze = [&](assets::PaintedMeshSurface& paint) {
+        if (paint.slope_enabled) {
+            paint.weights = assets::terrain_paint_effective_weights(paint, &*current.terrain);
+            paint.override_weights.clear();
+            paint.slope_enabled = false;
+            assets::rebuild_painted_mesh_mask(paint);
+        }
+    };
+    if (baked.paint)
+        freeze(*baked.paint);
+    for (auto& paint : baked.paint_layers)
+        freeze(paint);
     baked.terrain.reset();
     return {.selected = database.create(edit.value.value_or(record.name + " Mesh"), std::move(baked), record.folder)};
 }
 
 AssetEditResult set_paint_material(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
-    if (edit.reference == (current.paint ? current.paint->material : assets::AssetId{})) {
-        return {.selected = edit.asset, .changed = false};
-    }
     auto next = current;
-    if (!edit.reference) {
-        next.paint.reset();
-    } else if (next.paint) {
-        next.paint->material = edit.reference;
+    if (edit.property == "swap") {
+        if (!next.paint || next.paint_layers.empty())
+            throw std::invalid_argument("Two layers are required to reorder paint.");
+        std::swap(*next.paint, next.paint_layers.front());
+    } else if (edit.property == "1") {
+        if (!next.paint)
+            throw std::invalid_argument("Choose the first paint material first.");
+        if (next.paint_layers.empty()) {
+            if (!edit.reference)
+                return {.selected = edit.asset, .changed = false};
+            next.paint_layers.push_back({.material = edit.reference, .columns = current.terrain->columns, .rows = current.terrain->rows});
+        } else if (!edit.reference) {
+            next.paint_layers.clear();
+        } else if (next.paint_layers.front().material == edit.reference) {
+            return {.selected = edit.asset, .changed = false};
+        } else {
+            next.paint_layers.front().material = edit.reference;
+        }
     } else {
-        next.paint.emplace(
-            assets::PaintedMeshSurface{.material = edit.reference, .columns = current.terrain->columns, .rows = current.terrain->rows});
+        if (edit.reference == (current.paint ? current.paint->material : assets::AssetId{}))
+            return {.selected = edit.asset, .changed = false};
+        if (!edit.reference) {
+            if (!next.paint_layers.empty()) {
+                next.paint = std::move(next.paint_layers.front());
+                next.paint_layers.erase(next.paint_layers.begin());
+            } else
+                next.paint.reset();
+        } else if (next.paint)
+            next.paint->material = edit.reference;
+        else
+            next.paint.emplace(
+                assets::PaintedMeshSurface{.material = edit.reference, .columns = current.terrain->columns, .rows = current.terrain->rows});
     }
     database.replace(edit.asset, std::move(next));
     return {.selected = edit.asset, .affects_world = true};
 }
 
 AssetEditResult import_paint_weights(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
-    if (!current.paint || !edit.value || edit.value->empty()) {
+    bool const second = edit.property == "1";
+    if (!current.paint || (second && current.paint_layers.empty()) || !edit.value || edit.value->empty()) {
         throw std::invalid_argument("Choose a paint material and a paint weight image to import.");
     }
     auto const                  path = std::filesystem::path(std::u8string(edit.value->begin(), edit.value->end()));
     auto                        next = current;
-    auto&                       paint = *next.paint;
+    auto&                       paint = second ? next.paint_layers.front() : *next.paint;
     assets::TerrainSource const grid{.columns = paint.columns, .rows = paint.rows, .heights = {}};
     auto const                  samples = assets::terrain_from_heightmap(grid, platform::read_heightmap_image(path));
     std::vector<std::uint8_t>   weights(samples.heights.size());
@@ -151,11 +187,15 @@ AssetEditResult import_paint_weights(assets::AssetDatabase& database, AssetEdit 
     if (std::ranges::none_of(weights, [](auto weight) { return weight != 0U; })) {
         weights.clear();
     }
-    if (weights == paint.weights) {
+    if (weights == paint.weights &&
+        (!paint.slope_enabled ||
+         (!paint.override_weights.empty() && std::ranges::all_of(paint.override_weights, [](auto v) { return v == 255U; })))) {
         return {.selected = edit.asset, .changed = false};
     }
     paint.weights = std::move(weights);
-    assets::rebuild_painted_mesh_mask(paint);
+    if (paint.slope_enabled)
+        paint.override_weights.assign(static_cast<std::size_t>(paint.columns) * paint.rows, 255U);
+    assets::rebuild_painted_mesh_mask(paint, &*current.terrain);
     database.replace(edit.asset, std::move(next));
     return {.selected = edit.asset, .affects_world = true};
 }
@@ -172,15 +212,63 @@ AssetEditResult replace_terrain(assets::AssetDatabase& database, assets::AssetId
 }
 
 AssetEditResult paint_terrain(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
-    if (!current.paint) {
+    if (edit.terrain_brush->paint_channel != assets::TerrainPaintChannel::Material) {
+        auto next = current;
+        if (!next.paint_modifiers)
+            next.paint_modifiers.emplace(assets::PaintedMeshModifiers{.columns = current.terrain->columns, .rows = current.terrain->rows});
+        auto&      modifiers = *next.paint_modifiers;
+        auto       brush = *edit.terrain_brush;
+        auto const erase = brush.mode == assets::TerrainBrushMode::ErasePaint;
+        brush.mode = assets::TerrainBrushMode::Paint;
+        assets::PaintedMeshSurface influence{.columns = modifiers.columns, .rows = modifiers.rows};
+        if (!assets::paint_terrain_stroke(influence, *current.terrain, brush, edit.terrain_stroke, edit.terrain_stroke_breaks))
+            return {.selected = edit.asset, .changed = false};
+        auto rgba = modifiers.rgba;
+        if (rgba.empty()) {
+            rgba.resize(static_cast<std::size_t>(modifiers.columns) * modifiers.rows * 4U);
+            for (std::size_t i = 0; i < rgba.size(); i += 4U) {
+                rgba[i] = rgba[i + 1U] = rgba[i + 2U] = 255U;
+                rgba[i + 3U] = 128U;
+            }
+        }
+        if (!std::ranges::all_of(brush.paint_tint, [](float v) { return v >= 0.F && v <= 1.F; }) ||
+            !(brush.paint_roughness >= -1.F && brush.paint_roughness <= 1.F))
+            throw std::invalid_argument("Tint must be between zero and one and roughness offset between -1 and 1.");
+        for (std::size_t i = 0U; i < influence.weights.size(); ++i) {
+            auto const alpha = influence.weights[i] / 255.F;
+            if (brush.paint_channel == assets::TerrainPaintChannel::Tint) {
+                for (unsigned c = 0; c < 3U; ++c) {
+                    auto const target = erase ? 255.F : brush.paint_tint[c] * 255.F;
+                    rgba[i * 4U + c] =
+                        static_cast<std::uint8_t>(std::lround(std::lerp(static_cast<float>(rgba[i * 4U + c]), target, alpha)));
+                }
+            } else {
+                auto const target = erase ? 128.F : 128.F + 127.F * brush.paint_roughness;
+                rgba[i * 4U + 3U] = static_cast<std::uint8_t>(std::lround(std::lerp(static_cast<float>(rgba[i * 4U + 3U]), target, alpha)));
+            }
+        }
+        bool neutral = true;
+        for (std::size_t i = 0U; i < rgba.size(); i += 4U)
+            neutral &= rgba[i] == 255U && rgba[i + 1U] == 255U && rgba[i + 2U] == 255U && rgba[i + 3U] == 128U;
+        if (neutral)
+            rgba.clear();
+        if (rgba == modifiers.rgba)
+            return {.selected = edit.asset, .changed = false};
+        modifiers.rgba = std::move(rgba);
+        assets::rebuild_painted_mesh_modifiers(modifiers);
+        database.replace(edit.asset, std::move(next));
+        return {.selected = edit.asset, .affects_world = true};
+    }
+    auto const layer = edit.terrain_brush->paint_layer;
+    if (!current.paint || layer > current.paint_layers.size()) {
         throw std::invalid_argument("Choose a terrain paint material before painting.");
     }
     if (edit.terrain_stroke_source && edit.terrain_stroke_source.get() != &*current.terrain) {
         throw std::invalid_argument("The terrain paint changed during this stroke.");
     }
-    auto next = current;
-    if (!assets::paint_terrain_stroke(*next.paint, *current.terrain, *edit.terrain_brush, edit.terrain_stroke,
-                                      edit.terrain_stroke_breaks)) {
+    auto  next = current;
+    auto& paint = layer == 0U ? *next.paint : next.paint_layers[layer - 1U];
+    if (!assets::paint_terrain_stroke(paint, *current.terrain, *edit.terrain_brush, edit.terrain_stroke, edit.terrain_stroke_breaks)) {
         return {.selected = edit.asset, .changed = false};
     }
     database.replace(edit.asset, std::move(next));
@@ -234,6 +322,32 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
         case AssetOperation::ImportTerrainHeightmap:
             return import_heightmap(database, edit, *current);
         case AssetOperation::SetTerrainParameter: {
+            if (edit.property.starts_with("paint0.") || edit.property.starts_with("paint1.")) {
+                bool const second = edit.property[5] == '1';
+                auto       next = *current;
+                if (!next.paint || (second && next.paint_layers.empty()))
+                    throw std::invalid_argument("Choose a paint layer first.");
+                auto&      paint = second ? next.paint_layers.front() : *next.paint;
+                auto const key = edit.property.substr(7);
+                if (key == "slope_enabled") {
+                    if (!edit.value || (*edit.value != "true" && *edit.value != "false"))
+                        throw std::invalid_argument("Choose whether slope blending is enabled.");
+                    paint.slope_enabled = *edit.value == "true";
+                    if (paint.slope_enabled && paint.override_weights.empty() && !paint.weights.empty())
+                        std::ranges::transform(paint.weights, std::back_inserter(paint.override_weights),
+                                               [](auto v) { return v ? 255U : 0U; });
+                    if (!paint.slope_enabled)
+                        paint.override_weights.clear();
+                } else if (key == "slope_low")
+                    paint.slope_low_degrees = edit.value ? parse_finite_number(*edit.value) : 30.F;
+                else if (key == "slope_high")
+                    paint.slope_high_degrees = edit.value ? parse_finite_number(*edit.value) : 60.F;
+                else
+                    throw std::invalid_argument("Unknown paint parameter.");
+                assets::rebuild_painted_mesh_mask(paint, &*current->terrain);
+                database.replace(edit.asset, std::move(next));
+                return {.selected = edit.asset, .affects_world = true};
+            }
             auto recipe = *current->terrain;
             terrain_parameter(recipe, edit.property, edit.value);
             return replace_terrain(database, edit.asset, *current, std::move(recipe));
@@ -256,13 +370,14 @@ void export_terrain_heightmap(assets::AssetDatabase const& database, assets::Ass
     platform::write_scalar_exr(path, {.width = source.columns, .height = source.rows}, samples);
 }
 
-void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
+void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path,
+                                  unsigned layer) {
     auto const* record = database.find(asset);
     auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
-    if (!mesh || !mesh->terrain || !mesh->paint) {
+    if (!mesh || !mesh->terrain || !mesh->paint || layer > 1U || (layer == 1U && mesh->paint_layers.empty())) {
         throw std::invalid_argument("Choose a terrain with a paint material.");
     }
-    auto const&        paint = *mesh->paint;
+    auto const&        paint = layer == 0U ? *mesh->paint : mesh->paint_layers.front();
     std::vector<float> samples(static_cast<std::size_t>(paint.columns) * paint.rows);
     std::ranges::transform(paint.weights, samples.begin(), [](auto weight) { return static_cast<float>(weight) / 255.F; });
     platform::write_scalar_exr(path, {.width = paint.columns, .height = paint.rows}, samples);
@@ -340,7 +455,7 @@ std::vector<TerrainFoliageInstance> scatter_foliage(std::span<TerrainFoliageInst
 }
 } // namespace
 
-bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
     auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
     auto const* terrain_record = placement ? database.find(placement->mesh) : nullptr;
     auto const* ground = terrain_record ? terrain_record->get<assets::StaticMeshAsset>() : nullptr;
@@ -377,6 +492,35 @@ bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& 
         document.foliage.push_back(std::move(instance));
     }
     return true;
+}
+
+bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+    auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
+    if (!placement || !placement->terrain_region) {
+        return edit_region_foliage(document, database, stroke);
+    }
+    auto       staged = document;
+    bool       changed = false;
+    auto const origin = document.get<TransformComponent>(stroke.terrain).position;
+    for (auto id : document.entities()) {
+        if (!same_terrain_grid(document, id, stroke.terrain)) {
+            continue;
+        }
+        auto const                              offset = document.get<TransformComponent>(id).position;
+        std::vector<assets::TerrainStrokePoint> points(stroke.points.begin(), stroke.points.end());
+        for (auto& point : points) {
+            point[0] += origin.x - offset.x;
+            point[1] += origin.z - offset.z;
+        }
+        auto local = stroke;
+        local.terrain = id;
+        local.points = points;
+        changed |= edit_region_foliage(staged, database, local);
+    }
+    if (changed) {
+        document = std::move(staged);
+    }
+    return changed;
 }
 
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit) {

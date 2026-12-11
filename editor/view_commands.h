@@ -51,6 +51,9 @@ enum class AssetAction {
     RevertCompositionOverrides,
     DetachComposition,
     SetEntityProperty,
+    TerrainAnchor,
+    AddTerrainRegion,
+    MoveTerrainRegion,
     PreviewAnimation,
     CreateSlotInstance,
     SetMeshCollision,
@@ -66,6 +69,10 @@ enum class AssetAction {
     SetTerrainPaintMaterial,
     ImportTerrainPaintWeights,
     ExportTerrainPaintWeights,
+    SetNavigation,
+    BakeNavigation,
+    ExcludeNavigationSelection,
+    ClearNavigationExclusions,
     SetSkyParameter,
     BrowseRefresh,
     BrowseOpen,
@@ -98,6 +105,8 @@ struct AssetEvent {
     std::vector<assets::TerrainStrokePoint>      terrain_stroke{};
     std::vector<std::size_t>                     terrain_stroke_breaks{};
     std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
+    scene::EntityId                              terrain_target = 0;
+    int                                          region_dx = 0, region_dz = 0;
 };
 
 enum class DocumentAction { Open, Activate, Close, Detach, Dock };

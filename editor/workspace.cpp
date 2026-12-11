@@ -337,6 +337,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::Capture:
         case Action::CaptureMenu:
         case Action::CaptureConverged:
+        case Action::ToggleWalking:
         case Action::Bookmark:
         case Action::RestoreCamera:
         case Action::ResetCamera:
@@ -603,7 +604,7 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
     auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
     auto const  columns = (modes.size() + rows - 1U) / rows;
     float const field_top = 35.F + 25.F * static_cast<float>(rows);
-    float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
+    float const height = sculpt ? field_top + (painting ? 112.F : flatten ? 74.F : 38.F) : band;
     auto&       terrain =
         region(root, "viewport.terrain", Role::Group, {.x = area.x, .y = area.bottom() - height, .width = width, .height = height},
                L"Terrain sculpt", viewport_overlay);
@@ -696,7 +697,7 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
             tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
         }
         if (mode == assets::TerrainBrushMode::Paint) {
-            tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
+            tooltips[mode_button.id] = L"Paint the chosen material, tint, or roughness. Control-drag restores the selected channel.";
         }
         if (mode == assets::TerrainBrushMode::Foliage) {
             tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
@@ -746,6 +747,63 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
     } else if (!cutout) {
         field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
               {.x = 9.F + field_width, .y = field_top, .width = field_width});
+    }
+    if (painting) {
+        constexpr std::array channels{assets::TerrainPaintChannel::Material, assets::TerrainPaintChannel::Tint,
+                                      assets::TerrainPaintChannel::Roughness};
+        constexpr std::array titles{L"Material", L"Tint", L"Roughness"};
+        float const          third = (width - 12.F) / 3.F;
+        for (unsigned index = 0; index < channels.size(); ++index) {
+            auto const key = "viewport.terrain.paint_channel." + std::to_string(index);
+            auto&      control = button(
+                terrain, key, {.x = 3.F + index * (third + 3.F), .y = field_top + 38.F, .width = third, .height = 24.F}, titles[index],
+                [this, &level, channel = channels[index]] {
+                    level.terrain_brush.paint_channel = channel;
+                    request();
+                },
+                true, false, Role::Toggle, level.terrain_brush.paint_channel == channels[index] ? L"On" : L"Off");
+            style_button(control, Icon::None, level.terrain_brush.paint_channel == channels[index]);
+        }
+        if (level.terrain_brush.paint_channel == assets::TerrainPaintChannel::Material) {
+            for (unsigned layer = 0U; layer < 2U; ++layer) {
+                auto const key = "viewport.terrain.paint_layer." + std::to_string(layer);
+                auto&      control = button(
+                    terrain, key, {.x = 3.F + layer * (field_width + 6.F), .y = field_top + 66.F, .width = field_width, .height = 24.F},
+                    L"Layer " + std::to_wstring(layer + 1U),
+                    [this, &level, layer] {
+                        level.terrain_brush.paint_layer = layer;
+                        request();
+                    },
+                    true, false, Role::Toggle, level.terrain_brush.paint_layer == layer ? L"On" : L"Off");
+                style_button(control, Icon::None, level.terrain_brush.paint_layer == layer);
+            }
+        } else if (level.terrain_brush.paint_channel == assets::TerrainPaintChannel::Tint) {
+            constexpr std::array names{L"Red", L"Green", L"Blue"};
+            for (unsigned c = 0; c < 3U; ++c) {
+                auto const key = "viewport.terrain.tint." + std::to_string(c);
+                label(terrain, key + ".label", {.x = 3.F + c * (third + 3.F), .y = field_top + 65.F, .width = third, .height = 13.F},
+                      names[c]);
+                edit_field(terrain, key, {.x = 3.F + c * (third + 3.F), .y = field_top + 79.F, .width = third, .height = 21.F}, names[c],
+                           number(level.terrain_brush.paint_tint[c]), [this, &level, c](std::wstring next) {
+                               auto const value = scene::parse_finite_number(utf8(next));
+                               if (value < 0.F || value > 1.F)
+                                   throw std::invalid_argument("Tint must be between zero and one.");
+                               level.terrain_brush.paint_tint[c] = value;
+                               request();
+                           });
+            }
+        } else {
+            label(terrain, "viewport.terrain.roughness.label", {.x = 3.F, .y = field_top + 65.F, .width = width - 6.F, .height = 13.F},
+                  L"Roughness offset (-1 to 1)");
+            edit_field(terrain, "viewport.terrain.roughness", {.x = 3.F, .y = field_top + 79.F, .width = width - 6.F, .height = 21.F},
+                       L"Roughness offset", number(level.terrain_brush.paint_roughness), [this, &level](std::wstring next) {
+                           auto const value = scene::parse_finite_number(utf8(next));
+                           if (value < -1.F || value > 1.F)
+                               throw std::invalid_argument("Roughness offset must be between -1 and 1.");
+                           level.terrain_brush.paint_roughness = value;
+                           request();
+                       });
+        }
     }
     if (flatten) {
         field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = field_top + 36.F, .width = field_width});
@@ -928,7 +986,7 @@ void Workspace::State::build_viewport(Item& root) {
         tooltips["viewport.source_edit.name"] = L"Edits and Save target the source Scene. Linked instances pick up the changes.";
     }
 
-    constexpr float footer_width = 72.0F;
+    constexpr float footer_width = 360.0F;
     constexpr float sample_width = 124.0F;
     bool const      path = renderer::frame_uses_path_transport(frame);
     bool const      compact_footer = path && available < footer_width + 2.0F * (sample_width + gap);
@@ -943,6 +1001,23 @@ void Workspace::State::build_viewport(Item& root) {
                 L"Save a snapshot or export a converged PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
+    button(bottom, "viewport.navigation.settings", {.x = 71.F, .y = 3.F, .width = 65.F, .height = 29.F}, L"Nav…", [this] {
+        auto const nav = navigation_settings.value_or(scene::NavigationSettings{.bounds = {{-10, -5, -10}, {10, 10, 10}}});
+        auto const initial = std::format(L"{} {} {}  {} {} {}  {} {} {} {} {}", nav.bounds.min.x, nav.bounds.min.y, nav.bounds.min.z,
+                                         nav.bounds.max.x, nav.bounds.max.y, nav.bounds.max.z, nav.cell_m, nav.agent_height_m,
+                                         nav.agent_radius_m, nav.step_m, nav.slope_degrees);
+        ask_asset_text(L"Navigation: min XYZ, max XYZ, cell, height, radius, step, slope", initial,
+                       [this](std::wstring value) { send_asset({.action = AssetAction::SetNavigation, .value = std::move(value)}); });
+    });
+    button(bottom, "viewport.navigation.bake", {.x = 137.F, .y = 3.F, .width = 48.F, .height = 29.F}, L"Bake",
+           [this] { send_asset({.action = AssetAction::BakeNavigation}); });
+    button(bottom, "viewport.navigation.exclude", {.x = 186.F, .y = 3.F, .width = 68.F, .height = 29.F}, L"Exclude",
+           [this] { send_asset({.action = AssetAction::ExcludeNavigationSelection}); });
+    tooltips["viewport.navigation.exclude"] = L"Exclude the selected object's world bounds from navigation";
+    button(bottom, "viewport.navigation.clear", {.x = 255.F, .y = 3.F, .width = 46.F, .height = 29.F}, L"Clear",
+           [this] { send_asset({.action = AssetAction::ClearNavigationExclusions}); });
+    tooltips["viewport.navigation.clear"] = L"Clear navigation exclusions";
+    command(bottom, {.x = 302.F, .y = 3.F, .width = 55.F, .height = 29.F}, L"Walk", Action::ToggleWalking);
     if (path) {
         auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = bottom_row, .width = sample_width, .height = band},
                               sample_progress);

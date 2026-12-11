@@ -1,9 +1,12 @@
 #include "engine/scene/document_validation.h"
 #include "engine/scene/composition.h"
+#include "engine/scene/world_cells.h"
 
 #include <algorithm>
 #include <format>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 namespace tajs::scene {
@@ -19,6 +22,7 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
     std::unordered_set<AssetId, AssetIdHash>                checked_meshes;
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
     std::unordered_set<std::string>                         animation_nodes;
+    std::set<std::tuple<EntityId, int, int>>                regions;
     auto const                                              validate_placement = [&](EntityId id, StaticMeshComponent const& component) {
         if (component.materials.empty() && !checked_meshes.insert(component.mesh).second) {
             return;
@@ -51,6 +55,27 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
             }
         }
         if (auto const* component = graph.try_get<StaticMeshComponent>(id)) {
+            if (component->terrain_region) {
+                auto const [x, z] = *component->terrain_region;
+                auto const parent = graph.get<ParentComponent>(id).entity;
+                if (!parent || !regions.emplace(parent, x, z).second) {
+                    throw std::invalid_argument("Each terrain region needs a unique cell under its grid parent.");
+                }
+                auto const* record = database.find(component->mesh);
+                auto const* mesh = record ? record->get<StaticMeshAsset>() : nullptr;
+                if (!mesh || !mesh->terrain) {
+                    throw std::invalid_argument("A terrain region requires a native heightfield.");
+                }
+                auto const& pose = graph.get<TransformComponent>(id);
+                if (pose.position.x != x * mesh->terrain->width_m || pose.position.z != z * mesh->terrain->depth_m ||
+                    pose.position.y != 0 || !DirectX::XMMatrixIsIdentity(DirectX::XMLoadFloat4x4(&pose.local_basis))) {
+                    throw std::invalid_argument("Use Move region for a cell or transform its grid parent.");
+                }
+                if (terrain_cell_bytes(*mesh) > default_world_cell_budget) {
+                    throw std::invalid_argument(
+                        "A region exceeds the 32 MiB geometry budget. Reduce its sample count before adding it to a grid.");
+                }
+            }
             validate_placement(id, *component);
         }
     }
@@ -77,7 +102,8 @@ template <typename T, typename Equals> bool same_component(std::optional<T> cons
 }
 
 bool same_mesh(StaticMeshComponent const& first, StaticMeshComponent const& second) {
-    return first.mesh == second.mesh && first.visible == second.visible && first.casts_shadows == second.casts_shadows &&
+    return first.mesh == second.mesh && first.terrain_region == second.terrain_region && first.anchor_height_m == second.anchor_height_m &&
+           first.visible == second.visible && first.casts_shadows == second.casts_shadows &&
            std::ranges::equal(first.materials, second.materials,
                               [](auto const& a, auto const& b) { return a.slot == b.slot && a.material == b.material; });
 }

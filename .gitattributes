@@ -4,3 +4,5 @@ thirdparty/draco/** -text
 thirdparty/basis_universal/** -text
 thirdparty/libwebp/** -text
 thirdparty/tinyexr/** -text
+thirdparty/jolt/** -text
+projects/Hillside/Bulk/*.bin -text

@@ -145,5 +145,7 @@ struct SurfaceMaterial {
     TextureBinding                    retroreflection_texture, scatter_texture, multiscatter_color_texture;
     TextureBinding                    bump_texture;
     std::optional<MaskedSurfaceLayer> masked_layer{};
+    std::optional<MaskedSurfaceLayer> masked_layer2{};
+    TextureBinding                    paint_modifiers{};
 };
 } // namespace tajs::assets

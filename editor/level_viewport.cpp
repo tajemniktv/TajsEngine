@@ -39,7 +39,7 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
     auto staged = viewport_scene(document, view.hidden);
     auto world = extract_base_world(staged.document(document), database);
     if (!view.framed) {
-        view.camera = view.bookmark = frame_level_bounds(world.bounds);
+        view.camera = view.bookmark = document.navigation && document.active_camera ? world.camera : frame_level_bounds(world.bounds);
         view.framed = true;
     }
     world.camera = view.camera;
@@ -58,6 +58,7 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
 void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
                             std::unique_ptr<renderer::Renderer> replacement) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
+    scene::stream_render_cells(world, world.camera.position);
     auto& renderer = replacement ? *replacement : *renderer_;
     renderer.set_world(world, ray_queries);
     if (replacement) {
@@ -146,6 +147,7 @@ void LevelViewport::set_edit_preview(scene::LevelDocument const& document, asset
     auto const  clock = edit_preview_clock(visible);
     auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr);
     preview.camera = world_.camera;
+    scene::stream_render_cells(preview, preview.camera.position);
     set_drag_world(&preview, revision);
 }
 
@@ -166,11 +168,24 @@ void LevelViewport::set_visibility(scene::LevelDocument const& document, assets:
 }
 
 void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut) {
-    if (next.near_distance_m != view.camera.near_distance_m) {
-        auto world = world_;
-        world.camera = next;
-        renderer_->set_world(std::move(world), renderer::frame_needs_ray_scene(frame_));
-        drag_revision_ = 0;
+    if (next.near_distance_m != view.camera.near_distance_m || world_.cell_source) {
+        scene::RenderWorldSnapshot staged;
+        staged.cell_source = world_.cell_source;
+        staged.excluded_cells = world_.excluded_cells;
+        bool const changed = scene::stream_render_cells(staged, next.position);
+        if (changed || next.near_distance_m != view.camera.near_distance_m) {
+            if (!changed) {
+                staged = world_;
+            } else {
+                staged.lights = world_.lights;
+                staged.environment = world_.environment;
+                staged.bounds = world_.bounds;
+            }
+            staged.camera = next;
+            renderer_->set_world(staged, renderer::frame_needs_ray_scene(frame_));
+            world_ = std::move(staged);
+            drag_revision_ = 0;
+        }
     }
     view.camera = next;
     world_.camera = next;

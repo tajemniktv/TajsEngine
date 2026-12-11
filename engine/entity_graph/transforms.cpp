@@ -264,6 +264,9 @@ void reparent(EntityWorld& document, EntityId const entity, EntityId const paren
     store_local_transform(next, local);
     static_cast<void>(EntityTransforms(document, entity, next, parent));
     auto value = document.record(entity);
+    if (value.components.static_mesh) {
+        value.components.static_mesh->anchor_height_m.reset();
+    }
     value.parent = parent;
     value.position = next.position;
     value.local_basis = next.local_basis;
@@ -291,11 +294,14 @@ void remove_entity(EntityWorld& document, EntityId const entity) {
         });
     // All allocations and arithmetic finish first. Erasing may reserve the free list;
     // after it succeeds the required child components can be replaced without allocation.
-    document.registry_.ensure_revision_capacity(children.size() * 2 + 1);
+    document.registry_.ensure_revision_capacity(children.size() * 3 + 1);
     document.erase(entity);
     for (auto const& [id, transform] : children) {
         document.set<TransformComponent>(id, transform);
         document.set<ParentComponent>(id, {parent});
+        if (auto const* mesh = document.try_get<StaticMeshComponent>(id); mesh && mesh->anchor_height_m) {
+            document.patch<StaticMeshComponent>(id, [](auto& value) { value.anchor_height_m.reset(); });
+        }
     }
 }
 

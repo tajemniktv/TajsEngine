@@ -212,6 +212,21 @@ RgbaImage decode_tga_image(std::span<std::uint8_t const> encoded) {
     }
     return result;
 }
+std::vector<std::uint8_t> encode_rgba_tga(ImageExtent extent, std::span<std::uint8_t const> values) {
+    if (!valid_extent(extent) || values.size() != static_cast<std::size_t>(extent.width) * extent.height * 4U)
+        throw std::invalid_argument("RGBA image dimensions and samples disagree.");
+    std::vector<std::uint8_t> bytes(18U, 0U);
+    bytes[2] = 2U;
+    bytes[12] = static_cast<std::uint8_t>(extent.width);
+    bytes[13] = static_cast<std::uint8_t>(extent.width >> 8U);
+    bytes[14] = static_cast<std::uint8_t>(extent.height);
+    bytes[15] = static_cast<std::uint8_t>(extent.height >> 8U);
+    bytes[16] = 32U;
+    bytes[17] = 0x28U;
+    for (std::size_t i = 0U; i < values.size(); i += 4U)
+        bytes.insert(bytes.end(), {values[i + 2U], values[i + 1U], values[i], values[i + 3U]});
+    return bytes;
+}
 std::vector<std::uint8_t> encode_grayscale_tga(ImageExtent extent, std::span<std::uint8_t const> values) {
     if (!valid_extent(extent)) {
         throw std::invalid_argument("A TGA image must have dimensions between 1 and 16384 pixels.");

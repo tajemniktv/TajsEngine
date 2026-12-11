@@ -75,14 +75,21 @@ struct EvaluatedEnvironment {
     bool operator==(EvaluatedEnvironment const&) const = default;
 };
 
+struct RenderCellSource;
 struct RenderWorldSnapshot {
     std::vector<EvaluatedStaticMeshSection> sections;
     std::vector<EvaluatedLight>             lights;
     Camera                                  camera;
     EvaluatedEnvironment                    environment;
     Bounds                                  bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
+    std::shared_ptr<RenderCellSource const> cell_source{};
+    std::vector<EntityId>                   excluded_cells{};
+    std::size_t                             resident_terrain_bytes = 0;
 };
 
+// Republish only when moving to a different resident set. The viewport and picking share this snapshot.
+bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, std::size_t budget_bytes);
+bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
 RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
                                          SkyClock const* playback_clock = nullptr);

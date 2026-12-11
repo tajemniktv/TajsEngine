@@ -240,6 +240,12 @@ Json write_mesh(StaticMeshComponent const& component) {
     if (!component.collision_enabled) {
         value["collision_enabled"] = false;
     }
+    if (component.anchor_height_m) {
+        value["anchor_height_m"] = *component.anchor_height_m;
+    }
+    if (component.terrain_region) {
+        value["region"] = Json::array({component.terrain_region->x, component.terrain_region->z});
+    }
     if (!component.materials.empty()) {
         auto& materials = value["materials"] = Json::object();
         for (auto const& slot : component.materials) {
@@ -250,12 +256,28 @@ Json write_mesh(StaticMeshComponent const& component) {
 }
 
 StaticMeshComponent read_mesh(Json const& value) {
-    require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled"});
+    require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled", "anchor_height_m", "region"});
     StaticMeshComponent component;
     component.mesh = read_id(value.at("mesh"));
     read_field(value, "visible", component.visible);
     read_field(value, "casts_shadows", component.casts_shadows);
     read_field(value, "collision_enabled", component.collision_enabled);
+    if (auto const height = value.find("anchor_height_m"); height != value.end()) {
+        component.anchor_height_m = read_number(*height);
+    }
+    if (auto const region = value.find("region"); region != value.end()) {
+        if (!region->is_array() || region->size() != 2U || component.anchor_height_m) {
+            throw std::invalid_argument("Invalid terrain region.");
+        }
+        auto const coordinate = [](Json const& field) {
+            auto const number = read_number(field);
+            if (!field.is_number_integer() || number < -32768.F || number > 32767.F) {
+                throw std::invalid_argument("Invalid terrain region coordinate.");
+            }
+            return static_cast<int>(number);
+        };
+        component.terrain_region = TerrainRegion{coordinate(region->at(0)), coordinate(region->at(1))};
+    }
     if (auto const materials = value.find("materials"); materials != value.end()) {
         require_object(*materials);
         for (auto const& [slot, id] : materials->items()) {

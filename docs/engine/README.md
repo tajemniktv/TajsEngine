@@ -15,4 +15,4 @@ authoring, and capture. It does not depend on those hosts.
 | [Renderer](renderer/README.md) | Scene and view evaluation, techniques, and image products |
 | [Environment](environment/README.md) | Terrain and sky data and their producer/consumer boundaries |
 | [TajsUI](tajs-ui/README.md) | Reusable widgets, layout, input, and semantics |
-| [Runtime & Simulation](runtime/README.md) | Current animation slice; future isolated Play and simulation |
+| [Runtime & Simulation](runtime/README.md) | Fixed-step simulation, physics, navigation and animation; future isolated Play |

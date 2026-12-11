@@ -1,0 +1,27 @@
+{
+  "id": "d2f0fb12-f91f-40a0-aead-ef4825a18e07",
+  "kind": "static_mesh",
+  "name": "Basalt passage",
+  "payload": {
+    "collision": "mesh_triangles",
+    "geometry": {
+      "bytes": 47030,
+      "sha256": "496c45a8e805325eab084fb73fe9fe138443a0772231cbaed08bfd4836f862a9"
+    },
+    "geometry_version": 3,
+    "material_slots": [
+      {
+        "id": "surface",
+        "material": "e4d2c21f-7d02-456f-9de7-6687aa9ec876",
+        "name": "Surface"
+      }
+    ],
+    "sections": [
+      {
+        "slot": "surface"
+      }
+    ]
+  },
+  "revision": 1,
+  "schema_version": 2
+}

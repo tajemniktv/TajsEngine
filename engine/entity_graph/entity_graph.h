@@ -160,12 +160,20 @@ struct MaterialSlotOverride {
     assets::AssetId material;
 };
 
+struct TerrainRegion {
+    int x = 0, z = 0;
+    bool operator==(TerrainRegion const&) const = default;
+};
+
 struct StaticMeshComponent {
     assets::AssetId                   mesh;
     std::vector<MaterialSlotOverride> materials{};
     bool                              visible = true;
     bool                              casts_shadows = true;
     bool                              collision_enabled = true;
+    std::optional<TerrainRegion>      terrain_region{};
+    // The parent is the supporting placement. Keep the unmodified local pose as the fallback over holes.
+    std::optional<float> anchor_height_m{};
 };
 
 enum class LightKind { Point, Spot, Directional };

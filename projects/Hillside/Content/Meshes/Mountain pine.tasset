@@ -1,0 +1,35 @@
+{
+  "id": "18e79354-43ff-41c4-80ab-fb580705aba9",
+  "kind": "static_mesh",
+  "name": "Mountain pine",
+  "payload": {
+    "collision": "none",
+    "geometry": {
+      "bytes": 9240,
+      "sha256": "7eedbce4260d633ce7cbc5917a708daf329016b6fe8c7fc8389a411d76d806f4"
+    },
+    "geometry_version": 3,
+    "material_slots": [
+      {
+        "id": "needles",
+        "material": "2e7cb379-7278-479c-99f7-68d98bdbf4d2",
+        "name": "Needles"
+      },
+      {
+        "id": "bark",
+        "material": "61eacb87-0e0e-4a32-86e1-ff8527355364",
+        "name": "Bark"
+      }
+    ],
+    "sections": [
+      {
+        "slot": "needles"
+      },
+      {
+        "slot": "bark"
+      }
+    ]
+  },
+  "revision": 1,
+  "schema_version": 2
+}
