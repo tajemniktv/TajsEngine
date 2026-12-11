@@ -258,15 +258,16 @@ private:
     using Clock = platform::MessageTimer::Clock;
 
     struct ViewportCapture {
-        std::filesystem::path     path;
-        std::unique_ptr<Renderer> renderer;
-        CaptureRefinement         refinement;
-        Camera                    camera;
-        SIZE                      extent;
-        HostId                    host;
-        std::uint64_t             submission = 0;
-        Clock::time_point         submitted_at{};
-        bool                      canceled = false;
+        std::filesystem::path                    path;
+        std::shared_ptr<Renderer>                renderer;
+        CaptureRefinement                        refinement;
+        Camera                                   camera;
+        SIZE                                     extent;
+        HostId                                   host;
+        Clock::time_point                        last_progress;
+        std::uint64_t                            submission = 0;
+        bool                                     refined = false;
+        std::optional<graphics::TextureReadback> readback{};
     };
 
     struct FrameInput {
@@ -575,6 +576,7 @@ private:
     }
 
     void bind_commands(Workspace& workspace, HostId host) {
+        workspace.set_capture_pending(viewport_capture_.has_value());
         workspace.set_terrain_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
             HostScope const scope(context_host_, host);
             return terrain_pointer(event, bounds);
@@ -3311,66 +3313,103 @@ private:
             return;
         }
 
-        auto renderer = std::make_unique<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding);
+        auto renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
+                                                   RendererLifetime::SubmissionOwned);
         renderer->set_world(viewport.world(), frame_needs_ray_scene(frame));
         renderer->resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
         viewport_capture_.emplace(
-            ViewportCapture{std::move(path), std::move(renderer), CaptureRefinement(frame), camera, size, context_host_});
-        context_workspace().set_status(L"Rendering converged PNG…");
+            ViewportCapture{std::move(path), std::move(renderer), CaptureRefinement(frame), camera, size, context_host_, Clock::now()});
+        update_capture_status(context_host_, L"Rendering converged PNG…");
+    }
+
+    void update_capture_status(HostId origin, std::wstring status) {
+        bool const pending = viewport_capture_.has_value();
+        main_window().workspace.set_capture_pending(pending);
+        main_window().workspace.set_status(status);
+        for (auto const& window : windows_.secondary()) {
+            if (!window->closing) {
+                window->workspace.set_capture_pending(pending);
+                if (window->host == origin) {
+                    window->workspace.set_status(status);
+                }
+            }
+        }
+    }
+
+    void finish_capture(HostId origin, std::wstring status) {
+        viewport_capture_.reset();
+        update_capture_status(origin, std::move(status));
     }
 
     void tick_capture(Clock::time_point now) {
         if (!viewport_capture_) {
             return;
         }
-        auto& job = *viewport_capture_;
-        auto& workspace = host_workspace(job.host);
+        auto&      job = *viewport_capture_;
+        auto const origin = job.host;
         try {
-            if (job.submission && !graphics_.submission_complete(job.submission)) {
-                if (now - job.submitted_at >= std::chrono::seconds(30)) {
-                    throw std::runtime_error("The converged PNG frame did not finish within 30 seconds.");
-                }
-                return;
-            }
-            if (job.canceled) {
-                viewport_capture_.reset();
-                workspace.set_status(L"Converged PNG export canceled.");
-                return;
-            }
             auto& renderer = *job.renderer;
-            if (job.submission && job.refinement.complete(renderer)) {
-                platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
-                                    renderer.capture());
-                auto status = L"Saved " + job.path.filename().wstring();
-                if (auto const samples = renderer.path_samples()) {
-                    status += std::format(L" ({} samples/pixel)", samples);
+            if (job.submission) {
+                if (!graphics_.submission_complete(job.submission)) {
+                    if (now - job.last_progress >= std::chrono::seconds(30)) {
+                        throw std::runtime_error(job.readback ? "The PNG readback did not finish within 30 seconds."
+                                                              : "The converged PNG frame did not finish within 30 seconds.");
+                    }
+                    return;
                 }
-                viewport_capture_.reset();
-                workspace.set_status(std::move(status));
-                return;
+                if (job.readback) {
+                    platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
+                                        job.readback->pixels());
+                    auto status = L"Saved " + job.path.filename().wstring();
+                    if (auto const samples = renderer.path_samples()) {
+                        status += std::format(L" ({} samples/pixel)", samples);
+                    }
+                    finish_capture(origin, std::move(status));
+                    return;
+                }
+                job.submission = 0;
+                job.last_progress = now;
+                job.refined = job.refinement.complete(renderer);
             }
-            job.submission = 0;
+            if (now - job.last_progress >= std::chrono::seconds(30)) {
+                throw std::runtime_error("The converged PNG export could not submit work within 30 seconds.");
+            }
             auto const& frame = job.refinement.options();
-            renderer.prepare(job.camera, frame);
-            auto const pipelines = renderer.poll_pipelines(job.camera, frame);
-            if (pipelines.state == PipelinePreparation::State::Failed) {
-                throw std::runtime_error(std::string(pipelines.detail));
+            if (!job.refined) {
+                renderer.prepare(job.camera, frame);
+                auto const pipelines = renderer.poll_pipelines(job.camera, frame);
+                if (pipelines.state == PipelinePreparation::State::Failed) {
+                    throw std::runtime_error(std::string(pipelines.detail));
+                }
+                if (pipelines.state == PipelinePreparation::State::Pending) {
+                    return;
+                }
             }
-            if (pipelines.state == PipelinePreparation::State::Pending || !graphics_.try_begin_frame()) {
+            if (!graphics_.try_begin_frame()) {
                 return;
             }
             try {
-                renderer.record(job.camera, frame);
+                graphics_.retain_recording_owner(job.renderer);
+                if (job.refined) {
+                    auto const preview = renderer.preview_texture();
+                    if (!preview.resource) {
+                        throw std::logic_error("The converged PNG frame has no preview to read back.");
+                    }
+                    job.readback.emplace(graphics_.record_texture_readback(*preview.resource, PreviewTexture::state));
+                } else {
+                    renderer.record(job.camera, frame);
+                }
                 graphics_.submit(false);
             } catch (...) {
-                graphics_.cancel_recording();
+                if (graphics_.is_recording()) {
+                    graphics_.cancel_recording();
+                }
                 throw;
             }
             job.submission = graphics_.last_submission();
-            job.submitted_at = Clock::now();
+            job.last_progress = Clock::now();
         } catch (std::exception const& error) {
-            viewport_capture_.reset();
-            workspace.set_status(L"PNG export failed. " + wide(error.what()));
+            finish_capture(origin, L"PNG export failed. " + wide(error.what()));
             core::log_format(core::LogLevel::Warning, "editor", "PNG export failed: {}", error.what());
         }
     }
@@ -3546,7 +3585,7 @@ private:
         if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
             return;
         }
-        if (event.action != Action::Save) {
+        if (event.action != Action::Save && event.action != Action::CancelCapture) {
             finish_move(false);
         }
         switch (event.action) {
@@ -3682,7 +3721,7 @@ private:
                 break;
             case Action::CancelCapture:
                 if (viewport_capture_) {
-                    viewport_capture_->canceled = true;
+                    finish_capture(viewport_capture_->host, L"Converged PNG export canceled.");
                 }
                 break;
             case Action::Inspector:

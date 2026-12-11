@@ -328,6 +328,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return tab && detached_document && !detached_panel;
         case Action::RetryViewportPipelines:
             return level && pipeline_failed;
+        case Action::CancelCapture:
+            return capture_pending;
         case Action::SaveAs:
         case Action::NewLevelViewport:
         case Action::ViewModeMenu:
@@ -335,7 +337,6 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::Capture:
         case Action::CaptureMenu:
         case Action::CaptureConverged:
-        case Action::CancelCapture:
         case Action::Bookmark:
         case Action::RestoreCamera:
         case Action::ResetCamera:
@@ -412,7 +413,7 @@ void Workspace::State::send(Event event) {
         default:
             break;
     }
-    if (!event.view) {
+    if (!event.view && event.action != Action::CancelCapture) {
         event.view = active_view;
     }
     if (command_sink) {
@@ -1206,7 +1207,12 @@ void Workspace::State::build_status(Item& root) {
         out.rectangle(self.bounds, header);
         out.rectangle({.x = 0.0F, .y = self.bounds.y, .width = self.bounds.width, .height = 1.0F}, border);
     };
-    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = std::max(0.0F, width - 310.0F), .height = 27.0F}, status, muted);
+    float const message_width = std::max(0.0F, width - (capture_pending ? 421.0F : 310.0F));
+    label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
+    if (capture_pending) {
+        button(footer, "status.capture.cancel", {14.F + message_width, 2.F, 104.F, 23.F}, L"Cancel export",
+               [this] { send({.action = Action::CancelCapture}); });
+    }
     label(footer, "status.save", {.x = width - 293.F, .y = 0.F, .width = 106.F, .height = 27.F},
           unsaved_actions ? std::format(L"Unsaved ({})", unsaved_actions) : L"Saved", unsaved_actions ? warning : muted);
     label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = 27.0F},
@@ -1732,6 +1738,13 @@ void Workspace::set_status(std::wstring value) {
         readout->label = s.status;
     }
     s.request(false);
+}
+
+void Workspace::set_capture_pending(bool pending) {
+    if (state_->capture_pending != pending) {
+        state_->capture_pending = pending;
+        state_->request();
+    }
 }
 
 void Workspace::set_pipeline_status(std::wstring detail, bool failed) {

@@ -25,6 +25,7 @@ public:
     void execute();
     using CompletionObserver = std::function<void(SubmissionSnapshot const&)>;
     void observe_recording(CompletionObserver observer);
+    void retain_recording_owner(std::shared_ptr<void const> owner);
     [[nodiscard]] SubmissionSnapshot recording_snapshot() const;
     [[nodiscard]] SubmissionSnapshot last_submission_snapshot() const {
         return last_batch_ ? last_batch_->lifecycle.snapshot() : SubmissionSnapshot{};
@@ -75,6 +76,7 @@ private:
         explicit DiagnosticBatch(std::uint64_t queue, std::uint64_t recording, std::uint64_t begin) : lifecycle(queue, recording, begin) {}
         SubmissionLifecycle             lifecycle;
         std::vector<CompletionObserver> observers;
+        std::shared_ptr<void const>     owner;
         std::shared_ptr<GpuTimestamps>  envelope;
         bool                            marker = false;
     };

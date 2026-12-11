@@ -33,10 +33,14 @@ struct LightingDrawCounts {
     unsigned           fullscreen_resolves = 0;
 };
 
+// Submission-owned renderers must be retained by every recording that uses them.
+enum class RendererLifetime { WaitForIdle, SubmissionOwned };
+
 class Renderer {
 public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
-             scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
+             scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic,
+             RendererLifetime         lifetime = RendererLifetime::WaitForIdle);
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
@@ -154,6 +158,7 @@ private:
     };
 
     std::vector<FrameSlot>         frame_slots_;
+    RendererLifetime const         lifetime_;
     scene::DescriptorBinding const descriptor_binding_;
     unsigned const                 material_capacity_;
     graphics::DescriptorHeap       rtvs_, dsvs_, srvs_, material_samplers_;

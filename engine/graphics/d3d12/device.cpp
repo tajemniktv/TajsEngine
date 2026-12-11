@@ -455,6 +455,21 @@ std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource& image, D3D12_RESOURC
 }
 
 std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource& image, D3D12_RESOURCE_STATES const current_state) {
+    static_cast<void>(begin());
+    try {
+        auto const readback = record_texture_readback(image, current_state);
+        submit();
+        return readback.pixels();
+    } catch (...) {
+        if (is_recording()) {
+            cancel_recording();
+        }
+        throw;
+    }
+}
+
+TextureReadback Device::record_texture_readback(ID3D12Resource& image, D3D12_RESOURCE_STATES const current_state) {
+    auto&      list = recording_list();
     auto const desc = image.GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast<UINT>(desc.DepthOrArraySize) != 1U ||
         desc.SampleDesc.Count != 1U) {
@@ -471,16 +486,15 @@ std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource& image, D3D12_R
     if (static_cast<UINT>(format_info.PlaneCount) != 1U) {
         throw std::invalid_argument("Readback requires a single-plane 2D texture.");
     }
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT64                             bytes = 0U;
-    UINT64                             row_size = 0U;
-    unsigned                           rows = 0U;
-    device_->GetCopyableFootprints(&desc, 0U, 1U, 0U, &footprint, &rows, &row_size, &bytes);
-    if (rows != desc.Height || row_size == 0U || bytes == UINT64_MAX) {
+    TextureReadback readback;
+    device_->GetCopyableFootprints(&desc, 0U, 1U, 0U, &readback.footprint_, &readback.rows_, &readback.row_bytes_, &readback.bytes_);
+    if (readback.rows_ != desc.Height || readback.row_bytes_ == 0U || readback.bytes_ == UINT64_MAX) {
         throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
     }
-    auto const readback = create_buffer(native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Texture readback");
-    auto&      list = begin();
+    readback.buffer_ =
+        create_buffer(native(), readback.bytes_, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Texture readback");
+    ID3D12Resource* const references[]{&image, readback.buffer_.Get()};
+    retain_upload_targets(references);
     bool const transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
     if (transition_needed) {
         transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -488,25 +502,26 @@ std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource& image, D3D12_R
     D3D12_TEXTURE_COPY_LOCATION const source{
         .pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0U};
     D3D12_TEXTURE_COPY_LOCATION const target{
-        .pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+        .pResource = readback.buffer_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = readback.footprint_};
     list.CopyTextureRegion(&target, 0U, 0U, 0U, &source, nullptr);
     if (transition_needed) {
         transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
     }
-    submit();
+    return readback;
+}
 
-    std::size_t const         row_bytes = row_size;
-    std::vector<std::uint8_t> pixels(row_bytes * desc.Height);
+std::vector<std::uint8_t> TextureReadback::pixels() const {
+    std::vector<std::uint8_t> pixels(row_bytes_ * rows_);
     void*                     mapped = nullptr;
-    D3D12_RANGE const         range{.Begin = 0U, .End = bytes};
-    check(readback->Map(0U, &range, &mapped), "Map frame readback");
-    auto const* source_bytes = static_cast<std::uint8_t const*>(mapped) + footprint.Offset;
-    for (unsigned row = 0U; row < desc.Height; ++row) {
-        auto const* source_row = source_bytes + static_cast<std::size_t>(footprint.Footprint.RowPitch) * row;
-        static_cast<void>(std::ranges::copy(std::span(source_row, row_bytes), pixels.data() + row_bytes * row));
+    D3D12_RANGE const         range{.Begin = 0U, .End = bytes_};
+    check(buffer_->Map(0U, &range, &mapped), "Map frame readback");
+    auto const* source_bytes = static_cast<std::uint8_t const*>(mapped) + footprint_.Offset;
+    for (unsigned row = 0U; row < rows_; ++row) {
+        auto const* source_row = source_bytes + static_cast<std::size_t>(footprint_.Footprint.RowPitch) * row;
+        static_cast<void>(std::ranges::copy(std::span(source_row, row_bytes_), pixels.data() + row_bytes_ * row));
     }
     constexpr D3D12_RANGE no_write{.Begin = 0U, .End = 0U};
-    readback->Unmap(0U, &no_write);
+    buffer_->Unmap(0U, &no_write);
     return pixels;
 }
 

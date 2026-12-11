@@ -371,9 +371,9 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> completed_diagnostics_h
 }
 
 Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
-                   scene::DescriptorBinding const descriptor_binding)
+                   scene::DescriptorBinding const descriptor_binding, RendererLifetime const lifetime)
     : graphics_(graphics), diagnostic_state_(std::make_shared<RendererDiagnosticState>()),
-      resources_(resources_for(graphics, std::move(resources))), descriptor_binding_(descriptor_binding),
+      resources_(resources_for(graphics, std::move(resources))), lifetime_(lifetime), descriptor_binding_(descriptor_binding),
       material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
@@ -420,6 +420,9 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
 
 Renderer::~Renderer() {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Destroy", diagnostics::Category::Render);
+    if (lifetime_ == RendererLifetime::SubmissionOwned) {
+        return;
+    }
     try {
         graphics_.wait_idle();
     } catch (...) {

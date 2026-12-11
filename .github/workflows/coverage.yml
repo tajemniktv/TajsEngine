@@ -164,7 +164,7 @@ jobs:
             if ($previous -ne 1) {
               New-ItemProperty -LiteralPath $key -Name $name -Value 1 -PropertyType DWord -Force | Out-Null
             }
-            python tools/tajs.py test --preset coverage --environment warp --filter '^(graphics\.shader_model_6_8|RendererTextureSamplingGpu\.BoundedDescriptors)$'
+            python tools/tajs.py test --preset coverage --environment warp --filter '^(graphics\.shader_model_6_8|RendererTextureSamplingGpu\.BoundedDescriptors|GraphicsRuntimeDiagnosticsGpu\.RecordingRetainsOwner)$'
             $testExit = $LASTEXITCODE
           } finally {
             if ($null -eq $previous) {

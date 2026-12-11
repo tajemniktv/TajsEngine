@@ -316,6 +316,7 @@ struct Workspace::State {
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     std::wstring                       pipeline_status;
+    bool                               capture_pending = false;
     bool                               pipeline_failed = false;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;
