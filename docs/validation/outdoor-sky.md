@@ -19,8 +19,9 @@ sky and a lit receiver at four times of day. Isolated comparisons validate
 solar alignment, phase shading of the moon and the contribution of stars to
 the camera backdrop. The noon receiver keeps the same lighting with the
 cosmetic sky details disabled. Removing the directional lights at the same
-noon changes receiver radiance. Clear, broken and overcast settings share
-the same celestial state.
+noon changes receiver radiance. The clock moves the same caster's morning
+and afternoon ground shadows to opposite sides in both render modes. Clear,
+broken and overcast settings share the same celestial state.
 
 | Observation | Raster | Software Path Reference |
 | --- | ---: | ---: |

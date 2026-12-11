@@ -85,7 +85,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
 
     renderer::Renderer renderer(device, shaders);
     renderer.resize(48, 32);
-    scene::RenderWorldSnapshot world;
+    auto world = test::world();
     world.environment.strength = 0;
     world.lights.front().properties.intensity = 0;
     world.camera.position = {0, 0, -3};

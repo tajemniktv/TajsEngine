@@ -18,7 +18,7 @@ struct OutdoorFixture {
     assets::AssetDatabase           assets;
     scene::LevelDocument            level = scene::create_default_level({.position = {0, 3, 0}, .pitch = -.045F, .far_distance_m = 5000});
     assets::AssetId                 sky;
-    scene::EntityId                 near_object = 0, far_object = 0;
+    scene::EntityId                 near_object = 0, far_object = 0, ground = 0;
     assets::ProceduralSkyParameters recipe;
 
     OutdoorFixture() {
@@ -32,7 +32,7 @@ struct OutdoorFixture {
         // subtends a similar solid angle. Both cast shadows onto ordinary terrain.
         near_object = box({-3.5F, 1.0F, 13}, {2, 2, 2});
         far_object = box({315, 14, 2200}, {300, 235, 320});
-        auto const ground = scene::create_entity(level, assets, scene::EntityTemplate::Terrain, {0, -0.5F, 100});
+        ground = scene::create_entity(level, assets, scene::EntityTemplate::Terrain, {0, -0.5F, 100});
         set_surface(far_object, "Dark ridge", {.12F, .10F, .085F});
         set_surface(ground, "Meadow", {.22F, .30F, .17F});
         level.patch<scene::TransformComponent>(
@@ -140,6 +140,35 @@ double center_luminance(platform::LinearImage const& image) {
         }
     }
     return sum * .25;
+}
+
+void verify_clock_shadows(renderer::Renderer& renderer, OutdoorFixture& fixture, bool path) {
+    std::array<double, 2> centers{};
+    for (std::size_t sample = 0; sample < centers.size(); ++sample) {
+        fixture.hour(sample == 0 ? 9.F : 15.F);
+        auto world = scene::extract_render_world(fixture.level, fixture.assets);
+        world.camera = {.position = {-3.5F, 10, 4}, .pitch = -.84F, .far_distance_m = 100, .vertical_fov_degrees = 40};
+        static_cast<void>(capture_outdoor(renderer, world, false));
+        auto const mask = renderer.capture_surface_ids();
+        auto const shadowed = capture_outdoor(renderer, world, path);
+        for (auto& light : world.lights) {
+            light.properties.shadows = false;
+        }
+        auto const unshadowed = capture_outdoor(renderer, world, path);
+        double     weight = 0, weighted_x = 0;
+        for (std::size_t index = 0; index < mask.pixels.size(); ++index) {
+            if (mask.pixels[index] == fixture.ground) {
+                double const difference = unshadowed.pixels[index * 4U] - shadowed.pixels[index * 4U];
+                if (difference > .05) {
+                    weight += difference;
+                    weighted_x += difference * static_cast<double>(index % mask.width);
+                }
+            }
+        }
+        require(weight > 1, "The clock sun must cast a measurable shadow on the ground.");
+        centers[sample] = weighted_x / weight - mask.width * .5;
+    }
+    require(centers[0] < -4 && centers[1] > 4, "The morning and afternoon shadows must follow the celestial sun to opposite sides.");
 }
 
 void verify_night_background(renderer::Renderer& renderer, scene::RenderWorldSnapshot world, bool path,
@@ -279,6 +308,7 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
             value.aerial_strength = 0;
             value.fog_density_per_m = 0;
         });
+        verify_clock_shadows(renderer, fixture, path);
     }
     auto const path = evidence.path() / L"Outdoor.tproject";
     scene::create_native_project(path, "Outdoor Sky", {assets::new_asset_id(), "Outdoor Sky", 1, fixture.level}, fixture.assets);
