@@ -18,6 +18,11 @@ view-specific render resources. Active views share device resources and the
 bounded submission queue, and each view waits for its own scene submission
 before updating its targets.
 
+Converged PNG export owns an independent render view and freezes the originating
+Level view's published scene, camera, extent, and render options. Scheduling uses
+the shared device queue, and readback follows completion of the final refinement
+submission. The renderer owns the refinement policy shared with CLI captures.
+
 Viewport terrain sculpting picks against the Level's fine authored geometry.
 A captured gesture owns its starting recipe and displays a render-only draft
 of the shared terrain asset. Release publishes one native asset edit through the

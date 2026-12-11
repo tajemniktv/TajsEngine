@@ -1062,13 +1062,19 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                  Icon::Link, false, false, true);
     y += row;
 
-    auto const procedural_parameter = [&](AssetAction action, std::string property, std::wstring title, std::wstring value) {
+    auto const procedural_parameter = [&](AssetAction action, std::string property, std::wstring title,
+                                          std::variant<std::wstring, float> value) {
         auto const key = "asset_inspector.procedural." + property;
         label(list, key + ".label", {.x = 3.0F, .y = y, .width = w * .5F - 6.0F, .height = 25.0F}, title);
-        edit_field(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F}, title, std::move(value),
-                   [this, id, action, property = std::move(property)](std::wstring next) {
-                       send_asset({.action = action, .asset = id, .property = property, .value = std::move(next)});
-                   });
+        Box const bounds{.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F};
+        auto      commit = [this, id, action, property = std::move(property)](std::wstring next) {
+            send_asset({.action = action, .asset = id, .property = property, .value = std::move(next)});
+        };
+        if (auto const* meters = std::get_if<float>(&value)) {
+            distance_field(list, key, bounds, std::move(title), *meters, std::move(commit));
+        } else {
+            edit_field(list, key, bounds, std::move(title), std::get<std::wstring>(std::move(value)), std::move(commit));
+        }
         y += row;
     };
     if (mesh && mesh->terrain) {
@@ -1077,12 +1083,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         y += row;
         procedural_parameter(AssetAction::SetTerrainParameter, "columns", L"Samples X", std::to_wstring(terrain.columns));
         procedural_parameter(AssetAction::SetTerrainParameter, "rows", L"Samples Z", std::to_wstring(terrain.rows));
-        procedural_parameter(AssetAction::SetTerrainParameter, "width_m", L"Width", scene::format_distance_meters(terrain.width_m, meters));
-        procedural_parameter(AssetAction::SetTerrainParameter, "depth_m", L"Depth", scene::format_distance_meters(terrain.depth_m, meters));
-        procedural_parameter(AssetAction::SetTerrainParameter, "height_scale_m", L"Height scale",
-                             scene::format_distance_meters(terrain.height_scale_m, meters));
-        procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size",
-                             scene::format_distance_meters(terrain.uv_tile_m, meters));
+        procedural_parameter(AssetAction::SetTerrainParameter, "width_m", L"Width", terrain.width_m);
+        procedural_parameter(AssetAction::SetTerrainParameter, "depth_m", L"Depth", terrain.depth_m);
+        procedural_parameter(AssetAction::SetTerrainParameter, "height_scale_m", L"Height scale", terrain.height_scale_m);
+        procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size", terrain.uv_tile_m);
         procedural_parameter(AssetAction::SetTerrainParameter, "chunk_cells", L"Chunk cells", std::to_wstring(terrain.chunk_cells));
         tooltips["asset_inspector.procedural.chunk_cells"] = L"Cells per chunk edge: a power of two from 8 to 1024.";
         procedural_parameter(AssetAction::SetTerrainParameter, "lod_error_pixels", L"LOD error (px)", number(terrain.lod_error_pixels));
@@ -1166,17 +1170,16 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             }
             auto const key = "asset_inspector.terrain.brush." + std::string(field.key);
             label(list, key + ".label", {.x = 3.0F, .y = y, .width = w * .5F - 6.0F, .height = 25.0F}, field.title);
-            edit_field(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F}, field.title,
-                       scene::format_distance_meters(view.terrain_brush.*field.member, meters),
-                       [this, state = tab.asset_state, member = field.member](std::wstring next) {
-                           float const value = scene::parse_distance_meters(utf8(next));
-                           if ((member == &assets::TerrainBrush::radius_m && value <= 0.0F) ||
-                               (member == &assets::TerrainBrush::strength_m && value < 0.0F)) {
-                               throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
-                           }
-                           state->terrain_brush.*member = value;
-                           request();
-                       });
+            distance_field(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F}, field.title,
+                           view.terrain_brush.*field.member, [this, state = tab.asset_state, member = field.member](std::wstring next) {
+                               float const value = scene::parse_finite_number(utf8(next));
+                               if ((member == &assets::TerrainBrush::radius_m && value <= 0.0F) ||
+                                   (member == &assets::TerrainBrush::strength_m && value < 0.0F)) {
+                                   throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+                               }
+                               state->terrain_brush.*member = value;
+                               request();
+                           });
             y += row;
         }
         auto map = node("asset_inspector.terrain.map", Role::Image, {.x = 0.0F, .y = y, .width = w, .height = 180.0F},
@@ -1329,13 +1332,13 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         if (mesh->collision == assets::SharedCollision::Bounds) {
             label(list, "asset_inspector.collision_padding.label", {.x = 3.0F, .y = y, .width = w * .5f - 6.0F, .height = 25.0F},
                   L"Bounds padding");
-            edit_field(list, "asset_inspector.collision_padding", {.x = w * .5f, .y = y, .width = w * .5f, .height = 25.0F},
-                       L"Bounds padding", scene::format_distance_meters(mesh->collision_padding_m, meters), [this, id](std::wstring value) {
-                           send_asset({.action = AssetAction::SetMeshBuildSetting,
-                                       .asset = id,
-                                       .property = "collision.bounds_padding_m",
-                                       .value = std::move(value)});
-                       });
+            distance_field(list, "asset_inspector.collision_padding", {.x = w * .5f, .y = y, .width = w * .5f, .height = 25.0F},
+                           L"Bounds padding", mesh->collision_padding_m, [this, id](std::wstring value) {
+                               send_asset({.action = AssetAction::SetMeshBuildSetting,
+                                           .asset = id,
+                                           .property = "collision.bounds_padding_m",
+                                           .value = std::move(value)});
+                           });
             y += row;
         }
         label(list, "asset_inspector.slots", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Default materials", text, true);
@@ -1595,12 +1598,12 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     };
                 } else if (auto const* numeric = std::get_if<float>(&value)) {
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = label_width, .height = 25.0F}, title, value_color);
-                    auto const value_text = metadata.unit == assets::MaterialPropertyUnit::Meters
-                                                ? scene::format_distance_meters(*numeric, meters)
-                                                : number(*numeric);
-                    edit_field(
-                        list, widget_id, row_field, title, value_text, [change](std::wstring result) { change(std::move(result)); },
-                        editable);
+                    auto const commit = [change](std::wstring result) { change(std::move(result)); };
+                    if (metadata.unit == assets::MaterialPropertyUnit::Meters) {
+                        distance_field(list, widget_id, row_field, title, *numeric, commit, editable);
+                    } else {
+                        edit_field(list, widget_id, row_field, title, number(*numeric), commit, editable);
+                    }
                     if (inherited) {
                         tooltips[widget_id] = L"Inherited from the parent material";
                     }
@@ -1763,8 +1766,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             tooltips["asset_inspector.sky.multiple_scattering"] =
                 L"Approximate higher-order scattering with an isotropic atmosphere model.";
             y += row;
-            procedural_parameter(AssetAction::SetSkyParameter, "observer_altitude_m", L"Observer altitude",
-                                 scene::format_distance_meters(sky.observer_altitude_m, meters));
+            procedural_parameter(AssetAction::SetSkyParameter, "observer_altitude_m", L"Observer altitude", sky.observer_altitude_m);
             constexpr std::array channels{"ground.r", "ground.g", "ground.b"};
             constexpr std::array labels{L"Ground red", L"Ground green", L"Ground blue"};
             for (unsigned channel = 0U; channel < 3U; ++channel) {
@@ -1775,8 +1777,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             procedural_parameter(AssetAction::SetSkyParameter, "height", L"Bake height", std::to_wstring(sky.height));
             procedural_parameter(AssetAction::SetSkyParameter, "cloud_coverage", L"Cloud coverage",
                                  std::format(L"{:.6g}", sky.cloud_coverage));
-            procedural_parameter(AssetAction::SetSkyParameter, "cloud_height_m", L"Cloud altitude",
-                                 scene::format_distance_meters(sky.cloud_height_m, meters));
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_height_m", L"Cloud altitude", sky.cloud_height_m);
             procedural_parameter(AssetAction::SetSkyParameter, "cloud_drift_mps", L"Cloud drift (m/s)",
                                  std::format(L"{:.6g}", sky.cloud_drift_mps));
             procedural_parameter(AssetAction::SetSkyParameter, "star_strength", L"Star intensity",

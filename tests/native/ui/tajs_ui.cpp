@@ -684,7 +684,7 @@ TEST(UiRetainedCore, ResizeAtBoundDoesNotCommit) {
 
 TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
     Tree                        tree;
-    Controls                    controls(tree, {}, [](bool) {});
+    Controls                    controls(tree, {}, [](bool) {}, {.read = [] { return L"-0.000123"; }, .write = {}});
     std::optional<std::wstring> preview;
     std::vector<std::wstring>   commits;
     auto const                  build = [&](std::wstring const& value) {
@@ -717,4 +717,10 @@ TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
     EXPECT_TRUE(tree.dispatch({.type = InputType::PointerCancel}));
     EXPECT_FALSE(preview);
     EXPECT_EQ(commits, std::vector<std::wstring>{L"-9"});
+
+    ASSERT_TRUE(tree.perform("number", Action::Focus));
+    ASSERT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 'A', .control = true}));
+    ASSERT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 'V', .control = true}));
+    ASSERT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 13}));
+    EXPECT_EQ(commits, (std::vector<std::wstring>{L"-9", L"-0.000123"}));
 }

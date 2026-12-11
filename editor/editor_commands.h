@@ -60,6 +60,9 @@ enum class Action : unsigned {
     RedockDocument,
     NewLevelViewport,
     SaveAll,
+    CaptureMenu,
+    CaptureConverged,
+    CancelCapture,
 };
 
 enum class ShortcutScope { Workspace, Outliner, Viewport, Graph, Content };

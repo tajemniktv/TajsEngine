@@ -59,23 +59,23 @@ def main():
 
     steps = [
         step("perform", row, "activate"),
-        step("perform", number, "set-value", "-2 m"),
-        step("assert", number, "value", "-2 m"),
+        step("perform", number, "set-value", "-2"),
+        step("assert", number, "value", "-2"),
         step("pointer", "down", number, ".2", ".5"),
         step("pointer", "move", number, ".9", ".5"),
         step("snapshot", "preview"),
         step("key", "Escape"),
-        step("assert", number, "value", "-2 m"),
+        step("assert", number, "value", "-2"),
         step("pointer", "down", number, ".2", ".5"),
         step("pointer", "move", number, ".9", ".5"),
         step("pointer", "cancel", number, ".9", ".5"),
-        step("assert", number, "value", "-2 m"),
+        step("assert", number, "value", "-2"),
         step("pointer", "down", number, ".2", ".5"),
         step("pointer", "move", number, ".9", ".5"),
         step("pointer", "up", number, ".9", ".5"),
         step("snapshot", "committed"),
         step("key", "Z", "ctrl"),
-        step("assert", number, "value", "-2 m"),
+        step("assert", number, "value", "-2"),
         step("perform", "dock.pane.1", "focus"),
         step("key", "F10", "shift"),
         step("perform", "dock.detach_pane", "activate"),
@@ -89,7 +89,7 @@ def main():
         step("host", "main"),
         step("assert", "dock.pane.1", "focused", "true"),
         step("key", "Z", "ctrl"),
-        step("assert", number, "value", "-2 m"),
+        step("assert", number, "value", "-2"),
         step("edit-activate", rotation, "-23.125", "command.101"),
         step("snapshot", "typed-rotation"),
         step("pointer", "down", rotation, ".2", ".5"),
@@ -106,12 +106,12 @@ def main():
         step("pointer", "up", scale, ".9", ".5"),
         step("key", "Z", "ctrl"),
         step("snapshot", "scale-undone"),
-        step("perform", number, "set-value", "-2.25 m"),
+        step("perform", number, "set-value", "-2.25"),
         step("perform", "title.preferences", "activate"),
         step("perform", "settings.editor.keybinds", "activate"),
         step("perform", "keybinds.search", "set-value", "Viewport"),
         step("assert", "keybind.move-tool.name", "label", "Move tool · Viewport"),
-        step("perform", "keybinds.search", "set-value", "Save All"),
+        step("perform", "keybinds.search", "set-value", "Save"),
         step("assert", "keybind.save.default", "label", "Default Ctrl+S"),
         step("perform", "keybind.save.capture", "activate"),
         step("assert", "keybind.save.capture", "focused", "true"),
@@ -145,14 +145,14 @@ def main():
         assert math.isclose(typed, expected, abs_tol=.0001), (name, typed)
         assert transform(report, f"{name}-preview", field) > typed, f"{name} did not preview"
         assert math.isclose(transform(report, f"{name}-undone", field), typed, abs_tol=.0001), name
-    assert observed(report, "updated-file-menu", "command.101.menu")["label"] == "Save All\tF6"
+    assert observed(report, "updated-file-menu", "command.101.menu")["label"] == "Save All"
     saved = level.read_bytes()
     assert saved != before_bytes
 
     reopened = execute("reopen", [
         step("perform", row, "activate"),
-        step("assert", number, "value", "-2.25 m"),
-        step("perform", number, "set-value", "-3 m"),
+        step("assert", number, "value", "-2.25"),
+        step("perform", number, "set-value", "-3"),
         step("perform", "title.preferences", "activate"),
         step("perform", "command.100", "activate"),
         step("perform", "command.656.menu", "activate"),
@@ -170,7 +170,7 @@ def main():
     assert level.read_bytes() != saved, "The new shortcut did not save from the detached Settings host"
     validation = execute("clear-reset-and-text-priority", [
         step("perform", row, "activate"),
-        step("assert", number, "value", "-3 m"),
+        step("assert", number, "value", "-3"),
         step("perform", "outliner.search", "set-value", entity["name"]),
         step("perform", "outliner.search", "focus"),
         step("key", "F2", "", "unhandled"),
@@ -188,7 +188,7 @@ def main():
         step("perform", row, "activate"),
         step("perform", "title.preferences", "activate"),
         step("perform", "settings.editor.keybinds", "activate"),
-        step("perform", "keybinds.search", "set-value", "Save All"),
+        step("perform", "keybinds.search", "set-value", "Save"),
         step("assert", "keybind.save.capture", "label", "F6"),
         step("perform", "keybind.save.clear", "activate"),
         step("assert", "keybind.save.capture", "label", "Unbound"),
@@ -204,7 +204,7 @@ def main():
         step("click", row, "right"),
         step("snapshot", "updated-outliner-menu"),
         step("key", "Escape"),
-        step("perform", number, "set-value", "-4 m"),
+        step("perform", number, "set-value", "-4"),
         step("perform", number, "focus"),
         step("key", "A", "ctrl"),
         step("assert", number, "focused", "true"),
@@ -216,7 +216,7 @@ def main():
         step("perform", "title.preferences", "activate"),
         step("perform", "settings.editor.keybinds", "activate"),
         step("perform", "keybinds.reset_all", "activate"),
-        step("perform", "keybinds.search", "set-value", "Save All"),
+        step("perform", "keybinds.search", "set-value", "Save"),
         step("assert", "keybind.save.capture", "label", "Ctrl+S"),
         step("perform", "keybinds.search", "set-value", "Delete selection"),
         step("assert", "keybind.delete-object.capture", "label", "Delete"),
@@ -224,9 +224,46 @@ def main():
         step("perform", "settings.close", "activate"),
     ])
     assert observed(validation, "updated-outliner-menu", "outliner.context.delete")["label"].endswith("\tF8")
+    distance_units = execute("distance-units", [
+        step("perform", row, "activate"),
+        step("assert", number + ".unit", "label", "m"),
+        step("edit-activate", number, "-0.25", "command.101"),
+        step("assert", number, "value", "-0.25"),
+        step("assert", "status.save", "label", "Saved"),
+        step("perform", "title.preferences", "activate"),
+        step("perform", "prefs.distance_unit.value", "activate"),
+        step("perform", "prefs.distance_unit.choice.cm", "activate"),
+        step("perform", "settings.apply", "activate"),
+        step("perform", "settings.close", "activate"),
+        step("assert", number, "value", "-25"),
+        step("assert", number + ".unit", "label", "cm"),
+        step("assert", "status.save", "label", "Saved"),
+        step("assert", scale, "value", "-12.125"),
+        step("pointer", "down", number, ".2", ".5"),
+        step("pointer", "move", number, ".9", ".5"),
+        step("snapshot", "centimeter-scrub"),
+        step("pointer", "up", number, ".9", ".5"),
+        step("key", "Z", "ctrl"),
+        step("assert", number, "value", "-25"),
+        step("assert", "status.save", "label", "Saved"),
+    ])
+    assert transform(distance_units, "centimeter-scrub") > -25
+    before_unit_edit = level.read_bytes()
+    execute("distance-units-after-restart", [
+        step("perform", row, "activate"),
+        step("assert", number, "value", "-25"),
+        step("assert", number + ".unit", "label", "cm"),
+        step("perform", number, "focus"),
+        step("assert", number, "value", "-25"),
+        step("key", "Escape"),
+        step("perform", number, "set-value", "-25"),
+        step("assert", "status.save", "label", "Saved"),
+    ])
+    assert level.read_bytes() == before_unit_edit
     assert project.read_bytes() == descriptor, "Personal shortcut changes modified the project descriptor"
     print("PASS: Transform previews, capture loss, exact keyboard edits, signed values, undo and detached Details.")
     print("PASS: Search, capture, conflicts, clear, resets, hints, text priority, persistence and docked/detached dispatch.")
+    print("PASS: Fixed distance units, signed keyboard entry, focus and restart persistence.")
 
 
 if __name__ == "__main__":

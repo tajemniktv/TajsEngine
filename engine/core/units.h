@@ -9,7 +9,7 @@
 #include <string_view>
 
 namespace tajs::scene {
-inline float parse_finite_number(std::string_view text) {
+template <class Number = float> inline Number parse_finite_number(std::string_view text) {
     constexpr std::string_view whitespace = " \t\r\n";
     auto const                 first = text.find_first_not_of(whitespace);
     if (first == std::string_view::npos) {
@@ -20,7 +20,7 @@ inline float parse_finite_number(std::string_view text) {
         text.remove_prefix(1U);
     }
     auto const end = text.data() + text.size();
-    float      result{};
+    Number     result{};
     if (auto const [parsed, error] = std::from_chars(text.data(), end, result);
         error != std::errc{} || parsed != end || !std::isfinite(result)) {
         throw std::invalid_argument("Enter a finite number for this property.");

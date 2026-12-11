@@ -824,7 +824,6 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
         object ? scene::material_variant_options(document, s.native_assets(), object->id) : scene::MaterialVariantOptions{};
     s.fields.fill({});
     auto const     put = [&s](Field field, std::wstring value) { s.fields[static_cast<unsigned>(field)] = std::move(value); };
-    auto const     distance = [&s](float const value) { return scene::format_distance_meters(value, s.meters); };
     constexpr auto n = State::number;
     if (object) {
         put(Field::Name, wide(object->name));
@@ -837,7 +836,6 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
         put(Field::LightGreen, n(light->color.y));
         put(Field::LightBlue, n(light->color.z));
         put(Field::LightIntensity, n(light->intensity));
-        put(Field::LightRange, distance(light->range));
         put(Field::SpotInner, n(light->inner_degrees));
         put(Field::SpotOuter, n(light->outer_degrees));
     }
@@ -847,9 +845,7 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
 void Workspace::State::set_transform_fields(scene::EntityRecord const& value) {
     auto const put = [this](Field index, std::wstring field_value) { fields[static_cast<unsigned>(index)] = std::move(field_value); };
     auto const transform = scene::local_transform_values(value);
-    put(Field::X, scene::format_distance_meters(value.position.x, meters));
-    put(Field::Y, scene::format_distance_meters(value.position.y, meters));
-    put(Field::Z, scene::format_distance_meters(value.position.z, meters));
+    position_fields = value.position;
     put(Field::RotationX, std::format(L"{}", transform.rotation_degrees.x));
     put(Field::RotationY, std::format(L"{}", transform.rotation_degrees.y));
     put(Field::RotationZ, std::format(L"{}", transform.rotation_degrees.z));
@@ -922,23 +918,38 @@ void Workspace::State::build_details(Item& root, Box b) {
         bool const position = id >= Field::X && id <= Field::Z;
         bool const rotation = id >= Field::RotationX && id <= Field::RotationZ;
         bool const scale = id >= Field::ScaleX && id <= Field::ScaleZ;
-        if (!position && !rotation && !scale) {
-            edit_field(list, key("details.field", index), bounds, std::move(title), fields[index], std::move(commit));
+        auto const widget_id = key("details.field", index);
+        if (id == Field::LightRange) {
+            distance_field(list, widget_id, bounds, std::move(title), light->range, std::move(commit));
             return;
         }
-        auto                         item = node(key("details.field", index), Role::TextField, bounds, std::move(title));
+        if (!position && !rotation && !scale) {
+            edit_field(list, widget_id, bounds, std::move(title), fields[index], std::move(commit));
+            return;
+        }
+        auto const to_property = [position, unit = distance_unit](std::wstring value) {
+            return position ? canonical_distance(value, unit) : std::move(value);
+        };
+        auto                         value = fields[index];
         ui::Controls::NumericOptions options{.step = rotation ? .25 : .01};
         if (position) {
-            std::array const coordinates{object->position.x, object->position.y, object->position.z};
-            options.initial = coordinates[index - static_cast<unsigned>(Field::X)];
-            options.parse = [](std::wstring_view value) -> std::optional<double> {
-                try {
-                    return scene::parse_distance_meters(utf8(value));
-                } catch (std::exception const&) {
-                    return std::nullopt;
-                }
+            auto const       units_per_meter = distance_units_per_meter(distance_unit);
+            std::array const coordinates{position_fields.x, position_fields.y, position_fields.z};
+            auto const       meters = coordinates[index - static_cast<unsigned>(Field::X)];
+            value = format_display_distance(meters, distance_unit);
+            bounds = distance_field_bounds(list, widget_id, bounds);
+            options.initial = meters * units_per_meter;
+            options.minimum = -std::numeric_limits<float>::max() * units_per_meter;
+            options.maximum = std::numeric_limits<float>::max() * units_per_meter;
+            options.step *= units_per_meter;
+            options.parse = [unit = distance_unit, units_per_meter](std::wstring_view text) -> std::optional<double> {
+                return try_parse_display_distance(text, unit).transform([units_per_meter](float meters) {
+                    return meters * units_per_meter;
+                });
             };
-            options.format = [](double meters) { return std::format(L"{:.9g} m", meters); };
+            options.format = [unit = distance_unit, units_per_meter](double displayed) {
+                return format_display_distance(static_cast<float>(displayed / units_per_meter), unit);
+            };
         } else {
             options.parse = [](std::wstring_view value) -> std::optional<double> {
                 try {
@@ -948,18 +959,21 @@ void Workspace::State::build_details(Item& root, Box b) {
                 }
             };
         }
+        auto       item = node(widget_id, Role::TextField, bounds, std::move(title));
         auto const view = active_tab() ? active_tab()->view : ViewId{};
-        controls.bind_numeric(item, fields[index], std::move(options), std::move(commit),
-                              [this, entity, property, view](std::optional<std::wstring> value) {
-                                  if (property_preview) {
-                                      property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
-                                                                                        .property = property,
-                                                                                        .value = std::move(value),
-                                                                                        .entity = entity,
-                                                                                        .view = view})
-                                                             : std::nullopt);
-                                  }
-                              });
+        controls.bind_numeric(
+            item, std::move(value), std::move(options),
+            [commit = std::move(commit), to_property](std::wstring input) { commit(to_property(std::move(input))); },
+            [this, entity, property, view, to_property](std::optional<std::wstring> value) {
+                if (property_preview) {
+                    property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
+                                                                      .property = property,
+                                                                      .value = to_property(std::move(*value)),
+                                                                      .entity = entity,
+                                                                      .view = view})
+                                           : std::nullopt);
+                }
+            });
         list.add(std::move(item));
     };
     if (level_view().selected_component.empty()) {
@@ -1135,14 +1149,18 @@ void Workspace::State::build_details(Item& root, Box b) {
                enabled);
         y += row;
     };
-    auto const setting_field = [&](std::string property, std::wstring title, std::wstring value) {
+    auto const setting_field = [&](std::string property, std::wstring title, std::variant<std::wstring, float> value) {
         auto const widget = "details." + property;
         label(list, widget + ".label", {.x = 4.0F, .y = y, .width = w * .55F, .height = 24.0F}, title);
-        edit_field(list, widget, {.x = w * .57F, .y = y, .width = w * .41F, .height = 24.0F}, std::move(title), std::move(value),
-                   [this, entity, property = std::move(property)](std::wstring input) {
-                       send_asset(
-                           {.action = AssetAction::SetEntityProperty, .property = property, .value = std::move(input), .entity = entity});
-                   });
+        Box const bounds{.x = w * .57F, .y = y, .width = w * .41F, .height = 24.0F};
+        auto      commit = [this, entity, property = std::move(property)](std::wstring input) {
+            send_asset({.action = AssetAction::SetEntityProperty, .property = property, .value = std::move(input), .entity = entity});
+        };
+        if (auto const* meters = std::get_if<float>(&value)) {
+            distance_field(list, widget, bounds, std::move(title), *meters, std::move(commit));
+        } else {
+            edit_field(list, widget, bounds, std::move(title), std::get<std::wstring>(std::move(value)), std::move(commit));
+        }
         y += row;
     };
     auto const activation = [&](std::string kind, std::wstring active_text, std::wstring action_text, bool active) {
@@ -1200,15 +1218,14 @@ void Workspace::State::build_details(Item& root, Box b) {
         bool const orthographic = parts.camera->projection_kind == scene::CameraProjection::Orthographic;
         setting_field("camera.projection", L"Projection", orthographic ? L"orthographic" : L"perspective");
         if (orthographic) {
-            setting_field("camera.width", L"Width", scene::format_distance_meters(parts.camera->orthographic_width_m, meters));
-            setting_field("camera.height", L"Height", scene::format_distance_meters(parts.camera->orthographic_height_m, meters));
+            setting_field("camera.width", L"Width", parts.camera->orthographic_width_m);
+            setting_field("camera.height", L"Height", parts.camera->orthographic_height_m);
         } else {
             setting_field("camera.fov", L"Vertical FOV (°)", number(parts.camera->vertical_fov_degrees));
             setting_field("camera.aspect", L"Aspect · 0 = viewport", number(parts.camera->aspect_ratio));
         }
-        setting_field("camera.near", L"Near clip", scene::format_distance_meters(parts.camera->near_distance_m, meters));
-        setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity",
-                      scene::format_distance_meters(parts.camera->far_distance_m, meters));
+        setting_field("camera.near", L"Near clip", parts.camera->near_distance_m);
+        setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity", parts.camera->far_distance_m);
         auto const&          optics = *parts.camera;
         std::array const     absorption{optics.medium_absorption.x, optics.medium_absorption.y, optics.medium_absorption.z};
         std::array const     scattering{optics.medium_scattering.x, optics.medium_scattering.y, optics.medium_scattering.z};
@@ -1251,9 +1268,9 @@ void Workspace::State::build_details(Item& root, Box b) {
             setting_field("environment.aerial_strength", L"Aerial perspective", number(parts.environment->aerial_strength));
         }
         setting_field("environment.fog_density", L"Fog density (1/m)", number(parts.environment->fog_density_per_m));
-        setting_field("environment.fog_base_height", L"Fog base height (m)", number(parts.environment->fog_base_height_m));
-        setting_field("environment.fog_height_falloff", L"Fog falloff height (m)", number(parts.environment->fog_height_falloff_m));
-        setting_field("environment.fog_range", L"Fog range (m)", number(parts.environment->fog_range_m));
+        setting_field("environment.fog_base_height", L"Fog base height", parts.environment->fog_base_height_m);
+        setting_field("environment.fog_height_falloff", L"Fog falloff height", parts.environment->fog_height_falloff_m);
+        setting_field("environment.fog_range", L"Fog range", parts.environment->fog_range_m);
         if (level) {
             activation("environment", L"Active Level environment", L"Set as Level environment", active_environment_entity == entity);
             auto const* texture = asset ? asset->get<assets::EnvironmentTextureAsset>() : nullptr;
@@ -1638,7 +1655,8 @@ void Workspace::State::render_setting_row(Item& list, std::string const& id, flo
 void Workspace::State::setting_row(Item& list, std::string const& id, float const y, float const w,
                                    core::SettingDefinition const& definition, core::SettingValue const& scalar,
                                    core::SettingChoices choice_labels, std::function<void(std::optional<std::wstring>)> commit) {
-    auto const title = wide(definition.label) + (definition.unit.empty() ? L"" : L" (" + wide(definition.unit) + L")");
+    bool const distance = definition.unit == "m";
+    auto const title = wide(definition.label) + (definition.unit.empty() || distance ? L"" : L" (" + wide(definition.unit) + L")");
     auto const value = wide(core::format_setting_value(scalar));
     auto const choices = std::get_if<core::SettingChoices>(&definition.constraint);
     auto const choice_label = [choice_labels](std::size_t choice, std::string_view key) {
@@ -1677,9 +1695,11 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
                                   open_menu("menu." + id, widget->bounds, std::move(items));
                                     });
         style_button(picker, Icon::None, false, false, false, true);
+    } else if (distance) {
+        distance_field(list, id + ".value", control, title, std::get<float>(scalar),
+                       [commit](std::wstring input) { commit(std::move(input)); });
     } else {
-        auto const display = definition.unit == "m" ? scene::format_distance_meters(std::get<float>(scalar), meters) : value;
-        edit_field(list, id + ".value", control, title, display, [commit](std::wstring input) { commit(std::move(input)); });
+        edit_field(list, id + ".value", control, title, value, [commit](std::wstring input) { commit(std::move(input)); });
     }
     if (scalar != definition.default_value) {
         auto default_label = wide(core::format_setting_value(definition.default_value));
@@ -1689,11 +1709,14 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
             auto const& default_key = std::get<std::string>(definition.default_value);
             auto const  found = std::ranges::find(*choices, default_key);
             default_label = choice_label(static_cast<std::size_t>(found - choices->begin()), default_key);
+        } else if (distance) {
+            default_label = format_display_distance(std::get<float>(definition.default_value), distance_unit) + L" " +
+                            wide(distance_unit_names[static_cast<std::size_t>(distance_unit)]);
         }
         style_button(button(list, id + ".reset", {.x = 3.F, .y = y, .width = 25.F, .height = 26.F}, L"Reset " + wide(definition.label),
                             [commit] { commit(std::nullopt); }),
                      Icon::Reset, false, true, true);
-        tooltips[id + ".reset"] = L"Reset to " + default_label + (definition.unit.empty() ? L"" : L" " + wide(definition.unit));
+        tooltips[id + ".reset"] = L"Reset to " + default_label + (definition.unit.empty() || distance ? L"" : L" " + wide(definition.unit));
     }
 }
 
@@ -2103,6 +2126,17 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
         auto const title = wide(setting.label) + (setting.unit.empty() ? L"" : L" (" + wide(setting.unit) + L")");
         auto const value = setting.get(preferences_view->editor);
         tooltips[id] = wide(setting.description);
+        if (std::holds_alternative<core::SettingChoices>(setting.constraint)) {
+            static constexpr std::array<std::string_view, 3> labels{"Meters (m)", "Centimeters (cm)", "Millimeters (mm)"};
+            setting_row(content, id, y, w - 16.F, setting, value, labels, [this, definition = &setting](std::optional<std::wstring> input) {
+                auto const text = input ? utf8(*input) : std::string{};
+                edit_editor_setting(preferences_view->editor, *definition, input ? std::optional<std::string_view>{text} : std::nullopt);
+                preferences_view->error.clear();
+                request();
+            });
+            y += 33.F;
+            continue;
+        }
         if (auto const* enabled = std::get_if<bool>(&value)) {
             button(
                 content, id, {.x = 16.0F, .y = y, .width = w - 32.0F, .height = 27.0F}, title,

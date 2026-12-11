@@ -77,6 +77,7 @@ add_executable(TajsEngine
     editor/recent_projects.cpp
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
+    editor/distance_units.cpp
     editor/scene_tools.cpp
     editor/transform_gizmo.cpp
     application/tajsengine.manifest

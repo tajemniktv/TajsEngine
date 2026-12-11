@@ -117,11 +117,11 @@ def main():
     snapshots = execute("stroke-and-sky-controls", [
         *open_asset(terrain, show_content=True),
         *[perform(f"asset_inspector.procedural.{key}", "set-value", setting) for key, setting in [
-            ("columns", 33), ("rows", 25), ("width_m", "32 m"), ("depth_m", "24 m"),
+            ("columns", 33), ("rows", 25), ("width_m", "32"), ("depth_m", "24"),
             ("chunk_cells", 8), ("lod_error_pixels", 1.25)]],
         label("asset_inspector.terrain.chunks", "12"),
-        perform("asset_inspector.terrain.brush.radius", "set-value", "3 m"),
-        perform("asset_inspector.terrain.brush.strength", "set-value", "0.2 m"),
+        perform("asset_inspector.terrain.brush.radius", "set-value", "3"),
+        perform("asset_inspector.terrain.brush.strength", "set-value", "0.2"),
         perform("command.101"), label(terrain_tab, terrain["name"]),
         # The editor's inspector uses its explicit scrollbar rather than the
         # generic Tree ScrollView layout, so keyboard focus alone does not scroll.
@@ -193,8 +193,8 @@ def main():
 
     execute("viewport-sculpt", [
         *open_asset(terrain_saved, show_content=True), perform("document.tab.1"), *sculpt_view(),
-        perform("viewport.terrain.radius", "set-value", "2 m"),
-        perform("viewport.terrain.strength", "set-value", "0.5 m"),
+        perform("viewport.terrain.radius", "set-value", "2"),
+        perform("viewport.terrain.strength", "set-value", "0.5"),
         "wait-state\tscene_frames\tge\t1", "remember\tbefore_stroke\tscene_frames",
         pointer("down", .43, .5, viewport), pointer("move", .48, .5, viewport),
         "wait-state\tterrain_preview\teq\t1", "wait-state\tscene_frames\tgt\t$before_stroke",
@@ -231,7 +231,7 @@ def main():
     execute("cut-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.4"), value("viewport.terrain.mode.4", "On"),
-        perform("viewport.terrain.radius", "set-value", "3 m"),
+        perform("viewport.terrain.radius", "set-value", "3"),
         pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"),
         perform("command.109"), label(terrain_tab, terrain_saved["name"]),
@@ -252,7 +252,7 @@ def main():
     execute("fill-reopened-cutout", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.5"), value("viewport.terrain.mode.5", "On"),
-        perform("viewport.terrain.radius", "set-value", "5 m"),
+        perform("viewport.terrain.radius", "set-value", "5"),
         pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
     ])
@@ -261,7 +261,7 @@ def main():
     execute("grade-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.6"), value("viewport.terrain.mode.6", "On"),
-        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.strength", "set-value", "3 m"),
+        perform("viewport.terrain.radius", "set-value", "3"), perform("viewport.terrain.strength", "set-value", "3"),
         pointer("down", .43, .5, viewport), "assert-state\tterrain_preview\teq\t0",
         pointer("move", .56, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"),
@@ -283,7 +283,7 @@ def main():
         value("asset_inspector.terrain.paint_material", paint_material["name"]), perform("command.101"),
         perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.7"), value("viewport.terrain.mode.7", "On"),
-        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.paint_strength", "set-value", "0.5"),
+        perform("viewport.terrain.radius", "set-value", "3"), perform("viewport.terrain.paint_strength", "set-value", "0.5"),
         pointer("down", .43, .5, viewport), pointer("move", .56, .5, viewport),
         "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"), perform("command.109"), label(terrain_tab, terrain_saved["name"]),
@@ -312,7 +312,7 @@ def main():
         *sculpt_view(), perform("viewport.terrain.mode.8"), value("viewport.terrain.mode.8", "On"),
         perform("viewport.terrain.foliage_mesh"), perform(f"asset.choice.{plant['id']}"),
         value("viewport.terrain.foliage_mesh", plant["name"]),
-        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.foliage_spacing", "set-value", "2 m"),
+        perform("viewport.terrain.radius", "set-value", "3"), perform("viewport.terrain.foliage_spacing", "set-value", "2"),
     ]
     execute("place-level-foliage", [
         *foliage_brush, pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport),

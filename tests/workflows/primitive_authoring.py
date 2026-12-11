@@ -88,8 +88,8 @@ for index, shape in enumerate(shapes):
         steps += [*menu_command(109), f"assert-missing\toutliner.entity.{sphere}",
                   *menu_command(110), f"assert\toutliner.entity.{sphere}\tlabel\tSphere",
                   assert_value("details.field.0", "Sphere")]
-    steps += [perform("details.field.1", "set-value", f"{index * 2 - 5} m"),
-              perform("details.field.3", "set-value", "0 m")]
+    steps += [perform("details.field.1", "set-value", f"{index * 2 - 5}"),
+              perform("details.field.3", "set-value", "0")]
 steps += [f"click\toutliner.entity.{first}\tright", perform("outliner.context.add_child"),
           perform("create.primitives"), perform("create.entity.cone"),
           assert_value("details.field.0", "Cone"), *menu_command(101),
