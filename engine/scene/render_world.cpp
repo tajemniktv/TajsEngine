@@ -347,13 +347,39 @@ assets::ProceduralSkySun environment_light(assets::ProceduralSkySun light, XMFLO
     return light;
 }
 
+void publish_clock_sky(EvaluatedEnvironment& environment, EntityId entity, XMFLOAT4 const& orientation, SkyClock const& clock,
+                       SkyBakeQueue* queue) {
+    auto const celestial = evaluate_sky_clock(clock);
+    auto       moon = celestial.moon;
+    // A below-horizon Moon supplies no useful diffuse illumination in this approximation.
+    moon.illuminance = celestial.moon_direct_illuminance;
+    SkyBakeRequest request{.texture = environment.texture,
+                           .environment_entity = entity,
+                           .world_to_environment = environment.world_to_environment,
+                           .yaw_degrees = environment.yaw_degrees,
+                           .parameters = *environment.sky,
+                           .sun = environment_light(celestial.sun, orientation, environment.yaw_degrees),
+                           .state = {.moon = environment_light(moon, orientation, environment.yaw_degrees),
+                                     .elapsed_hours = celestial.elapsed_hours,
+                                     .night = assets::procedural_night_weight(celestial.sun.direction[1])},
+                           .celestial = celestial};
+    auto product = queue
+                       ? queue->resolve(std::move(request))
+                       : SkyBakePublication{celestial, assets::procedural_sky_environment(request.parameters, request.sun, request.state)};
+    environment.encoded = std::move(product.encoded);
+    environment.celestial = product.celestial;
+    environment.sky_sun = product.celestial.sun;
+}
+
 void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                          Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
                          EvaluatedLight const* atmosphere_sun, SkyClock const* clock = nullptr, SkyBakeQueue* sky_bake = nullptr) {
-    world.environment = {.strength = active_environment.strength,
-                         .yaw_degrees = active_environment.yaw_degrees,
-                         .texture = active_environment.texture,
-                         .encoded = {}};
+    auto&      environment = world.environment;
+    bool const visible = active_entity == 0U || entity_visible(document, active_entity);
+    environment = {.strength = visible ? active_environment.strength : 0,
+                   .yaw_degrees = active_environment.yaw_degrees,
+                   .texture = active_environment.texture,
+                   .encoded = {}};
     auto rotation = XMMatrixRotationRollPitchYaw(XMConvertToRadians(active_environment.pitch_degrees), 0,
                                                  XMConvertToRadians(active_environment.roll_degrees));
     if (active_entity != 0U) {
@@ -361,71 +387,50 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     }
     XMFLOAT4 orientation{};
     XMStoreFloat4(&orientation, XMQuaternionConjugate(XMQuaternionRotationMatrix(rotation)));
-    world.environment.world_to_environment = {orientation.x, orientation.y, orientation.z, orientation.w};
-    bool const visible = active_entity == 0U || entity_visible(document, active_entity);
-    if (!visible) {
-        world.environment.strength = 0;
-    } else {
-        world.environment.atmosphere.fog_density_per_m = active_environment.fog_density_per_m;
-        world.environment.atmosphere.fog_base_height_m = active_environment.fog_base_height_m;
-        world.environment.atmosphere.fog_height_falloff_m = active_environment.fog_height_falloff_m;
-        world.environment.atmosphere.fog_range_m = active_environment.fog_range_m;
+    environment.world_to_environment = {orientation.x, orientation.y, orientation.z, orientation.w};
+    if (visible) {
+        environment.atmosphere.fog_density_per_m = active_environment.fog_density_per_m;
+        environment.atmosphere.fog_base_height_m = active_environment.fog_base_height_m;
+        environment.atmosphere.fog_height_falloff_m = active_environment.fog_height_falloff_m;
+        environment.atmosphere.fog_range_m = active_environment.fog_range_m;
     }
-    if (active_environment.texture) {
-        auto const* record = database.find(active_environment.texture);
-        auto const* texture = record != nullptr ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
-        if (texture == nullptr) {
-            throw std::invalid_argument("An environment needs an Environment Texture asset.");
-        }
-        if (texture->sky) {
-            if (visible) {
-                world.environment.sky = *texture->sky;
-                world.environment.atmosphere.aerial_strength = active_environment.aerial_strength;
-                world.environment.atmosphere.rayleigh_density = texture->sky->rayleigh_density;
-                world.environment.atmosphere.mie_density = texture->sky->mie_density;
-                world.environment.atmosphere.observer_altitude_m = texture->sky->observer_altitude_m;
-            }
-            if (clock && visible) {
-                auto const     celestial = evaluate_sky_clock(*clock);
-                SkyBakeRequest request{.texture = active_environment.texture,
-                                       .environment_entity = active_entity,
-                                       .world_to_environment = world.environment.world_to_environment,
-                                       .yaw_degrees = active_environment.yaw_degrees,
-                                       .parameters = *texture->sky,
-                                       .sun = environment_light(celestial.sun, orientation, active_environment.yaw_degrees),
-                                       .state = {.moon = environment_light(celestial.moon, orientation, active_environment.yaw_degrees),
-                                                 .elapsed_hours = celestial.elapsed_hours,
-                                                 .night = assets::procedural_night_weight(celestial.sun.direction[1])},
-                                       .celestial = celestial};
-                // A below-horizon Moon supplies no useful diffuse illumination in this approximation.
-                request.state.moon.illuminance = celestial.moon_direct_illuminance;
-                auto const product =
-                    sky_bake
-                        ? sky_bake->resolve(std::move(request))
-                        : SkyBakePublication{celestial, assets::procedural_sky_environment(request.parameters, request.sun, request.state)};
-                world.environment.encoded = product.encoded;
-                world.environment.celestial = product.celestial;
-                world.environment.sky_sun = product.celestial.sun;
-                return;
-            }
-            if (atmosphere_sun) {
-                auto const& light = atmosphere_sun->properties;
-                world.environment.sky_sun = {.direction = {light.direction.x, light.direction.y, light.direction.z},
-                                             .color = {light.color.x, light.color.y, light.color.z},
-                                             .illuminance = light.intensity};
-            }
-            // Use the same orientation and yaw as environment_uv to keep
-            // forward scattering aligned with the direct source in world space.
-            world.environment.encoded = assets::procedural_sky_environment(
-                *texture->sky, environment_light(world.environment.sky_sun, orientation, active_environment.yaw_degrees));
-        } else {
-            world.environment.encoded = {record->payload_data(), &texture->encoded};
-            world.environment.image_based = texture->image_based;
-        }
+    auto const* record = environment.texture ? database.find(environment.texture) : nullptr;
+    auto const* texture = record ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
+    if (environment.texture && !texture) {
+        throw std::invalid_argument("An environment needs an Environment Texture asset.");
+    }
+    if (visible && texture && texture->sky) {
+        environment.sky = *texture->sky;
+        environment.atmosphere.aerial_strength = active_environment.aerial_strength;
+        environment.atmosphere.rayleigh_density = texture->sky->rayleigh_density;
+        environment.atmosphere.mie_density = texture->sky->mie_density;
+        environment.atmosphere.observer_altitude_m = texture->sky->observer_altitude_m;
+    }
+    if (clock && environment.sky) {
+        publish_clock_sky(environment, active_entity, orientation, *clock, sky_bake);
+        return;
     }
     if (sky_bake) {
         sky_bake->reset();
     }
+    if (!texture) {
+        return;
+    }
+    if (!texture->sky) {
+        environment.encoded = {record->payload_data(), &texture->encoded};
+        environment.image_based = texture->image_based;
+        return;
+    }
+    if (atmosphere_sun) {
+        auto const& light = atmosphere_sun->properties;
+        environment.sky_sun = {.direction = {light.direction.x, light.direction.y, light.direction.z},
+                               .color = {light.color.x, light.color.y, light.color.z},
+                               .illuminance = light.intensity};
+    }
+    // Use the same orientation and yaw as environment_uv to keep forward
+    // scattering aligned with the direct source in world space.
+    environment.encoded =
+        assets::procedural_sky_environment(*texture->sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
 }
 
 bool needs_resolution(EntityWorld const& world) {

@@ -96,29 +96,22 @@ bool edit_sky_clock(EntityWorld& document, EntityId entity, std::string_view key
     };
     if (key == "enabled") {
         staged.sky_clock = toggle() ? std::optional{current.sky_clock.value_or(SkyClock{})} : std::nullopt;
+    } else if (!staged.sky_clock) {
+        throw std::invalid_argument("Enable the sky clock before setting its controls.");
+    } else if (key == "playing") {
+        staged.sky_clock->playing = toggle();
+    } else if (key == "date") {
+        staged.sky_clock->date = parse_sky_date(input);
+    } else if (key == "step_minutes" && staged.sky_clock->playing) {
+        throw std::invalid_argument("Pause the sky clock before stepping.");
+    } else if (key == "step_minutes") {
+        staged.sky_clock = advance_sky_clock(*staged.sky_clock, parse_finite_number(input));
+    } else if (auto const property = std::ranges::find(clock_properties, key, &NumericComponentProperty<SkyClock>::key);
+               property != clock_properties.end()) {
+        (*staged.sky_clock).*property->member = parse_finite_number(input);
+        staged.sky_clock->playing = staged.sky_clock->playing && key != "hours";
     } else {
-        if (!staged.sky_clock) {
-            throw std::invalid_argument("Enable the sky clock before setting its controls.");
-        }
-        auto& clock = *staged.sky_clock;
-        if (key == "playing") {
-            clock.playing = toggle();
-        } else if (key == "date") {
-            clock.date = parse_sky_date(input);
-        } else if (key == "step_minutes") {
-            if (clock.playing) {
-                throw std::invalid_argument("Pause the sky clock before stepping.");
-            }
-            clock = advance_sky_clock(clock, parse_finite_number(input));
-        } else if (auto const property = std::ranges::find(clock_properties, key, &NumericComponentProperty<SkyClock>::key);
-                   property != clock_properties.end()) {
-            clock.*property->member = parse_finite_number(input);
-            if (key == "hours") {
-                clock.playing = false;
-            }
-        } else {
-            throw std::invalid_argument("Unknown sky clock property.");
-        }
+        throw std::invalid_argument("Unknown sky clock property.");
     }
     if (staged.sky_clock == current.sky_clock) {
         return false;

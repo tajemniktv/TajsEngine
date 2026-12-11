@@ -48,6 +48,8 @@ private:
         std::exception_ptr                               error{};
     };
 
+    void discard_pending();
+    void collect(SkyBakeRequest const& request);
     void work(std::stop_token stop);
 
     mutable std::mutex          mutex_;

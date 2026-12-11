@@ -2107,6 +2107,24 @@ private:
         }
     }
 
+    bool pause_displayed_sky_clock(ViewId view, scene::EntityWorld& graph, scene::EntityId entity) {
+        auto const runtime = level_runtimes_.find(view);
+        if (runtime == level_runtimes_.end()) {
+            return false;
+        }
+        auto const* displayed = runtime->second.viewport.displayed_sky_clock(entity);
+        auto const* environment = graph.try_get<scene::Environment>(entity);
+        if (!displayed || !environment || !environment->sky_clock || !environment->sky_clock->playing) {
+            return false;
+        }
+        graph.patch<scene::Environment>(entity, [&](auto& value) {
+            value.sky_clock->date = displayed->date;
+            value.sky_clock->hours = displayed->hours;
+            value.sky_clock->playing = false;
+        });
+        return true;
+    }
+
     void dispatch_graph_edit(AssetEvent const& event) {
         auto const* view = views_.find(views_.active(context_host_));
         if (!view || !view->level_state) {
@@ -2119,17 +2137,9 @@ private:
         bool const changed = edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
             switch (event.action) {
                 case SetEntityProperty:
-                    if (level && event.property == "environment.clock.playing" && value == "false") {
-                        if (auto const* displayed = level_runtime().viewport.displayed_sky_clock(event.entity)) {
-                            auto environment = graph.template get<scene::Environment>(event.entity);
-                            if (environment.sky_clock && environment.sky_clock->playing) {
-                                environment.sky_clock->date = displayed->date;
-                                environment.sky_clock->hours = displayed->hours;
-                                environment.sky_clock->playing = false;
-                                graph.template set<scene::Environment>(event.entity, std::move(environment));
-                                return selection;
-                            }
-                        }
+                    if (level && event.property == "environment.clock.playing" && value == "false" &&
+                        pause_displayed_sky_clock(view->id, graph, event.entity)) {
+                        return selection;
                     }
                     return scene::apply_property_edit(graph, {.entity = event.entity, .property = event.property, .value = value})
                                ? std::optional(selection)
