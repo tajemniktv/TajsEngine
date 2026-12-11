@@ -36,6 +36,10 @@ struct Workspace::PreferencesView {
     std::wstring                           cache_diagnostic;
     std::wstring                           status;
     float                                  editor_scroll = 0.0F;
+    bool                                   keybind_page = false;
+    float                                  keybind_scroll = 0.F;
+    std::wstring                           keybind_search;
+    std::optional<Action>                  capture_keybind;
 };
 
 struct Workspace::State {
@@ -201,6 +205,9 @@ struct Workspace::State {
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_preferences(Item& root, Box bounds);
+    void build_keybind_preferences(Item& shell, Box bounds);
+    bool capture_keybind(ui::InputEvent const& event);
+    std::wstring shortcut_hint(Action action, std::wstring title) const;
     void build_settings_tabs(Item& parent, bool project_selected);
     void build_editor_preferences(Item& dialog, float width, float height);
     void apply_preferences();
@@ -214,10 +221,13 @@ struct Workspace::State {
                      std::function<void(std::optional<std::wstring>)> commit);
     void build_diagnostics_settings(Item& dialog, float width, float height, DocumentTab const& tab,
                                     std::function<void(ProjectSettingsCommand)> const& edit);
+    Modal& begin_modal(bool discard = false);
     void finish_modal(unsigned choice);
     void build_header(Item& root);
     void build_document_tabs(Item& root);
+    void build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area);
     void build_viewport(Item& root);
+    void update_terrain_hover_modifiers(ui::InputEvent const& event);
     void build_chrome(Item& root);
     void build_status(Item& root);
     void build_document_commands(Item& root);
@@ -229,6 +239,8 @@ struct Workspace::State {
     void build_content_folders(Item& dock, Box view);
     void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
     void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries);
+    void bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
+                                      std::shared_ptr<std::vector<ContentSelection> const> order, std::vector<bool> selected);
     void open_content_entry(ContentEntry const& entry);
     void open_content_item_actions(ContentEntry const& entry, Box anchor);
     [[nodiscard]] std::vector<ui::MenuItem> content_file_actions(ContentEntry const& entry);
@@ -298,6 +310,8 @@ struct Workspace::State {
     bool                               meters = false, assets_busy = false;
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
+    std::wstring                       pipeline_status;
+    bool                               pipeline_failed = false;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;
     scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
@@ -325,6 +339,8 @@ struct Workspace::State {
         bool      selects = true;
         bool      orbit = true;
     };
+    std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> terrain_input;
+
     std::optional<AssetPreviewDrag>                          asset_preview_drag;
     std::function<std::optional<scene::EntityId>(ui::Point)> asset_document_pick;
     std::function<AssetPreviewStatus(assets::AssetId)>       preview_lookup;
@@ -337,10 +353,13 @@ struct Workspace::State {
     std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
     scene::MaterialVariantOptions                            material_variants;
     ContentBrowser                                           content;
+    bool                                                     content_action_available = false;
+    KeyBindings                                              keybindings;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;
 
     std::vector<std::size_t>                visible_objects, visible_logs;
+    ui::CollectionView                      outliner_model, reference_model, log_model;
     float                                   log_y = 0;
     std::wstring                            log_search, log_subsystem;
     std::vector<core::LogRecord>            logs;
@@ -353,10 +372,10 @@ struct Workspace::State {
     ui::PopupMenu                           popup_menu;
     bool                                    pending_viewport_focus = false;
     std::optional<Modal>                    modal;
+    std::string                             modal_invoker;
     std::shared_ptr<PreferencesView>        preferences_view;
     std::size_t                             unsaved_actions = 0;
-    std::optional<ui::Point>                splitter_start;
-    WorkspacePreferences                    before_split;
+    ui::ResizeGesture                       splitter_gesture;
 
     struct DragCard {
         ui::Point       point;
@@ -371,6 +390,7 @@ struct Workspace::State {
     std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> tab_drag_preview;
     std::function<bool(core::Point)>                                                            document_dock_target;
     std::function<void(ContentEntry const&, ui::Point, AssetDragPhase)>                         asset_drag_router;
+    std::function<void(std::optional<AssetEvent>)>                                              property_preview;
     std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)>              viewport_asset_target;
     std::function<void(std::optional<AssetEvent>)>                                              asset_hover;
     std::vector<AssetDropTarget>                                                                asset_drop_targets;

@@ -92,6 +92,9 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                               return preview_input_changed(database_->find(dependency), database->find(dependency));
                           }));
     if (changed) {
+        if (renderer_) {
+            renderer_->retry_pipelines();
+        }
         if (asset != asset_) {
             animation_.reset();
             animation_pending_ = false;
@@ -140,8 +143,14 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 dirty_ = true;
                 has_frame_ = false;
             }
-            renderer_->prepare(camera(),
-                               {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
+            renderer::FrameOptions const options{
+                .ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_};
+            renderer_->prepare(camera(), options);
+            auto const pipelines = renderer_->poll_pipelines(camera(), options);
+            pipelines_ready_ = pipelines.state == renderer::PipelinePreparation::State::Ready;
+            if (pipelines.state == renderer::PipelinePreparation::State::Failed) {
+                throw std::runtime_error(std::string(pipelines.detail));
+            }
         }
     } catch (std::exception const& error) {
         diagnostic_ = error.what();
@@ -386,7 +395,7 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        if ((dirty_ || overlay_dirty_) && renderer_->descriptor_binding() == descriptor_binding_) {
+        if (pipelines_ready_ && (dirty_ || overlay_dirty_) && renderer_->descriptor_binding() == descriptor_binding_) {
             std::optional<scene::Bounds> selection;
             if (selected_ && diagnostic_.empty()) {
                 if (!graph_.empty()) {

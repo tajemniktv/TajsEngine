@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -52,13 +54,33 @@ enum class Action : unsigned {
     DuplicateObject = 651,
     RenameObject = 652,
     UiGallery,
+    RetryViewportPipelines,
+    ContentActions,
+    DetachDocument,
+    RedockDocument,
 };
 
+enum class ShortcutScope { Workspace, Outliner, Viewport, Graph, Content };
+
+struct KeyChord {
+    unsigned key = 0;
+    bool     control = false;
+    bool     shift = false;
+    bool     alt = false;
+    bool operator==(KeyChord const&) const = default;
+};
+
+using KeyBindings = std::map<Action, std::optional<KeyChord>>;
+
 struct EditorCommand {
-    Action            action;
-    std::wstring_view label;
+    Action                  action;
+    std::string_view        id;
+    std::wstring_view       label;
+    wchar_t                 icon = 0;
+    ShortcutScope           scope = ShortcutScope::Workspace;
+    std::optional<KeyChord> shortcut{};
 };
 
 std::span<EditorCommand const> editor_commands();
-std::wstring command_menu_label(Action action);
+std::wstring command_menu_label(Action action, KeyBindings const& overrides = {}, std::wstring_view label = {});
 } // namespace tajs::editor

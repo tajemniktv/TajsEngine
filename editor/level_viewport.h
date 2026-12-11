@@ -7,9 +7,10 @@
 
 namespace tajs::editor {
 struct ViewportWork {
-    bool render = false;
-    bool refresh_overlay = false;
-    bool waiting_for_submission = false;
+    bool                          render = false;
+    bool                          refresh_overlay = false;
+    bool                          waiting_for_submission = false;
+    renderer::PipelinePreparation pipelines;
     // Actual scene or overlay demand, including work yielding this presentation to UI.
     bool pending = false;
 };
@@ -26,6 +27,9 @@ public:
     void stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                bool ray_queries);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
+    void set_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                          std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision);
+    void clear_edit_preview(std::uint64_t revision);
     void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                         std::unordered_set<scene::EntityId> hidden);
     void set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut = true);
@@ -76,6 +80,12 @@ public:
     [[nodiscard]] renderer::FramePlan const& frame_plan() const { return renderer_->frame_plan(); }
     void submitted(std::uint64_t submission) { submission_ = submission; }
     void invalidate_overlay() { overlay_dirty_ = true; }
+    void retry_pipelines() {
+        if (renderer_) {
+            renderer_->retry_pipelines();
+            dirty_ = true;
+        }
+    }
     void camera_moved();
     [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
 

@@ -9,6 +9,19 @@ implemented paths. Collider and script components can hold authored data.
 These facts do not imply an implemented physics engine, game scripting runtime,
 or independent Play lifecycle.
 
+The CPU navigation prototype under [#150](https://github.com/tajemniktv/TajsEngine/issues/150)
+bakes an in-memory query surface for one bounded Level area. Mesh colliders use
+fine triangles, including authored terrain cutouts and vertical wall spans.
+An explicit Collider takes precedence over shared Static Mesh collision, which
+honors the placement's collision-enabled flag. A 2.5D grid keeps separate floor
+heights when a column has headroom, applies slope and step limits, and blocks
+cells whose footprints overlap the padded bounds of box, sphere, and bounds
+colliders.
+Results are cell-center waypoints. The bake and its queries run without
+starting the editor, graphics or physics. This prototype approximates
+obstacles at the grid resolution and has no persisted navigation regions
+or runtime agent controller.
+
 ## Intended
 
 Runtime owns simulation time, live systems, and the lifetime of a Play instance

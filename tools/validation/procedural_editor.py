@@ -88,10 +88,10 @@ def main():
 
     cli("--project", project, "--init-project", "Procedural editor regression")
     # These diagnostics exercise editing rather than path accumulation or probes.
-    for key, value in [("lighting_transport", "composable"), ("ao_enabled", "false"),
-                       ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
-        cli("--project", project, "--set-render-setting", key, value)
-    execute("create-native-assets", [
+    for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
+                         ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
+        cli("--project", project, "--set-render-setting", key, setting)
+    created = execute("create-native-assets", [
         perform("command.600"), perform("create.entity.terrain"), *menu(101),
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
@@ -100,6 +100,8 @@ def main():
     ])
     records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
     terrain_path, terrain = next((path, item) for path, item in records if "terrain" in item["payload"])
+    terrain_row = next(node["id"] for node in created["Native terrain and sky created"]["nodes"]
+                       if node["id"].startswith("outliner.entity.") and node["label"] == "Terrain")
     sky_path, sky = next((path, item) for path, item in records if "sky" in item["payload"])
     assert terrain["payload"]["terrain"]["version"] == 2 and sky["payload"]["sky"]["version"] == 2
     assert sky["payload"]["sky"]["ozone_density"] == 1 and sky["payload"]["sky"]["multiple_scattering"] is True
@@ -183,17 +185,186 @@ def main():
         "snapshot\tReopened terrain and sky controls",
     ])
     assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
+    viewport = "viewport.image"
+
+    def sculpt_view():
+        return [f"click\t{terrain_row}\tright", perform("outliner.context.frame"),
+                perform("viewport.terrain.toggle"), value("viewport.terrain.toggle", "On")]
+
+    execute("viewport-sculpt", [
+        *open_asset(terrain_saved, show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.radius", "set-value", "2 m"),
+        perform("viewport.terrain.strength", "set-value", "0.5 m"),
+        "wait-state\tscene_frames\tge\t1", "remember\tbefore_stroke\tscene_frames",
+        pointer("down", .43, .5, viewport), pointer("move", .48, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", "wait-state\tscene_frames\tgt\t$before_stroke",
+        label(terrain_tab, terrain_saved["name"]), "snapshot\tPreview renders while the asset stays clean",
+        "key\tS\tctrl\thandled", "assert-state\tterrain_preview\teq\t1",
+        label(terrain_tab, terrain_saved["name"]),
+        pointer("move", 1.05, .5, viewport), pointer("move", .57, .5, viewport), pointer("up", .58, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.101"), label(terrain_tab, terrain_saved["name"]),
+        pointer("down", .45, .5, viewport), pointer("move", .47, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", "key\tEscape\t\thandled",
+        "wait-state\tterrain_preview\teq\t0", label(terrain_tab, terrain_saved["name"]),
+        pointer("down", .55, .5, viewport), pointer("move", .53, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", pointer("cancel", widget=viewport),
+        "wait-state\tterrain_preview\teq\t0", label(terrain_tab, terrain_saved["name"]),
+        "snapshot\tViewport release contributes one Undo step and cancellations leave it clean",
+    ])
+    viewport_source = read(terrain_path)["payload"]["terrain"]
+    viewport_bulk = project.parent / "Bulk" / (viewport_source["heights_f32le"]["sha256"] + ".bin")
+    assert sha256(viewport_bulk) == viewport_source["heights_f32le"]["sha256"]
+    viewport_heights = struct.unpack("<" + "f" * (33 * 25), viewport_bulk.read_bytes())
+    assert all(after >= before for before, after in zip(heights, viewport_heights))
+    changed = sum(after != before for before, after in zip(heights, viewport_heights))
+    assert changed >= 10, "Expected the viewport stroke to raise multiple authored samples"
+    reopened = terrain_path.read_bytes()
+    execute("reopen-viewport-sculpt", [
+        *sculpt_view(), "wait-state\tscene_frames\tge\t1",
+        *open_asset(read(terrain_path), show_content=True),
+        label(terrain_tab, terrain_saved["name"]), "snapshot\tSculpted terrain and placement reopen",
+    ])
+    assert terrain_path.read_bytes() == reopened
+    execute("cut-viewport-terrain", [
+        *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.4"), value("viewport.terrain.mode.4", "On"),
+        perform("viewport.terrain.radius", "set-value", "3 m"),
+        pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+        *open_asset(read(terrain_path)), perform("asset_inspector.terrain.bake"),
+        perform("modal.asset_value", "set-value", "Cave terrain mesh"), perform("modal.apply"), perform("command.101"),
+    ])
+    cutout_source = read(terrain_path)["payload"]["terrain"]
+    cutout_bulk = project.parent / "Bulk" / (cutout_source["cutout_cells_u8"]["sha256"] + ".bin")
+    assert cutout_source["version"] == 3 and cutout_source["heights_f32le"] == viewport_source["heights_f32le"]
+    assert sha256(cutout_bulk) == cutout_source["cutout_cells_u8"]["sha256"]
+    cutouts = cutout_bulk.read_bytes()
+    assert len(cutouts) == 32 * 24 and 10 < sum(cutouts) < len(cutouts) and set(cutouts) == {0, 1}
+    baked_path, baked = next((path, item) for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "Cave terrain mesh")
+    baked_bytes = baked_path.read_bytes()
+    assert "terrain" not in baked["payload"] and baked["id"] != terrain_saved["id"]
+    assert baked["payload"]["geometry"] == read(terrain_path)["payload"]["geometry"]
+    execute("fill-reopened-cutout", [
+        *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.5"), value("viewport.terrain.mode.5", "On"),
+        perform("viewport.terrain.radius", "set-value", "5 m"),
+        pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+    ])
+    assert read(terrain_path)["payload"]["terrain"] == viewport_source, "Fill must restore the surface without modifying heights"
+    assert baked_path.read_bytes() == baked_bytes, "Later terrain editing must preserve the baked Static Mesh"
+    execute("grade-viewport-terrain", [
+        *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.6"), value("viewport.terrain.mode.6", "On"),
+        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.strength", "set-value", "3 m"),
+        pointer("down", .43, .5, viewport), "assert-state\tterrain_preview\teq\t0",
+        pointer("move", .56, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+    ])
+    sloped = read(terrain_path)["payload"]["terrain"]
+    assert sloped["heights_f32le"] != viewport_source["heights_f32le"] and sloped["version"] == 2
+    execute("create-paint-material", [
+        perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
+        "click\tcontent.entries\tright", perform("content.asset_new.material"),
+        perform("modal.asset_value", "set-value", "Moss"), perform("modal.apply"), *menu(101),
+    ])
+    paint_material = next(item for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "Moss")
+    cli("--project", project, "--set-asset-property", paint_material["id"], "color", "0.12,0.44,0.16")
+    execute("paint-viewport-terrain", [
+        *open_asset(read(terrain_path), show_content=True),
+        perform("asset_inspector.terrain.paint_material"), perform(f"asset.choice.{paint_material['id']}"),
+        value("asset_inspector.terrain.paint_material", paint_material["name"]), perform("command.101"),
+        perform("document.tab.1"), *sculpt_view(),
+        perform("viewport.terrain.mode.7"), value("viewport.terrain.mode.7", "On"),
+        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.paint_strength", "set-value", "0.5"),
+        pointer("down", .43, .5, viewport), pointer("move", .56, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
+        label(terrain_tab, terrain_saved["name"] + " *"), perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+    ])
+    painted = read(terrain_path)
+    paint = painted["payload"]["paint"]
+    weight_bulk = project.parent / "Bulk" / (paint["weights_u8"]["sha256"] + ".bin")
+    assert paint["material"] == paint_material["id"] and (paint["columns"], paint["rows"]) == (33, 25)
+    assert sha256(weight_bulk) == paint["weights_u8"]["sha256"] and sum(bool(weight) for weight in weight_bulk.read_bytes()) > 10
+    assert painted["payload"]["terrain"] == sloped and baked_path.read_bytes() == baked_bytes
+    painted_bytes = terrain_path.read_bytes()
+    execute("reopen-painted-terrain", [
+        *open_asset(painted, show_content=True), value("asset_inspector.terrain.paint_material", paint_material["name"]),
+        perform("document.tab.1"), *sculpt_view(), "wait-state\tscene_frames\tge\t1",
+    ])
+    assert terrain_path.read_bytes() == painted_bytes
     assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Level"
     assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
+    plant_obj = run / "Plant.obj"
+    plant_obj.write_text("o Plant\nv -0.3 0 0\nv 0.3 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    cli("--project", project, "--import-asset", plant_obj)
+    plant = next(item for path in project.parent.rglob("*.tasset")
+                 if (item := read(path))["name"] == "Plant" and "geometry" in item["payload"])
+    foliage_brush = [
+        *sculpt_view(), perform("viewport.terrain.mode.8"), value("viewport.terrain.mode.8", "On"),
+        perform("viewport.terrain.foliage_mesh"), perform(f"asset.choice.{plant['id']}"),
+        value("viewport.terrain.foliage_mesh", plant["name"]),
+        perform("viewport.terrain.radius", "set-value", "3 m"), perform("viewport.terrain.foliage_spacing", "set-value", "2 m"),
+    ]
+    execute("place-level-foliage", [
+        *foliage_brush, pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", label("document.tab.1", "Main"),
+        pointer("up", .58, .5, viewport), label("document.tab.1", "Main *"),
+        perform("command.109"), label("document.tab.1", "Main"),
+        perform("command.110"), label("document.tab.1", "Main *"), perform("command.101"), label("document.tab.1", "Main"),
+    ])
+    foliage_bytes = level_path.read_bytes()
+    foliage = read(level_path)["settings"]["foliage"]
+    assert len(foliage) > 5 and len({placement["id"] for placement in foliage}) == len(foliage)
+    assert all(placement["mesh"] == plant["id"] for placement in foliage)
+    execute("reopen-level-foliage", [
+        *foliage_brush, "wait-state\tscene_frames\tge\t1",
+        pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport), pointer("up", .58, .5, viewport),
+        label("document.tab.1", "Main"), "snapshot\tRepainting does not duplicate existing foliage",
+    ])
+    assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
+    blank_source = run / "BlankBrush.tga"
+    blank_source.write_bytes(struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 2, 2, 32, 0x28) + b"\x00\x00\x00\xff" * 4)
+    cli("--project", project, "--import-asset", blank_source)
+    blank = next(item for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "BlankBrush")
+    execute("sculpt-with-brush-mask", [
+        *open_asset(painted, show_content=True), perform("document.tab.1"), *sculpt_view(),
+        value("viewport.terrain.brush_mask", "Round brush"), perform("viewport.terrain.brush_mask"),
+        perform(f"asset.choice.{blank['id']}"), value("viewport.terrain.brush_mask", blank["name"]),
+        pointer("down", .5, .5, viewport), pointer("move", .55, .5, viewport), pointer("up", .55, .5, viewport),
+        label(terrain_tab, terrain_saved["name"]), perform("viewport.terrain.brush_mask"), perform("asset.choice.round_brush"),
+        value("viewport.terrain.brush_mask", "Round brush"), pointer("down", .5, .5, viewport),
+        "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport), label(terrain_tab, terrain_saved["name"] + " *"),
+        perform("command.109"), label(terrain_tab, terrain_saved["name"]),
+    ])
+    assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
               "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
               "project": str(project), "phases": phases,
               "terrain": {"id": terrain_saved["id"], "chunks": 12, "source": source,
-                          "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)]},
+                          "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)],
+                          "viewport_source": viewport_source, "viewport_changed_samples": changed, "cut_cells": sum(cutouts),
+                          "slope_heights": sloped["heights_f32le"]["sha256"], "baked_mesh": baked["id"], "paint": paint},
               "sky": {"id": sky["id"], "source": sky_saved},
-              "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged": True}
+              "foliage": {"mesh": plant["id"], "instances": len(foliage), "level_owns_placements": True},
+              "unrelated_assets_unchanged": len(unrelated), "placement_level_unchanged_by_asset_edits": True}
     (run / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("PASS terrain: captured preview across frames, outside capture, one Undo/Redo, Escape/cancel, chunk/LOD edits, native reopen.", flush=True)
+    print("PASS viewport terrain: live preview, gap capture, one Undo/Redo, Escape/cancel, Level and asset reopen.", flush=True)
+    print("PASS terrain cutouts: live preview, one Undo/Redo, native save and fill after reopen.", flush=True)
+    print("PASS terrain baking: independent native Static Mesh retains the cutout geometry.", flush=True)
+    print("PASS slope: live preview between sampled heights, one Undo/Redo and native save.", flush=True)
+    print("PASS material painting: live preview, one Undo/Redo and material mask save/reopen.", flush=True)
+    print("PASS Level foliage: live preview, one Undo/Redo, durable placement and duplicate-free repaint.", flush=True)
+    print("PASS brush masks: project texture blocks sculpting, and selecting the round brush restores sculpting.", flush=True)
     print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
 
 

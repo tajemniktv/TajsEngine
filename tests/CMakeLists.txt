@@ -54,6 +54,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
     native/renderer/capture_report.cpp
+    native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
     native/renderer/directional_cascades.cpp
     native/renderer/frame_plan.cpp
@@ -86,6 +87,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/composition_instances.cpp
     native/scene/entity_duplication.cpp
     native/scene/material_variants.cpp
+    native/scene/navigation.cpp
     native/scene/native_scene.cpp
     native/scene/primitive_authoring.cpp
     native/scene/project_authoring_session.cpp
@@ -98,7 +100,11 @@ add_library(tajs_native_tests OBJECT
     native/ui/ui_composition.cpp
 )
 if(TAJS_INTERACTIVE_EDITOR_TESTS)
-    target_sources(tajs_native_tests PRIVATE native/graphics/frame_generation.cpp)
+    target_sources(tajs_native_tests PRIVATE
+        native/editor/workspace_input.cpp
+        native/graphics/frame_generation.cpp
+        native/ui/windows_automation.cpp
+    )
 endif()
 target_link_libraries(tajs_native_tests PRIVATE Tajs::Capture GTest::gtest tajs_exr_decoder)
 target_include_directories(tajs_native_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")

@@ -10,6 +10,9 @@
 namespace tajs::scene {
 struct RenderWorldSnapshot;
 }
+namespace tajs::assets {
+struct TerrainSource;
+}
 
 namespace tajs::editor {
 struct TransformGizmo {
@@ -59,4 +62,7 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
                            DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
 void draw_placement_outline(scene::RenderWorldSnapshot const& world, DirectX::XMFLOAT3 position, scene::Camera const& view,
                             DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
+void draw_terrain_brush(assets::TerrainSource const& source, DirectX::XMFLOAT4X4 const& transform, DirectX::XMFLOAT2 center, float radius,
+                        bool stroking, bool cutout_tool, scene::Camera const& camera, DirectX::XMFLOAT2 viewport,
+                        std::vector<renderer::OverlayTriangle>& triangles);
 } // namespace tajs::editor

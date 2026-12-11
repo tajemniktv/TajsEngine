@@ -27,7 +27,8 @@ std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph,
 ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden);
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
-                            float height, std::optional<unsigned>* primitive = nullptr);
+                            float height, std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,
+                            scene::EvaluatedStaticMeshSection const* edit_surface = nullptr, bool select_foliage = true);
 scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,
                             scene::EntityTransforms const& transforms, std::size_t entity);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,

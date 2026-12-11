@@ -317,7 +317,8 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 }
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                            float const width, float const height, std::optional<unsigned>* primitive) {
+                            float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
+                            scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {
     if (primitive) {
         primitive->reset();
     }
@@ -338,12 +339,18 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
             }
         }
     };
+    if (edit_surface) {
+        consider(edit_surface->id, section_hit(ray, *edit_surface, coverage), std::nullopt);
+    }
     for (auto const& section : world.sections) {
-        consider(section.id,
+        if ((edit_surface && section.id == edit_surface->id) || (!select_foliage && section.foliage_owner)) {
+            continue;
+        }
+        consider(section.foliage_owner ? section.foliage_owner : section.id,
                  section.mesh->topology == assets::MeshTopology::Triangles
                      ? section_hit(ray, section, coverage)
                      : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height),
-                 section.primitive);
+                 section.foliage_owner ? std::nullopt : std::optional{section.primitive});
     }
     for (auto const& light : world.lights) {
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};
@@ -351,6 +358,9 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
         if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
             consider(light.entity, std::max(distance, 0.0F), std::nullopt);
         }
+    }
+    if (selected && position) {
+        XMStoreFloat3(position, XMLoadFloat3(&ray.origin) + nearest * XMLoadFloat3(&ray.direction));
     }
     return selected;
 }

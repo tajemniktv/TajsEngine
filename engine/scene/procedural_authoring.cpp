@@ -1,10 +1,13 @@
 #include "engine/scene/procedural_authoring.h"
 
 #include "engine/core/units.h"
+#include "engine/platform/exr_image.h"
 #include "engine/platform/heightmap_image.h"
 #include "engine/scene/primitive_authoring.h"
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace tajs::scene {
@@ -91,48 +94,279 @@ assets::AssetId create_sky_asset(assets::AssetDatabase& database, std::string na
                            L"Environments");
 }
 
+namespace {
+AssetEditResult bake_terrain(assets::AssetDatabase& database, AssetEdit const& edit, assets::AssetRecord const& record,
+                             assets::StaticMeshAsset const& current) {
+    auto baked = current;
+    std::erase_if(baked.primitives, [](auto const& primitive) { return primitive.mesh->indices.empty(); });
+    if (baked.primitives.empty()) {
+        throw std::invalid_argument("Fill part of the terrain before baking its mesh.");
+    }
+    for (auto& primitive : baked.primitives) {
+        primitive.terrain_lods.reset();
+    }
+    baked.terrain.reset();
+    return {.selected = database.create(edit.value.value_or(record.name + " Mesh"), std::move(baked), record.folder)};
+}
+
+AssetEditResult set_paint_material(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
+    if (edit.reference == (current.paint ? current.paint->material : assets::AssetId{})) {
+        return {.selected = edit.asset, .changed = false};
+    }
+    auto next = current;
+    if (!edit.reference) {
+        next.paint.reset();
+    } else if (next.paint) {
+        next.paint->material = edit.reference;
+    } else {
+        next.paint.emplace(
+            assets::PaintedMeshSurface{.material = edit.reference, .columns = current.terrain->columns, .rows = current.terrain->rows});
+    }
+    database.replace(edit.asset, std::move(next));
+    return {.selected = edit.asset, .affects_world = true};
+}
+
+AssetEditResult import_paint_weights(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
+    if (!current.paint || !edit.value || edit.value->empty()) {
+        throw std::invalid_argument("Choose a paint material and a paint weight image to import.");
+    }
+    auto const                  path = std::filesystem::path(std::u8string(edit.value->begin(), edit.value->end()));
+    auto                        next = current;
+    auto&                       paint = *next.paint;
+    assets::TerrainSource const grid{.columns = paint.columns, .rows = paint.rows, .heights = {}};
+    auto const                  samples = assets::terrain_from_heightmap(grid, platform::read_heightmap_image(path));
+    std::vector<std::uint8_t>   weights(samples.heights.size());
+    std::ranges::transform(samples.heights, weights.begin(),
+                           [](float value) { return static_cast<std::uint8_t>(std::lround(255.F * std::clamp(value, 0.F, 1.F))); });
+    if (std::ranges::none_of(weights, [](auto weight) { return weight != 0U; })) {
+        weights.clear();
+    }
+    if (weights == paint.weights) {
+        return {.selected = edit.asset, .changed = false};
+    }
+    paint.weights = std::move(weights);
+    assets::rebuild_painted_mesh_mask(paint);
+    database.replace(edit.asset, std::move(next));
+    return {.selected = edit.asset, .affects_world = true};
+}
+
+AssetEditResult replace_terrain(assets::AssetDatabase& database, assets::AssetId id, assets::StaticMeshAsset const& current,
+                                assets::TerrainSource recipe) {
+    if (recipe == *current.terrain) {
+        return {.selected = id, .changed = false};
+    }
+    auto next = current;
+    assets::rebuild_terrain_geometry(next, std::move(recipe));
+    database.replace(id, std::move(next));
+    return {.selected = id, .affects_world = true};
+}
+
+AssetEditResult paint_terrain(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
+    if (!current.paint) {
+        throw std::invalid_argument("Choose a terrain paint material before painting.");
+    }
+    if (edit.terrain_stroke_source && edit.terrain_stroke_source.get() != &*current.terrain) {
+        throw std::invalid_argument("The terrain paint changed during this stroke.");
+    }
+    auto next = current;
+    if (!assets::paint_terrain_stroke(*next.paint, *current.terrain, *edit.terrain_brush, edit.terrain_stroke,
+                                      edit.terrain_stroke_breaks)) {
+        return {.selected = edit.asset, .changed = false};
+    }
+    database.replace(edit.asset, std::move(next));
+    return {.selected = edit.asset, .affects_world = true};
+}
+
+AssetEditResult edit_terrain_stroke(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
+    if (!edit.terrain_brush) {
+        throw std::invalid_argument("A terrain stroke requires brush settings.");
+    }
+    if (edit.terrain_stroke_source && *edit.terrain_stroke_source != *current.terrain) {
+        throw std::invalid_argument("The terrain changed during this stroke. Start a new stroke on the current heightfield.");
+    }
+    if (edit.terrain_brush->mode == assets::TerrainBrushMode::Paint || edit.terrain_brush->mode == assets::TerrainBrushMode::ErasePaint) {
+        return paint_terrain(database, edit, current);
+    }
+    auto recipe = *current.terrain;
+    if (edit.terrain_stroke.empty()) {
+        static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));
+    } else {
+        static_cast<void>(assets::sculpt_terrain_stroke(recipe, *edit.terrain_brush, edit.terrain_stroke, edit.terrain_stroke_breaks));
+    }
+    return replace_terrain(database, edit.asset, current, std::move(recipe));
+}
+
+AssetEditResult import_heightmap(assets::AssetDatabase& database, AssetEdit const& edit, assets::StaticMeshAsset const& current) {
+    if (!edit.value || edit.value->empty()) {
+        throw std::invalid_argument("Choose a heightmap image to import.");
+    }
+    auto const path = std::filesystem::path(std::u8string(edit.value->begin(), edit.value->end()));
+    return replace_terrain(database, edit.asset, current,
+                           assets::terrain_from_heightmap(*current.terrain, platform::read_heightmap_image(path)));
+}
+} // namespace
+
 AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit const& edit) {
     auto const* record = database.find(edit.asset);
     auto const* current = record ? record->get<assets::StaticMeshAsset>() : nullptr;
     if (!current || !current->terrain) {
         throw std::invalid_argument("Select a generated Terrain asset.");
     }
-    auto recipe = *current->terrain;
     switch (edit.operation) {
-        case AssetOperation::SetTerrainParameter:
-            terrain_parameter(recipe, edit.property, edit.value);
-            break;
+        case AssetOperation::BakeTerrainMesh:
+            return bake_terrain(database, edit, *record, *current);
+        case AssetOperation::SetTerrainPaintMaterial:
+            return set_paint_material(database, edit, *current);
+        case AssetOperation::ImportTerrainPaintWeights:
+            return import_paint_weights(database, edit, *current);
         case AssetOperation::SculptTerrain:
-            if (!edit.terrain_brush) {
-                throw std::invalid_argument("A terrain stroke requires brush settings.");
-            }
-            if (edit.terrain_stroke_source && *edit.terrain_stroke_source != recipe) {
-                throw std::invalid_argument("The terrain changed during this stroke. Start a new stroke on the current heightfield.");
-            }
-            if (edit.terrain_stroke.empty()) {
-                static_cast<void>(assets::sculpt_terrain(recipe, *edit.terrain_brush));
-            } else {
-                static_cast<void>(assets::sculpt_terrain_stroke(recipe, *edit.terrain_brush, edit.terrain_stroke));
-            }
-            break;
-        case AssetOperation::ImportTerrainHeightmap: {
-            if (!edit.value || edit.value->empty()) {
-                throw std::invalid_argument("Choose a heightmap image to import.");
-            }
-            auto const path = std::filesystem::path(std::u8string(edit.value->begin(), edit.value->end()));
-            recipe = assets::terrain_from_heightmap(recipe, platform::read_heightmap_image(path));
-            break;
+            return edit_terrain_stroke(database, edit, *current);
+        case AssetOperation::ImportTerrainHeightmap:
+            return import_heightmap(database, edit, *current);
+        case AssetOperation::SetTerrainParameter: {
+            auto recipe = *current->terrain;
+            terrain_parameter(recipe, edit.property, edit.value);
+            return replace_terrain(database, edit.asset, *current, std::move(recipe));
         }
         default:
             throw std::logic_error("Unexpected terrain authoring operation.");
     }
-    if (recipe == *current->terrain) {
-        return {.selected = edit.asset, .changed = false};
+}
+
+void export_terrain_heightmap(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
+    auto const* record = database.find(asset);
+    auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!mesh || !mesh->terrain) {
+        throw std::invalid_argument("Select a generated Terrain asset.");
     }
-    auto next = *current;
-    assets::rebuild_terrain_geometry(next, std::move(recipe));
-    database.replace(edit.asset, std::move(next));
-    return {.selected = edit.asset, .affects_world = true};
+    auto const& source = *mesh->terrain;
+    auto const  flat =
+        source.heights.empty() ? std::vector<float>(static_cast<std::size_t>(source.columns) * source.rows) : std::vector<float>{};
+    auto const& samples = source.heights.empty() ? flat : source.heights;
+    platform::write_scalar_exr(path, {.width = source.columns, .height = source.rows}, samples);
+}
+
+void export_terrain_paint_weights(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
+    auto const* record = database.find(asset);
+    auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!mesh || !mesh->terrain || !mesh->paint) {
+        throw std::invalid_argument("Choose a terrain with a paint material.");
+    }
+    auto const&        paint = *mesh->paint;
+    std::vector<float> samples(static_cast<std::size_t>(paint.columns) * paint.rows);
+    std::ranges::transform(paint.weights, samples.begin(), [](auto weight) { return static_cast<float>(weight) / 255.F; });
+    platform::write_scalar_exr(path, {.width = paint.columns, .height = paint.rows}, samples);
+}
+
+namespace {
+bool matches_foliage(TerrainFoliageStroke const& stroke, TerrainFoliageInstance const& instance) {
+    return instance.terrain == stroke.terrain && instance.mesh == stroke.mesh;
+}
+
+bool inside_foliage_dab(assets::TerrainStrokePoint dab, float x, float z, double radius_squared) {
+    double const dx = static_cast<double>(x) - dab[0], dz = static_cast<double>(z) - dab[1];
+    return dx * dx + dz * dz < radius_squared;
+}
+
+// A cell hash keeps authored positions and rotations independent of stroke order.
+float foliage_cell_fraction(std::uint64_t state) {
+    state = (state ^ (state >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    state = (state ^ (state >> 27U)) * 0x94D049BB133111EBULL;
+    return static_cast<float>((state ^ (state >> 31U)) >> 40U) / 16'777'216.F;
+}
+
+std::vector<TerrainFoliageInstance> scatter_foliage(std::span<TerrainFoliageInstance const> existing, assets::TerrainSource const& source,
+                                                    TerrainFoliageStroke const& stroke, std::span<assets::TerrainStrokePoint const> dabs) {
+    std::set<assets::TerrainStrokePoint> occupied;
+    for (auto const& instance : existing) {
+        if (matches_foliage(stroke, instance)) {
+            occupied.insert({instance.x_m, instance.z_m});
+        }
+    }
+    auto const range = [&](float centre, float extent) -> std::pair<int, int> {
+        double const low = std::max(-.5 * extent, static_cast<double>(centre) - stroke.radius_m);
+        double const high = std::min(.5 * extent, static_cast<double>(centre) + stroke.radius_m);
+        if (low > high) {
+            return {1, 0};
+        }
+        return {static_cast<int>(std::floor(low / stroke.spacing_m - .25)), static_cast<int>(std::ceil(high / stroke.spacing_m + .25))};
+    };
+    auto const                          radius_squared = static_cast<double>(stroke.radius_m) * stroke.radius_m;
+    std::vector<TerrainFoliageInstance> added;
+    auto const                          add_cell = [&](assets::TerrainStrokePoint dab, int row, int column) {
+        auto const  key = ((static_cast<std::uint64_t>(static_cast<std::uint32_t>(row)) << 32U) | static_cast<std::uint32_t>(column)) ^
+                          stroke.mesh.low ^ stroke.terrain;
+        float const x = (static_cast<float>(column) + (foliage_cell_fraction(key ^ 1U) - .5F) * .5F) * stroke.spacing_m;
+        float const z = (static_cast<float>(row) + (foliage_cell_fraction(key ^ 2U) - .5F) * .5F) * stroke.spacing_m;
+        if (!inside_foliage_dab(dab, x, z, radius_squared) || !assets::terrain_surface_height(source, x, z) ||
+            !occupied.insert({x, z}).second) {
+            return;
+        }
+        if (existing.size() + added.size() >= maximum_level_foliage) {
+            throw std::invalid_argument("The Level has reached its foliage instance limit.");
+        }
+        added.push_back({.terrain = stroke.terrain,
+                         .mesh = stroke.mesh,
+                         .x_m = x,
+                         .z_m = z,
+                         .yaw = foliage_cell_fraction(key ^ 3U) * DirectX::XM_2PI,
+                         .scale = .8F + .4F * foliage_cell_fraction(key ^ 4U)});
+    };
+    std::uint64_t work = 0;
+    for (auto const dab : dabs) {
+        auto const [left, right] = range(dab[0], source.width_m);
+        auto const [top, bottom] = range(dab[1], source.depth_m);
+        work += static_cast<std::uint64_t>(right - left + 1) * static_cast<std::uint64_t>(bottom - top + 1);
+        if (work > 4'000'000U) {
+            throw std::invalid_argument("This foliage stroke covers too many cells. Use shorter strokes or more spacing.");
+        }
+        for (int row = top; row <= bottom; ++row) {
+            for (int column = left; column <= right; ++column) {
+                add_cell(dab, row, column);
+            }
+        }
+    }
+    return added;
+}
+} // namespace
+
+bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+    auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
+    auto const* terrain_record = placement ? database.find(placement->mesh) : nullptr;
+    auto const* ground = terrain_record ? terrain_record->get<assets::StaticMeshAsset>() : nullptr;
+    auto const* flora_record = database.find(stroke.mesh);
+    auto const* flora = flora_record ? flora_record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!ground || !ground->terrain || !flora || flora->terrain || stroke.terrain >= first_composition_entity_id) {
+        throw std::invalid_argument("Foliage needs a terrain placed in the Level and a regular static mesh to paint.");
+    }
+    if (!(stroke.spacing_m >= .25F && stroke.spacing_m <= 100'000.F)) {
+        throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+    }
+    auto const& source = *ground->terrain;
+    auto const  dabs = assets::terrain_stroke_dabs(source, {.radius_m = stroke.radius_m}, stroke.points, stroke.breaks);
+    if (stroke.erase) {
+        auto const radius_squared = static_cast<double>(stroke.radius_m) * stroke.radius_m;
+        return std::erase_if(document.foliage, [&](auto const& instance) {
+                   return matches_foliage(stroke, instance) && std::ranges::any_of(dabs, [&](auto const& dab) {
+                              return inside_foliage_dab(dab, instance.x_m, instance.z_m, radius_squared);
+                          });
+               }) != 0;
+    }
+    auto added = scatter_foliage(document.foliage, source, stroke, dabs);
+    if (added.empty()) {
+        return false;
+    }
+    if (added.size() > first_composition_entity_id - document.next_entity_id) {
+        throw std::overflow_error("The Level has exhausted its entity identities.");
+    }
+    std::ranges::sort(added,
+                      [](auto const& left, auto const& right) { return std::pair{left.z_m, left.x_m} < std::pair{right.z_m, right.x_m}; });
+    document.foliage.reserve(document.foliage.size() + added.size());
+    for (auto& instance : added) {
+        instance.id = allocate_entity_id(document);
+        document.foliage.push_back(std::move(instance));
+    }
+    return true;
 }
 
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit) {

@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/popup_menu.h"
 #include "engine/ui/glyph_atlas.h"
 #include "engine/ui/tajs_ui.h"
@@ -548,3 +549,172 @@ TEST(UiRetainedCore, PopupSearchAndTabOverflow) { popup_search_and_tab_overflow(
 TEST(UiRetainedCore, HitTestUsesVisibleDropSurface) { hit_test_uses_visible_drop_surface(); }
 
 TEST(UiRetainedCore, DockTabDrag) { dock_tab_drag(); }
+
+TEST(UiRetainedCore, ClickCaptureRespectsClippingAndReleaseButton) {
+    Tree   tree;
+    Widget root = node("root");
+    auto&  clip = root.add(node("clip", {0, 0, 50, 50}));
+    clip.clip_children = true;
+    auto& button = clip.add(node("button", {0, 0, 100, 40}));
+    int   single = 0, twice = 0;
+    bind_clickable(button, [&](InputEvent const&) { ++single; }, {}, [&](InputEvent const&) { ++twice; });
+    auto& decoration = root.add(node("decoration", {0, 0, 35, 40}));
+    decoration.pointer_passthrough = true;
+    decoration.on_input = [](Widget&, InputEvent const&) { return InputReply::Handled; };
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 120, 80});
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 20, 20, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 20, 20, PointerButton::Right)));
+    ASSERT_TRUE(tree.captured());
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 75, 20, PointerButton::Left)));
+    EXPECT_EQ(single, 0);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerDown, .position = {20, 20}, .button = PointerButton::Left, .clicks = 2}));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 20, 20, PointerButton::Left)));
+    EXPECT_EQ(twice, 1);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 32, .repeat = true}));
+    EXPECT_EQ(single, 0);
+    EXPECT_FALSE(tree.dispatch({.type = InputType::FocusLost}));
+    EXPECT_EQ(tree.focused(), nullptr);
+    tree.dispatch({.type = InputType::FocusGained});
+    ASSERT_TRUE(tree.focused());
+    EXPECT_EQ(tree.focused()->id, "button");
+}
+
+TEST(UiRetainedCore, NestedHorizontalScrollPassesRemainderToItsAncestor) {
+    Tree     tree;
+    Controls controls(tree, {}, [](bool) {});
+    float    outer_offset = 0, inner_offset = 0;
+    Widget   root = node("root");
+    auto&    outer = root.add(node("outer", {0, 0, 160, 80}));
+    controls.bind_scroll_region(outer, outer_offset, 300, Axis::Horizontal);
+    auto& inner = outer.add(node("inner", {10, 0, 100, 80}));
+    controls.bind_scroll_region(inner, inner_offset, 130, Axis::Horizontal);
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 200, 80});
+    EXPECT_TRUE(tree.dispatch({.type = InputType::Wheel, .position = {20, 30}, .wheel_horizontal = 1}));
+    EXPECT_FLOAT_EQ(inner_offset, 30);
+    EXPECT_FLOAT_EQ(outer_offset, 12);
+    EXPECT_TRUE(tree.perform("outer", Action::SetScrollPercent, L"50 -1"));
+    EXPECT_FLOAT_EQ(outer_offset, 70);
+}
+
+TEST(UiRetainedCore, StableSelectionKeepsTheRangeAnchorAcrossOrderingChanges) {
+    Selection<int>   selection;
+    std::array const order{1, 2, 3, 4};
+    selection.change(2, order, SelectionChange::Replace);
+    selection.change(4, order, SelectionChange::Extend);
+    std::array const filtered{4, 2, 1};
+    selection.change(1, filtered, SelectionChange::Extend);
+    std::array const expected{2, 1};
+    EXPECT_TRUE(std::ranges::equal(selection.items(), expected));
+    selection.reconcile([](int id) { return id != 2; });
+    EXPECT_EQ(selection.current(), 1);
+    ASSERT_EQ(selection.items().size(), 1U);
+    EXPECT_EQ(selection.items().front(), 1);
+}
+
+TEST(UiRetainedCore, VirtualCollectionPublishesChildrenInModelOrder) {
+    CollectionView model;
+    float          offset = 0;
+    model.update({{"row.0", L"First", {}}, {"row.1", L"Second", {}}, {"row.2", L"Third", {}}}, 1, 25, 25, offset);
+    auto  root = node("root");
+    auto& rows = root.add(node("rows", {0, 0, 100, 25}));
+    rows.add(node("row.1", {0, 0, 100, 25}));
+    bind_virtual_items(
+        rows, model, {.begin = 1, .end = 2},
+        [&](std::size_t index) {
+            return SemanticNode{.id = model.items()[index].id,
+                                .parent_id = "rows",
+                                .role = Role::ListItem,
+                                .label = model.items()[index].label,
+                                .value = {},
+                                .bounds = {},
+                                .enabled = true,
+                                .focused = false,
+                                .actions = {},
+                                .capabilities = {}};
+        },
+        [](std::size_t, Action) { return false; });
+    Tree tree;
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 100, 25});
+    auto const semantic = tree.semantics();
+    ASSERT_EQ(semantic.size(), 5U);
+    EXPECT_EQ(semantic[2].id, "row.0");
+    EXPECT_TRUE(semantic[2].bounds.empty());
+    EXPECT_EQ(semantic[3].id, "row.1");
+    EXPECT_FALSE(semantic[3].bounds.empty());
+    EXPECT_EQ(semantic[4].id, "row.2");
+    EXPECT_TRUE(semantic[4].bounds.empty());
+    model.update({}, 1, 25, 25, offset);
+    EXPECT_EQ(tree.semantics().size(), 3U);
+}
+
+TEST(UiRetainedCore, TableLayoutRejectsUnavailableColumns) {
+    auto             table = node("table");
+    auto             header = node("header");
+    std::array const columns{TableColumn{.id = "empty", .title = L"Empty", .weight = 0}};
+    auto const       layout =
+        bind_table(table, header, columns, 1, 150, [](TableColumn const& column, Rect bounds) { return node(column.id, bounds); });
+    EXPECT_TRUE(layout.cell(0, 0, 25).empty());
+    EXPECT_TRUE(layout.cell(std::numeric_limits<std::size_t>::max(), 0, 25).empty());
+}
+
+TEST(UiRetainedCore, ResizeAtBoundDoesNotCommit) {
+    float         size = 10;
+    unsigned      commits = 0;
+    ResizeGesture resize;
+    Tree          tree;
+    auto          root = node("root");
+    auto&         grip = root.add(node("resize", {0, 0, 25, 25}));
+    bind_resize(
+        grip, resize, {.axis = Axis::Horizontal, .minimum = 10, .maximum = 20, .step = 5}, [&] { return size; },
+        [&](float value) { size = value; }, [&] { ++commits; });
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 100, 25});
+    ASSERT_TRUE(tree.focus("resize"));
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 0x25}));
+    EXPECT_EQ(commits, 0U);
+    EXPECT_TRUE(tree.dispatch({.type = InputType::KeyDown, .key = 0x27}));
+    EXPECT_FLOAT_EQ(size, 15);
+    EXPECT_EQ(commits, 1U);
+    EXPECT_TRUE(tree.perform("resize", Action::SetValue, L"15"));
+    EXPECT_EQ(commits, 1U);
+}
+
+TEST(UiRetainedCore, NumericScrubFineAdjustmentSurvivesRebuildAndCancels) {
+    Tree                        tree;
+    Controls                    controls(tree, {}, [](bool) {});
+    std::optional<std::wstring> preview;
+    std::vector<std::wstring>   commits;
+    auto const                  build = [&](std::wstring const& value) {
+        auto  root = node("root");
+        auto& field = root.add(node("number", {0, 0, 100, 25}));
+        controls.bind_numeric(
+            field, value, {.step = .5}, [&](std::wstring edit) { commits.push_back(std::move(edit)); },
+            [&](std::optional<std::wstring> edit) { preview = std::move(edit); });
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 100, 100});
+    };
+
+    build(L"-20");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 10, 10, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerMove, 30, 10)));
+    EXPECT_EQ(preview, L"-10");
+    build(L"-20");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerMove, .position = {30, 10}, .shift = true}));
+    EXPECT_EQ(preview, L"-10");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerMove, .position = {50, 10}, .shift = true}));
+    EXPECT_EQ(preview, L"-9");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerUp, 50, 10, PointerButton::Left)));
+    EXPECT_FALSE(preview);
+    EXPECT_EQ(commits, std::vector<std::wstring>{L"-9"});
+
+    build(L"-9");
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerDown, 20, 10, PointerButton::Left)));
+    EXPECT_TRUE(tree.dispatch(mouse(InputType::PointerMove, 40, 10)));
+    EXPECT_EQ(preview, L"1");
+    EXPECT_TRUE(tree.dispatch({.type = InputType::PointerCancel}));
+    EXPECT_FALSE(preview);
+    EXPECT_EQ(commits, std::vector<std::wstring>{L"-9"});
+}

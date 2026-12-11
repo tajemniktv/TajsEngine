@@ -27,9 +27,14 @@ The card beside the pointer shows the dragged tab or asset and the action availa
 
 Closing a dirty document prompts for **Save**, **Discard**, or **Cancel**. A failed save keeps the document open. Discard restores its saved state or removes an unsaved document, provided the other drafts stay valid. Closing the final document leaves an empty workspace. Leaving the project prompts separately for all pending changes.
 
-Launching the editor without a project opens an untitled Level. Save it to create a project descriptor and its first Level under `Content/Levels`.
+Launch with `--editor` to start with an untitled Level. The first save creates a project descriptor and a Level under `Content/Levels` while keeping the current view, selection, and Undo and Redo history.
+
+If the startup Level is missing, open a saved Level from Content or create and save a new one. Use the Level's **Set as Startup Level** action in Content to select it for future opens.
 
 ## Commands and selection
+
+**Settings → Editor → Keybinds** lists the default and effective shortcut for each action. Search by action or scope. Choose the effective shortcut to capture a replacement, use Clear to unbind it, or use Reset to restore its default. Apply writes personal preferences. Conflicts in overlapping scopes are shown before a replacement takes effect.
+
 
 `editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Shortcuts, menus, semantic widget actions, and native window commands enter the same ordered command queue. Commands carry their document or view target. The host resolves the target before mutating drafts through the project authoring session.
 
@@ -39,7 +44,7 @@ While a text field has focus, Ctrl+Z and Ctrl+Y edit its buffer. Outside text in
 
 The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), **Scale** (**T**) or **Combined** (**U**). In Combined, drag a line to move, a ring to rotate or an endpoint to scale. The Move and Combined center handles translate in the selected XZ plane. The Scale center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
 
-Details exposes parent-local position, XYZ rotation in degrees, and entity scale. These transforms place the entity's components and affect descendants. Cameras, spotlights and directional lights aim along their entity's local +Z axis. Put a component on its own child entity when it needs an independent pose or scale. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
+Details exposes parent-local position, XYZ rotation in degrees, and entity scale. Drag a numeric field horizontally to preview a change, and hold Shift for fine adjustment. Release to record one undo step. Escape or lost capture restores the previous value. Click for exact text entry. These transforms place the entity's components and affect descendants. Cameras, spotlights and directional lights aim along their entity's local +Z axis. Put a component on its own child entity when it needs an independent pose or scale. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
 
 Viewport navigation and camera bookmarks belong to the Level view. Activating a Camera changes the authored Level camera used for offscreen captures. **Look through camera** copies the selected Camera's current view to the viewport. **Align camera to viewport** edits the selected Camera entity's transform and keeps its authored lens settings.
 
@@ -137,5 +142,9 @@ there is no separate asset editing mode in Level Details.
 The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 
 For externally collected screenshot evidence, follow `snapshot LABEL` with `wait-file PATH`. The script continues the normal event loop while waiting for a regular acknowledgment file, polling at 16 ms intervals with a 30-second timeout. The external collector must use a fresh path for each checkpoint and create the acknowledgment only after the verified image has been saved. This prevents subsequent scripted actions or shutdown from racing the screenshot.
+
+Run `python tools/validation/explore_editor.py <TajsEngine.exe> --artifacts <new-directory>` to explore a model import, placement, edit, save, reopen, and native tab rehosting. Use an idle Windows desktop with room for two editor windows. The runner creates a project and profile for each pass, scopes input to windows owned by the launched editor, and stops on ambiguous controls, loss of foreground ownership, repeated no-progress, or a time or action limit. Its report links to the executable and fixture hashes, Windows UI Automation observations, action trace, and verified client screenshots.
+
+The default comparison uses UI Automation Invoke and Value where available in one pass, and native mouse and keyboard in the other, starting with an already open file picker. In both passes the tool reads the semantic tree before choosing the next action. Native input covers the stock file picker, viewport placement in the native pass, and tab dragging and keyboard routing in both passes. The prototype uses the existing desktop provider and input driver. Keep deterministic regressions in the script and CTest workflows.
 
 Mixed-DPI hosting requires a desktop with differently scaled displays. The native drag workflow covers the active display's scale and Windows capture and focus routing.

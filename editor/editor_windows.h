@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/workspace.h"
+#include "editor/native_ui_host.h"
 #include "engine/graphics/presentation/swap_chain.h"
 #include "engine/platform/window.h"
 #include "engine/platform/drag_preview.h"
@@ -34,7 +35,7 @@ struct FrameGenerationPresentation {
     ID3D12Resource*                overlay = nullptr;
 };
 
-class EditorWindow {
+class EditorWindow : public NativeUiHost {
 public:
     using Clock = std::chrono::steady_clock;
 
@@ -47,30 +48,26 @@ public:
                  ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync,
                  bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation = nullptr);
 
-    WindowRole const                     role;
-    HostId const                         host;
-    platform::Window                     window;
-    Workspace                            workspace;
-    ui::UiAutomation                     automation;
-    std::unique_ptr<graphics::SwapChain> surface;
-    std::uint64_t                        submission = 0;
-    Clock::time_point                    next_frame{}, last_present{};
-    HANDLE                               ready_event = nullptr;
-    double                               present_seconds = 0.0;
-    bool                                 viewport_pending = false;
-    bool                                 viewport_waits_for_ui = false;
-    bool                                 dirty = true;
-    bool                                 closing = false;
-    std::optional<DockPanel>             panel;
-    HostId                               panel_source = main_document_host;
-    renderer::RenderDiagnosticContext    diagnostic_context;
-    std::uint64_t                        scene_renderer_id = 0;
-    std::uint64_t                        scene_image_id = 0;
-    std::uint64_t                        last_presented_image_id = 0;
+    WindowRole const                  role;
+    HostId const                      host;
+    Workspace                         workspace;
+    std::uint64_t                     submission = 0;
+    Clock::time_point                 next_frame{}, last_present{};
+    HANDLE                            ready_event = nullptr;
+    double                            present_seconds = 0.0;
+    bool                              viewport_pending = false;
+    bool                              viewport_waits_for_ui = false;
+    bool                              dirty = true;
+    bool                              closing = false;
+    std::optional<DockPanel>          panel;
+    HostId                            panel_source = main_document_host;
+    renderer::RenderDiagnosticContext diagnostic_context;
+    std::uint64_t                     scene_renderer_id = 0;
+    std::uint64_t                     scene_image_id = 0;
+    std::uint64_t                     last_presented_image_id = 0;
 
 private:
     friend class EditorWindows;
-    [[nodiscard]] ui::Point dip_point(POINT point) const;
     unsigned    frame_limit_ = 0;
     std::string frame_generation_diagnostic_;
 };

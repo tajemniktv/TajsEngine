@@ -45,6 +45,7 @@ enum class InputType {
 };
 
 enum class PointerButton { None, Left, Right, Middle, Back, Forward };
+enum class Cursor { Arrow, Text, Hand, ResizeHorizontal, ResizeVertical, Grab, DropAllowed, DropDenied };
 
 struct InputEvent {
     InputType         type;
@@ -59,6 +60,8 @@ struct InputEvent {
     unsigned          clicks = 1;
     std::wstring_view text{};
     std::size_t       composition_caret = 0;
+    float             wheel_horizontal = 0; // Positive toward the right.
+    bool              repeat = false;
 };
 
 } // namespace tajs::core

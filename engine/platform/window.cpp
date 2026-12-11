@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -21,6 +22,7 @@
 
 namespace tajs::platform {
 namespace {
+std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename);
 constexpr auto class_name = L"TajsEngineEditor";
 constexpr auto native_level_filter = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
 constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
@@ -242,6 +244,37 @@ void Window::set_shortcuts(std::span<ACCEL> shortcuts) {
     destroy_shortcuts(std::exchange(shortcuts_, next));
 }
 
+void Window::set_ui_cursor(core::Cursor cursor) {
+    ui_cursor_ = cursor;
+    wchar_t const* resource = IDC_ARROW;
+    switch (cursor) {
+        case core::Cursor::Arrow:
+            break;
+        case core::Cursor::Text:
+            resource = IDC_IBEAM;
+            break;
+        case core::Cursor::Hand:
+        case core::Cursor::DropAllowed:
+            resource = IDC_HAND;
+            break;
+        case core::Cursor::ResizeHorizontal:
+            resource = IDC_SIZEWE;
+            break;
+        case core::Cursor::ResizeVertical:
+            resource = IDC_SIZENS;
+            break;
+        case core::Cursor::Grab:
+            resource = IDC_SIZEALL;
+            break;
+        case core::Cursor::DropDenied:
+            resource = IDC_NO;
+            break;
+    }
+    if (!looking_ && !dragging_) {
+        SetCursor(LoadCursorW(nullptr, resource));
+    }
+}
+
 bool Window::poll() const {
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
@@ -312,6 +345,9 @@ std::filesystem::path Window::select_mesh_asset() const { return file_dialog(fal
 
 std::filesystem::path Window::select_material_texture() const { return file_dialog(false, texture_filter, nullptr, {}); }
 std::filesystem::path Window::select_heightmap() const { return file_dialog(false, heightmap_filter, nullptr, {}); }
+std::filesystem::path Window::select_exr_destination(std::wstring const& filename) const {
+    return file_dialog(true, L"OpenEXR image (*.exr)\0*.exr\0", L"exr", filename);
+}
 
 void Window::wait_for_events(DWORD const timeout) { wait_for_window_messages(timeout); }
 
@@ -320,7 +356,7 @@ std::filesystem::path Window::select_level_destination(std::wstring const& filen
 }
 
 std::filesystem::path Window::select_project_destination(std::wstring const& filename) const {
-    return file_dialog(true, native_project_filter, L"tproject", filename);
+    return select_project_descriptor(window_, true, filename);
 }
 
 std::filesystem::path Window::select_environment() const { return file_dialog(false, environment_filter, L"hdr", {}); }
@@ -343,11 +379,53 @@ void Window::set_file_drop_handler(FileDrop handler) {
 
 std::filesystem::path Window::file_dialog(bool const save, wchar_t const* filter, wchar_t const* extension,
                                           std::wstring const& filename) const {
+    return pick_file(window_, save, filter, extension, filename);
+}
+
+std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename) {
+    return pick_file(owner, save, native_project_filter, L"tproject", filename);
+}
+
+std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height, std::span<DialogControl const> controls) {
+    std::vector<WORD> words;
+    auto const        append_dword = [&](DWORD value) {
+        words.push_back(LOWORD(value));
+        words.push_back(HIWORD(value));
+    };
+    auto const append_text = [&](std::wstring_view text) {
+        words.insert(words.end(), text.begin(), text.end());
+        words.push_back(0);
+    };
+    // DLGTEMPLATE header, then menu, predefined dialog class, title and font.
+    append_dword(style | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION);
+    append_dword(0);
+    words.insert(words.end(), {static_cast<WORD>(controls.size()), 0, 0, width, height, 0, 0});
+    append_text(title);
+    words.push_back(9);
+    append_text(L"Segoe UI");
+    for (auto const& control : controls) {
+        if (words.size() % 2 != 0)
+            words.push_back(0);
+        append_dword(control.style | WS_CHILD | WS_VISIBLE);
+        append_dword(0);
+        words.insert(words.end(),
+                     {control.x, control.y, control.width, control.height, control.id, 0xFFFF, static_cast<WORD>(control.type)});
+        append_text(control.title);
+        words.push_back(0);
+    }
+    // Each DLGITEMTEMPLATE and the buffer itself must be DWORD-aligned.
+    std::vector<DWORD> bytes((words.size() + 1) / 2);
+    std::memcpy(bytes.data(), words.data(), words.size() * sizeof(WORD));
+    return bytes;
+}
+
+namespace {
+std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) {
     std::array<wchar_t, 32'768U> buffer{};
     static_cast<void>(std::copy_n(filename.begin(), std::min(filename.size(), buffer.size() - 1U), buffer.begin()));
     OPENFILENAMEW options{};
     options.lStructSize = static_cast<DWORD>(sizeof(options));
-    options.hwndOwner = window_;
+    options.hwndOwner = owner;
     options.lpstrFilter = filter;
     options.nFilterIndex = 1U;
     options.lpstrFile = buffer.data();
@@ -363,6 +441,7 @@ std::filesystem::path Window::file_dialog(bool const save, wchar_t const* filter
     }
     return {};
 }
+} // namespace
 
 LRESULT CALLBACK Window::procedure(HWND hwnd, UINT const message, WPARAM const wparam, LPARAM const lparam) {
     if (message == WM_NCCREATE) {
@@ -665,6 +744,15 @@ void Window::cancel_pointer_interaction() {
     release_pointer_capture(window_);
 }
 
+void Window::suspend_scene_input() {
+    if (looking_ || dragging_) {
+        cancel_pointer_interaction();
+    }
+    pressed_.fill(false);
+    pointer_events_.clear();
+    mouse_delta_ = {};
+}
+
 void Window::cancel_window_move() {
     if (std::exchange(moving_window_, false) && move_preview_) {
         move_preview_(std::nullopt);
@@ -673,7 +761,7 @@ void Window::cancel_window_move() {
 
 std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
     POINT window_point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-    if (message == WM_MOUSEWHEEL && ScreenToClient(window_, &window_point) == FALSE) {
+    if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) && ScreenToClient(window_, &window_point) == FALSE) {
         return std::nullopt;
     }
     POINT const point{.x = window_point.x - scene_region_.left, .y = window_point.y - scene_region_.top};
@@ -695,10 +783,16 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         event.alt = alt;
         event.clicks = clicks;
         if (type == core::InputType::Wheel) {
-            event.wheel = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
+            auto const delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
+            if (message == WM_MOUSEHWHEEL) {
+                event.wheel_horizontal = delta;
+            } else {
+                event.wheel = delta;
+            }
         }
         if (type == core::InputType::KeyDown || type == core::InputType::KeyUp) {
             event.key = static_cast<unsigned>(wparam);
+            event.repeat = (lparam & (1LL << 30)) != 0;
         }
         if (type == core::InputType::Text) {
             event.character = static_cast<wchar_t>(wparam);
@@ -777,6 +871,10 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
                 static_cast<void>(SetCursor(nullptr));
                 return TRUE;
             }
+            if (LOWORD(lparam) == HTCLIENT && ui_cursor_ != core::Cursor::Arrow && !dragging_) {
+                set_ui_cursor(ui_cursor_);
+                return TRUE;
+            }
             return std::nullopt;
         case WM_KEYDOWN:
             if (wparam == VK_ESCAPE) {
@@ -793,8 +891,10 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             }
             return 0;
         case WM_SYSKEYDOWN:
-            // Windows can deliver F10 as a system key even without Alt.
-            if (wparam == VK_F10 && shift && !control && !alt && route(KeyDown)) {
+            if (alt && (wparam == VK_F4 || wparam == VK_SPACE || wparam == VK_TAB || wparam == VK_ESCAPE)) {
+                return std::nullopt;
+            }
+            if (!ime_composing_ && route(KeyDown)) {
                 return 0;
             }
             return std::nullopt;
@@ -829,6 +929,7 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             ime_composing_ = false;
             return ui_input_ && ui_input_({.type = CompositionEnd, .position = {}}) ? std::optional<LRESULT>{0} : std::nullopt;
         case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
             route(Wheel);
             return 0;
         case WM_XBUTTONDOWN:
@@ -840,11 +941,19 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             track_mouse_ = false;
             route(PointerLeave);
             return 0;
+        case WM_RBUTTONDBLCLK:
         case WM_RBUTTONDOWN:
-            if (!dragging_ && !looking_ && !route(PointerDown, Right) && over_scene()) {
+            if (!dragging_ && !looking_ && !route(PointerDown, Right, message == WM_RBUTTONDBLCLK ? 2U : 1U) && over_scene()) {
                 focus_scene();
                 begin_mouse_look(point);
             }
+            return 0;
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONDBLCLK:
+            route(PointerDown, Middle, message == WM_MBUTTONDBLCLK ? 2U : 1U);
+            return 0;
+        case WM_MBUTTONUP:
+            route(PointerUp, Middle);
             return 0;
         case WM_INPUT:
             if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {

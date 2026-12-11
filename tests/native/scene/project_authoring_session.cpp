@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/composition.h"
 #include "engine/scene/primitive_authoring.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
@@ -282,6 +283,46 @@ void shared_save_history(fs::path const& root) {
     expect(session.unsaved_actions() == 0, "Redoing to the saved state clears the count.");
 }
 
+void first_project_save_history(fs::path const& root) {
+    Fixture                 occupied(root);
+    ProjectAuthoringSession session;
+    auto const              id = session.add_level({}, "Opening scene", {}, {}, true);
+    auto                    catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+    EntityWorld             source;
+    create_entity(source, *catalog, EntityTemplate::Group, {});
+    auto const imported = catalog->create("Imported object", assets::CompositionAsset{.graph = std::move(source)});
+    session.commit({.database = std::move(catalog)});
+    auto       draft = *session.find_level(id)->document;
+    auto const placed = place_composition_instance(draft, *session.database(), imported);
+    session.commit({.level = id, .document = std::move(draft)});
+    rejects([&] { session.publish_new_project(occupied.project, "Occupied", id); }, "The first save cannot replace an existing project.");
+    expect(!session.project() && session.unsaved_actions() == 2, "A failed first save retains the standalone draft and history.");
+
+    auto const destination = root / L"First save" / L"Documents.tproject";
+    expect(session.publish_new_project(destination, "First save", id) == id && !session.dirty(),
+           "First save preserves the Level identity and establishes a clean baseline.");
+    expect(session.find_level(id)->name == "Opening scene" &&
+               session.project()->read_level(session.project()->startup_level()).level.name == "Opening scene",
+           "First save preserves an authored Level name.");
+    session.restore(HistoryDirection::Undo);
+    expect(session.find_level(id)->document->entities().empty() && session.database()->find(imported) && !session.dirty(asset(imported)) &&
+               session.unsaved_actions() == 1,
+           "Undo removes only the placement after first save.");
+    session.restore(HistoryDirection::Redo);
+    expect(session.find_level(id)->document->get<CompositionInstance>(placed).source == imported && !session.dirty(),
+           "Redo restores the placement's original identity and returns to the saved baseline.");
+    session.restore(HistoryDirection::Undo);
+    session.restore(HistoryDirection::Undo);
+    session.save_all();
+    expect(session.project()->asset_store().find(imported) == nullptr, "The saved asset revision supports a later authored deletion.");
+    session.restore(HistoryDirection::Redo);
+    session.restore(HistoryDirection::Redo);
+    session.save_all();
+    expect(session.project()->read_level(session.project()->startup_level()).level.document.get<CompositionInstance>(placed).source ==
+               imported,
+           "Saving the restored asset and placement preserves their identities.");
+}
+
 void dependency_and_discard(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
@@ -412,6 +453,12 @@ void refresh_external_documents(fs::path const& root) {
                local.find_level(first)->document->record_at(0).name == "Camera changed externally" &&
                std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
            "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
+
+    fs::remove(moved);
+    auto const removed_startup = local.refresh();
+    expect(removed_startup.documents == std::vector{level(first)} && !local.find_level(first) && !local.project()->find_startup_level() &&
+               local.project()->descriptor().startup_level == first,
+           "Refresh reports a deleted startup Level and keeps the configured startup identity.");
 }
 
 void concurrent_save(fs::path const& root) {
@@ -603,6 +650,11 @@ TEST(SceneProjectAuthoringSession, StartupLevelSelection) {
 TEST(SceneProjectAuthoringSession, SharedSaveHistory) {
     tajs::test::TestDirectory temp;
     shared_save_history(temp.path());
+}
+
+TEST(SceneProjectAuthoringSession, FirstProjectSaveHistory) {
+    tajs::test::TestDirectory temp;
+    first_project_save_history(temp.path());
 }
 
 TEST(SceneProjectAuthoringSession, DependencyAndDiscard) {

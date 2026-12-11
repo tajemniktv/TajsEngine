@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "engine/ui/controls/interactions.h"
 
 #include "editor/scene_tools.h"
 
@@ -30,6 +31,10 @@ std::filesystem::path Workspace::import_destination() const { return state_->con
 
 void Workspace::set_asset_drag_router(std::function<void(ContentEntry const&, Point, AssetDragPhase)> route) {
     state_->asset_drag_router = std::move(route);
+}
+
+void Workspace::set_property_preview(std::function<void(std::optional<AssetEvent>)> preview) {
+    state_->property_preview = std::move(preview);
 }
 
 void Workspace::set_asset_drop_preview(std::function<std::optional<AssetDropIntent>(assets::AssetId, Point, Rect)> viewport_target,
@@ -168,17 +173,12 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             request();
         },
         true, true);
+    content_action_available = action_entry != entries.end();
     auto& actions = button(
-        dock, "content.actions", {.x = actions_x, .y = toolbar_y, .width = actions_width, .height = 25.F}, L"Actions",
-        [this, entry = action_entry != entries.end() ? std::optional{*action_entry} : std::nullopt] {
-            auto const* anchor = tree.find("content.actions");
-            if (entry && anchor) {
-                open_content_item_actions(*entry, anchor->bounds);
-            }
-        },
-        action_entry != entries.end());
+        dock, "content.actions", {actions_x, toolbar_y, actions_width, 25.F}, L"Actions",
+        [this] { send({.action = Action::ContentActions}); }, content_action_available);
     style_button(actions, Icon::None);
-    tooltips[actions.id] = L"Actions for the selected item. On an item, press Shift+F10 or Menu.";
+    tooltips[actions.id] = shortcut_hint(Action::ContentActions, L"Actions for the selected item");
     style_button(button(dock, "content.options", {.x = options_x, .y = toolbar_y, .width = options_width, .height = 25.F},
                         L"Content options",
                         [this, grid] {
@@ -193,6 +193,19 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         dock, b,
         {.x = start, .y = body_y, .width = std::max(0.F, b.width - start - 15.F), .height = std::max(0.F, b.height - body_y - 7.F)}, grid,
         entries);
+}
+
+void Workspace::show_content_actions() {
+    auto&       state = *state_;
+    auto const  selected = state.content.single_selection();
+    auto const* anchor = state.tree.find("content.actions");
+    if (selected && anchor && anchor->enabled) {
+        auto       entries = state.content.entries(state.native_assets());
+        auto const found = std::ranges::find_if(entries, [&](ContentEntry const& entry) { return entry.selection() == *selected; });
+        if (found != entries.end()) {
+            state.open_content_item_actions(*found, anchor->bounds);
+        }
+    }
 }
 
 void Workspace::State::open_content_options(Box anchor, bool grid) {
@@ -289,7 +302,7 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
                 content.set_expanded(path, enabled);
                 request();
             };
-            bind_disclosure(folder, expand);
+            bind_disclosure(folder, open, expand);
             style_button(button(list, id + ".expand", {.x = indent, .y = y, .width = 17.F, .height = row_height - 1.F},
                                 open ? L"Collapse folder" : L"Expand folder", [expand, open] { expand(!open); }),
                          open ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
@@ -418,7 +431,7 @@ void Workspace::State::append_content_removal_actions(std::vector<ui::MenuItem>&
 }
 
 void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets::AssetId replacement) {
-    auto& prompt = modal.emplace();
+    auto& prompt = begin_modal();
     prompt.title = L"Delete project content";
     prompt.message = L"Delete \u201C" + entry.name + L"\u201D from the project?";
     prompt.confirm_button = L"Delete";
@@ -433,20 +446,83 @@ void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets
     request();
 }
 
+void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
+                                                    std::shared_ptr<std::vector<ContentSelection> const> order,
+                                                    std::vector<bool>                                    selected) {
+    auto const model = std::make_shared<std::vector<ContentEntry> const>(entries.begin(), entries.end());
+    auto const role = list.role == Role::Grid ? Role::GridItem : Role::ListItem;
+    ui::bind_virtual_items(
+        list, content.collection(), range,
+        [id = list.id, model, selected = std::move(selected), role](std::size_t index) {
+            auto const&   entry = (*model)[index];
+            ui::Semantics capabilities{};
+            capabilities.item = ui::ItemSemantics{id, selected[index]};
+            return ui::SemanticNode{.id = item_id(entry),
+                                    .parent_id = id,
+                                    .role = role,
+                                    .label = entry.name,
+                                    .value = entry.subtitle,
+                                    .bounds = {},
+                                    .enabled = true,
+                                    .focused = false,
+                                    .actions = {ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::AddToSelection,
+                                                ui::Action::RemoveFromSelection, ui::Action::ScrollIntoView},
+                                    .capabilities = std::move(capabilities)};
+        },
+        [this, order = std::move(order), model](std::size_t index, ui::Action action) {
+            auto const& entry = (*model)[index];
+            switch (action) {
+                case ui::Action::Activate:
+                    open_content_entry(entry);
+                    return true;
+                case ui::Action::Focus:
+                    pending_focus = item_id(entry);
+                    [[fallthrough]];
+                case ui::Action::ScrollIntoView:
+                    content.scroll() = content.collection().reveal(index, content.scroll());
+                    request();
+                    return true;
+                case ui::Action::Select:
+                case ui::Action::AddToSelection:
+                case ui::Action::RemoveFromSelection: {
+                    auto const op = action == ui::Action::Select           ? ui::SelectionChange::Replace
+                                    : action == ui::Action::AddToSelection ? ui::SelectionChange::Add
+                                                                           : ui::SelectionChange::Remove;
+                    content.select((*order)[index], *order, op);
+                    request();
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        });
+}
+
 void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries) {
-    bool const        mounted = content.mount_for(content.folder()) != nullptr;
-    bool const        search = !content.search().empty();
-    auto const        thumbnail_width = content.thumbnail_width();
-    auto&             assets_y = content.scroll();
-    auto const        columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.F, view.width) / thumbnail_width)) : 1U;
-    float const       row = grid ? thumbnail_width * .72F : 28.0F;
-    auto const        rows = (entries.size() + columns - 1ULL) / columns;
-    float const       height = static_cast<float>(rows) * row;
+    bool const                      mounted = content.mount_for(content.folder()) != nullptr;
+    bool const                      search = !content.search().empty();
+    auto const                      thumbnail_width = content.thumbnail_width();
+    auto&                           assets_y = content.scroll();
+    auto const                      columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.F, view.width) / thumbnail_width)) : 1U;
+    float const                     row = grid ? thumbnail_width * .72F : 28.0F;
+    auto&                           model = content.collection();
+    std::vector<ui::CollectionItem> items;
+    items.reserve(entries.size());
+    std::vector<ContentSelection> ordered;
+    ordered.reserve(entries.size());
+    for (auto const& entry : entries) {
+        items.push_back({.id = item_id(entry), .label = entry.name, .parent = {}});
+        ordered.push_back(entry.selection());
+    }
+    auto const path_order = std::make_shared<decltype(ordered) const>(std::move(ordered));
+    model.update(std::move(items), columns, row, view.height, assets_y);
+    float const       height = model.extent();
     std::string const list_id = mounted                                     ? "content.entries"
                                 : content.filter() == ContentFilter::Levels ? "content.levels"
                                                                             : "content.native_assets";
     auto&             list = scroll(dock, list_id, view, L"Project content", assets_y, height);
-    list.role = grid ? Role::Grid : Role::Tree;
+    list.role = grid ? Role::Grid : Role::List;
+    list.semantics.selection = ui::SelectionSemantics{.selected = {}, .multiple = true};
     list.on_input = [this, scroll_input = std::move(list.on_input)](Item& widget, InputEvent const& event) {
         if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
             open_content_create({.x = event.position.x, .y = event.position.y});
@@ -462,62 +538,80 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
               muted);
     }
 
-    std::vector<ContentSelection> ordered;
-    for (auto const& entry : entries) {
-        ordered.push_back(entry.selection());
+    auto const selected_entries = content.selected_entries(*path_order);
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (selected_entries[i]) {
+            list.semantics.selection->selected.push_back(model.items()[i].id);
+        }
     }
-    auto const path_order = std::make_shared<decltype(ordered) const>(std::move(ordered));
-    auto const range = visible_items(rows, row, assets_y, view.height);
+    ui::bind_collection_navigation(list, tree, model, [this, path_order](std::size_t index, InputEvent const& event) {
+        auto& current = content.collection();
+        content.scroll() = current.reveal(index, content.scroll());
+        pending_focus = current.items()[index].id;
+        if (!event.control || event.shift) {
+            content.select((*path_order)[index], *path_order, event.control, event.shift);
+        }
+        request();
+    });
+    auto const range = model.visible(assets_y);
+    bind_virtual_content_entries(list, range, entries, path_order, selected_entries);
     auto const cell = view.width / static_cast<float>(columns);
-    for (auto index = range.begin * columns; index < std::min(entries.size(), range.end * columns); ++index) {
+    for (auto index = range.begin; index < range.end; ++index) {
         auto const& entry = entries[index];
         auto const  open = [this, entry] { open_content_entry(entry); };
         auto        select = [this, entry, path_order](bool control, bool shift) {
             content.select(entry.selection(), *path_order, control, shift);
             request();
         };
-        auto const selected_path = content.selected(entry.selection());
+        auto const selected_path = selected_entries[index];
         auto&      tile = button(list, item_id(entry),
                                  {.x = static_cast<float>(index % columns) * cell,
                                   .y = static_cast<float>(index / columns) * row - assets_y,
                                   .width = cell - 4.0F,
                                   .height = row - 4.0F},
-                                 entry.name, open, true, selected_path, grid ? Role::GridItem : Role::TreeItem, entry.subtitle);
+                                 entry.name, open, true, selected_path, grid ? Role::GridItem : Role::ListItem, entry.subtitle);
         if (entry.kind == ContentEntryKind::Folder) {
             asset_drop_folders.emplace(tile.id, entry.path);
         }
         tooltips[tile.id] = mounted ? entry.path.filename().wstring() : entry.name;
-        tile.on_input = [this, entry, open, select](Item& item, InputEvent const& event) {
-            bool const keyboard_actions = event.type == InputType::KeyDown && !event.control && !event.alt &&
-                                          ((event.key == VK_APPS && !event.shift) || (event.key == VK_F10 && event.shift));
-            if (keyboard_actions || (event.type == InputType::PointerDown && event.button == PointerButton::Right)) {
-                select(false, false);
-                open_content_item_actions(entry, item.bounds);
-                return InputReply::Handled;
-            }
-            if (event.type == InputType::KeyDown && event.key == VK_SPACE && !event.control && !event.alt && !event.shift) {
-                select(false, false);
-                return InputReply::Handled;
-            }
-            if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
-                if (event.clicks > 1U) {
-                    open();
-                    return InputReply::Handled;
+        auto semantic_open = tile.on_action;
+        ui::bind_clickable(
+            tile, [select](InputEvent const& event) { select(event.control, event.shift); }, {.double_on_press = true, .keyboard = false},
+            [open](InputEvent const&) { open(); });
+        tile.on_action = std::move(semantic_open);
+        tile.tab_stop = false;
+        auto click_input = std::move(tile.on_input);
+        tile.on_input = [click_input = std::move(click_input), open, select](Item& item, InputEvent const& event) {
+            if (event.type == InputType::KeyDown && !event.alt && (event.key == VK_SPACE || event.key == VK_RETURN)) {
+                if (!event.repeat) {
+                    if (event.key == VK_SPACE) {
+                        select(event.control, event.shift);
+                    } else {
+                        open();
+                    }
                 }
-                return InputReply::Capture;
-            }
-            if (event.type == InputType::PointerUp && event.button == PointerButton::Left && item.captured) {
-                if (item.bounds.contains(event.position)) {
-                    select(event.control, event.shift);
-                }
-                return InputReply::Release;
-            }
-            if (event.type == InputType::KeyDown && event.key == VK_RETURN) {
-                open();
                 return InputReply::Handled;
             }
-            return InputReply::Ignored;
+            return click_input(item, event);
         };
+        ui::bind_context(
+            tile,
+            [this, entry, select](Rect anchor) {
+                select(false, false);
+                open_content_item_actions(entry, anchor);
+            },
+            L"Right-click or press Shift+F10 for item actions.");
+        ui::bind_selection_item(
+            tile, list.id, selected_path,
+            [this, entry, path_order](ui::Action action) {
+                auto const op = action == ui::Action::AddToSelection        ? ui::SelectionChange::Add
+                                : action == ui::Action::RemoveFromSelection ? ui::SelectionChange::Remove
+                                                                            : ui::SelectionChange::Replace;
+                content.select(entry.selection(), *path_order, op);
+                request();
+                return true;
+            },
+            true);
         bind_drag(
             tile, content_drag,
             [this, entry](std::optional<Point> point) {

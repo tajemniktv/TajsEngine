@@ -1,4 +1,5 @@
 #include "engine/assets/asset_database.h"
+#include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
 
@@ -6,6 +7,7 @@
 #include <cmath>
 #include <concepts>
 #include <istream>
+#include <iterator>
 #include <ostream>
 #include <format>
 #include <limits>
@@ -85,10 +87,11 @@ template <class V> bool finite_vector(V const& value) {
     return true;
 }
 
-void check_mesh(MeshAsset const& mesh) {
+void check_mesh(MeshAsset const& mesh, bool allow_terrain_cutouts = false) {
     validate_mesh_deformation(mesh);
     auto const primitive_size = vertices_per_primitive(mesh.topology);
-    if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() || mesh.indices.empty() ||
+    if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() ||
+        (mesh.indices.empty() && (!allow_terrain_cutouts || mesh.topology != MeshTopology::Triangles)) ||
         mesh.indices.size() % primitive_size != 0U || mesh.texcoord_mask > 3 || mesh.tangent_texcoord > 1U || !finite_vector(mesh.min) ||
         !finite_vector(mesh.max) || mesh.min.x > mesh.max.x || mesh.min.y > mesh.max.y || mesh.min.z > mesh.max.z ||
         std::ranges::any_of(mesh.indices, [&](auto const index) { return index >= mesh.vertices.size(); }) ||
@@ -132,6 +135,17 @@ void check_payload(AssetPayload const& payload) {
     std::visit(
         []<class T>(T const& asset) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
+                if (auto const& paint = asset.paint) {
+                    if (!paint->material || paint->columns < 2U || paint->rows < 2U || paint->columns > 1025U || paint->rows > 1025U ||
+                        (paint->weights.empty()
+                             ? static_cast<bool>(paint->mask)
+                             : !paint->mask || paint->weights.size() != static_cast<std::size_t>(paint->columns) * paint->rows) ||
+                        std::ranges::any_of(asset.primitives, [](auto const& primitive) {
+                            return !primitive.mesh || (primitive.mesh->texcoord_mask & 2U) == 0U;
+                        })) {
+                        throw std::invalid_argument("A painted mesh needs a material, valid weights and UV1.");
+                    }
+                }
                 if (asset.terrain) {
                     validate_terrain(*asset.terrain);
                     auto const& source = *asset.terrain;
@@ -151,10 +165,24 @@ void check_payload(AssetPayload const& payload) {
                             throw std::invalid_argument(
                                 "Terrain geometry must retain its full-resolution source and stable chunk identity.");
                         }
+                        auto const total_cells = static_cast<std::size_t>(chunk->cell_columns) * chunk->cell_rows;
+                        auto       active_cells = total_cells;
+                        if (!source.cutout_cells.empty()) {
+                            for (unsigned row = chunk->first_row; row < chunk->first_row + chunk->cell_rows; ++row) {
+                                for (unsigned col = chunk->first_column; col < chunk->first_column + chunk->cell_columns; ++col) {
+                                    active_cells -= terrain_cell_cutout(source, col, row);
+                                }
+                            }
+                        }
+                        if (!primitive.mesh || primitive.mesh->indices.size() != active_cells * 6U ||
+                            (active_cells != total_cells && chunk->levels.size() != 1U)) {
+                            throw std::invalid_argument("Terrain chunks must use the matching fine cell topology.");
+                        }
                         float previous_error = 0;
                         for (auto const& level : chunk->levels) {
-                            if (!level.mesh || level.mesh->topology != MeshTopology::Triangles || level.mesh->indices.empty() ||
-                                !std::isfinite(level.maximum_error_m) || level.maximum_error_m < previous_error) {
+                            if (!level.mesh || level.mesh->topology != MeshTopology::Triangles ||
+                                (level.mesh->indices.empty() != (active_cells == 0U)) || !std::isfinite(level.maximum_error_m) ||
+                                level.maximum_error_m < previous_error) {
                                 throw std::invalid_argument("Terrain LODs need triangle geometry and finite conservative error bounds.");
                             }
                             previous_error = level.maximum_error_m;
@@ -182,7 +210,7 @@ void check_payload(AssetPayload const& payload) {
                     if (!primitive.mesh || primitive.slot >= asset.slots.size()) {
                         throw std::invalid_argument("A static mesh primitive references an invalid material slot.");
                     }
-                    check_mesh(*primitive.mesh);
+                    check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
                 }
                 std::unordered_set<std::string_view> variants;
                 for (auto const& variant : asset.variants) {
@@ -272,6 +300,9 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         }
     }
     if (auto const* mesh = record.get<StaticMeshAsset>()) {
+        if (mesh->paint && !is_material(require_input(mesh->paint->material))) {
+            throw std::invalid_argument("A painted mesh layer must reference a material or material instance.");
+        }
         for (auto const& slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
                 throw std::invalid_argument("A mesh slot must reference a material or material instance.");
@@ -422,24 +453,41 @@ std::uint64_t next_revision(std::uint64_t const current) {
 }
 } // namespace
 
+void rebuild_painted_mesh_mask(PaintedMeshSurface& paint) {
+    if (paint.weights.empty()) {
+        paint.mask.reset();
+    } else {
+        paint.mask =
+            std::make_shared<ImageAsset const>(ImageAsset{platform::encode_grayscale_tga({paint.columns, paint.rows}, paint.weights)});
+    }
+}
+
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset) {
     if (asset.collision == SharedCollision::None || asset.primitives.empty()) {
         return std::nullopt;
     }
-    auto minimum = asset.primitives.front().mesh->min;
-    auto maximum = asset.primitives.front().mesh->max;
-    for (auto const& primitive : asset.primitives) {
+    std::vector<StaticMeshPrimitive>     triangles;
+    std::span<StaticMeshPrimitive const> primitives = asset.primitives;
+    if (asset.collision == SharedCollision::MeshTriangles) {
+        std::ranges::copy_if(primitives, std::back_inserter(triangles), [](auto const& primitive) {
+            return primitive.mesh->topology == MeshTopology::Triangles && !primitive.mesh->indices.empty();
+        });
+        if (triangles.empty()) {
+            return std::nullopt;
+        }
+        primitives = triangles;
+    }
+    auto minimum = primitives.front().mesh->min;
+    auto maximum = primitives.front().mesh->max;
+    for (auto const& primitive : primitives.subspan(1)) {
         auto const& mesh = *primitive.mesh;
         minimum = {std::min(minimum.x, mesh.min.x), std::min(minimum.y, mesh.min.y), std::min(minimum.z, mesh.min.z)};
         maximum = {std::max(maximum.x, mesh.max.x), std::max(maximum.y, mesh.max.y), std::max(maximum.z, mesh.max.z)};
     }
-    if (asset.collision == SharedCollision::MeshTriangles) {
-        return SharedCollisionGeometry{.minimum = minimum, .maximum = maximum, .triangles = asset.primitives};
-    }
-    auto const padding = asset.collision_padding_m;
+    auto const padding = asset.collision == SharedCollision::Bounds ? asset.collision_padding_m : 0.F;
     return SharedCollisionGeometry{.minimum = {minimum.x - padding, minimum.y - padding, minimum.z - padding},
                                    .maximum = {maximum.x + padding, maximum.y + padding, maximum.z + padding},
-                                   .triangles = {}};
+                                   .triangles = std::move(triangles)};
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
@@ -517,6 +565,9 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         }
     };
     if (auto const* mesh = get<StaticMeshAsset>()) {
+        if (mesh->paint) {
+            ids.push_back(mesh->paint->material);
+        }
         for (auto const& slot : mesh->slots) {
             ids.push_back(slot.material);
         }
@@ -1149,12 +1200,13 @@ void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset) 
         if (!primitive.mesh) {
             throw std::invalid_argument("A static mesh primitive is missing geometry.");
         }
-        check_mesh(*primitive.mesh);
+        check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
         write_mesh_geometry(writer, *primitive.mesh);
     }
 }
 
-std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version) {
+std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version,
+                                                                    bool allow_terrain_cutouts) {
     if (version != 1U && version != 2U && version != 3U) {
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
@@ -1162,7 +1214,7 @@ std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream
     std::vector<std::shared_ptr<MeshAsset const>> meshes(reader.count(43U));
     for (auto& mesh : meshes) {
         mesh = read_mesh_geometry(reader, version);
-        check_mesh(*mesh);
+        check_mesh(*mesh, allow_terrain_cutouts);
     }
     if (!reader.at_end()) {
         throw std::runtime_error("Unexpected trailing data in static mesh geometry.");

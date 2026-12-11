@@ -4,6 +4,7 @@
 #include "engine/core/image_pixels.h"
 
 #include <array>
+#include <optional>
 #include <span>
 
 namespace tajs::assets {
@@ -22,22 +23,33 @@ struct TerrainSource {
     // sample grid. Zero screen error explicitly selects full geometry.
     unsigned chunk_cells = 64U;
     float    lod_error_pixels = 2.0F;
+    // Empty denotes a continuous surface. A value of one removes both
+    // triangles of the corresponding cell in row-major order.
+    std::vector<std::uint8_t> cutout_cells{};
 
     bool operator==(TerrainSource const&) const = default;
 };
 
-enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten };
-
-struct TerrainBrush {
-    TerrainBrushMode mode = TerrainBrushMode::Raise;
-    float            x_m = 0.0F;
-    float            z_m = 0.0F;
-    float            radius_m = 4.0F;
-    float            strength_m = 0.5F;
-    float            target_height_m = 0.0F;
-};
+enum class TerrainBrushMode { Raise, Lower, Smooth, Flatten, Cut, Fill, Slope, Paint, Foliage, ErasePaint, EraseFoliage };
 
 using TerrainStrokePoint = std::array<float, 2U>;
+
+struct TerrainSlope {
+    TerrainStrokePoint start, end;
+    float              start_height_m, end_height_m;
+};
+
+struct TerrainBrush {
+    TerrainBrushMode                       mode = TerrainBrushMode::Raise;
+    float                                  x_m = 0.0F;
+    float                                  z_m = 0.0F;
+    float                                  radius_m = 4.0F;
+    float                                  strength_m = 0.5F;
+    float                                  target_height_m = 0.0F;
+    std::optional<TerrainSlope>            slope{};
+    float                                  paint_strength = .5F;
+    std::shared_ptr<core::RgbaImage const> mask{};
+};
 
 struct TerrainMeshLevel {
     std::shared_ptr<MeshAsset const> mesh;
@@ -55,6 +67,11 @@ struct TerrainChunkGeometry {
 struct StaticMeshAsset;
 
 void validate_terrain(TerrainSource const& source);
+[[nodiscard]] inline bool terrain_cell_cutout(TerrainSource const& source, unsigned column, unsigned row) {
+    return !source.cutout_cells.empty() && source.cutout_cells[static_cast<std::size_t>(row) * (source.columns - 1U) + column] != 0;
+}
+// The height of the authored fine triangles in local metres for a validated source.
+std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m, bool include_cutouts = false);
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source);
 std::vector<std::shared_ptr<TerrainChunkGeometry const>>
 build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_source = nullptr,
@@ -66,7 +83,14 @@ TerrainSource resize_terrain(TerrainSource const& source, unsigned columns, unsi
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::RgbaImage const& image);
 TerrainSource terrain_from_heightmap(TerrainSource const& settings, core::LinearImage const& image);
 bool sculpt_terrain(TerrainSource& source, TerrainBrush const& brush);
+std::vector<TerrainStrokePoint> terrain_stroke_dabs(TerrainSource const& source, TerrainBrush const& brush,
+                                                    std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks = {});
 // Resamples the complete polyline at a fixed fraction of brush radius, not at
 // pointer-event frequency. The entire stroke has strong exception safety.
-bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points);
+// Optional offsets start new paths after the pointer has crossed a gap.
+bool sculpt_terrain_stroke(TerrainSource& source, TerrainBrush const& brush, std::span<TerrainStrokePoint const> points,
+                           std::span<std::size_t const> breaks = {});
+struct PaintedMeshSurface;
+bool paint_terrain_stroke(PaintedMeshSurface& paint, TerrainSource const& source, TerrainBrush const& brush,
+                          std::span<TerrainStrokePoint const> points, std::span<std::size_t const> breaks = {});
 } // namespace tajs::assets

@@ -11,6 +11,12 @@ namespace tajs::platform {
 namespace {
 using Pixel = std::array<std::uint8_t, 4>;
 
+constexpr unsigned maximum_extent = 16'384U;
+
+bool valid_extent(ImageExtent extent) {
+    return extent.width > 0U && extent.height > 0U && extent.width <= maximum_extent && extent.height <= maximum_extent;
+}
+
 unsigned word(std::span<std::uint8_t const> bytes, std::size_t offset) {
     if (offset > bytes.size() || bytes.size() - offset < 2) {
         throw std::invalid_argument("Truncated TGA header or color value.");
@@ -52,7 +58,7 @@ Header header(std::span<std::uint8_t const> bytes) {
     if (base_type < 1 || base_type > 3 || bytes[1] != (result.palette ? 1U : 0U) || (bytes[17] & 192U) != 0U) {
         throw std::invalid_argument("Unsupported TGA image type, color-map mode, or interleaving.");
     }
-    if (result.extent.width == 0 || result.extent.height == 0 || result.extent.width > 16'384 || result.extent.height > 16'384) {
+    if (!valid_extent(result.extent)) {
         throw std::invalid_argument("A TGA image must have dimensions between 1 and 16384 pixels.");
     }
     auto const color_depth = [](unsigned depth) { return depth == 15 || depth == 16 || depth == 24 || depth == 32; };
@@ -205,5 +211,23 @@ RgbaImage decode_tga_image(std::span<std::uint8_t const> encoded) {
         }
     }
     return result;
+}
+std::vector<std::uint8_t> encode_grayscale_tga(ImageExtent extent, std::span<std::uint8_t const> values) {
+    if (!valid_extent(extent)) {
+        throw std::invalid_argument("A TGA image must have dimensions between 1 and 16384 pixels.");
+    }
+    if (values.size() != static_cast<std::size_t>(extent.width) * extent.height) {
+        throw std::invalid_argument("Grayscale image dimensions and samples disagree.");
+    }
+    std::vector<std::uint8_t> bytes(18U, 0U);
+    bytes[2] = 3U; // Uncompressed grayscale.
+    bytes[12] = static_cast<std::uint8_t>(extent.width);
+    bytes[13] = static_cast<std::uint8_t>(extent.width >> 8U);
+    bytes[14] = static_cast<std::uint8_t>(extent.height);
+    bytes[15] = static_cast<std::uint8_t>(extent.height >> 8U);
+    bytes[16] = 8U;
+    bytes[17] = 0x20U; // Top-left origin, matching the mesh UV convention.
+    bytes.insert(bytes.end(), values.begin(), values.end());
+    return bytes;
 }
 } // namespace tajs::platform

@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_set>
 
 namespace tajs::scene {
 namespace {
@@ -66,6 +67,7 @@ LevelDocument create_default_level(Camera camera) {
 
 void remove_entity(LevelDocument& document, EntityId const entity) {
     remove_entity(static_cast<EntityWorld&>(document), entity);
+    std::erase_if(document.foliage, [&](auto const& placement) { return !document.contains(placement.terrain); });
     if (document.active_camera == entity) {
         document.active_camera = 0U;
     }
@@ -75,6 +77,32 @@ void remove_entity(LevelDocument& document, EntityId const entity) {
     if (document.active_sun == entity) {
         document.active_sun = 0U;
     }
+}
+
+void validate_level_foliage(LevelDocument const& document) {
+    if (document.foliage.size() > maximum_level_foliage) {
+        throw std::invalid_argument("The Level has too many terrain foliage instances.");
+    }
+    std::unordered_set<EntityId> identities;
+    for (auto const& instance : document.foliage) {
+        if (!instance.id || instance.id >= document.next_entity_id || document.contains(instance.id) ||
+            !identities.insert(instance.id).second || !document.try_get<StaticMeshComponent>(instance.terrain) || !instance.mesh ||
+            !std::isfinite(instance.x_m) || !std::isfinite(instance.z_m) || !std::isfinite(instance.yaw) ||
+            !(instance.scale >= .1F && instance.scale <= 10.F)) {
+            throw std::invalid_argument("A foliage instance needs a reserved identity, placed terrain, mesh, and finite pose.");
+        }
+    }
+}
+
+std::vector<assets::AssetId> graph_asset_references(LevelDocument const& document) {
+    auto ids = graph_asset_references(static_cast<EntityWorld const&>(document));
+    for (auto const& instance : document.foliage) {
+        ids.push_back(instance.mesh);
+    }
+    std::ranges::sort(ids);
+    auto const duplicates = std::ranges::unique(ids);
+    ids.erase(duplicates.begin(), duplicates.end());
+    return ids;
 }
 
 EntityTransforms validate_level(LevelDocument const& document, TransformValidation const validation) {

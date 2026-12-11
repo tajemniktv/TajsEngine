@@ -1,145 +1,19 @@
 """Exercise captured mouse drags and previews across actual editor HWNDs."""
 
 import argparse
-import base64
 import ctypes
-from ctypes import wintypes
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
 
-user32 = ctypes.windll.user32
-user32.GetForegroundWindow.restype = wintypes.HWND
-user32.GetWindow.restype = wintypes.HWND
-user32.WindowFromPoint.argtypes = (wintypes.POINT,)
-user32.WindowFromPoint.restype = wintypes.HWND
-user32.GetAncestor.restype = wintypes.HWND
-user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                ctypes.c_int, ctypes.c_int, wintypes.UINT)
-window_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-
-class GuiThreadInfo(ctypes.Structure):
-    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
-                ("active", wintypes.HWND), ("focus", wintypes.HWND), ("capture", wintypes.HWND),
-                ("menu_owner", wintypes.HWND), ("move_size", wintypes.HWND), ("caret", wintypes.HWND),
-                ("caret_bounds", wintypes.RECT)]
-
-
-def gui_state(handle):
-    state = GuiThreadInfo()
-    state.size = ctypes.sizeof(state)
-    thread = user32.GetWindowThreadProcessId(handle, None)
-    assert user32.GetGUIThreadInfo(thread, ctypes.byref(state))
-    return state
-
-
-def wait_for(check, description, timeout=20):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if result := check():
-            return result
-        time.sleep(0.08)
-    raise AssertionError(f"Timed out waiting for {description}")
-
-
-def windows(process, kind):
-    result = []
-
-    @window_callback
-    def visit(handle, _):
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-        if pid.value == process and user32.IsWindowVisible(handle):
-            name = ctypes.create_unicode_buffer(80)
-            user32.GetClassNameW(handle, name, len(name))
-            if name.value == kind:
-                result.append(handle)
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return result
-
-
-def window_text(handle):
-    text = ctypes.create_unicode_buffer(256)
-    user32.GetWindowTextW(handle, text, len(text))
-    return text.value
-
-
-def rect(handle):
-    area = wintypes.RECT()
-    assert user32.GetWindowRect(handle, ctypes.byref(area))
-    return area.left, area.top, area.right, area.bottom
-
-
-def widget(handle, automation_id, horizontal=0.5):
-    # Query the same screen-space UIA bounds exposed to accessibility clients.
-    command = f"""
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{handle})
-$condition = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '{automation_id}')
-$item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-if ($item -eq $null) {{ exit 2 }}
-$r = $item.Current.BoundingRectangle
-if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) {{ exit 2 }}
-"""
-    command += f'Write-Output ("{{0}},{{1}}" -f [int]($r.X + $r.Width * {horizontal}), [int]($r.Y + $r.Height * 0.5))'
-    encoded = base64.b64encode(command.encode("utf-16-le")).decode()
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-EncodedCommand", encoded],
-                            capture_output=True, timeout=15, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
-    if result.returncode == 2:
-        return None
-    assert result.returncode == 0, result.stderr.decode(errors="replace")
-    return tuple(map(int, result.stdout.strip().split(b",")))
-
-
-def move(point):
-    assert user32.SetCursorPos(*point)
-
-
-def cursor_position():
-    cursor = wintypes.POINT()
-    assert user32.GetCursorPos(ctypes.byref(cursor))
-    return cursor.x, cursor.y
-
-
-def left(down):
-    user32.mouse_event(0x0002 if down else 0x0004, 0, 0, 0, 0)
-
-
-def key(code, down):
-    user32.keybd_event(code, 0, 0 if down else 0x0002, 0)
-
-
-def begin_press(host, point):
-    # An editor launched by an unattended console can start behind another app.
-    # Raise only the test window and make sure the click really targets it.
-    raised = user32.GetForegroundWindow() != host
-    if raised:
-        assert user32.SetWindowPos(host, wintypes.HWND(-1), 0, 0, 0, 0, 0x0013)  # HWND_TOPMOST, preserve bounds and activation
-    try:
-        move(point)
-        target = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(*point)), 2)  # GA_ROOT
-        assert target == host, f"Another window covers the drag source at {point} (expected {host}, found {target})."
-        left(True)
-        wait_for(lambda: user32.GetForegroundWindow() == host, "source window focus")
-    finally:
-        if raised:
-            assert user32.SetWindowPos(host, wintypes.HWND(-2), 0, 0, 0, 0, 0x0013)  # HWND_NOTOPMOST
-
-
-def begin_drag(host, source, after):
-    begin_press(host, source)
-    wait_for(lambda: gui_state(host).capture == host, "native pointer capture")
-    move(tuple((start + end) // 2 for start, end in zip(source, after)))
-    move(after)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
+from native_editor import (begin_drag, begin_press, cursor_position, gui_state, key, left, move,
+                           rect, user32, wait_for, widget, window_text, windows)
 
 
 def wait_preview(process, action, point, foreground):

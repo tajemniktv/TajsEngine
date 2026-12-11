@@ -64,6 +64,7 @@ private:
     struct Draw {
         Request       request;
         scene::Camera camera;
+        bool          pipelines_ready = false;
     };
 
     [[nodiscard]] Entry* find(Request request);

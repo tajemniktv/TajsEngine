@@ -17,17 +17,38 @@ namespace {
 using namespace DirectX;
 
 struct ResolvedPrimitive {
-    assets::StaticMeshPrimitive const* primitive = nullptr;
-    assets::SurfaceMaterial const*     material = nullptr;
-    assets::AssetId                    material_id;
-    float                              terrain_lod_error_pixels = 0;
+    assets::StaticMeshPrimitive const*                primitive = nullptr;
+    assets::SurfaceMaterial const*                    material = nullptr;
+    assets::AssetId                                   material_id;
+    float                                             terrain_lod_error_pixels = 0;
+    std::shared_ptr<assets::MaskedSurfaceLayer const> paint{};
 };
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
 
 std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshComponent const& component,
                                                   assets::AssetDatabase const& database, ResolvedMaterials& materials) {
-    auto const                     placement = resolve_static_mesh_placement(entity, component, database);
+    auto const                                        placement = resolve_static_mesh_placement(entity, component, database);
+    std::shared_ptr<assets::MaskedSurfaceLayer const> paint;
+    if (auto const& authored = placement.mesh.paint; authored && authored->mask) {
+        auto const  material = database.resolve_material(authored->material);
+        float const columns = static_cast<float>(authored->columns), rows = static_cast<float>(authored->rows);
+        paint = std::make_shared<assets::MaskedSurfaceLayer const>(assets::MaskedSurfaceLayer{
+            .mask = {.image = authored->mask,
+                     .texcoord = 1U,
+                     .address_u = assets::TextureAddress::Clamp,
+                     .address_v = assets::TextureAddress::Clamp,
+                     .color_space = assets::TextureColorSpace::Linear,
+                     .generate_mips = false,
+                     .transform = {.offset = {.5F / columns, .5F / rows}, .scale = {1.F - 1.F / columns, 1.F - 1.F / rows}}},
+            .color_map = material.base_color_texture,
+            .metallic_roughness_map = material.metallic_roughness_texture,
+            .normal_map = material.normal_texture,
+            .color = material.base_color,
+            .roughness = material.roughness,
+            .metallic = material.metallic,
+            .normal_scale = material.normal_scale});
+    }
     std::vector<ResolvedPrimitive> result;
     result.reserve(placement.mesh.primitives.size());
     for (auto const& primitive : placement.mesh.primitives) {
@@ -40,7 +61,8 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
         result.push_back({.primitive = &primitive,
                           .material = &material->second,
                           .material_id = id,
-                          .terrain_lod_error_pixels = placement.mesh.terrain ? placement.mesh.terrain->lod_error_pixels : 0.0F});
+                          .terrain_lod_error_pixels = placement.mesh.terrain ? placement.mesh.terrain->lod_error_pixels : 0.0F,
+                          .paint = paint});
     }
     return result;
 }
@@ -59,7 +81,8 @@ void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section)
 }
 
 void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshComponent const& component, FXMMATRIX node_transform,
-                      std::vector<ResolvedPrimitive> const& primitives, EntityTransforms const& transforms, AnimationSystem* animation) {
+                      std::vector<ResolvedPrimitive> const& primitives, EntityTransforms const& transforms, AnimationSystem* animation,
+                      EntityId foliage_owner = 0) {
     if (!component.visible) {
         return;
     }
@@ -71,18 +94,56 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
     unsigned section = 0U;
     for (auto const& resolved : primitives) {
         auto const& primitive = *resolved.primitive;
-        auto        mesh = animation ? animation->mesh(entity, section, primitive.mesh, transforms, world_space) : primitive.mesh;
-        auto const& material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
+        auto const  index = section++;
+        if (primitive.terrain_lods && primitive.mesh->indices.empty()) {
+            continue;
+        }
+        auto mesh = animation ? animation->mesh(entity, index, primitive.mesh, transforms, world_space) : primitive.mesh;
+        auto material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
+        if (resolved.paint) {
+            material.masked_layer = *resolved.paint;
+        }
         add_section(world, {.mesh = mesh,
                             .transform = placement,
-                            .material = material,
+                            .material = std::move(material),
                             .bounds = mesh_bounds(*mesh, transform, mesh == primitive.mesh && primitive.cylindrical_bounds),
                             .id = entity,
-                            .primitive = section++,
+                            .primitive = index,
                             .authored_outward_normals = primitive.authored_outward_normals,
                             .casts_shadows = component.casts_shadows,
                             .terrain_lods = mesh == primitive.mesh ? primitive.terrain_lods : nullptr,
-                            .terrain_lod_error_pixels = resolved.terrain_lod_error_pixels});
+                            .terrain_lod_error_pixels = resolved.terrain_lod_error_pixels,
+                            .foliage_owner = foliage_owner});
+    }
+}
+
+void extract_foliage(RenderWorldSnapshot& world, LevelDocument const& document, EntityTransforms const& transforms,
+                     assets::AssetDatabase const& database) {
+    ResolvedMaterials                                                                        materials;
+    std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> meshes;
+    for (auto const& instance : document.foliage) {
+        auto const* placement = document.try_get<StaticMeshComponent>(instance.terrain);
+        if (!placement || !placement->visible || !entity_visible(document, instance.terrain)) {
+            continue;
+        }
+        auto const* record = database.find(placement->mesh);
+        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        if (!asset || !asset->terrain) {
+            continue;
+        }
+        auto const height = terrain_surface_height(*asset->terrain, instance.x_m, instance.z_m);
+        auto const owner = transforms.index(instance.terrain);
+        if (!height || !owner) {
+            continue;
+        }
+        StaticMeshComponent const component{.mesh = instance.mesh, .casts_shadows = placement->casts_shadows, .collision_enabled = false};
+        auto const [mesh, fresh] = meshes.try_emplace(instance.mesh);
+        if (fresh) {
+            mesh->second = resolve_scene_mesh(instance.id, component, database, materials);
+        }
+        auto const transform = XMMatrixScaling(instance.scale, instance.scale, instance.scale) * XMMatrixRotationY(instance.yaw) *
+                               XMMatrixTranslation(instance.x_m, *height, instance.z_m) * transforms.world(*owner);
+        extract_geometry(world, instance.id, component, transform, mesh->second, transforms, nullptr, instance.terrain);
     }
 }
 
@@ -200,7 +261,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
-        resolved.emplace();
+        resolved = authored;
         static_cast<EntityWorld&>(*resolved) = resolve_compositions(authored, database).graph;
         resolved->active_camera = authored.active_camera;
         resolved->active_environment = authored.active_environment;
@@ -224,6 +285,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
     extract_graph(world, document, transforms, database, animation);
+    extract_foliage(world, document, transforms, database);
     auto const atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database,
                         atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);

@@ -82,7 +82,7 @@ click	gallery.page.lists
 assert	lists.scrollbar	role	scroll-bar
 perform	lists.scrollbar	set-value	6000
 assert	lists.row.200	enabled	true
-assert-missing	lists.row.1
+assert	lists.row.1	offscreen	true
 click	gallery.page.drop
 drag	drop.source	drop.valid
 assert	drop.result	value	Accepted
@@ -117,3 +117,8 @@ click	gallery.page.dpi
 assert	dpi.native	role	label
 click	dpi.scale.2
 assert	dpi.sample.label	value	150%
+click	gallery.page.table
+perform	table.data	focus
+key	End
+assert	table.row.3	focused	true
+assert	table.row.3.1	label	Mesh

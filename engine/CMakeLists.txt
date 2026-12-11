@@ -82,6 +82,7 @@ add_library(tajs_engine STATIC
         platform/diagnostics/failure_bundle.cpp
         platform/diagnostics/process_dump.cpp
         ui/windows_automation.cpp
+        ui/windows_text_range.cpp
         platform/window.cpp
         platform/drag_preview.cpp
         platform/native_file_transaction.cpp
@@ -118,6 +119,7 @@ add_library(tajs_engine STATIC
         scene/render_world.cpp
         scene/animation.cpp
         scene/material_variants.cpp
+        scene/navigation.cpp
         scene/primitive_authoring.cpp
         scene/procedural_authoring.cpp
         scene/native_level.cpp
@@ -132,7 +134,9 @@ add_library(tajs_engine STATIC
         ui/gallery.cpp
         ui/gallery_examples.cpp
         ui/controls/containers.cpp
+        ui/controls/collection.cpp
         ui/controls/controls.cpp
+        ui/controls/interactions.cpp
         ui/controls/popup_menu.cpp
         ui/d3d12_compositor.cpp
         ui/glyph_atlas.cpp

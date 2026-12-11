@@ -15,10 +15,30 @@ bool is_kind(AssetDatabase const& database, AssetId const id, AssetKind const ki
     return record != nullptr && record->kind() == kind;
 }
 
-void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& database) {
+void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& database, std::span<TerrainFoliageInstance const> foliage = {}) {
     std::unordered_set<AssetId, AssetIdHash>                checked_meshes;
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
     std::unordered_set<std::string>                         animation_nodes;
+    auto const                                              validate_placement = [&](EntityId id, StaticMeshComponent const& component) {
+        if (component.materials.empty() && !checked_meshes.insert(component.mesh).second) {
+            return;
+        }
+        auto const placement = resolve_static_mesh_placement(id, component, database);
+        for (auto const& primitive : placement.mesh.primitives) {
+            if (!primitive.mesh || (primitive.mesh->indices.empty() && !placement.mesh.terrain)) {
+                throw std::invalid_argument("A mesh placement needs triangle geometry.");
+            }
+            auto const material_id = placement.materials.at(primitive.slot);
+            if (!material_id) {
+                continue;
+            }
+            auto const [material, fresh] = materials.try_emplace(material_id);
+            if (fresh) {
+                material->second = database.resolve_authored_material(material_id);
+            }
+            database.validate_authored_material_geometry(*primitive.mesh, material->second);
+        }
+    };
     for (auto const id : graph.entities()) {
         validate_entity_asset_types(graph, id, database);
         if (auto const* node = graph.try_get<AnimationNodeComponent>(id); node && node->apply_transform) {
@@ -30,24 +50,21 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
                 throw std::invalid_argument("An Animation Player cannot bind a source transform to more than one entity.");
             }
         }
-        auto const* component = graph.try_get<StaticMeshComponent>(id);
-        if (!component || (component->materials.empty() && !checked_meshes.insert(component->mesh).second)) {
+        if (auto const* component = graph.try_get<StaticMeshComponent>(id)) {
+            validate_placement(id, *component);
+        }
+    }
+    std::unordered_set<AssetId, AssetIdHash> foliage_meshes;
+    for (auto const& instance : foliage) {
+        if (!foliage_meshes.insert(instance.mesh).second) {
             continue;
         }
-        auto const placement = resolve_static_mesh_placement(id, *component, database);
-        for (auto const& primitive : placement.mesh.primitives) {
-            if (!primitive.mesh || primitive.mesh->indices.empty()) {
-                throw std::invalid_argument("A mesh placement needs triangle geometry.");
-            }
-            auto const id = placement.materials.at(primitive.slot);
-            if (id) {
-                auto const [material, fresh] = materials.try_emplace(id);
-                if (fresh) {
-                    material->second = database.resolve_authored_material(id);
-                }
-                database.validate_authored_material_geometry(*primitive.mesh, material->second);
-            }
+        auto const* record = database.find(instance.mesh);
+        auto const* mesh = record ? record->get<StaticMeshAsset>() : nullptr;
+        if (!mesh || mesh->terrain) {
+            throw std::invalid_argument("Terrain foliage needs an ordinary static mesh asset.");
         }
+        validate_placement(instance.id, {.mesh = instance.mesh});
     }
 }
 
@@ -191,10 +208,11 @@ void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase con
 }
 
 void validate_authored_level(LevelDocument const& level, assets::AssetDatabase const& database) {
+    validate_level_foliage(level);
     auto resolved = level;
     static_cast<EntityWorld&>(resolved) = resolve_compositions(level, database).graph;
     static_cast<void>(validate_level(resolved));
-    validate_graph_assets(resolved, database);
+    validate_graph_assets(resolved, database, level.foliage);
 }
 
 bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, assets::AssetRecord const& after) {
@@ -247,6 +265,7 @@ bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
 
 bool same_render_inputs(LevelDocument const& first, LevelDocument const& second) {
     return first.active_camera == second.active_camera && first.active_environment == second.active_environment &&
-           first.active_sun == second.active_sun && same_render_inputs(static_cast<EntityWorld const&>(first), second);
+           first.active_sun == second.active_sun && first.foliage == second.foliage &&
+           same_render_inputs(static_cast<EntityWorld const&>(first), second);
 }
 } // namespace tajs::scene

@@ -1,37 +1,49 @@
-"""Change the startup Level through the native editor and verify a clean reopen."""
+"""Exercise startup Level selection, recovery and strict explicit Level opens."""
 
 import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
+from native_editor import submit_fixture_path, wait_for
 
 
 def read(path):
     return json.loads(path.read_bytes())
 
 
-def execute(phase, steps):
+def execute(phase, steps, intervene=None):
     script = run / f"{phase}.tsv"
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run(
-            [args.exe, "--open", project, "--warp", "--ui-script", script],
-            env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=70,
-        )
+        command = [args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script]
+        with subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
+            try:
+                if intervene:
+                    intervene(process, output)
+                returncode = process.wait(timeout=70)
+                if returncode:
+                    raise subprocess.CalledProcessError(returncode, command)
+            except Exception:
+                print(output.read_text(encoding="utf-8", errors="replace")[-6500:], flush=True)
+                raise
+            finally:
+                if process.poll() is None:
+                    process.terminate()
     trace = output.read_text(encoding="utf-8", errors="replace")
-    if result.returncode:
-        print(trace[-6500:], flush=True)
-        result.check_returncode()
     assert any(line.startswith('{"op":"complete"') for line in trace.splitlines()), output
 
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--hardware", action="store_true", help="Run on the default hardware adapter.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-startup-level-"))
@@ -95,3 +107,105 @@ execute("reopen", [
 ])
 assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
 print("PASS: Startup selection changed only the descriptor; the real editor reopened the selected Level.", flush=True)
+
+warning = "assert\tstatus.message\tlabel\tStartup Level missing. Choose a saved Level in Content."
+
+missing_descriptor = project.read_bytes()
+
+
+def remove_startup_during_open_project(process, output):
+    def observed():
+        if process.poll() is not None:
+            raise RuntimeError("The editor exited before the external Level deletion")
+        for line in output.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+            if line.startswith('{"op":"snapshot"') and line.endswith("\n"):
+                event = json.loads(line)
+                if event.get("label") == "before-external-delete":
+                    return event["window_handle"]
+        return None
+
+    owner = wait_for(observed, "the current editor with its saved startup Level")
+    second_path.unlink()
+    (run / (output.stem + ".deleted")).touch()
+    submit_fixture_path(process.pid, owner, project, saving=False)
+
+
+execute("reopen-same-project-after-external-delete", [
+    "assert\tdocument.tab.1\tlabel\tSecond",
+    "snapshot\tbefore-external-delete",
+    f"wait-file\t{run / 'reopen-same-project-after-external-delete.deleted'}",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.108.menu\tactivate",
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Main"),
+    f"assert\t{first_tile}\tvalue\tLevel",
+], remove_startup_during_open_project)
+assert project.read_bytes() == missing_descriptor
+
+second_path.write_bytes(saved_contents[1])
+camera = second["graph"]["entities"][0]["id"]
+execute("reopen-same-project-with-draft", [
+    f"perform\toutliner.entity.{camera}\tactivate",
+    "perform\tdetails.field.0\tset-value\tUnsaved camera",
+    "assert\tdocument.tab.1\tlabel\tSecond *",
+    "snapshot\tbefore-external-delete",
+    f"wait-file\t{run / 'reopen-same-project-with-draft.deleted'}",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.108.menu\tactivate",
+    warning,
+    "assert\tdocument.tab.1\tlabel\tSecond *",
+    "assert\tdetails.field.0\tvalue\tUnsaved camera",
+], remove_startup_during_open_project)
+assert project.read_bytes() == missing_descriptor and not second_path.exists()
+
+execute("missing-with-survivor", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Main"),
+    f"assert\t{first_tile}\tvalue\tLevel",
+    f"perform\t{first_tile}\tactivate",
+    "assert\tdocument.tab.1\tlabel\tMain",
+])
+assert project.read_bytes() == missing_descriptor
+assert first_path.read_bytes() == saved_contents[0]
+
+environment = dict(os.environ, LOCALAPPDATA=str(run / "profile-cli"))
+for case, options in [
+    ("missing-explicit-capture", ["--open", second_path, "--capture-dir", run / "capture"]),
+    ("missing-explicit-cli", ["--open", second_path, "--list-entities"]),
+]:
+    result = subprocess.run([args.exe, *options], env=environment, capture_output=True, timeout=30)
+    (run / (case + ".log")).write_bytes(result.stdout + result.stderr)
+    assert result.returncode != 0 and b"Second.tlevel" in result.stdout + result.stderr, (case, result)
+
+first_path.unlink()
+execute("missing-without-levels", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.103.menu\tactivate",
+    "assert\tdocument.tab.1\tlabel\tUntitled *",
+    "perform\tcommand.100\tactivate",
+    "perform\tcommand.101.menu\tactivate",
+    "assert\tstatus.save\tlabel\tSaved",
+])
+untitled = first_path.with_name("Untitled.tlevel")
+replacement = read(untitled)
+assert project.read_bytes() == missing_descriptor
+replacement_tile = f"content.level.{replacement['id']}"
+execute("recover-with-replacement", [
+    warning,
+    "assert-missing\tdocument.tab.1",
+    browse,
+    search("Untitled"),
+    f"click\t{replacement_tile}\tright",
+    "perform\tbrowser.set_startup\tactivate",
+    f"assert\t{replacement_tile}\tvalue\tStartup Level",
+])
+assert read(project) == {**initial_descriptor, "startup_level": replacement["id"]}
+execute("reopen-recovered", ["assert\tdocument.tab.1\tlabel\tUntitled"])
+print("PASS: Missing startup recovery opens both projects; a saved replacement takes effect only after selection.", flush=True)

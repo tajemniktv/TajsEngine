@@ -3,6 +3,7 @@
 #include "engine/assets/asset_database.h"
 #include "engine/project/document_key.h"
 #include "engine/project/native_project.h"
+#include "engine/ui/controls/collection.h"
 
 #include <filesystem>
 #include <optional>
@@ -44,6 +45,7 @@ public:
     [[nodiscard]] bool navigate_history(bool forward);
     void set_expanded(std::filesystem::path const& path, bool expanded);
     void select(ContentSelection const& entry, std::span<ContentSelection const> order, bool control, bool shift);
+    void select(ContentSelection const& entry, std::span<ContentSelection const> order, ui::SelectionChange operation);
     void set_filter(ContentFilter filter);
     void set_search(std::wstring search);
     void set_grid(bool grid);
@@ -65,8 +67,10 @@ public:
     [[nodiscard]] float& folder_scroll() { return folder_scroll_; }
     [[nodiscard]] float& scroll() { return scroll_; }
     [[nodiscard]] bool selected(ContentSelection const& entry) const;
+    [[nodiscard]] std::vector<bool> selected_entries(std::span<ContentSelection const> order) const;
+    [[nodiscard]] ui::CollectionView& collection() { return collection_; }
     [[nodiscard]] std::optional<ContentSelection> single_selection() const {
-        return selection_.size() == 1U ? std::optional{selection_.front()} : std::nullopt;
+        return selection_.items().size() == 1U ? std::optional{selection_.items().front()} : std::nullopt;
     }
     [[nodiscard]] std::vector<ContentEntry> entries(assets::AssetDatabase const& database);
 
@@ -92,7 +96,8 @@ private:
     float                                                                         folder_scroll_ = 0.F;
     std::filesystem::path                                                         scanned_folder_;
     std::vector<DiskEntry>                                                        disk_entries_;
-    std::vector<ContentSelection>                                                 selection_;
+    ui::Selection<ContentSelection>                                               selection_;
+    ui::CollectionView                                                            collection_;
     bool                                                                          scanned_recursively_ = false;
     ContentFilter                                                                 filter_ = ContentFilter::All;
     std::wstring                                                                  search_;

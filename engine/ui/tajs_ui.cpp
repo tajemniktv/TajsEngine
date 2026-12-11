@@ -5,6 +5,7 @@
 #include <iterator>
 #include <ranges>
 #include <utility>
+#include <sstream>
 
 namespace tajs::ui {
 namespace {
@@ -49,8 +50,8 @@ Rect inset(Rect bounds, Insets padding) {
 bool clips_children(Widget const& widget) { return widget.clip_children || widget.layout == Layout::ScrollView; }
 
 bool owns_pointer(Widget const& widget) {
-    return widget.block_input || widget.focusable || widget.on_input || widget.layout == Layout::ScrollView ||
-           widget.layout == Layout::Splitter;
+    return !widget.pointer_passthrough && (widget.block_input || widget.focusable || widget.on_input || widget.on_scroll ||
+                                           widget.layout == Layout::ScrollView || widget.layout == Layout::Splitter);
 }
 
 std::vector<Widget*> active_children(Widget& widget) {
@@ -392,19 +393,41 @@ bool hit_route(Widget& widget, Point point, Rect clip, Route& route) {
     return false;
 }
 
-void focusable_widgets(Widget& widget, Route& widgets) {
+void focusable_widgets(Widget& widget, Route& widgets, bool tab_only = true) {
     if (!widget.visible || !widget.enabled) {
         return;
     }
-    if (widget.focusable && !widget.id.empty()) {
+    if (widget.focusable && (!tab_only || widget.tab_stop) && !widget.id.empty()) {
         widgets.push_back(&widget);
     }
     for (auto& child : widget.children) {
-        focusable_widgets(*child, widgets);
+        focusable_widgets(*child, widgets, tab_only);
     }
 }
 
-void inspect_widget(Widget const& widget, std::string_view parent, Rect clip, bool enabled, std::vector<SemanticNode>& output) {
+Widget* focus_scope(Widget& widget) {
+    if (!widget.visible || !widget.enabled) {
+        return nullptr;
+    }
+    for (auto& child : widget.children | std::views::reverse) {
+        if (auto* nested = focus_scope(*child)) {
+            return nested;
+        }
+    }
+    return widget.trap_focus ? &widget : nullptr;
+}
+
+void update_effective_state(Widget& widget, Rect clip, bool enabled) {
+    widget.visible_bounds = widget.visible ? intersect(widget.bounds, clip) : Rect{};
+    widget.effectively_enabled = enabled && widget.enabled && widget.visible;
+    auto const child_clip = clips_children(widget) ? intersect(clip, inset(widget.bounds, widget.padding)) : clip;
+    for (auto& child : widget.children) {
+        update_effective_state(*child, child_clip, widget.effectively_enabled);
+    }
+}
+
+void inspect_widget(Widget const& widget, std::string_view parent, Rect clip, bool enabled, bool scroll_ancestor,
+                    std::vector<SemanticNode>& output) {
     if (!widget.visible) {
         return;
     }
@@ -414,21 +437,50 @@ void inspect_widget(Widget const& widget, std::string_view parent, Rect clip, bo
         if (widget.focusable && std::ranges::find(actions, Action::Focus) == actions.end()) {
             actions.push_back(Action::Focus);
         }
+        if (widget.focusable && scroll_ancestor && !std::ranges::contains(actions, Action::ScrollIntoView)) {
+            actions.push_back(Action::ScrollIntoView);
+        }
+        auto capabilities = widget.semantics;
+        auto value = widget.value;
+        if (widget.layout == Layout::ScrollView) {
+            auto const axis = widget.orientation;
+            auto&      scroll = capabilities.scroll.emplace();
+            auto&      dimension = axis == Axis::Horizontal ? scroll.horizontal : scroll.vertical;
+            dimension = {widget.scroll_offset, widget.content_extent, extent(inset(widget.bounds, widget.padding), axis)};
+            actions.insert(actions.end(), {Action::Scroll, Action::SetScrollPercent});
+        }
+        if (widget.on_inspect) {
+            widget.on_inspect(widget, capabilities, value);
+        }
         output.push_back({.id = widget.id,
                           .parent_id = std::string(parent),
                           .role = widget.role,
                           .label = widget.label,
-                          .value = widget.value,
+                          .value = std::move(value),
                           .bounds = intersect(widget.bounds, clip),
                           .enabled = enabled,
                           .focused = widget.focused,
-                          .actions = std::move(actions)});
+                          .actions = std::move(actions),
+                          .capabilities = std::move(capabilities)});
         parent = widget.id;
     }
+    auto const append_virtual = [&](VirtualItems position) {
+        if (!widget.append_virtual_semantics) {
+            return;
+        }
+        auto const start = output.size();
+        widget.append_virtual_semantics(position, output);
+        for (auto& virtual_item : std::span(output).subspan(start)) {
+            virtual_item.enabled = enabled && virtual_item.enabled;
+        }
+    };
     auto const child_clip = clips_children(widget) ? intersect(clip, inset(widget.bounds, widget.padding)) : clip;
+    append_virtual(VirtualItems::BeforeRealized);
     for (auto const& child : widget.children) {
-        inspect_widget(*child, parent, child_clip, enabled, output);
+        inspect_widget(*child, parent, child_clip, enabled, scroll_ancestor || widget.layout == Layout::ScrollView || widget.on_reveal,
+                       output);
     }
+    append_virtual(VirtualItems::AfterRealized);
 }
 
 InputReply send(Widget* widget, InputEvent const& event) {
@@ -456,6 +508,39 @@ Rect intersect(Rect first, Rect second) {
             .y = y,
             .width = std::max(0.0F, std::min(first.right(), second.right()) - x),
             .height = std::max(0.0F, std::min(first.bottom(), second.bottom()) - y)};
+}
+
+std::optional<Point> semantic_pair(std::wstring_view value) {
+    std::wistringstream input{std::wstring(value)};
+    input.imbue(std::locale::classic());
+    Point point;
+    if (!(input >> point.x >> point.y) || !(input >> std::ws).eof() || !std::isfinite(point.x) || !std::isfinite(point.y)) {
+        return std::nullopt;
+    }
+    return point;
+}
+
+std::optional<Point> scroll_destination(ScrollSemantics const& scroll, Action action, std::wstring_view value) {
+    auto const input = semantic_pair(value);
+    if (!input || (action != Action::Scroll && action != Action::SetScrollPercent)) {
+        return std::nullopt;
+    }
+    auto seek = [action](ScrollAxis const& axis, float change) -> std::optional<float> {
+        auto const maximum = std::max(0.F, axis.extent - axis.viewport);
+        if (action == Action::Scroll) {
+            return std::clamp(axis.offset + change, 0.F, maximum);
+        }
+        if (change == -1.F) {
+            return axis.offset;
+        }
+        if (change < 0.F || change > 100.F || maximum == 0.F) {
+            return std::nullopt;
+        }
+        return maximum * change / 100.F;
+    };
+    auto const x = seek(scroll.horizontal, input->x);
+    auto const y = seek(scroll.vertical, input->y);
+    return x && y ? std::optional(Point{*x, *y}) : std::nullopt;
 }
 
 void DrawList::clear() {
@@ -523,11 +608,24 @@ Tree::Tree() { root_.role = Role::Window; }
 
 void Tree::replace(Widget root) {
     Route route;
-    if (!capture_id_.empty() && !find_route(root, capture_id_, route)) {
+    auto* scope = focus_scope(root);
+    auto  eligible = [&] { return !scope || std::ranges::contains(route, scope); };
+    if (!capture_id_.empty() && (!find_route(root, capture_id_, route) || !eligible())) {
         cancel();
     }
     route.clear();
-    if (!focus_id_.empty() && (!find_route(root, focus_id_, route) || !route.back()->focusable)) {
+    std::string fallback;
+    if (!focus_id_.empty() && (!find_route(root, focus_id_, route) || !route.back()->focusable || !eligible())) {
+        auto previous = Route{};
+        if (find_route(root_, focus_id_, previous)) {
+            for (auto* ancestor : previous | std::views::reverse | std::views::drop(1)) {
+                route.clear();
+                if (find_route(root, ancestor->id, route) && route.back()->focusable && eligible()) {
+                    fallback = ancestor->id;
+                    break;
+                }
+            }
+        }
         focus({});
     }
     route.clear();
@@ -537,6 +635,7 @@ void Tree::replace(Widget root) {
     root_ = std::move(root);
     if (auto* widget = captured()) {
         widget->captured = true;
+        widget->pressed_clicks = capture_clicks_;
     }
     if (auto* widget = focused()) {
         widget->focused = true;
@@ -544,6 +643,7 @@ void Tree::replace(Widget root) {
     if (auto* widget = hovered()) {
         widget->hovered = true;
     }
+    fallback_focus_id_ = std::move(fallback);
     invalidate(Dirty::Layout);
 }
 
@@ -563,8 +663,12 @@ void Tree::clear_dirty(Dirty flags) { dirty_ = static_cast<Dirty>(static_cast<st
 void Tree::arrange(Rect viewport) {
     measure(root_, {.width = viewport.width, .height = viewport.height});
     arrange_widget(root_, viewport);
+    update_effective_state(root_, viewport, true);
     clear_dirty(Dirty::Layout);
     invalidate(Dirty::Paint);
+    if (!fallback_focus_id_.empty()) {
+        focus(std::exchange(fallback_focus_id_, {}));
+    }
 }
 
 void Tree::draw(DrawList& list) const {
@@ -593,6 +697,7 @@ void Tree::set_hover(Widget* widget, Point position) {
 void Tree::set_capture(Widget* widget) {
     if (auto* old = captured()) {
         old->captured = false;
+        old->pressed_clicks = 0;
     }
     if (widget != nullptr && !widget->id.empty()) {
         capture_id_ = widget->id;
@@ -601,6 +706,7 @@ void Tree::set_capture(Widget* widget) {
         capture_id_.clear();
         splitter_origin_.reset();
         capture_button_ = PointerButton::None;
+        capture_clicks_ = 0;
     }
     invalidate(Dirty::Paint);
 }
@@ -610,8 +716,13 @@ bool Tree::focus(std::string_view const id) {
         return !id.empty();
     }
     Route route;
-    if (!id.empty() && (!find_route(root_, id, route) || !route.back()->focusable)) {
-        return false;
+    if (!id.empty()) {
+        if (!find_route(root_, id, route) || !route.back()->focusable) {
+            return false;
+        }
+        if (auto* scope = focus_scope(root_); scope && !std::ranges::contains(route, scope)) {
+            return false;
+        }
     }
     if (auto* old = focused()) {
         old->focused = false;
@@ -629,7 +740,8 @@ bool Tree::focus(std::string_view const id) {
 
 bool Tree::move_focus(bool const reverse) {
     Route widgets;
-    focusable_widgets(root_, widgets);
+    auto* scope = focus_scope(root_);
+    focusable_widgets(scope ? *scope : root_, widgets);
     if (widgets.empty()) {
         return false;
     }
@@ -643,6 +755,8 @@ void Tree::reveal_target(Route const& route) {
     for (auto it = std::next(route.rbegin()); it != route.rend(); ++it) {
         if ((*it)->layout == Layout::ScrollView && reveal(**it, route.back()->bounds)) {
             arrange(root_.bounds);
+        } else if ((*it)->on_reveal && (*it)->on_reveal(**it, route.back()->bounds)) {
+            invalidate(Dirty::Layout);
         }
     }
 }
@@ -659,13 +773,15 @@ void Tree::cancel() {
     capture_button_ = PointerButton::None;
 }
 
-bool Tree::dispatch_route(Route const& route, InputEvent const& event) {
+bool Tree::dispatch_route(Route const& route, InputEvent const& input) {
+    auto event = input;
     for (auto* widget : route | std::views::reverse) {
         switch (send(widget, event)) {
             case InputReply::Capture:
                 if (event.type == InputType::PointerDown && !widget->id.empty() && !captured()) {
                     set_capture(widget);
                     capture_button_ = event.button;
+                    widget->pressed_clicks = capture_clicks_ = event.clicks;
                 }
                 invalidate(Dirty::Paint);
                 return true;
@@ -681,14 +797,34 @@ bool Tree::dispatch_route(Route const& route, InputEvent const& event) {
             case InputReply::Ignored:
                 break;
         }
-        if (widget->layout == Layout::ScrollView && event.type == InputType::Wheel) {
-            auto const offset = widget->scroll_offset;
-            auto const viewport = inset(widget->bounds, widget->padding);
-            auto const limit = std::max(0.0F, widget->content_extent - extent(viewport, widget->orientation));
-            widget->scroll_offset = std::clamp(offset - event.wheel * scroll_step, 0.0F, limit);
-            if (widget->scroll_offset != offset) {
-                invalidate(Dirty::Layout);
-                return true;
+        if (event.type == InputType::Wheel) {
+            auto scroll = [&](Axis axis, float& detents, float sign) {
+                auto const delta = sign * detents * scroll_step;
+                if (delta == 0.F) {
+                    return;
+                }
+                float moved = 0.F;
+                if (widget->on_scroll) {
+                    moved = widget->on_scroll(*widget, axis, delta);
+                } else if (widget->layout == Layout::ScrollView && widget->orientation == axis) {
+                    auto const offset = widget->scroll_offset;
+                    auto const viewport = inset(widget->bounds, widget->padding);
+                    auto const limit = std::max(0.F, widget->content_extent - extent(viewport, axis));
+                    widget->scroll_offset = std::clamp(offset + delta, 0.F, limit);
+                    moved = widget->scroll_offset - offset;
+                    if (moved != 0.F) {
+                        invalidate(Dirty::Layout);
+                    }
+                }
+                detents -= moved / (sign * scroll_step);
+                if (std::abs(detents) < .0001F) {
+                    detents = 0.F;
+                }
+            };
+            scroll(Axis::Vertical, event.wheel, -1.F);
+            scroll(Axis::Horizontal, event.wheel_horizontal, 1.F);
+            if (event.wheel == 0.F && event.wheel_horizontal == 0.F) {
+                return input.wheel != 0.F || input.wheel_horizontal != 0.F;
             }
         }
         if (widget->layout == Layout::Splitter && !widget->id.empty()) {
@@ -718,7 +854,7 @@ bool Tree::dispatch_route(Route const& route, InputEvent const& event) {
             return true;
         }
     }
-    return false;
+    return event.wheel != input.wheel || event.wheel_horizontal != input.wheel_horizontal;
 }
 
 bool Tree::dispatch(InputEvent const& event) {
@@ -726,7 +862,15 @@ bool Tree::dispatch(InputEvent const& event) {
     switch (event.type) {
         case InputType::FocusLost:
             cancel();
+            if (!focus_id_.empty()) {
+                restore_focus_id_ = focus_id_;
+            }
             focus({});
+            return false;
+        case InputType::FocusGained:
+            if (!restore_focus_id_.empty() && !focused()) {
+                focus(std::exchange(restore_focus_id_, {}));
+            }
             return false;
         case InputType::PointerCancel: {
             bool const was_captured = captured() != nullptr;
@@ -747,10 +891,16 @@ bool Tree::dispatch(InputEvent const& event) {
                 return true;
             }
             find_route(root_, focus_id_, route);
+            if (auto* scope = focus_scope(root_); scope && !std::ranges::contains(route, scope)) {
+                route.clear();
+            }
             if (dispatch_route(route, event)) {
                 return true;
             }
-            return event.type == InputType::KeyDown && event.key == tab_key && !event.alt && !event.control && move_focus(event.shift);
+            if (event.type == InputType::KeyDown && event.key == tab_key && !event.alt && !event.control && move_focus(event.shift)) {
+                return true;
+            }
+            return focus_scope(root_) != nullptr;
         case InputType::PointerMove:
         case InputType::PointerDown:
         case InputType::PointerUp:
@@ -762,6 +912,12 @@ bool Tree::dispatch(InputEvent const& event) {
 
     pointer_ = event.position;
     hit_route(root_, event.position, root_.bounds, route);
+    if (auto* capture = captured()) {
+        capture->pointer_inside = std::ranges::contains(route, capture);
+        if ((event.type == InputType::PointerDown || event.type == InputType::PointerUp) && event.button != capture_button_) {
+            return true;
+        }
+    }
     if (event.type != InputType::Wheel) {
         set_hover(route.empty() ? nullptr : route.back(), event.position);
     }
@@ -791,7 +947,7 @@ bool Tree::dispatch(InputEvent const& event) {
 
 std::vector<SemanticNode> Tree::semantics() const {
     std::vector<SemanticNode> nodes;
-    inspect_widget(root_, {}, root_.bounds, true, nodes);
+    inspect_widget(root_, {}, root_.bounds, true, false, nodes);
     return nodes;
 }
 
@@ -801,20 +957,34 @@ Widget const* Tree::hit_test(Point point) {
 }
 
 void bind_button(Widget& widget, std::function<void()> activate) {
+    bind_clickable(widget, [activate = std::move(activate)](InputEvent const&) { activate(); });
+}
+
+void bind_clickable(Widget& widget, Click activate, ClickPolicy policy, Click double_click) {
     widget.focusable = true;
     widget.actions = {Action::Activate, Action::Focus};
-    widget.on_input = [activate](Widget& self, InputEvent const& event) {
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+    widget.on_input = [activate, double_click = std::move(double_click), policy](Widget& self, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == policy.button) {
+            if (event.clicks > 1 && policy.double_on_press && double_click) {
+                double_click(event);
+                return InputReply::Handled;
+            }
+            if (policy.activate_on_press) {
+                (event.clicks > 1 && double_click ? double_click : activate)(event);
+                return InputReply::Handled;
+            }
             return InputReply::Capture;
         }
-        if (event.type == InputType::PointerUp && event.button == PointerButton::Left && self.captured) {
-            if (self.bounds.contains(event.position)) {
-                activate();
+        if (event.type == InputType::PointerUp && event.button == policy.button && self.captured && self.pressed_clicks) {
+            if (self.pointer_inside && self.visible_bounds.contains(event.position)) {
+                (self.pressed_clicks > 1 && double_click ? double_click : activate)(event);
             }
             return InputReply::Release;
         }
-        if (event.type == InputType::KeyDown && (event.key == 13U || event.key == 32U)) {
-            activate();
+        if (policy.keyboard && event.type == InputType::KeyDown && !event.control && !event.alt && (event.key == 13U || event.key == 32U)) {
+            if (!event.repeat || policy.repeat) {
+                activate(event);
+            }
             return InputReply::Handled;
         }
         return InputReply::Ignored;
@@ -823,15 +993,19 @@ void bind_button(Widget& widget, std::function<void()> activate) {
         if (action != Action::Activate) {
             return false;
         }
-        activate();
+        activate({.type = InputType::KeyDown});
         return true;
     };
 }
 
-void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop) {
-    widget.on_input = [&state, hover = std::move(hover), drop = std::move(drop),
-                       click = std::move(widget.on_input)](Widget& self, InputEvent const& event) {
-        constexpr float drag_threshold = 5.0F;
+void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop,
+               float threshold, Cursor cursor) {
+    auto const resting_cursor = widget.cursor;
+    if (state.active) {
+        widget.cursor = cursor;
+    }
+    widget.on_input = [&state, hover = std::move(hover), drop = std::move(drop), click = std::move(widget.on_input), threshold, cursor,
+                       resting_cursor](Widget& self, InputEvent const& event) {
         if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
             if (click) {
                 auto const reply = click(self, event);
@@ -846,8 +1020,9 @@ void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optio
             if (event.type == InputType::PointerMove) {
                 auto const dx = event.position.x - state.origin->x;
                 auto const dy = event.position.y - state.origin->y;
-                state.active = state.active || dx * dx + dy * dy >= drag_threshold * drag_threshold;
+                state.active = state.active || dx * dx + dy * dy >= threshold * threshold;
                 if (state.active) {
+                    self.cursor = cursor;
                     hover(event.position);
                     return InputReply::Handled;
                 }
@@ -855,6 +1030,7 @@ void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optio
             if (event.type == InputType::PointerCancel || (event.type == InputType::PointerUp && event.button == PointerButton::Left)) {
                 bool const was_drag = state.active;
                 state = {};
+                self.cursor = resting_cursor;
                 if (was_drag) {
                     hover(std::nullopt);
                     if (event.type == InputType::PointerUp) {
@@ -868,19 +1044,53 @@ void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optio
     };
 }
 
+Cursor Tree::cursor() const {
+    if (auto const* widget = captured(); widget && widget->cursor != Cursor::Arrow) {
+        return widget->cursor;
+    }
+    auto const* widget = hovered();
+    return widget ? widget->cursor : Cursor::Arrow;
+}
+
 bool Tree::perform(std::string_view const id, Action action, std::wstring_view const value) {
     Route route;
     if (!find_route(root_, id, route)) {
-        return false;
+        if (find(id)) {
+            return false;
+        }
+        auto const perform_virtual = [&](auto&& recurse, Widget& branch) -> bool {
+            return branch.enabled && branch.visible &&
+                   ((branch.on_virtual_action && branch.on_virtual_action(id, action, value)) ||
+                    std::ranges::any_of(branch.children, [&](auto const& child) { return recurse(recurse, *child); }));
+        };
+        auto* scope = focus_scope(root_);
+        return perform_virtual(perform_virtual, scope ? *scope : root_);
     }
     auto* widget = route.back();
-    if (std::ranges::any_of(route, [](Widget const* item) { return !item->enabled || !item->visible; })) {
+    if (auto* scope = focus_scope(root_); scope && !std::ranges::contains(route, scope)) {
         return false;
     }
     if (action == Action::Focus) {
         return focus(id);
     }
-    if (std::ranges::find(widget->actions, action) == widget->actions.end()) {
+    if (action == Action::ScrollIntoView &&
+        std::ranges::any_of(route, [](Widget const* item) { return item->layout == Layout::ScrollView || item->on_reveal; })) {
+        reveal_target(route);
+        return true;
+    }
+    if (widget->layout == Layout::ScrollView && (action == Action::Scroll || action == Action::SetScrollPercent)) {
+        ScrollSemantics scroll;
+        auto const      axis = widget->orientation;
+        auto&           current = axis == Axis::Horizontal ? scroll.horizontal : scroll.vertical;
+        current = {widget->scroll_offset, widget->content_extent, extent(inset(widget->bounds, widget->padding), axis)};
+        if (auto const destination = scroll_destination(scroll, action, value)) {
+            widget->scroll_offset = axis == Axis::Horizontal ? destination->x : destination->y;
+            arrange(root_.bounds);
+            return true;
+        }
+        return false;
+    }
+    if (!std::ranges::contains(widget->actions, action)) {
         return false;
     }
     if (widget->on_action && widget->on_action(*widget, action, value)) {

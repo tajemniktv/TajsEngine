@@ -2,6 +2,7 @@
 #include "application/diagnostics.h"
 #include "application/options.h"
 #include "application/profiling.h"
+#include "application/project_launcher.h"
 
 #include "editor/editor.h"
 #include "editor/render_preferences.h"
@@ -28,6 +29,13 @@ void open_application_log(bool const validation) noexcept {
         // The editor and command line remain usable without a writable log.
     }
 }
+
+void hide_private_console() {
+    DWORD console_processes[2]{};
+    if (GetConsoleProcessList(console_processes, 2) == 1) {
+        ShowWindow(GetConsoleWindow(), SW_HIDE);
+    }
+}
 } // namespace
 
 std::filesystem::path executable_path() {
@@ -50,7 +58,7 @@ int run_application(int const argc, wchar_t** argv) {
     std::optional<TracyRuntime> tracy;
     DiagnosticsSession          diagnostics_session;
     try {
-        auto const  options = parse_options(argc, argv);
+        auto        options = parse_options(argc, argv);
         auto const& capture = options.capture;
         if (options.help) {
             write_usage();
@@ -92,6 +100,17 @@ int run_application(int const argc, wchar_t** argv) {
         if (capture.capture_directory.empty() && capture_options) {
             throw std::runtime_error("Capture options require --capture-dir.");
         }
+        std::optional<EditorStartupWindow> startup;
+        if (argc == 1) {
+            interactive = true;
+            hide_private_console();
+            core::log(core::LogLevel::Info, "launcher", "Waiting for project selection");
+            options.capture.input = select_project();
+            if (capture.input.empty())
+                return 0;
+            core::log_path(core::LogLevel::Info, "launcher", "Selected project", capture.input);
+            startup.emplace();
+        }
         static_cast<void>(platform::diagnostics::install_native_clock());
         tracy.emplace();
         diagnostics::name_thread(capture.capture_directory.empty() ? "Editor main" : "Capture main");
@@ -105,12 +124,17 @@ int run_application(int const argc, wchar_t** argv) {
         core::log(core::LogLevel::Info, "host", interactive ? "Starting native editor" : "Starting offscreen capture");
         core::log_path(core::LogLevel::Debug, "host", "Runtime asset directory", assets);
         if (interactive) {
-            DWORD console_processes[2]{};
-            if (GetConsoleProcessList(console_processes, 2) == 1) {
-                ShowWindow(GetConsoleWindow(), SW_HIDE);
-            }
-            tajs::editor::run(assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
-                              [&capture] { launch_ui_gallery(capture.warp, capture.validation); });
+            hide_private_console();
+            tajs::editor::run(
+                assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
+                [&capture] { launch_ui_gallery(capture.warp, capture.validation); },
+                startup ? editor::StartupProgress{[&startup](wchar_t const* stage) {
+                    if (stage)
+                        startup->show_stage(stage);
+                    else
+                        startup->close();
+                }}
+                        : editor::StartupProgress{});
         } else {
             auto const report = tajs::capture::capture_batch(capture, assets, &std::wcout);
             if (!capture.report_path.empty()) {

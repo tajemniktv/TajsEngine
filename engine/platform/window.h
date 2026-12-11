@@ -10,9 +10,24 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tajs::platform {
+[[nodiscard]] std::filesystem::path select_project_descriptor(HWND owner, bool save, std::wstring const& filename = {});
+
+// Standard Win32 dialog controls and dialog-unit layout used by CPU-only hosts.
+enum class DialogControlClass : WORD { Button = 0x80, Edit = 0x81, Static = 0x82, ListBox = 0x83 };
+struct DialogControl {
+    DialogControlClass type;
+    WORD               id;
+    DWORD              style;
+    WORD               x, y, width, height;
+    std::wstring_view  title;
+};
+[[nodiscard]] std::vector<DWORD> dialog_template(std::wstring_view title, DWORD style, WORD width, WORD height,
+                                                 std::span<DialogControl const> controls);
+
 enum class PointerPhase { Press, Drag, Release, Cancel };
 
 struct PointerEvent {
@@ -46,10 +61,12 @@ public:
     [[nodiscard]] std::optional<core::Point> client_point(core::Point screen) const;
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
+    void set_ui_cursor(core::Cursor cursor);
     using FileDrop = std::function<void(POINT, std::vector<std::filesystem::path>)>;
     void set_file_drop_handler(FileDrop handler);
     void set_scene_region(RECT const region) { scene_region_ = region; }
     void focus_scene() { scene_focused_ = true; }
+    void suspend_scene_input();
     void set_shortcuts(std::span<ACCEL> shortcuts);
     [[nodiscard]] bool poll() const;
     bool take_key(unsigned key);
@@ -65,6 +82,7 @@ public:
     [[nodiscard]] std::filesystem::path select_mesh_asset() const;
     [[nodiscard]] std::filesystem::path select_material_texture() const;
     [[nodiscard]] std::filesystem::path select_heightmap() const;
+    [[nodiscard]] std::filesystem::path select_exr_destination(std::wstring const& filename) const;
     static void wait_for_events(DWORD timeout = INFINITE);
     [[nodiscard]] std::filesystem::path select_level_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;
@@ -119,6 +137,7 @@ private:
     bool                               scene_focused_ = true;
     bool                               redraw_ = true;
     bool                               ime_composing_ = false;
+    core::Cursor                       ui_cursor_ = core::Cursor::Arrow;
     wchar_t                            lead_surrogate_ = 0;
 };
 } // namespace tajs::platform

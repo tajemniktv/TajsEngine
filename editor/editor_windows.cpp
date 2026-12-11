@@ -12,68 +12,33 @@
 
 namespace tajs::editor {
 EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, HostId id, HWND owner)
-    : role(window_role), host(id), window(nullptr, owner), workspace(window), automation(window.handle()),
-      surface(device.create_presentation_surface(window.handle())) {
-    constexpr auto modifier = static_cast<BYTE>(FVIRTKEY | FCONTROL);
-    std::array     shortcuts{ACCEL{modifier, 'S', static_cast<WORD>(Action::Save)}, ACCEL{modifier, 'Z', static_cast<WORD>(Action::Undo)},
-                             ACCEL{modifier, 'Y', static_cast<WORD>(Action::Redo)}};
-    window.set_shortcuts(shortcuts);
-    window.set_handler([this](UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
-        if (message == WM_GETOBJECT) {
-            return automation.object(wparam, lparam, workspace.semantic_tree());
-        }
-        if (message == ui::UiAutomation::action_message) {
-            automation.perform_pending(workspace.semantic_tree());
-            return 0;
-        }
-        if (message == WM_CLOSE) {
-            switch (role) {
-                case WindowRole::Main:
-                    workspace.command({.action = Action::Close});
-                    break;
-                case WindowRole::Document:
-                    workspace.close_active_document();
-                    break;
-                case WindowRole::Panel:
-                    workspace.close_panel();
-                    break;
-            }
-            return 0;
-        }
-        if (message == WM_COMMAND && HIWORD(wparam) == 1) {
-            auto const  action = static_cast<Action>(LOWORD(wparam));
-            auto const* focused = workspace.semantic_tree().focused();
-            if (focused && focused->role == ui::Role::TextField && (action == Action::Undo || action == Action::Redo)) {
-                workspace.input({.type = ui::InputType::KeyDown,
-                                 .key = static_cast<std::uint32_t>(action == Action::Undo ? L'Z' : L'Y'),
-                                 .control = true});
-            } else {
-                workspace.command({.action = action});
-            }
-            return 0;
-        }
-        return std::nullopt;
-    });
-    window.set_ui_input(
-        [this](ui::InputEvent const& event) {
-            bool const handled = workspace.input(event);
-            window.set_ui_capture(workspace.input_captured());
-            return handled;
-        },
-        [this](POINT point) { return workspace.viewport_interactive(dip_point(point)); }, [this] { return workspace.text_caret(); });
+    : NativeUiHost(device, owner), role(window_role), host(id), workspace(window) {
+    bind_ui([this]() -> ui::Tree& { return workspace.semantic_tree(); },
+            [this](ui::InputEvent const& event) { return workspace.input(event); }, [this] { return workspace.text_caret(); },
+            [this](ui::Point point) { return workspace.viewport_interactive(point); },
+            [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                if (message == WM_CLOSE) {
+                    switch (role) {
+                        case WindowRole::Main:
+                            workspace.command({.action = Action::Close});
+                            break;
+                        case WindowRole::Document:
+                            workspace.close_active_document();
+                            break;
+                        case WindowRole::Panel:
+                            workspace.close_panel();
+                            break;
+                    }
+                    return 0;
+                }
+                return std::nullopt;
+            });
     if (role == WindowRole::Main) {
-        auto bindings = editor_accelerators();
-        window.set_shortcuts(bindings);
         window.use_client_caption([this](POINT point) { return workspace.caption_interactive(dip_point(point)); },
                                   [this](POINT point) { return workspace.caption_maximize(dip_point(point)); });
     } else {
         window.set_move_completed([this](core::Point screen) { workspace.finish_window_drag(screen); });
     }
-}
-
-ui::Point EditorWindow::dip_point(POINT point) const {
-    auto const dpi = window.dpi_scale();
-    return {.x = static_cast<float>(point.x) / dpi, .y = static_cast<float>(point.y) / dpi};
 }
 
 void EditorWindow::set_file_import_handler(std::function<void(std::vector<std::filesystem::path>)> handler) {
@@ -85,22 +50,23 @@ void EditorWindow::set_file_import_handler(std::function<void(std::vector<std::f
 }
 
 WindowExtent EditorWindow::measure() {
-    auto const client = window.client_size();
-    auto const dpi = window.dpi_scale();
-    workspace.resize(static_cast<float>(client.cx) / dpi, static_cast<float>(client.cy) / dpi);
+    auto const size = client();
+    auto const dpi = size.dpi;
+    auto const logical = size.dips();
+    workspace.resize(logical.width, logical.height);
     auto const bounds = workspace.viewport_rect();
     window.set_scene_region({.left = std::lround(bounds.x * dpi),
                              .top = std::lround(bounds.y * dpi),
                              .right = std::lround(bounds.right() * dpi),
                              .bottom = std::lround(bounds.bottom() * dpi)});
-    return {client, window.viewport_size(), dpi};
+    return {size.pixels, window.viewport_size(), dpi};
 }
 
 void EditorWindow::update_dirty() {
     bool const redraw = window.take_redraw();
     dirty = workspace.consume_present_dirty() || redraw || dirty;
     if (dirty && automation.requested()) {
-        automation.publish(workspace.semantic_tree());
+        publish_ui(workspace.semantic_tree());
     }
 }
 

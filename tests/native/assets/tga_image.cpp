@@ -162,3 +162,18 @@ TEST(AssetsTgaImage, PaletteAndRle) { palette_and_rle(); }
 TEST(AssetsTgaImage, MetadataAlpha) { metadata_alpha(); }
 
 TEST(AssetsTgaImage, Malformed) { malformed(); }
+
+TEST(AssetsTgaImage, GrayscaleEncoderUsesDecoderExtent) {
+    using namespace tajs::platform;
+    Bytes const values(16'384U, 125U);
+    auto const  encoded = encode_grayscale_tga({16'384U, 1U}, values);
+    auto const  image = decode_tga_image(encoded);
+    ASSERT_EQ(image.width, values.size());
+    ASSERT_EQ(image.height, 1U);
+    EXPECT_EQ(image.pixels.front(), 125U);
+    EXPECT_EQ(image.pixels.back(), 255U);
+
+    Bytes const oversized(16'385U, 125U);
+    EXPECT_THROW(encode_grayscale_tga({16'385U, 1U}, oversized), std::invalid_argument);
+    EXPECT_THROW(encode_grayscale_tga({1U, 16'385U}, oversized), std::invalid_argument);
+}

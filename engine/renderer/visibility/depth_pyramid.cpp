@@ -1,5 +1,6 @@
 #include "engine/renderer/visibility/depth_pyramid.h"
 
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/resource_events.h"
@@ -31,7 +32,7 @@ void mip_transition(ID3D12GraphicsCommandList& list, ID3D12Resource& resource, u
 } // namespace
 
 DepthPyramid::DepthPyramid(Device& graphics, std::filesystem::path const& assets)
-    : graphics_(graphics),
+    : graphics_(graphics), assets_(assets),
       views_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2U + 2U * maximum_mips, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
              L"Conservative depth pyramid views", graphics::CommandQueue::slot_count) {
     D3D12_DESCRIPTOR_RANGE const    input{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -66,17 +67,34 @@ DepthPyramid::DepthPyramid(Device& graphics, std::filesystem::path const& assets
     check(result, "Serialize depth pyramid root signature");
     check(graphics.native().CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create depth pyramid root signature");
-    auto const create = [&](char const* file, ComPtr<ID3D12PipelineState>& pipeline) {
-        auto const                              shader = graphics::load_shader(assets / file);
-        D3D12_COMPUTE_PIPELINE_STATE_DESC const desc{.pRootSignature = root_.Get(),
-                                                     .CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader.size()},
-                                                     .NodeMask = 0U,
-                                                     .CachedPSO = {},
-                                                     .Flags = D3D12_PIPELINE_STATE_FLAG_NONE};
-        check(graphics.native().CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline)), "Create depth pyramid pipeline");
-    };
-    create("CopyCameraDepth.dxil", copy_);
-    create("ReduceCameraDepth.dxil", reduce_);
+}
+
+PipelinePreparation DepthPyramid::poll_pipelines(FramePipelineWorker* worker, bool required, bool wait) {
+    if (!required) {
+        pipelines_.cancel();
+        return {};
+    }
+    if (copy_ && reduce_)
+        return {};
+    return pipelines_.poll(
+        worker, wait, "Create depth pyramid pipelines",
+        [assets = assets_, root = root_, device = ComPtr<ID3D12Device>(&graphics_.native())](std::stop_token cancel) {
+            NativePipelines      products;
+            constexpr std::array files{"CopyCameraDepth.dxil", "ReduceCameraDepth.dxil"};
+            for (std::size_t i = 0; i < files.size() && !cancel.stop_requested(); ++i) {
+                auto const                        shader = graphics::load_shader(assets / files[i]);
+                D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+                desc.pRootSignature = root.Get();
+                desc.CS = {shader.data(), shader.size()};
+                TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
+                check(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&products[i])), "Create depth pyramid pipeline");
+            }
+            return products;
+        },
+        [&](NativePipelines products) {
+            copy_ = std::move(products[0]);
+            reduce_ = std::move(products[1]);
+        });
 }
 
 void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned const height) {

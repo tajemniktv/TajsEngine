@@ -30,6 +30,11 @@ copying or editing the source for every placement.
   renderer receives an evaluated snapshot and does not maintain a second
   authored graph. A Level's identity and placement are independent of any open
   editor tab.
+- Terrain foliage belongs to a specific local terrain placement in a Level.
+  The Level stores durable instance IDs, mesh references and terrain-local
+  positions. World extraction resolves the current height and publishes shared
+  Static Mesh instances. Holes suppress those instances without removing their
+  authored placements.
 
 ## Source interfaces
 

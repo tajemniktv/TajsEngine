@@ -44,6 +44,7 @@ public:
     using Levels = std::unordered_map<assets::AssetId, SessionLevel, assets::AssetIdHash>;
 
     void reset(std::unique_ptr<NativeProject> project = {}, AssetCatalog database = {});
+    assets::AssetId publish_new_project(std::filesystem::path const& path, std::string name, assets::AssetId startup);
     [[nodiscard]] NativeProject* project() { return project_.get(); }
     [[nodiscard]] NativeProject const* project() const { return project_.get(); }
     [[nodiscard]] AssetCatalog const& database() const { return database_; }

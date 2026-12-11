@@ -52,6 +52,7 @@ endif()
 add_executable(TajsEngine
     application/main.cpp
     application/launch.cpp
+    application/project_launcher.cpp
     application/ui_gallery.cpp
     application/options.cpp
     application/project_commands.cpp
@@ -62,6 +63,7 @@ add_executable(TajsEngine
     application/gltf_render_probe.cpp
     application/ecs_benchmark.cpp
     editor/editor_windows.cpp
+    editor/native_ui_host.cpp
     editor/asset_document_preview.cpp
     editor/asset_import.cpp
     editor/asset_preview_source.cpp
@@ -72,6 +74,7 @@ add_executable(TajsEngine
     editor/editor_project.cpp
     editor/level_transform.cpp
     editor/level_viewport.cpp
+    editor/recent_projects.cpp
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
@@ -82,6 +85,7 @@ add_executable(TajsEngine
     editor/workspace.cpp
     editor/workspace_assets.cpp
     editor/workspace_content.cpp
+    editor/workspace_keybindings.cpp
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
     editor/diagnostics/diagnostics.cpp

@@ -1,6 +1,7 @@
 #include "editor/transform_gizmo.h"
 
 #include "editor/scene_tools.h"
+#include "engine/assets/terrain.h"
 #include "engine/scene/components.h"
 
 #include <algorithm>
@@ -362,6 +363,36 @@ void draw_view_orientation(scene::Camera const& camera, XMFLOAT2 viewport, std::
         XMFLOAT2 const caption{center.x - 10.0F, center.y + 10.0F};
         shape.axis_label(*depth_axis, caption, 1.8F, outline);
         shape.axis_label(*depth_axis, caption, 0.8F, colors[*depth_axis]);
+    }
+}
+
+void draw_terrain_brush(assets::TerrainSource const& source, XMFLOAT4X4 const& transform, XMFLOAT2 center, float radius, bool stroking,
+                        bool cutout_tool, scene::Camera const& camera, XMFLOAT2 viewport,
+                        std::vector<renderer::OverlayTriangle>& triangles) {
+    if (viewport.x <= 0.F || viewport.y <= 0.F) {
+        return;
+    }
+    auto const local_to_clip = XMLoadFloat4x4(&transform) * camera.view() * camera.projection(viewport.x / viewport.y);
+    auto const project_point = [&](float x, float z) -> std::optional<XMFLOAT2> {
+        auto const height = assets::terrain_surface_height(source, x, z, cutout_tool);
+        return height ? project(XMVectorSet(x, *height, z, 1.F), local_to_clip, viewport) : std::nullopt;
+    };
+    auto const   color = stroking ? highlight : center_color;
+    GizmoDrawing drawing(viewport, triangles);
+    if (auto const pixel = project_point(center.x, center.y)) {
+        drawing.diamond(*pixel, 4.F, outline);
+        drawing.diamond(*pixel, 2.F, color);
+    }
+    constexpr int segments = 48;
+    auto          previous = project_point(center.x + radius, center.y);
+    for (int segment = 1; segment <= segments; ++segment) {
+        float const angle = XM_2PI * static_cast<float>(segment) / segments;
+        auto const  point = project_point(center.x + radius * std::cos(angle), center.y + radius * std::sin(angle));
+        if (previous && point) {
+            drawing.stroke(*previous, *point, 2.F, outline);
+            drawing.stroke(*previous, *point, 1.F, color);
+        }
+        previous = point;
     }
 }
 

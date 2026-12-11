@@ -567,3 +567,19 @@ TEST(SceneCompositionInstances, SourceIdentitySurvivesHistoryBranches) {
     tajs::test::TestDirectory temp;
     source_identity_survives_history_branches(temp.path());
 }
+
+TEST(SceneCompositionInstances, LevelEditsPreserveAllocatedEntityIds) {
+    assets::AssetDatabase database;
+    LevelDocument         level;
+    auto const            entity = create_entity(level, database, EntityTemplate::Group, {});
+    auto const            stale_next = level.next_entity_id;
+    level.next_entity_id += 20;
+    auto const expected_next = level.next_entity_id;
+    auto const before = resolve_compositions(level, database);
+    auto       edited = level;
+    edited.next_entity_id = stale_next;
+    set_entity_name(edited, entity, "Changed name");
+    ASSERT_TRUE(store_composition_edits(level, before, edited));
+    EXPECT_EQ(level.get<NameComponent>(entity).value, "Changed name");
+    EXPECT_EQ(level.next_entity_id, expected_next);
+}

@@ -1,6 +1,8 @@
 #include "engine/ui/gallery_examples.h"
 
 #include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/collection.h"
+#include "engine/ui/controls/interactions.h"
 
 #include <algorithm>
 #include <array>
@@ -48,12 +50,16 @@ struct Examples {
     PointerDrag  drag;
     int          hovered_drop = 0;
     float        list_offset = 0.F;
-    unsigned     selected_row = 0;
     Dock         dock = Dock::Left;
     DockTabDrag  dock_drag;
     std::wstring dock_status = L"Docked left";
     std::size_t  active_tab = 0;
     float        scale = 1.F;
+
+    ToggleState            mixed = ToggleState::Mixed;
+    CollectionView         list_model, table;
+    Selection<std::size_t> list_selection;
+    float                  table_offset = 0.F;
 
     void actions(Gallery& g, Widget& body) {
         auto const width = std::min(body.placement.width, 420.F);
@@ -79,6 +85,12 @@ struct Examples {
             },
             {}, true, Role::Toggle, checked ? L"On" : L"Off");
         g.button(body, "actions.toggle_disabled", {154.F, 111.F, 148.F, 28.F}, L"Disabled toggle", [] {}, {}, false, Role::Toggle, L"On");
+        auto& tri_state = body.add(control_widget("actions.mixed", Role::Toggle, {0.F, 225.F, 175.F, 28.F}, L"Mixed selection"));
+        bind_toggle(tri_state, mixed, [this, &g](ToggleState next) {
+            mixed = next;
+            g.invalidate();
+        });
+        style_button(tri_state, g.theme());
         auto expand = [this, &g](bool value) {
             expanded = value;
             g.invalidate();
@@ -87,7 +99,7 @@ struct Examples {
         auto& group = g.button(
             tree, "actions.disclosure", {0.F, 0.F, width, 28.F}, expanded ? L"▾  Parent" : L"▸  Parent",
             [this, expand] { expand(!expanded); }, {.quiet = true}, true, Role::TreeItem, expanded ? L"Expanded" : L"Collapsed");
-        bind_disclosure(group, expand);
+        bind_disclosure(group, expanded, expand);
         if (expanded) {
             g.button(tree, "actions.child", {20.F, 30.F, width - 20.F, 28.F}, L"Child", activate, {.quiet = true}, true, Role::TreeItem);
         }
@@ -127,6 +139,52 @@ struct Examples {
         auto& fixed = body.add(control_widget("fields.slider_disabled", Role::Slider, {0.F, 267.F, w, 28.F}, L"Disabled slider"));
         fixed.enabled = false;
         g.controls().bind_slider(fixed, .25F, [](float) {});
+    }
+
+    void table_example(Gallery& g, Widget& body) {
+        constexpr std::array        names{L"Ground", L"Camera", L"Key light", L"Backdrop"};
+        constexpr std::array        types{L"Mesh", L"Camera", L"Light", L"Mesh"};
+        constexpr float             row_height = 30.F;
+        float const                 width = std::min(body.placement.width, 540.F);
+        std::vector<CollectionItem> rows;
+        for (std::size_t row = 0; row < names.size(); ++row) {
+            rows.push_back({std::format("table.row.{}", row), names[row], {}});
+        }
+        table.update(std::move(rows), 1U, row_height, row_height * names.size(), table_offset);
+        auto& header = body.add(control_widget("table.header", Role::Row, {0.F, 0.F, width, row_height}, L"Columns"));
+        auto& list =
+            body.add(control_widget("table.data", Role::Table, {0.F, row_height, width, row_height * names.size()}, L"Scene items"));
+        std::array const columns{TableColumn{"table.name", L"Object", .6F}, TableColumn{"table.type", L"Component", .4F}};
+        auto const       layout =
+            bind_table(list, header, columns, static_cast<int>(names.size()), width, [&](TableColumn const& column, Rect area) {
+                auto item = control_widget(column.id, Role::Header, area, column.title);
+                item.on_paint = [theme = g.theme()](Widget const& self, DrawList& out) {
+                    out.text(self.bounds, self.label, theme.control_font_size, theme.text, true);
+                };
+                return item;
+            });
+        bind_collection_navigation(list, g.event_tree(), table,
+                                   [this, &g](std::size_t index, InputEvent const&) { g.focus_next(table.items()[index].id); });
+        for (std::size_t index = 0; index < names.size(); ++index) {
+            auto const& row = table.items()[index];
+            auto&       container =
+                list.add(control_widget(row.id, Role::Row, {0.F, row_height * static_cast<float>(index), width, row_height}, row.label));
+            container.focusable = true;
+            container.tab_stop = false;
+            container.on_paint = [theme = g.theme()](Widget const& self, DrawList& out) {
+                out.rectangle(self.bounds, self.focused ? theme.selection : theme.chrome, theme.control_radius,
+                              self.focused ? theme.focus : theme.border);
+            };
+            list.semantics.grid->row_headers.push_back(row.id + ".0");
+            for (int column = 0; column < 2; ++column) {
+                auto bounds = layout.cell(static_cast<std::size_t>(column), 0.F, row_height);
+                bounds.x += 8.F;
+                bounds.width -= 8.F;
+                auto& cell = g.label(container, std::format("{}.{}", row.id, column), bounds, column ? types[index] : names[index]);
+                cell.role = Role::Cell;
+                cell.semantics.cell = CellSemantics{list.id, static_cast<int>(index), column};
+            }
+        }
     }
 
     void open_menu(Gallery& g, Rect anchor, bool searchable) {
@@ -258,15 +316,84 @@ struct Examples {
         auto&              frame = box(body, "lists.frame", Role::Panel, {0.F, 0.F, w, viewport_height}, L"Virtual list", g.theme().chrome);
         auto& rows = frame.add(control_widget("lists.rows", Role::Group, {3.F, 0.F, w - 20.F, viewport_height}, L"Visible rows"));
         g.controls().bind_scroll_region(rows, list_offset, content_height);
-        auto const visible = visible_items(count, virtual_row, list_offset, viewport_height);
+        std::vector<CollectionItem>    items;
+        std::array<std::size_t, count> ids{};
+        for (std::size_t i = 0; i < count; ++i) {
+            ids[i] = i;
+            items.push_back({std::format("lists.row.{}", i + 1), std::format(L"Item {}", i + 1), {}});
+        }
+        list_model.update(std::move(items), 1U, virtual_row, viewport_height, list_offset);
+        auto const visible = list_model.visible(list_offset);
+        rows.role = Role::List;
+        rows.semantics.selection = SelectionSemantics{.selected = {}, .multiple = true};
+        for (auto const id : list_selection.items()) {
+            rows.semantics.selection->selected.push_back(list_model.items()[id].id);
+        }
+        auto choose = [this, &g, ids](std::size_t i, SelectionChange op) {
+            list_selection.change(i, ids, op);
+            g.invalidate();
+        };
+        auto show = [this, &g](std::size_t i, bool focus) {
+            list_offset = list_model.reveal(i, list_offset);
+            if (focus) {
+                g.focus_next(list_model.items()[i].id);
+            } else {
+                g.invalidate();
+            }
+        };
+        auto select = [choose](std::size_t i, Action action) {
+            if (action == Action::Select || action == Action::Activate || action == Action::AddToSelection ||
+                action == Action::RemoveFromSelection) {
+                auto const op = action == Action::AddToSelection        ? SelectionChange::Add
+                                : action == Action::RemoveFromSelection ? SelectionChange::Remove
+                                                                        : SelectionChange::Replace;
+                choose(i, op);
+                return true;
+            }
+            return false;
+        };
+        bind_collection_navigation(rows, g.event_tree(), list_model, [show, choose](std::size_t i, InputEvent const& event) {
+            show(i, true);
+            if (!event.control || event.shift) {
+                choose(i, event.shift ? SelectionChange::Extend : SelectionChange::Replace);
+            }
+        });
+        bind_virtual_items(
+            rows, list_model, visible,
+            [this, parent = rows.id](std::size_t i) {
+                auto const& item = list_model.items()[i];
+                Semantics   capabilities{};
+                capabilities.item = ItemSemantics{parent, list_selection.contains(i)};
+                return SemanticNode{.id = item.id,
+                                    .parent_id = parent,
+                                    .role = Role::ListItem,
+                                    .label = item.label,
+                                    .value = {},
+                                    .bounds = {},
+                                    .enabled = true,
+                                    .focused = false,
+                                    .actions = {Action::Activate, Action::Focus, Action::Select, Action::AddToSelection,
+                                                Action::RemoveFromSelection, Action::ScrollIntoView},
+                                    .capabilities = std::move(capabilities)};
+            },
+            [show, select](std::size_t i, Action action) {
+                if (action == Action::Focus || action == Action::ScrollIntoView) {
+                    show(i, action == Action::Focus);
+                    return true;
+                }
+                return select(i, action);
+            });
         for (auto i = visible.begin; i < visible.end; ++i) {
-            g.button(rows, std::format("lists.row.{}", i + 1), {0.F, static_cast<float>(i) * virtual_row - list_offset, w - 20.F, 27.F},
-                     std::format(L"Item {}", i + 1),
-                     [this, &g, i] {
-                         selected_row = static_cast<unsigned>(i + 1);
-                         g.invalidate();
-                     },
-                     {.active = selected_row == i + 1, .quiet = true});
+            auto const& item = list_model.items()[i];
+            bool const  current = list_selection.contains(i);
+            auto&       widget = g.button(
+                rows, item.id, {0.F, static_cast<float>(i) * virtual_row - list_offset, w - 20.F, 27.F}, item.label,
+                [choose, i] { choose(i, SelectionChange::Replace); }, {.active = current, .quiet = true}, true, Role::ListItem);
+            bind_clickable(widget, [choose, i](InputEvent const& event) {
+                choose(i, event.shift ? SelectionChange::Extend : event.control ? SelectionChange::Toggle : SelectionChange::Replace);
+            });
+            widget.tab_stop = false;
+            bind_selection_item(widget, rows.id, current, [select, i](Action action) { return select(i, action); }, true);
         }
         g.controls().add_scrollbar(frame, "lists.scrollbar", {w - 15.F, 0.F, 13.F, viewport_height}, list_offset, content_height);
         g.label(body, "lists.range", {0.F, 269.F, w, 25.F},
@@ -291,14 +418,14 @@ struct Examples {
             auto const  contains = [&](std::string_view id) { return intersect(g.find(id)->bounds, viewport->bounds).contains(point); };
             return contains("drop.valid") ? 1 : contains("drop.invalid") ? 2 : 0;
         };
-        bind_drag(
-            source, drag,
-            [this, &g, target](std::optional<Point> point) {
+        bind_drop(
+            source, drag, L"Sample", [target](auto, Point point) { return target(point) == 1; },
+            [this, &g, target](std::optional<Point> point, bool) {
                 hovered_drop = point ? target(*point) : 0;
                 g.invalidate();
             },
-            [this, &g, target](Point point) {
-                drop_result = target(point) == 1 ? L"Accepted" : L"Rejected";
+            [this, &g](auto, Point, bool accepted) {
+                drop_result = accepted ? L"Accepted" : L"Rejected";
                 g.invalidate();
             });
         auto& result = g.label(body, "drop.result", {0.F, 169.F, w, 28.F}, drop_result);
@@ -372,6 +499,7 @@ struct Examples {
                                                                                                                         : std::nullopt);
                     }
                 });
+            bind_tabs(tabs, g.event_tree(), active_tab == 0 ? "dock.tab" : "dock.tab.layout");
             if (auto const side = dock_drag.preview()) {
                 auto& highlight =
                     box(body, "dock.preview", Role::None, dock_drop_edge(frame.placement, *side, 38.F), L"", rgb(0xca9ee6, .25F));
@@ -439,7 +567,8 @@ void register_gallery_examples(Gallery& gallery, GalleryExampleHost host) {
         }
         gallery.add(std::move(story));
     };
-    add("actions", L"Buttons & disclosure", L"Default, focused, disabled, icon, toggle, tree and disclosure", 240.F, &Examples::actions);
+    add("actions", L"Buttons & disclosure", L"Default, focused, disabled, mixed, icon, toggle, tree and disclosure", 260.F,
+        &Examples::actions);
     add("fields", L"Fields & sliders", L"Text, clipboard, IME, numeric validation, slider and disabled fields", 300.F, &Examples::fields);
     add("menus", L"Menus & dialogs", L"Dropdown, context, search, submenu, disabled items and modal focus", 219.F, &Examples::menus,
         &Examples::modal);
@@ -447,6 +576,7 @@ void register_gallery_examples(Gallery& gallery, GalleryExampleHost host) {
     add("lists", L"Scrolling & lists", L"Virtual rows, wheel, scrollbar thumb and keyboard actions", 303.F, &Examples::lists);
     add("drop", L"Drag & drop", L"Pointer capture, valid and invalid targets, release and cancellation", 234.F, &Examples::drag_drop);
     add("docking", L"Docking & windows", L"DockPanel, tabs, edge targets, native detach and title-bar redock", 410.F, &Examples::docking);
+    add("table", L"Table & headers", L"Rows, columns, table navigation and semantic headers", 165.F, &Examples::table_example);
     add("dpi", L"DPI & scaling", L"Per-monitor DPI and selectable layout scaling", 308.F, &Examples::dpi);
 }
 

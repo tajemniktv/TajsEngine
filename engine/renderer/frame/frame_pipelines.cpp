@@ -4,10 +4,12 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/scene.h"
 #include "engine/renderer/materials/material_textures.h"
 
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -302,27 +304,51 @@ constexpr D3D12_GRAPHICS_PIPELINE_STATE_DESC geometry_pipeline{
 };
 } // namespace
 
+FramePipelineWorker::FramePipelineWorker() : worker_([this](std::stop_token stop) { run(stop); }) {}
+
+FramePipelineWorker::~FramePipelineWorker() = default;
+
+void FramePipelineWorker::enqueue(std::stop_token cancel, std::move_only_function<void()> task) {
+    {
+        std::scoped_lock lock(mutex_);
+        std::erase_if(queue_, [](Job const& job) { return job.cancel.stop_requested(); });
+        queue_.push_back({std::move(cancel), std::move(task)});
+    }
+    ready_.notify_one();
+}
+
+void FramePipelineWorker::run(std::stop_token stop) {
+    diagnostics::name_thread("Pipeline preparation");
+    while (!stop.stop_requested()) {
+        std::unique_lock lock(mutex_);
+        if (!ready_.wait(lock, stop, [this] { return !queue_.empty(); }) || stop.stop_requested())
+            return;
+        auto job = std::move(queue_.front());
+        queue_.pop_front();
+        lock.unlock();
+        if (!job.cancel.stop_requested())
+            job.run();
+    }
+}
+
 FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
-                               graphics::DescriptorHeap const& material_samplers) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Pipelines.CreateAll", diagnostics::Category::Pipeline);
-    shader_directory_ = assets;
-    auto&      device = graphics.native();
-    auto const create_pipeline = [&](D3D12_GRAPHICS_PIPELINE_STATE_DESC const& desc, ComPtr<ID3D12PipelineState>& pipeline,
-                                     char const* operation) {
-        TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateGraphics", diagnostics::Category::Pipeline);
-        diagnostics::Scope const detail(operation, diagnostics::Category::Pipeline);
-        check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)), operation);
+                               graphics::DescriptorHeap const& material_samplers, FramePipelineWorker* worker)
+    : device_(&graphics.native()), worker_(worker), shader_directory_(assets) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Pipelines.Describe", diagnostics::Category::Pipeline);
+    auto& device = graphics.native();
+    struct Description : D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        explicit Description(D3D12_GRAPHICS_PIPELINE_STATE_DESC const& base) : D3D12_GRAPHICS_PIPELINE_STATE_DESC(base) {}
+        std::filesystem::path vertex, pixel;
     };
-    auto const create_geometry = [&](D3D12_GRAPHICS_PIPELINE_STATE_DESC const& desc, ComPtr<ID3D12PipelineState>& triangles,
-                                     char const* operation) {
-        create_pipeline(desc, triangles, operation);
-        auto& variants = topology_pipelines_[triangles.Get()];
-        for (unsigned topology = 0; topology < variants.size(); ++topology) {
-            auto variant = desc;
-            variant.PrimitiveTopologyType = topology == 0 ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
-            variant.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-            create_pipeline(variant, variants[topology], operation);
-        }
+    auto const describe = [&](Description const& desc, Pipeline& destination, char const* operation, bool geometry,
+                              wchar_t const* name = nullptr) {
+        entries_.try_emplace(std::addressof(destination), Recipe{desc, desc.vertex, desc.pixel, operation, name, geometry});
+    };
+    auto const create_geometry = [&](Description const& desc, Pipeline& destination, char const* operation) {
+        describe(desc, destination, operation, true);
+    };
+    auto const create_pipeline = [&](Description const& desc, Pipeline& destination, char const* operation, wchar_t const* name = nullptr) {
+        describe(desc, destination, operation, false, name);
     };
     D3D12_DESCRIPTOR_RANGE texture_ranges[4]{};
     D3D12_ROOT_PARAMETER   parameters[surface_instances_root + 1U]{};
@@ -428,64 +454,64 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     check(device.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frame root signature");
 
-    auto const load_material_shader = [&](std::filesystem::path file) {
+    auto const material_shader = [&](std::filesystem::path file) {
         if (extended) {
             static_cast<void>(file.replace_filename(file.stem().wstring() + (direct_bindless ? L"-bindless.dxil" : L"-extended.dxil")));
         }
-        return load_shader(assets / file);
+        return assets / file;
     };
-    auto const shadow_vs = load_shader(assets / "ShadowVertex.dxil");
-    auto const shadow_ps = load_material_shader("ShadowCoverage.dxil");
-    auto const local_shadow_vs = load_shader(assets / "LocalShadowVertex.dxil");
-    auto const view_vs = load_shader(assets / "ViewVertex.dxil");
-    auto const lighting_ps = load_material_shader("Shade.dxil");
-    auto const view_layer_ps = load_material_shader("ShadeViewLayer.dxil");
-    auto const view_layer_depth_ps = load_material_shader("ViewLayerDepth.dxil");
-    auto const composition_ps = load_shader(assets / "ComposeRadiance.dxil");
-    auto const path_denoise_ps = load_shader(assets / "DenoisePath.dxil");
-    auto const preview_vs = load_shader(assets / "PreviewVertex.dxil");
-    auto const preview_ps = load_shader(assets / "PreviewPixel.dxil");
-    auto const outline_vs = load_shader(assets / "OutlineVertex.dxil");
-    auto const outline_ps = load_shader(assets / "OutlinePixel.dxil");
-    auto const overlay_vs = load_shader(assets / "OverlayVertex.dxil");
-    auto const overlay_ps = load_shader(assets / "OverlayPixel.dxil");
-    auto const occlusion_ps = load_shader(assets / "AmbientOcclusion.dxil");
-    auto const ray_ao_ps = load_material_shader("RayAmbientOcclusion.dxil");
-    auto const surface_vs = load_shader(assets / "SurfaceVertex.dxil");
-    auto const surface_ps = load_material_shader("SurfaceProducts.dxil");
-    auto const shared_surface_ps = load_material_shader("SurfaceProductsShared.dxil");
-    auto const visibility_vs = load_shader(assets / "VisibilityVertex.dxil");
-    auto const visibility_identity_ps = load_material_shader("VisibilityIdentity.dxil");
-    auto const visibility_depth_ps = load_material_shader("VisibilityDepth.dxil");
-    auto const visibility_resolve_ps = load_material_shader("ResolveVisibility.dxil");
-    auto const visibility_resolve_shared_ps = load_material_shader("ResolveVisibilityShared.dxil");
-    auto const visibility_lighting_ps = load_material_shader("ShadeVisibility.dxil");
-    auto const software_primary_ps = load_material_shader("TracePrimary.dxil");
-    auto const primary_lighting_ps = load_material_shader("ShadePrimary.dxil");
-    auto const primary_visibility_ps = load_material_shader("PrimaryVisibility.dxil");
-    auto const primary_material_ps = load_material_shader("PrimaryMaterial.dxil");
-    auto const reflections_ps = load_shader(assets / "ScreenReflections.dxil");
-    auto const hybrid_reflections_ps = load_material_shader("HybridReflections.dxil");
-    auto const temporal_ps = load_shader(assets / "TemporalResolve.dxil");
-    auto const probes_ps = load_material_shader("UpdateDiffuseProbes.dxil");
-    auto const probes_vs = load_shader(assets / "ProbeUpdateVertex.dxil");
-    auto const material_ps = load_material_shader("MaterialPreview.dxil");
-    auto const sky_ps = load_shader(assets / "SkyPreview.dxil");
-    auto const path_ps = load_material_shader("TraceReference.dxil");
-    auto const path_opaque_ps = load_material_shader("TraceReferenceOpaque.dxil");
+    auto const shadow_vs = assets / "ShadowVertex.dxil";
+    auto const shadow_ps = material_shader("ShadowCoverage.dxil");
+    auto const local_shadow_vs = assets / "LocalShadowVertex.dxil";
+    auto const view_vs = assets / "ViewVertex.dxil";
+    auto const lighting_ps = material_shader("Shade.dxil");
+    auto const view_layer_ps = material_shader("ShadeViewLayer.dxil");
+    auto const view_layer_depth_ps = material_shader("ViewLayerDepth.dxil");
+    auto const composition_ps = assets / "ComposeRadiance.dxil";
+    auto const path_denoise_ps = assets / "DenoisePath.dxil";
+    auto const preview_vs = assets / "PreviewVertex.dxil";
+    auto const preview_ps = assets / "PreviewPixel.dxil";
+    auto const outline_vs = assets / "OutlineVertex.dxil";
+    auto const outline_ps = assets / "OutlinePixel.dxil";
+    auto const overlay_vs = assets / "OverlayVertex.dxil";
+    auto const overlay_ps = assets / "OverlayPixel.dxil";
+    auto const occlusion_ps = assets / "AmbientOcclusion.dxil";
+    auto const ray_ao_ps = material_shader("RayAmbientOcclusion.dxil");
+    auto const surface_vs = assets / "SurfaceVertex.dxil";
+    auto const surface_ps = material_shader("SurfaceProducts.dxil");
+    auto const shared_surface_ps = material_shader("SurfaceProductsShared.dxil");
+    auto const visibility_vs = assets / "VisibilityVertex.dxil";
+    auto const visibility_identity_ps = material_shader("VisibilityIdentity.dxil");
+    auto const visibility_depth_ps = material_shader("VisibilityDepth.dxil");
+    auto const visibility_resolve_ps = material_shader("ResolveVisibility.dxil");
+    auto const visibility_resolve_shared_ps = material_shader("ResolveVisibilityShared.dxil");
+    auto const visibility_lighting_ps = material_shader("ShadeVisibility.dxil");
+    auto const software_primary_ps = material_shader("TracePrimary.dxil");
+    auto const primary_lighting_ps = material_shader("ShadePrimary.dxil");
+    auto const primary_visibility_ps = material_shader("PrimaryVisibility.dxil");
+    auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
+    auto const reflections_ps = assets / "ScreenReflections.dxil";
+    auto const hybrid_reflections_ps = material_shader("HybridReflections.dxil");
+    auto const temporal_ps = assets / "TemporalResolve.dxil";
+    auto const probes_ps = material_shader("UpdateDiffuseProbes.dxil");
+    auto const probes_vs = assets / "ProbeUpdateVertex.dxil";
+    auto const material_ps = material_shader("MaterialPreview.dxil");
+    auto const sky_ps = assets / "SkyPreview.dxil";
+    auto const path_ps = material_shader("TraceReference.dxil");
+    auto const path_opaque_ps = material_shader("TraceReferenceOpaque.dxil");
 
-    auto desc = geometry_pipeline;
+    Description desc(geometry_pipeline);
     desc.pRootSignature = root_.Get();
 
-    desc.VS = bytecode(shadow_vs);
-    desc.PS = bytecode(shadow_ps);
+    desc.vertex = shadow_vs;
+    desc.pixel = shadow_ps;
     create_pipeline(desc, shadow_pipeline_, "Create shadow depth pipeline");
-    desc.VS = bytecode(local_shadow_vs);
+    desc.vertex = local_shadow_vs;
     create_pipeline(desc, local_shadow_pipeline_, "Create local shadow depth pipeline");
 
-    desc.VS = bytecode(surface_vs);
+    desc.vertex = surface_vs;
     desc.NumRenderTargets = 4U;
-    desc.PS = bytecode(surface_ps);
+    desc.pixel = surface_ps;
     desc.RTVFormats[0] = scene_color_format;
     desc.RTVFormats[1] = scene_color_format;
     desc.RTVFormats[2] = motion_format;
@@ -493,7 +519,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     create_geometry(desc, surface_pipeline_, "Create camera surface pipelines");
 
     auto shared_surface = desc;
-    shared_surface.PS = bytecode(shared_surface_ps);
+    shared_surface.pixel = shared_surface_ps;
     shared_surface.NumRenderTargets = 8U;
     shared_surface.RTVFormats[4] = DXGI_FORMAT_R32G32_UINT;
     shared_surface.RTVFormats[5] = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -508,41 +534,41 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     shared_prepassed.DepthStencilState = prepassed.DepthStencilState;
     create_geometry(shared_prepassed, shared_surface_prepassed_pipeline_, "Create depth-tested shared primary pipelines");
 
-    auto identity = geometry_pipeline;
+    Description identity(geometry_pipeline);
     identity.pRootSignature = root_.Get();
-    identity.VS = bytecode(visibility_vs);
-    identity.PS = bytecode(visibility_identity_ps);
+    identity.vertex = visibility_vs;
+    identity.pixel = visibility_identity_ps;
     identity.NumRenderTargets = 1U;
     identity.RTVFormats[0] = DXGI_FORMAT_R32G32_UINT;
     create_pipeline(identity, visibility_identity_pipeline_, "Create visibility identity and coverage pipeline");
-    identity.PS = bytecode(visibility_depth_ps);
+    identity.pixel = visibility_depth_ps;
     identity.NumRenderTargets = 0U;
     identity.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
     create_geometry(identity, visibility_depth_pipeline_, "Create camera coverage depth pipelines");
 
     auto resolved = desc;
-    resolved.VS = bytecode(preview_vs);
-    resolved.PS = bytecode(visibility_resolve_ps);
+    resolved.vertex = preview_vs;
+    resolved.pixel = visibility_resolve_ps;
     resolved.InputLayout = {};
     resolved.DepthStencilState.DepthEnable = FALSE;
     resolved.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     resolved.DSVFormat = DXGI_FORMAT_UNKNOWN;
     create_pipeline(resolved, visibility_resolve_pipeline_, "Create fullscreen visibility material resolve");
     auto resolved_shared = shared_surface;
-    resolved_shared.VS = resolved.VS;
-    resolved_shared.PS = bytecode(visibility_resolve_shared_ps);
+    resolved_shared.vertex = resolved.vertex;
+    resolved_shared.pixel = visibility_resolve_shared_ps;
     resolved_shared.InputLayout = {};
     resolved_shared.DepthStencilState = resolved.DepthStencilState;
     resolved_shared.DSVFormat = DXGI_FORMAT_UNKNOWN;
     create_pipeline(resolved_shared, visibility_resolve_shared_pipeline_, "Create fullscreen shared visibility material resolve");
 
-    shared_surface.VS = bytecode(preview_vs);
-    shared_surface.PS = bytecode(software_primary_ps);
+    shared_surface.vertex = preview_vs;
+    shared_surface.pixel = software_primary_ps;
     shared_surface.InputLayout = {};
     shared_surface.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     create_pipeline(shared_surface, software_primary_pipeline_, "Create software primary pipeline");
 
-    desc.VS = bytecode(view_vs);
+    desc.vertex = view_vs;
     desc.NumRenderTargets = 1U;
     desc.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
     desc.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
@@ -551,12 +577,12 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     desc.RTVFormats[0] = visibility_format;
     for (unsigned index = 0U; index < techniques.size(); ++index) {
-        auto const shader = load_material_shader(techniques[index].shader_file);
+        auto const shader = material_shader(techniques[index].shader_file);
         auto       visibility_desc = desc;
-        visibility_desc.PS = bytecode(shader);
+        visibility_desc.pixel = shader;
         if (static_cast<Technique>(index) == Technique::RayTraced) {
             visibility_desc.InputLayout = {};
-            visibility_desc.VS = bytecode(preview_vs);
+            visibility_desc.vertex = preview_vs;
             visibility_desc.DepthStencilState.DepthEnable = FALSE;
             visibility_desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
         }
@@ -567,13 +593,13 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
         }
     }
 
-    desc.PS = bytecode(lighting_ps);
+    desc.pixel = lighting_ps;
     desc.RTVFormats[0] = lighting_format;
     create_geometry(desc, lighting_pipeline_, "Create lighting pipelines");
 
     auto layer_desc = desc;
-    layer_desc.VS = bytecode(surface_vs);
-    layer_desc.PS = bytecode(view_layer_ps);
+    layer_desc.vertex = surface_vs;
+    layer_desc.pixel = view_layer_ps;
     layer_desc.NumRenderTargets = 2U;
     layer_desc.RTVFormats[1] = surface_id_format;
     layer_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
@@ -589,7 +615,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     blended_refraction_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     create_geometry(blended_refraction_desc, blended_refraction_pipeline_, "Create nearest blended refraction pipelines");
     auto layer_depth_desc = layer_desc;
-    layer_depth_desc.PS = bytecode(view_layer_depth_ps);
+    layer_depth_desc.pixel = view_layer_depth_ps;
     layer_depth_desc.NumRenderTargets = 0U;
     layer_depth_desc.BlendState.IndependentBlendEnable = FALSE;
     layer_depth_desc.BlendState.RenderTarget[0] = opaque_target;
@@ -606,69 +632,65 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     create_geometry(layer_desc, refractive_layer_pipeline_, "Create nearest refractive view-layer pipelines");
 
     auto primary = desc;
-    primary.VS = bytecode(preview_vs);
-    primary.PS = bytecode(primary_lighting_ps);
+    primary.vertex = preview_vs;
+    primary.pixel = primary_lighting_ps;
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
     create_pipeline(primary, primary_lighting_pipeline_, "Create primary surface lighting pipeline");
-    primary.PS = bytecode(visibility_lighting_ps);
+    primary.pixel = visibility_lighting_ps;
     create_pipeline(primary, visibility_lighting_pipeline_, "Create visibility lighting resolve pipeline");
-    primary.PS = bytecode(primary_material_ps);
+    primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
-    primary.PS = bytecode(primary_visibility_ps);
+    primary.pixel = primary_visibility_ps;
     primary.RTVFormats[0] = visibility_format;
     create_pipeline(primary, primary_visibility_pipeline_, "Create primary visibility pipeline");
 
-    desc.PS = bytecode(material_ps);
+    desc.pixel = material_ps;
     create_geometry(desc, material_pipeline_, "Create material preview pipelines");
 
-    desc.VS = bytecode(preview_vs);
-    desc.PS = bytecode(preview_ps);
+    desc.vertex = preview_vs;
+    desc.pixel = preview_ps;
     desc.InputLayout = {};
     desc.DepthStencilState.DepthEnable = FALSE;
     desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
     desc.RTVFormats[0] = Device::color_format;
     create_pipeline(desc, preview_pipeline_, "Create preview pipeline");
-    desc.PS = bytecode(occlusion_ps);
+    desc.pixel = occlusion_ps;
     desc.RTVFormats[0] = visibility_format;
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
-    desc.PS = bytecode(ray_ao_ps);
+    desc.pixel = ray_ao_ps;
     create_pipeline(desc, ray_ao_pipeline_, "Create ray-traced AO pipeline");
-    desc.PS = bytecode(sky_ps);
+    desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
-    desc.PS = bytecode(composition_ps);
+    desc.pixel = composition_ps;
     create_pipeline(desc, composition_pipeline_, "Create scene-linear composition pipeline");
-    desc.PS = bytecode(path_denoise_ps);
+    desc.pixel = path_denoise_ps;
     create_pipeline(desc, path_denoise_pipeline_, "Create path display denoising pipeline");
-    desc.PS = bytecode(path_ps);
+    desc.pixel = path_ps;
     desc.RTVFormats[0] = reference_format;
     ray_diagnostic_template_ = desc;
-    ray_diagnostic_template_.VS = {};
-    ray_diagnostic_template_.PS = {};
-    create_pipeline(desc, path_pipeline_, "Create software reference pipeline");
-    check(path_pipeline_->SetName(L"Path transport: optical and participating media"), "Name general path pipeline");
-    desc.PS = bytecode(path_opaque_ps);
-    create_pipeline(desc, path_opaque_pipeline_, "Create opaque software reference pipeline");
-    check(path_opaque_pipeline_->SetName(L"Path transport: opaque vacuum"), "Name opaque path pipeline");
-    desc.PS = bytecode(probes_ps);
-    desc.VS = bytecode(probes_vs);
+    create_pipeline(desc, path_pipeline_, "Create software reference pipeline", L"Path transport: optical and participating media");
+    desc.pixel = path_opaque_ps;
+    create_pipeline(desc, path_opaque_pipeline_, "Create opaque software reference pipeline", L"Path transport: opaque vacuum");
+    desc.pixel = probes_ps;
+    desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, probe_pipeline_, "Create diffuse probe pipeline");
-    desc.VS = bytecode(preview_vs);
-    desc.PS = bytecode(reflections_ps);
+    desc.vertex = preview_vs;
+    desc.pixel = reflections_ps;
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
-    desc.PS = bytecode(hybrid_reflections_ps);
+    desc.pixel = hybrid_reflections_ps;
     create_pipeline(desc, hybrid_reflections_pipeline_, "Create hybrid reflection pipeline");
-    desc.PS = bytecode(temporal_ps);
+    desc.pixel = temporal_ps;
     desc.NumRenderTargets = 2U;
     desc.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
     create_pipeline(desc, temporal_pipeline_, "Create temporal resolve pipeline");
     desc.NumRenderTargets = 1U;
     desc.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
-    desc.VS = bytecode(outline_vs);
-    desc.PS = bytecode(outline_ps);
+    desc.vertex = outline_vs;
+    desc.pixel = outline_ps;
     desc.RTVFormats[0] = Device::color_format;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     create_pipeline(desc, outline_pipeline_, "Create selection outline pipeline");
@@ -678,19 +700,20 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     overlay_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     overlay_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
     overlay_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-    desc.VS = bytecode(overlay_vs);
-    desc.PS = bytecode(overlay_ps);
+    desc.vertex = overlay_vs;
+    desc.pixel = overlay_ps;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     create_pipeline(desc, overlay_pipeline_, "Create viewport overlay pipeline");
 }
 
-void FramePipelines::prepare_ray_diagnostics(graphics::Device& graphics) {
-    if (path_counter_pipeline_ && path_opaque_counter_pipeline_)
-        return;
+FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
+                                                                       D3D12_GRAPHICS_PIPELINE_STATE_DESC description_pipeline,
+                                                                       std::filesystem::path const&       directory,
+                                                                       std::string const& material_suffix, std::stop_token cancel) {
     TAJS_PROFILE_SCOPE_CATEGORY("Ray.Diagnostics.CreatePipelines", diagnostics::Category::Pipeline);
     ComPtr<ID3D12RootSignatureDeserializer> decoded;
-    check(D3D12CreateRootSignatureDeserializer(root_signature_bytes_.data(), root_signature_bytes_.size(), IID_PPV_ARGS(&decoded)),
+    check(D3D12CreateRootSignatureDeserializer(root_bytes.data(), root_bytes.size(), IID_PPV_ARGS(&decoded)),
           "Deserialize ray diagnostic root signature");
     auto                              description = *decoded->GetRootSignatureDesc();
     std::vector<D3D12_ROOT_PARAMETER> parameters(description.pParameters, description.pParameters + description.NumParameters);
@@ -707,27 +730,188 @@ void FramePipelines::prepare_ray_diagnostics(graphics::Device& graphics) {
     check(D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr),
           "Serialize ray diagnostic root signature");
     ComPtr<ID3D12RootSignature> root;
-    check(graphics.native().CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
+    check(device.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
           "Create ray diagnostic root signature");
-    auto const vertex = load_shader(shader_directory_ / "PreviewVertex.dxil");
-    auto const optical = load_shader(shader_directory_ / ("TraceReferenceCounters" + material_shader_suffix_ + ".dxil"));
-    auto const opaque = load_shader(shader_directory_ / ("TraceReferenceOpaqueCounters" + material_shader_suffix_ + ".dxil"));
-    auto       description_pipeline = ray_diagnostic_template_;
+    auto const vertex = load_shader(directory / "PreviewVertex.dxil");
+    auto const optical = load_shader(directory / ("TraceReferenceCounters" + material_suffix + ".dxil"));
+    auto const opaque = load_shader(directory / ("TraceReferenceOpaqueCounters" + material_suffix + ".dxil"));
     description_pipeline.pRootSignature = root.Get();
     description_pipeline.VS = bytecode(vertex);
     description_pipeline.PS = bytecode(optical);
     ComPtr<ID3D12PipelineState> optical_pipeline, opaque_pipeline;
-    check(graphics.native().CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&optical_pipeline)),
+    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&optical_pipeline)),
           "Create instrumented optical software path pipeline");
+    if (cancel.stop_requested())
+        return {};
     description_pipeline.PS = bytecode(opaque);
-    check(graphics.native().CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&opaque_pipeline)),
+    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&opaque_pipeline)),
           "Create instrumented opaque software path pipeline");
     check(optical_pipeline->SetName(L"Instrumented path transport: optical and participating media"),
           "Name instrumented optical path pipeline");
     check(opaque_pipeline->SetName(L"Instrumented path transport: opaque vacuum"), "Name instrumented opaque path pipeline");
-    ray_diagnostic_root_ = std::move(root);
-    path_counter_pipeline_ = std::move(optical_pipeline);
-    path_opaque_counter_pipeline_ = std::move(opaque_pipeline);
+    return {std::move(root), std::move(optical_pipeline), std::move(opaque_pipeline)};
+}
+
+FramePipelines::Compiled FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, std::stop_token cancel) {
+    auto const vertex = load_shader(recipe.vertex);
+    auto const pixel = load_shader(recipe.pixel);
+    auto       desc = recipe.description;
+    desc.VS = bytecode(vertex);
+    desc.PS = bytecode(pixel);
+    auto const create = [&](Pipeline& result) {
+        TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateGraphics", diagnostics::Category::Pipeline);
+        diagnostics::Scope const detail(recipe.operation, diagnostics::Category::Pipeline);
+        check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&result)), recipe.operation);
+    };
+    Compiled result;
+    if (cancel.stop_requested())
+        return result;
+    create(result.primary);
+    if (recipe.name)
+        check(result.primary->SetName(recipe.name), "Name graphics pipeline");
+    if (recipe.geometry) {
+        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        constexpr std::array topology_types{D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE};
+        for (std::size_t i = 0; i < topology_types.size() && !cancel.stop_requested(); ++i) {
+            desc.PrimitiveTopologyType = topology_types[i];
+            create(result.variants[i]);
+        }
+    }
+    return result;
+}
+
+PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool sky, bool nontriangles, bool refractive, bool blended,
+                                            bool ray_counters, bool wait) {
+    auto const&               frame = plan.effective;
+    std::array<Pipeline*, 32> needed{};
+    std::size_t               count = 0;
+    auto const                add = [&](Pipeline& pipeline) { needed.at(count++) = std::addressof(pipeline); };
+    if (plan.pass(Stage::Shadow).required) {
+        add(shadow_pipeline_);
+        add(local_shadow_pipeline_);
+    }
+    bool const depth_prepass = plan.pass(Stage::DepthPrepass).required;
+    auto&      raster_surface = plan.shared_surfaces ? shared_surface_pipeline_ : surface_pipeline_;
+    if (depth_prepass)
+        add(frame.visibility_buffer ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
+    if (plan.pass(Stage::Surface).required) {
+        if (frame.visibility_buffer) {
+            add(plan.shared_surfaces ? visibility_resolve_shared_pipeline_ : visibility_resolve_pipeline_);
+        } else if (frame.software_primary) {
+            add(software_primary_pipeline_);
+        } else {
+            add(depth_prepass ? (plan.shared_surfaces ? shared_surface_prepassed_pipeline_ : surface_prepassed_pipeline_) : raster_surface);
+        }
+        if (nontriangles && (frame.visibility_buffer || frame.software_primary))
+            add(raster_surface);
+    }
+    if (plan.pass(Stage::Visibility).required)
+        add(frame.software_primary ? primary_visibility_pipeline_ : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
+    if (plan.pass(Stage::Occlusion).required)
+        add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+    if (plan.pass(Stage::Probes).required)
+        add(probe_pipeline_);
+    if (plan.pass(Stage::Lighting).required) {
+        if (sky && frame.output != Output::ProbeDiffuse)
+            add(sky_pipeline_);
+        if (frame.software_primary) {
+            add(primary_lighting_pipeline_);
+        } else if (frame.visibility_buffer) {
+            add(visibility_lighting_pipeline_);
+            if (nontriangles)
+                add(lighting_pipeline_);
+        } else {
+            add(lighting_pipeline_);
+        }
+    }
+    if (plan.pass(Stage::Reflections).required)
+        add(frame.hybrid_reflections ? hybrid_reflections_pipeline_ : reflections_pipeline_);
+    if (plan.pass(Stage::Materials).required)
+        add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);
+    bool const instrument = ray_counters && plan.pass(Stage::Reference).required;
+    if (plan.pass(Stage::Reference).required && !instrument)
+        add(plan.complex_path_transport ? path_pipeline_ : path_opaque_pipeline_);
+    if (plan.pass(Stage::Denoise).required)
+        add(path_denoise_pipeline_);
+    if (plan.pass(Stage::Composition).required)
+        add(composition_pipeline_);
+    if (plan.pass(Stage::ViewLayers).required) {
+        add(view_layer_pipeline_);
+        if (refractive)
+            add(refractive_layer_pipeline_);
+        if (blended) {
+            add(blended_refraction_depth_pipeline_);
+            add(blended_refraction_pipeline_);
+        }
+    }
+    if (plan.pass(Stage::Reconstruction).required)
+        add(temporal_pipeline_);
+    if (plan.available())
+        add(preview_pipeline_);
+    if (frame.output != Output::ShadowMap) {
+        add(outline_pipeline_);
+        add(overlay_pipeline_);
+    }
+
+    auto const requested = std::span(needed).first(count);
+    if (worker_) {
+        for (auto& [destination, entry] : entries_) {
+            if (std::ranges::find(requested, destination) == requested.end())
+                entry.job.cancel();
+        }
+        if (!instrument)
+            ray_job_.cancel();
+    }
+
+    auto result = PipelinePreparation{};
+    for (auto* destination : requested) {
+        if (*destination)
+            continue;
+        auto&      entry = entries_.at(destination);
+        auto const preparation = entry.job.poll(
+            worker_, wait, entry.recipe.operation,
+            [recipe = entry.recipe, device = device_, root = root_](std::stop_token cancel) mutable {
+                recipe.description.pRootSignature = root.Get();
+                return compile(recipe, *device.Get(), cancel);
+            },
+            [&](Compiled compiled) {
+                if (entry.recipe.geometry)
+                    topology_pipelines_.emplace(compiled.primary.Get(), std::move(compiled.variants));
+                *destination = std::move(compiled.primary);
+            });
+        if (preparation.state == PipelinePreparation::State::Failed)
+            return preparation;
+        if (result.state == PipelinePreparation::State::Ready)
+            result = preparation;
+    }
+    if (instrument) {
+        auto const ray = prepare_ray_diagnostics(wait);
+        if (ray.state == PipelinePreparation::State::Failed || result.state == PipelinePreparation::State::Ready)
+            return ray;
+    }
+    return result;
+}
+
+PipelinePreparation FramePipelines::prepare_ray_diagnostics(bool wait) {
+    if (ray_diagnostic_root_)
+        return {};
+    return ray_job_.poll(
+        worker_, wait, "Create instrumented path pipelines",
+        [device = device_, bytes = root_signature_bytes_, description = ray_diagnostic_template_, directory = shader_directory_,
+         suffix = material_shader_suffix_](std::stop_token cancel) {
+            return compile_ray_diagnostics(*device.Get(), bytes, description, directory, suffix, cancel);
+        },
+        [&](RayDiagnostics result) {
+            ray_diagnostic_root_ = std::move(result.root);
+            path_counter_pipeline_ = std::move(result.optical);
+            path_opaque_counter_pipeline_ = std::move(result.opaque);
+        });
+}
+
+void FramePipelines::retry() {
+    for (auto& [destination, entry] : entries_)
+        entry.job.retry();
+    ray_job_.retry();
 }
 
 PrimitivePipelines FramePipelines::geometry(ID3D12PipelineState* triangles) const {

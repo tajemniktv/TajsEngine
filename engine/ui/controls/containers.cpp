@@ -1,7 +1,10 @@
 #include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/interactions.h"
 
 #include <algorithm>
 #include <utility>
+#include <cmath>
+#include <cwchar>
 
 namespace tajs::ui {
 TabStripLayout layout_tab_strip(std::size_t count, std::optional<std::size_t> selected, float available, float minimum_tab,
@@ -40,22 +43,28 @@ void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint)
 }
 
 Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialog, std::wstring title, Theme const& theme) {
-    add_modal_backdrop(root, id + ".backdrop", viewport, rgb(0x101019, .72F));
+    add_modal_backdrop(root, id + ".backdrop", viewport, theme.modal_tint);
     Widget item;
     item.id = std::move(id);
     item.role = Role::Dialog;
     item.label = std::move(title);
     item.placement = dialog;
     item.block_input = true;
+    item.trap_focus = true;
     item.preserve_focus_on_pointer_down = true;
-    item.on_paint = [fill = theme.panel, stroke = theme.border](Widget const& self, DrawList& out) {
+    item.on_paint = [fill = theme.panel, stroke = theme.border, radius = theme.panel_radius](Widget const& self, DrawList& out) {
         auto const b = self.bounds;
-        out.rectangle(b, fill, std::min(9.F, std::min(b.width, b.height) * .28F), stroke);
+        out.rectangle(b, fill, std::min(radius, std::min(b.width, b.height) * .28F), stroke);
     };
     return root.add(std::move(item));
 }
 
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand) {
+    bind_disclosure(widget, widget.value == L"Expanded", std::move(expand));
+}
+
+void bind_disclosure(Widget& widget, bool expanded, std::function<void(bool)> expand) {
+    widget.semantics.expansion = expanded ? ExpansionState::Expanded : ExpansionState::Collapsed;
     widget.actions.push_back(Action::Expand);
     widget.actions.push_back(Action::Collapse);
     widget.on_action = [normal = std::move(widget.on_action), expand = std::move(expand)](Widget& self, Action action,
@@ -90,6 +99,71 @@ void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::funct
     };
 }
 
+void bind_resize(Widget& widget, ResizeGesture& gesture, ResizeOptions options, std::function<float()> read, std::function<void(float)> set,
+                 std::function<void()> commit) {
+    auto adjust = [options, set](float size) { set(std::clamp(size, options.minimum, options.maximum)); };
+    widget.cursor = options.axis == Axis::Horizontal ? Cursor::ResizeHorizontal : Cursor::ResizeVertical;
+    widget.focusable = true;
+    widget.actions = {Action::Focus, Action::SetValue, Action::Increment, Action::Decrement};
+    widget.on_inspect = [read, options](Widget const&, Semantics& state, std::wstring&) {
+        state.range = RangeSemantics{.value = read(),
+                                     .minimum = options.minimum,
+                                     .maximum = options.maximum,
+                                     .small_change = options.step,
+                                     .large_change = options.step * 4.F};
+    };
+    bind_splitter_drag(
+        widget, gesture.origin, [&gesture, read] { gesture.baseline = read(); },
+        [&gesture, adjust, options](Point delta) {
+            auto const distance = options.axis == Axis::Horizontal ? delta.x : delta.y;
+            adjust(gesture.baseline + (options.reverse ? -distance : distance));
+        },
+        [&gesture, read, adjust, commit](bool cancel) {
+            if (cancel) {
+                adjust(gesture.baseline);
+            } else if (read() != gesture.baseline) {
+                commit();
+            }
+        });
+    auto const set_and_commit = [adjust, read, commit](float size) {
+        auto const before = read();
+        adjust(size);
+        if (read() != before) {
+            commit();
+        }
+    };
+    auto binding = std::move(widget.on_input);
+    widget.on_input = [binding = std::move(binding), set_and_commit, read, options](Widget& self, InputEvent const& event) {
+        auto const backward = options.axis == Axis::Horizontal ? 0x25U : 0x26U;
+        auto const forward = backward + 2U;
+        if (event.type == InputType::KeyDown && !self.captured && !event.alt && !event.control &&
+            (event.key == backward || event.key == forward)) {
+            auto const delta = event.key == backward ? -options.step : options.step;
+            set_and_commit(read() + (options.reverse ? -delta : delta));
+            return InputReply::Handled;
+        }
+        return binding(self, event);
+    };
+    widget.on_action = [options, set_and_commit, read](Widget&, Action action, std::wstring_view value) {
+        float requested = read();
+        if (action == Action::Increment || action == Action::Decrement) {
+            requested += action == Action::Increment ? options.step : -options.step;
+        } else if (action == Action::SetValue) {
+            auto const text = std::wstring(value);
+            wchar_t*   end = nullptr;
+            requested = std::wcstof(text.c_str(), &end);
+            if (end == text.c_str() || *end != L'\0' || !std::isfinite(requested) || requested < options.minimum ||
+                requested > options.maximum) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        set_and_commit(requested);
+        return true;
+    };
+}
+
 Rect dock_drop_edge(Rect frame, Dock side, float thickness) {
     auto const x = std::clamp(thickness, 0.F, std::max(0.F, frame.width * .5F));
     auto const y = std::clamp(thickness, 0.F, std::max(0.F, frame.height * .5F));
@@ -119,22 +193,22 @@ std::optional<Dock> dock_drop_target(Rect frame, float thickness, std::span<Dock
 
 void DockTabDrag::bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop,
                        std::function<void(Point)> undock, std::function<void(std::optional<Point>)> update_hover) {
-    auto hover = [this, target, redraw = std::move(redraw), update_hover = std::move(update_hover)](std::optional<Point> position) {
-        auto const next = position ? target(*position) : std::nullopt;
-        if (std::exchange(preview_, next) != next) {
-            redraw();
-        }
-        if (update_hover) {
-            update_hover(position);
-        }
-    };
-    bind_drag(tab, pointer_, std::move(hover),
-              [target = std::move(target), drop = std::move(drop), undock = std::move(undock)](Point position) {
-                  if (auto const side = target(position)) {
-                      drop(*side, position);
-                  } else {
-                      undock(position);
-                  }
-              });
+    bind_drop(
+        tab, pointer_, Dock::Fill, [target = std::move(target)](Dock, Point position) { return target(position); },
+        [this, redraw = std::move(redraw), update_hover = std::move(update_hover)](std::optional<Point> point, std::optional<Dock> next) {
+            if (std::exchange(preview_, next) != next) {
+                redraw();
+            }
+            if (update_hover) {
+                update_hover(point);
+            }
+        },
+        [drop = std::move(drop), undock = std::move(undock)](Dock, Point position, std::optional<Dock> side) {
+            if (side) {
+                drop(*side, position);
+            } else {
+                undock(position);
+            }
+        });
 }
 } // namespace tajs::ui

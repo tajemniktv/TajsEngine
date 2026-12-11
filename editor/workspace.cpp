@@ -1,6 +1,10 @@
 #include "editor/workspace_internal.h"
+#include "engine/ui/controls/interactions.h"
+#include "editor/editor_shortcuts.h"
 
 #include "editor/scene_tools.h"
+#include "engine/assets/derived_data.h"
+#include "engine/core/units.h"
 #include "engine/platform/clipboard.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
@@ -109,14 +113,15 @@ Workspace::State::Item Workspace::State::node(std::string id, Role role, Box b, 
 void Workspace::State::surface(DrawList& out, Box b, Color color, bool const outline) {
     auto stroke = outline ? border : Color{.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
     stroke.a *= color.a;
-    out.rectangle(b, color, std::min(9.0F, std::min(b.width, b.height) * .28F), stroke);
+    out.rectangle(b, color, std::min(editor_theme.panel_radius, std::min(b.width, b.height) * .28F), stroke);
 }
 
 void Workspace::State::caption(DrawList& out, Box b, std::wstring_view const value, Color color, bool const heading,
                                TextOverflow overflow) {
     if (b.width > 0.0F && b.height > 0.0F && !value.empty()) {
         out.push_clip(b);
-        out.text(b, value, heading ? 15.0F : 13.0F, color, heading, Font::Interface, overflow);
+        out.text(b, value, heading ? editor_theme.heading_font_size : editor_theme.control_font_size, color, heading, Font::Interface,
+                 overflow);
         out.pop_clip();
     }
 }
@@ -162,8 +167,15 @@ Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, B
     auto item = node(std::move(id), role, b, std::move(title));
     item.enabled = enabled;
     item.value = std::move(value);
+    if (role == Role::Toggle && (item.value == L"On" || item.value == L"Off" || item.value == L"Mixed")) {
+        auto const state = item.value == L"On"      ? ui::ToggleState::On
+                           : item.value == L"Mixed" ? ui::ToggleState::Mixed
+                                                    : ui::ToggleState::Off;
+        ui::bind_toggle(item, state, [activate = std::move(activate)](ui::ToggleState) { activate(); });
+    } else {
+        ui::bind_button(item, std::move(activate));
+    }
     style_button(item, Icon::None, active, false, role == Role::MenuItem);
-    ui::bind_button(item, std::move(activate));
     if (!item.label.empty() && !item.value.empty() && item.role != Role::Toggle) {
         tooltips[item.id] = item.value;
     }
@@ -172,9 +184,16 @@ Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, B
 
 Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstring title, Action action, bool const enabled,
                                                   bool const active) {
-    return button(
+    auto& widget = button(
         parent, action_id(action), b, std::move(title), [this, action] { send({.action = action}); }, enabled && command_available(action),
         active);
+    if (auto const* command = command_descriptor(action)) {
+        if (command->icon) {
+            style_button(widget, static_cast<Icon>(command->icon), active);
+        }
+        tooltips[widget.id] = shortcut_hint(action, std::wstring(command->label));
+    }
+    return widget;
 }
 
 Workspace::State::State(platform::Window& target)
@@ -225,32 +244,21 @@ void Workspace::State::splitter(Item& parent, Box b, Splitter kind) {
             surface(out, self.bounds, selected);
         }
     };
-    ui::bind_splitter_drag(
-        item, splitter_start, [this] { before_split = layout; },
-        [this, kind](Point delta) {
-            auto       target = before_split;
-            auto const dx = static_cast<int>(delta.x);
-            auto const dy = static_cast<int>(delta.y);
-            switch (kind) {
-                case Splitter::LeftDock:
-                    target.left_dock_width = std::clamp(target.left_dock_width + dx, 160, 4096);
-                    break;
-                case Splitter::RightDock:
-                    target.right_dock_width = std::clamp(target.right_dock_width - dx, 160, 4096);
-                    break;
-                case Splitter::Drawer:
-                    target.drawer_height = std::clamp(target.drawer_height - dy, WorkspaceLayout::minimum_drawer, 4096);
-                    break;
-            }
-            apply_layout(target, false);
+    auto const dimension = kind == Splitter::Drawer     ? &WorkspacePreferences::drawer_height
+                           : kind == Splitter::LeftDock ? &WorkspacePreferences::left_dock_width
+                                                        : &WorkspacePreferences::right_dock_width;
+    ui::bind_resize(
+        item, splitter_gesture,
+        {.axis = kind == Splitter::Drawer ? ui::Axis::Vertical : ui::Axis::Horizontal,
+         .minimum = static_cast<float>(kind == Splitter::Drawer ? WorkspaceLayout::minimum_drawer : 160),
+         .reverse = kind != Splitter::LeftDock},
+        [this, dimension] { return static_cast<float>(layout.*dimension); },
+        [this, dimension](float value) {
+            auto next = layout;
+            next.*dimension = static_cast<int>(value);
+            apply_layout(next, false);
         },
-        [this](bool cancel) {
-            if (cancel) {
-                apply_layout(before_split, false);
-            } else if (before_split != layout) {
-                send({.action = Action::SaveWorkspaceLayout});
-            }
-        });
+        [this] { send({.action = Action::SaveWorkspaceLayout}); });
     parent.add(std::move(item));
 }
 
@@ -287,6 +295,14 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
+        case Action::ContentActions:
+            return content_action_available;
+        case Action::DetachDocument:
+            return tab && !detached_document && !detached_panel;
+        case Action::RedockDocument:
+            return tab && detached_document && !detached_panel;
+        case Action::RetryViewportPipelines:
+            return level && pipeline_failed;
         case Action::SaveAs:
         case Action::ViewModeMenu:
         case Action::SetOutput:
@@ -349,6 +365,8 @@ void Workspace::State::send(Event event) {
     switch (event.action) {
         case Action::SaveAs:
         case Action::Save:
+        case Action::DetachDocument:
+        case Action::RedockDocument:
         case Action::Close:
         case Action::NewLevel:
         case Action::OpenFile:
@@ -447,10 +465,8 @@ void Workspace::State::build_header(Item& root) {
         style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
         auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
-        tooltips[undo.id] = L"Undo (Ctrl+Z)";
         auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
         style_button(redo, Icon::Redo, false, true, true);
-        tooltips[redo.id] = L"Redo (Ctrl+Y)";
     }
     if (width >= full_toolbar_width) {
         style_button(button(
@@ -525,6 +541,11 @@ void Workspace::State::build_document_tabs(Item& root) {
             Role::Tab);
         style_button(handle, Icon::None, active, false, true);
         bind_document_tab_drag(handle, tab);
+        ui::bind_context(handle, [this, view = tab.view, document = tab.document](Box anchor) {
+            open_menu("menu.document.tab", anchor, {{.id = "document.detach", .label = L"Detach window", .choose = [this, view, document] {
+                                                         send_document({DocumentAction::Detach, view, document});
+                                                     }}});
+        });
         style_button(button(tabs, key("document.close", tab.view),
                             {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
                             L"Close " + tab.title,
@@ -560,6 +581,168 @@ void Workspace::State::build_document_tabs(Item& root) {
     }
     style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Level", Action::NewLevel),
                  Icon::Plus, false, true, true);
+    ui::bind_tabs(tabs, tree, index ? key("document.tab", active_view) : std::string{});
+}
+
+void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area) {
+    constexpr float      band = 35.F;
+    bool const           sculpt = level.terrain_sculpt;
+    constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint", L"Foliage"};
+    float const          width = sculpt ? std::min(370.F, area.width) : 90.F;
+    bool const           flatten = level.terrain_brush.mode == assets::TerrainBrushMode::Flatten;
+    bool const           cutout =
+        level.terrain_brush.mode == assets::TerrainBrushMode::Cut || level.terrain_brush.mode == assets::TerrainBrushMode::Fill;
+    bool const  painting = level.terrain_brush.mode == assets::TerrainBrushMode::Paint;
+    bool const  foliage = level.terrain_brush.mode == assets::TerrainBrushMode::Foliage;
+    auto const  max_columns = std::clamp(static_cast<std::size_t>((width - 6.F) / 51.F), std::size_t{2}, modes.size());
+    auto const  rows = (modes.size() + max_columns - 1U) / max_columns;
+    auto const  columns = (modes.size() + rows - 1U) / rows;
+    float const field_top = 35.F + 25.F * static_cast<float>(rows);
+    float const height = sculpt ? field_top + (flatten ? 74.F : 38.F) : band;
+    auto&       terrain =
+        region(root, "viewport.terrain", Role::Group, {.x = area.x, .y = area.bottom() - height, .width = width, .height = height},
+               L"Terrain sculpt", viewport_overlay);
+    terrain.block_input = true;
+    terrain.clip_children = true;
+    auto& toggle = button(
+        terrain, "viewport.terrain.toggle", {.x = 3.F, .y = 3.F, .width = 84.F, .height = 29.F}, L"Sculpt",
+        [this, &level] {
+            level.terrain_sculpt = !level.terrain_sculpt;
+            if (terrain_input) {
+                terrain_input({.type = InputType::PointerLeave}, {});
+            }
+            request();
+        },
+        true, false, Role::Toggle, sculpt ? L"On" : L"Off");
+    style_button(toggle, Icon::None, sculpt);
+    tooltips[toggle.id] = L"Drag the selected terrain to sculpt. Escape cancels the stroke.";
+    if (!sculpt) {
+        return;
+    }
+    if (foliage) {
+        auto const* mesh = native_assets().find(level.foliage_mesh);
+        auto&       picker = button(terrain, "viewport.terrain.foliage_mesh", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                                    mesh ? wide(mesh->name) : L"Choose mesh…", [this, &level] {
+                                  open_asset_choices(
+                                      "menu.terrain.foliage_mesh", "viewport.terrain.foliage_mesh",
+                                      [](assets::AssetRecord const& record) {
+                                          auto const* mesh = record.get<assets::StaticMeshAsset>();
+                                          return mesh && !mesh->terrain;
+                                      },
+                                      [this, &level](assets::AssetId id) {
+                                          level.foliage_mesh = id;
+                                          request();
+                                      });
+                                    });
+        picker.value = mesh ? wide(mesh->name) : L"None";
+    } else if (!cutout) {
+        auto const* texture = native_assets().find(level.terrain_brush_texture);
+        auto&       picker = button(terrain, "viewport.terrain.brush_mask", {.x = 90.F, .y = 3.F, .width = width - 93.F, .height = 29.F},
+                                    texture ? wide(texture->name) : L"Round brush", [this, &level] {
+                                  open_asset_choices(
+                                      "menu.terrain.brush_mask", "viewport.terrain.brush_mask",
+                                      [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::Texture2D; },
+                                      [this, &level](assets::AssetId id) {
+                                          try {
+                                              auto const* record = native_assets().find(id);
+                                              auto const* texture = record ? record->get<assets::Texture2DAsset>() : nullptr;
+                                              if (!texture || !texture->image) {
+                                                  throw std::invalid_argument("Choose a texture with image data.");
+                                              }
+                                              level.terrain_brush.mask = std::make_shared<core::RgbaImage>(
+                                                  assets::decoded_texture(texture->image->encoded, 1024U));
+                                              level.terrain_brush_texture = id;
+                                          } catch (std::exception const& error) {
+                                              status = wide(error.what());
+                                          }
+                                          request();
+                                      },
+                                      {{.id = "asset.choice.round_brush", .label = L"Round brush", .choose = [this, &level] {
+                                            level.terrain_brush.mask.reset();
+                                            level.terrain_brush_texture = {};
+                                            request();
+                                        }}});
+                                    });
+        picker.value = texture ? wide(texture->name) : L"Round brush";
+        tooltips[picker.id] = L"Choose a texture to shape the brush. White applies the brush and black or transparent pixels mask it.";
+    }
+    float const mode_width = (width - 6.F) / static_cast<float>(columns);
+    for (std::size_t index = 0; index < modes.size(); ++index) {
+        auto const mode = static_cast<assets::TerrainBrushMode>(index);
+        bool const active = mode == level.terrain_brush.mode;
+        auto&      mode_button = button(
+            terrain, "viewport.terrain.mode." + std::to_string(index),
+            {.x = 3.F + mode_width * static_cast<float>(index % columns),
+             .y = 34.F + 25.F * static_cast<float>(index / columns),
+             .width = mode_width,
+             .height = 25.F},
+            modes[index],
+            [this, &level, mode] {
+                level.terrain_brush.mode = mode;
+                request();
+            },
+            true, false, Role::Toggle, active ? L"On" : L"Off");
+        style_button(mode_button, Icon::None, active);
+        if (mode == assets::TerrainBrushMode::Cut || mode == assets::TerrainBrushMode::Fill) {
+            tooltips[mode_button.id] = mode == assets::TerrainBrushMode::Cut ? L"Cut holes through the terrain. Control-drag fills them."
+                                                                             : L"Fill terrain cutouts. Control-drag cuts new holes.";
+        }
+        if (mode == assets::TerrainBrushMode::Slope) {
+            tooltips[mode_button.id] = L"Drag between two heights to grade a straight slope.";
+        }
+        if (mode == assets::TerrainBrushMode::Paint) {
+            tooltips[mode_button.id] = L"Paint the terrain asset's chosen material. Control-drag erases paint.";
+        }
+        if (mode == assets::TerrainBrushMode::Foliage) {
+            tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
+        }
+    }
+    auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
+        auto const key = "viewport.terrain." + id;
+        label(terrain, key + ".label", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 13.F}, name);
+        bounds.y += 14.F;
+        bounds.height = 21.F;
+        bool const weight = member == &assets::TerrainBrush::paint_strength;
+        edit_field(terrain, key, bounds, name,
+                   weight ? number(level.terrain_brush.*member) : scene::format_distance_meters(level.terrain_brush.*member, meters),
+                   [this, &level, member, weight](std::wstring next) {
+                       float const value = weight ? scene::parse_finite_number(utf8(next)) : scene::parse_distance_meters(utf8(next));
+                       if (weight && (value < 0.F || value > 1.F)) {
+                           throw std::invalid_argument("Enter a paint weight between zero and one.");
+                       }
+                       if ((member == &assets::TerrainBrush::radius_m && value <= 0.F) ||
+                           (member == &assets::TerrainBrush::strength_m && value < 0.F)) {
+                           throw std::invalid_argument("Brush radius must be positive and height per dab cannot be negative.");
+                       }
+                       level.terrain_brush.*member = value;
+                       request();
+                   });
+    };
+    float const field_width = (width - 12.F) * .5F;
+    field("radius", L"Radius", &assets::TerrainBrush::radius_m, {.x = 3.F, .y = field_top, .width = field_width});
+    if (painting) {
+        field("paint_strength", L"Paint weight", &assets::TerrainBrush::paint_strength,
+              {.x = 9.F + field_width, .y = field_top, .width = field_width});
+    } else if (foliage) {
+        Box const box{.x = 9.F + field_width, .y = field_top, .width = field_width, .height = 13.F};
+        label(terrain, "viewport.terrain.foliage_spacing.label", box, L"Spacing");
+        edit_field(terrain, "viewport.terrain.foliage_spacing", {.x = box.x, .y = box.y + 14.F, .width = box.width, .height = 21.F},
+                   L"Foliage spacing", scene::format_distance_meters(level.foliage_spacing_m, meters), [this, &level](std::wstring next) {
+                       auto const spacing = scene::parse_distance_meters(utf8(next));
+                       if (spacing < .25F || spacing > 100'000.F) {
+                           throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
+                       }
+                       level.foliage_spacing_m = spacing;
+                       request();
+                   });
+    } else if (!cutout) {
+        field("strength", L"Height per dab", &assets::TerrainBrush::strength_m,
+              {.x = 9.F + field_width, .y = field_top, .width = field_width});
+    }
+    if (flatten) {
+        field("height", L"Flatten height", &assets::TerrainBrush::target_height_m, {.x = 3.F, .y = field_top + 36.F, .width = field_width});
+        tooltips["viewport.terrain.height"] = L"Control-click the terrain to sample its height.";
+    }
 }
 
 void Workspace::State::build_viewport(Item& root) {
@@ -569,7 +752,22 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
-    auto image = node("viewport.image", Role::Image, v, L"Live scene viewport");
+    auto const* tab = active_tab();
+    auto const  level = tab ? tab->level_state : nullptr;
+    bool const  sculpt = level && level->terrain_sculpt_available && level->terrain_sculpt;
+    auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
+    if (sculpt) {
+        image.on_input = [this](Item& item, InputEvent const& event) {
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+                flush_edit();
+            }
+            auto const reply = terrain_input ? terrain_input(event, item.bounds) : InputReply::Ignored;
+            if (event.type == InputType::PointerDown && event.control && reply == InputReply::Handled) {
+                request();
+            }
+            return reply;
+        };
+    }
     image.on_paint = [](Item const& self, DrawList& out) {
         surface(out, self.bounds, canvas);
         out.image(self.bounds, Workspace::viewport_texture, {.x = 0.0F, .y = 0.0F, .width = 1.0F, .height = 1.0F},
@@ -589,7 +787,7 @@ void Workspace::State::build_viewport(Item& root) {
         return;
     }
     float const middle = v.x + v.width * .5F;
-    bool const  transforming = transform_tool != TransformTool::Select;
+    bool const  transforming = !sculpt && transform_tool != TransformTool::Select;
     bool const  stacked_tools = transforming && available < 302.0F;
     float const tools_width = transforming && !stacked_tools ? 302.0F : 171.0F;
     float const tools_height = stacked_tools ? 2.0F * band : band;
@@ -611,7 +809,7 @@ void Workspace::State::build_viewport(Item& root) {
                                  bool const enabled = true, bool const active = false) {
         auto& widget = command(parent, bounds, std::move(name), action, enabled, active);
         style_button(widget, icon, active, true, true);
-        tooltips[widget.id] = std::move(hint);
+        tooltips[widget.id] = shortcut_hint(action, std::move(hint));
     };
 
     auto& output_group = group("viewport.output", {.x = left, .y = top_row, .width = output_width, .height = band}, L"Viewport output");
@@ -619,7 +817,8 @@ void Workspace::State::build_viewport(Item& root) {
     auto&      output_button = command(output_group, {.x = 3.0F, .y = 3.0F, .width = output_width - 6.0F, .height = band - 6.0F},
                                        std::wstring(L"Output: ") + output, Action::ViewModeMenu);
     output_button.value = output;
-    tooltips[output_button.id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame.output).legend);
+    tooltips[output_button.id] =
+        shortcut_hint(Action::ViewModeMenu, L"Choose viewport output. " + std::wstring(view_catalog::hint(frame.output).legend));
     output_button.on_paint = [](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
@@ -634,16 +833,16 @@ void Workspace::State::build_viewport(Item& root) {
 
     auto& tools =
         group("viewport.toolbar", {.x = tools_left, .y = tools_top, .width = tools_width, .height = tools_height}, L"Transform tools");
-    icon_button(tools, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::SelectTool, Icon::Select, L"Select",
-                L"Select tool (V)", true, transform_tool == TransformTool::Select);
-    icon_button(tools, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)",
-                true, transform_tool == TransformTool::Move);
-    icon_button(tools, {.x = 69.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::RotateTool, Icon::Reset, L"Rotate",
-                L"Rotate tool (R)", true, transform_tool == TransformTool::Rotate);
-    icon_button(tools, {.x = 102.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::ScaleTool, Icon::Frame, L"Scale",
-                L"Scale tool (T)", true, transform_tool == TransformTool::Scale);
+    icon_button(tools, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::SelectTool, Icon::Select, L"Select", L"Select tool",
+                true, transform_tool == TransformTool::Select);
+    icon_button(tools, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::MoveTool, Icon::Move, L"Move", L"Move tool", true,
+                transform_tool == TransformTool::Move);
+    icon_button(tools, {.x = 69.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::RotateTool, Icon::Reset, L"Rotate", L"Rotate tool",
+                true, transform_tool == TransformTool::Rotate);
+    icon_button(tools, {.x = 102.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::ScaleTool, Icon::Frame, L"Scale", L"Scale tool",
+                true, transform_tool == TransformTool::Scale);
     icon_button(tools, {.x = 135.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CombinedTool, Icon::Hierarchy,
-                L"Combined transform", L"Combined transform (U). Drag lines to move, rings to rotate, or endpoint handles to scale.", true,
+                L"Combined transform", L"Combined transform. Drag lines to move, rings to rotate, or endpoint handles to scale.", true,
                 transform_tool == TransformTool::Combined);
     if (transforming) {
         float const x = stacked_tools ? 3.0F : 171.0F;
@@ -651,12 +850,17 @@ void Workspace::State::build_viewport(Item& root) {
         auto&       space =
             command(tools, {.x = x, .y = y, .width = 74.0F, .height = 29.0F}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
         style_button(space, Icon::Globe, false, false, true);
-        tooltips[space.id] = L"Switch between local and world transform axes (L)";
+        tooltips[space.id] = shortcut_hint(Action::ToggleTransformSpace, L"Switch between local and world transform axes");
         auto& snapping =
             command(tools, {.x = x + 77.0F, .y = y, .width = 51.0F, .height = 29.0F}, L"Snap", Action::ToggleTransformSnap, true, snap);
         style_button(snapping, Icon::None, snap, false, true);
         snapping.value = snap ? L"On" : L"Off";
-        tooltips[snapping.id] = L"Snap in 0.25 m, 15°, and 10% steps (X)";
+        tooltips[snapping.id] = shortcut_hint(Action::ToggleTransformSnap, L"Snap in 0.25 m, 15°, and 10% steps");
+    }
+
+    if (level && level->terrain_sculpt_available) {
+        auto const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
+        build_terrain_toolbar(root, *level, {.x = left, .y = top_row, .width = available, .height = bottom - top_row});
     }
 
     auto badge =
@@ -679,7 +883,22 @@ void Workspace::State::build_viewport(Item& root) {
     float const fallback_top = stack_fallback ? performance_top + 43.0F + gap : tools_top + band + gap;
     float const fallback_space = available - (performance_on_top || stack_fallback ? 0.0F : performance_width + gap);
     float const fallback_width = std::min(375.0F, fallback_space);
-    auto&       fallback_chip =
+    if (!pipeline_status.empty()) {
+        float const width = std::min(430.F, available);
+        auto&       pipeline = group("viewport.pipeline", {.x = left, .y = v.bottom() - band - inset, .width = width, .height = band},
+                                     L"Viewport pipeline preparation");
+        auto const  message = pipeline_failed ? L"Viewport pipeline failed" : L"Preparing viewport pipelines…";
+        label(pipeline, "viewport.pipeline.status", {.x = 9.F, .y = 0.F, .width = width - (pipeline_failed ? 78.F : 18.F), .height = band},
+              message, pipeline_failed ? warning : live);
+        tooltips["viewport.pipeline.status"] = pipeline_status;
+        if (pipeline_failed) {
+            auto& retry = command(pipeline, {.x = width - 63.F, .y = 3.F, .width = 60.F, .height = band - 6.F}, L"Retry",
+                                  Action::RetryViewportPipelines);
+            style_button(retry, Icon::None, false, false, true);
+            tooltips[retry.id] = pipeline_status;
+        }
+    }
+    auto& fallback_chip =
         label(root, "viewport.fallback", {.x = left, .y = fallback_top, .width = fallback_width, .height = 29.0F}, fallback, warning);
     fallback_chip.on_paint = [](Item const& self, DrawList& out) {
         if (self.label.empty()) {
@@ -704,7 +923,7 @@ void Workspace::State::build_viewport(Item& root) {
     icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::Capture, Icon::Camera, L"Save PNG",
                 L"Save viewport image as PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
-                L"Frame selection (F)", selection >= 0);
+                L"Frame selection", selection >= 0);
     if (path) {
         auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = bottom_row, .width = sample_width, .height = band},
                               sample_progress);
@@ -844,6 +1063,11 @@ void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side
 }
 
 void Workspace::State::dock_drag(Item& item, DockPanel panel) {
+    ui::bind_context(item, [this, panel](Box anchor) {
+        open_menu("menu.dock.tab", anchor, {{.id = "dock.detach_pane", .label = L"Detach panel", .choose = [this, panel] {
+                                                 send_panel({PanelAction::Detach, panel});
+                                             }}});
+    });
     auto const id = item.id;
     docking_drag.bind(
         item, [this, panel](Point position) { return dock_target(panel, position); }, [this] { request(false); },
@@ -891,6 +1115,7 @@ void Workspace::State::build_chrome(Item& root) {
             style_button(tab, Icon::None, dock->active == pane, false, true);
             dock_drag(tab, pane);
         }
+        ui::bind_tabs(tabs, tree, key("dock.pane", static_cast<unsigned>(dock->active)));
     }
     splitter(root, box(regions_.left_dock.splitter), Splitter::LeftDock);
     splitter(root, box(regions_.right_dock.splitter), Splitter::RightDock);
@@ -921,6 +1146,10 @@ void Workspace::State::build_chrome(Item& root) {
         add_tab(0U, DockPanel::Content, Action::ShowAssets, Icon::Folder, layout.assets_visible);
         add_tab(1U, DockPanel::OutputLog, Action::ToggleOutputLog, Icon::Log, layout.output_log_visible);
         add_tab(2U, DockPanel::Diagnostics, Action::ToggleDiagnostics, Icon::Diagnostics, diagnostics_visible);
+        auto const active = diagnostics_visible         ? Action::ToggleDiagnostics
+                            : layout.output_log_visible ? Action::ToggleOutputLog
+                                                        : Action::ShowAssets;
+        ui::bind_tabs(drawer, tree, action_id(active));
     }
 }
 
@@ -943,6 +1172,7 @@ void Workspace::State::build_document_commands(Item& root) {
     style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
     style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
     style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
+    command(toolbar, {369.F, 5.F, 123.F, 26.F}, L"Redock document", Action::RedockDocument);
     if (auto const* tab = active_tab()) {
         auto const title = tab->title + (tab->dirty ? L" *" : L"");
         auto&      handle = button(
@@ -1018,6 +1248,7 @@ void Workspace::State::arrange_workspace() {
     auto const begin = std::chrono::steady_clock::now();
     rebuild = false;
     tooltips.clear();
+    content_action_available = false;
     asset_drop_targets.clear();
     asset_drop_folders.clear();
     RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
@@ -1027,7 +1258,9 @@ void Workspace::State::arrange_workspace() {
     auto const* tab = active_tab();
     if (detached_panel) {
         regions_ = {};
-        Box const area{3.F, 3.F, width - 6.F, height - 33.F};
+        button(root, "dock.return_panel", {8.F, 4.F, 131.F, 28.F}, L"Redock panel",
+               [this] { send_panel({PanelAction::Dock, *detached_panel}); });
+        Box const area{3.F, 38.F, width - 6.F, height - 68.F};
         switch (*detached_panel) {
             case DockPanel::Outliner:
                 build_outliner(root, area);
@@ -1036,7 +1269,7 @@ void Workspace::State::arrange_workspace() {
                 build_details(root, area);
                 break;
             case DockPanel::Content:
-                regions_.assets = {3, 3, client.right - 3, client.bottom - 30};
+                regions_.assets = {3, 38, client.right - 3, client.bottom - 30};
                 build_content(root, area);
                 build_reference_results(root);
                 break;
@@ -1104,6 +1337,17 @@ void Workspace::State::arrange_workspace() {
     build_status(root);
     build_modal(root);
     build_menu(root);
+    auto const publish_help = [this](auto&& visit, Item& widget) -> void {
+        if (widget.semantics.help.empty()) {
+            if (auto const hint = tooltips.find(widget.id); hint != tooltips.end()) {
+                widget.semantics.help = hint->second;
+            }
+        }
+        for (auto const& child : widget.children) {
+            visit(visit, *child);
+        }
+    };
+    publish_help(publish_help, root);
     tree.replace(std::move(root));
     tree.arrange({.x = 0.0F, .y = 0.0F, .width = width, .height = height});
     ++profile.rebuilds;
@@ -1137,10 +1381,11 @@ Rect Workspace::viewport_rect() {
 }
 
 bool Workspace::viewport_interactive(Point point) {
-    auto const& s = *state_;
-    auto const  v = viewport_rect();
-    return !s.modal && !s.popup_menu.open() && State::inside(v, point);
+    auto const v = viewport_rect();
+    return viewport_input_allowed() && State::inside(v, point);
 }
+
+bool Workspace::viewport_input_allowed() const { return !state_->modal && !state_->popup_menu.open(); }
 
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
@@ -1203,9 +1448,26 @@ bool Workspace::consume_present_dirty() {
     return pending;
 }
 
+void Workspace::State::update_terrain_hover_modifiers(InputEvent const& event) {
+    bool const changed = event.type == InputType::KeyUp || (event.type == InputType::KeyDown && !event.repeat);
+    if (!changed || (event.key != VK_SHIFT && event.key != VK_CONTROL) || modal || popup_menu.open() || tree.captured()) {
+        return;
+    }
+    auto* viewport = tree.hovered();
+    if (viewport && viewport->id == "viewport.image" && viewport->on_input) {
+        auto hover = event;
+        hover.type = InputType::PointerMove;
+        hover.position = tree.pointer_position();
+        viewport->on_input(*viewport, hover);
+    }
+}
+
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.tree.captured()) {
+        return s.tree.dispatch(event);
+    }
     if (event.type == InputType::PointerDown && !s.popup_menu.open() && !s.modal) {
         s.graph_input_focus = State::GraphInputFocus::None;
         auto const* tab = s.active_tab();
@@ -1228,29 +1490,34 @@ bool Workspace::input(InputEvent const& event) {
         }
         return true;
     }
-    if (s.popup_menu.input(event)) {
+    if (s.capture_keybind(event) || s.popup_menu.input(event)) {
         return true;
     }
     if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.modal) {
         s.finish_modal(2U);
         return true;
     }
+    s.update_terrain_hover_modifiers(event);
     auto const handled = s.tree.dispatch(event);
-    if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown && !event.alt && !event.shift) {
+    if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown) {
         auto const* focused = s.tree.focused();
-        bool const  graph_focus =
-            (!focused && s.graph_input_focus != State::GraphInputFocus::None) || (focused && focused->id == "asset_document.preview");
-        if (graph_focus) {
-            if (event.control && event.key == 'D') {
-                s.send({.action = Action::DuplicateObject});
-                return true;
-            }
-            if (!event.control && event.key == VK_F2) {
-                s.send({.action = Action::RenameObject});
-                return true;
-            }
-            if (!event.control && event.key == VK_DELETE && s.graph_input_focus == State::GraphInputFocus::Outliner) {
-                s.send({.action = Action::DeleteObject});
+        auto const  id = focused ? std::string_view(focused->id) : std::string_view{};
+        bool const  text = focused && focused->role == Role::TextField;
+        bool const  composing_key = text && !event.control && !event.alt && (event.key < VK_F1 || event.key > VK_F24);
+        bool const  outliner = id == "outliner.entities" || id.starts_with("outliner.entity.") || id.starts_with("outliner.component.") ||
+                               id.starts_with("outliner.disclosure.") || id.starts_with("outliner.visibility.") ||
+                               (!focused && s.graph_input_focus == State::GraphInputFocus::Outliner);
+        auto const  scope = text                         ? ShortcutScope::Workspace
+                            : outliner                   ? ShortcutScope::Outliner
+                            : id.starts_with("content.") ? ShortcutScope::Content
+                            : id == "asset_document.preview" || (!focused && s.graph_input_focus == State::GraphInputFocus::Viewport)
+                                ? ShortcutScope::Viewport
+                                : ShortcutScope::Workspace;
+        if (!composing_key) {
+            if (auto const command = resolve_shortcut(event, scope, s.keybindings)) {
+                if (!event.repeat) {
+                    s.send({.action = *command});
+                }
                 return true;
             }
         }
@@ -1298,6 +1565,10 @@ void Workspace::poll() {
 
 void Workspace::set_command_sink(WorkspaceCommandSink sink) { state_->command_sink = std::move(sink); }
 
+void Workspace::set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input) {
+    state_->terrain_input = std::move(input);
+}
+
 void Workspace::command(Event event) {
     if (!state_->modal) {
         state_->send(std::move(event));
@@ -1333,6 +1604,37 @@ void Workspace::set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, 
     s.request();
 }
 
+void Workspace::focus_document_tab(ViewId view) {
+    state_->pending_focus = State::key("document.tab", view);
+    state_->request();
+}
+
+void Workspace::focus_panel_tab(DockPanel panel) {
+    auto& s = *state_;
+    if (s.detached_panel == panel) {
+        s.pending_focus = "dock.return_panel";
+        s.request();
+        return;
+    }
+    switch (panel) {
+        case DockPanel::Outliner:
+        case DockPanel::Details:
+            s.pending_focus = State::key("dock.pane", static_cast<unsigned>(panel));
+            break;
+        case DockPanel::Content:
+            s.pending_focus = s.layout.content_dock == DockSide::Bottom ? action_id(Action::ShowAssets)
+                                                                        : State::key("dock.pane", static_cast<unsigned>(panel));
+            break;
+        case DockPanel::OutputLog:
+            s.pending_focus = action_id(Action::ToggleOutputLog);
+            break;
+        case DockPanel::Diagnostics:
+            s.pending_focus = action_id(Action::ToggleDiagnostics);
+            break;
+    }
+    s.request();
+}
+
 void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool const dirty, TransformTool tool, bool const can_undo,
                          bool const can_redo, renderer::FrameOptions frame, EditorPreferences const& preferences, bool const project_open) {
     auto&      s = *state_;
@@ -1352,6 +1654,7 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.gpu_timings = preferences.gpu_timings;
     s.meters = preferences.always_meters;
     s.project_open = project_open;
+    s.keybindings = preferences.keybindings;
     if (!s.gpu_timings) {
         s.gpu_timing.clear();
     }
@@ -1377,6 +1680,15 @@ void Workspace::set_status(std::wstring value) {
         readout->label = s.status;
     }
     s.request(false);
+}
+
+void Workspace::set_pipeline_status(std::wstring detail, bool failed) {
+    auto& s = *state_;
+    if (s.pipeline_status != detail || s.pipeline_failed != failed) {
+        s.pipeline_status = std::move(detail);
+        s.pipeline_failed = failed;
+        s.request();
+    }
 }
 
 void Workspace::set_unsaved_actions(std::size_t count) {
@@ -1701,7 +2013,7 @@ void Workspace::show_open_menu() {
     auto&      s = *state_;
     auto const entry = [&s](Action action, std::wstring name = {}) {
         if (name.empty()) {
-            name = command_menu_label(action);
+            name = command_menu_label(action, s.keybindings);
         }
         return State::MenuItem{.id = action_id(action) + ".menu",
                                .label = std::move(name),
@@ -1711,7 +2023,7 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
                 {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::Undo),
                  entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectLevels, L"Project levels\u2026"),
-                 entry(Action::ProjectSettings), entry(Action::UiGallery)});
+                 entry(Action::ProjectSettings), entry(Action::DetachDocument), entry(Action::RedockDocument), entry(Action::UiGallery)});
 }
 
 void Workspace::show_add_menu() {

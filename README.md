@@ -65,8 +65,12 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | 1–9                                       | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting                                                     |
 | Save PNG or F12                           | Save the current viewport output as a PNG; use offscreen capture for a completed finite render                                                  |
 
-[TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` with **File →
-Open** or `--open` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Project
+Launch TajsEngine without arguments to browse to a `.tproject`, create a project, or reopen a recent one. Use **Remove** to clear a recent
+entry. Use `--open FILE` to go directly to the editor or `--editor` to start with an untitled Level. The viewport shows progress while a
+new output prepares its pipelines and offers **Retry** if preparation fails.
+
+[TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` to start in
+Cornell. The same project layout and commands apply when creating and authoring your own project. Project
 rendering defaults and quality profiles are saved in `.tproject` files. Levels save authored entities, components and active component selections.
 
 Entity shortcuts work from the Outliner or viewport. Creating, duplicating, and selecting entities reveals the selected row: the Outliner

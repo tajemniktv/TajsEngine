@@ -25,6 +25,17 @@ negative. Top image rows map to the terrain's negative-Z edge. Import resamples
 into the authored grid and stores the resulting samples inside the native
 asset; reopening the project does not require the original image file.
 
+**Export heightmap** writes the authored samples as a single-channel float32
+OpenEXR image without normalizing the range. Use the same sample counts and
+height scale on import for an exact height round trip. The EXR contains heights
+only. Keep the native terrain asset to preserve width, depth, cutouts, and
+materials.
+
+**Bake static mesh** creates a separate native Static Mesh asset from the
+terrain's fine geometry, including its cutouts, material slot, and collision
+mode. Use it when the terrain shape is ready to reuse as ordinary mesh content.
+The baked asset is independent of later sculpting.
+
 The asset inspector provides **Raise**, **Lower**, **Smooth** and **Flatten**.
 Choose a mode and radius, then drag the heightfield map. The map previews the
 whole stroke while the pointer is captured, including movement outside its
@@ -33,6 +44,62 @@ capture cancels the preview. The 3D mesh updates on release. An edit to the
 underlying terrain during a gesture rejects the stale stroke instead of
 overwriting the newer source. Enter an exact local center and press **Apply
 brush** for a single dab.
+
+Select a placed terrain in a Level and enable **Sculpt** in the viewport. The
+ring shows the brush footprint on the terrain. Drag with the left button for a
+live 3D preview, then release to apply the stroke to the shared asset. Move
+off the surface and back to leave a gap in the stroke. Escape and lost capture
+discard the preview. Select a transform tool or toggle **Sculpt** off to resume
+ordinary selection and transforms.
+
+Hold Shift when starting a stroke to Smooth, or Control to swap Raise and
+Lower. In Flatten mode, Control-click the terrain to sample its local height.
+Picking uses the visible placement's fine authored triangles throughout the
+gesture. The preview affects every placement of the asset in that viewport.
+Undo and Redo change the shared heightfield in one step. Save the project to
+keep the stroke when reopening the Level.
+
+Use **Slope** to grade a straight run between heights. Press at the starting
+height, drag to the ending height, and release to commit. The brush radius
+sets the width of the graded run. Height per dab controls how quickly the
+terrain approaches the slope.
+
+Use **Cut** to open holes for cave meshes, entrances or trenches. **Fill**
+restores the original height surface through a cutout. Control temporarily swaps
+Cut and Fill. The brush acts on the cells it overlaps and keeps their height
+samples. Terrain with cut cells keeps full detail in the affected chunks so the
+same opening reaches picking, raster, rays and mesh-triangle collision.
+When changing the grid resolution, the new cell centers sample the old cutout
+map. For a completely cut terrain, select it in the Outliner before filling.
+
+Choose a **Paint material** in the terrain asset inspector. Select **Paint**
+in the Level viewport and drag to apply it. Control-drag erases paint.
+The shared mask blends base color, roughness, metallic, and shading normals.
+The original surface still owns coverage and optical boundary settings.
+Paint is shared by every placement of the terrain, with the same preview,
+Undo, and save behavior as sculpting. The mask keeps its original resolution
+when you resample heights. Baked meshes retain the paint and its material.
+Use **Import weights** in the terrain asset to replace the paint with a
+grayscale image. Black selects the base material and white selects the paint
+material. The input resamples to the existing paint grid and the change is
+undoable. **Export weights** writes the linear values to a single-channel
+OpenEXR image.
+
+For sculpting and material painting, use **Round brush** to choose a project
+texture as the brush shape. The texture's luminance and alpha scale the dab
+inside its radius. Its top edge points toward local negative Z. Pick **Round
+brush** again from the menu to restore the default shape. The current brush
+choice belongs to the editor view, and saved strokes keep their results after
+the texture is changed or removed.
+
+Use **Foliage** to choose a Static Mesh and paint instances on the selected
+terrain. Spacing sets the distance between candidate positions. A given
+placement, mesh, and spacing reproduces the same positions and variations
+when you repaint an area. Control-drag removes instances of that mesh within
+the brush. Foliage belongs to the Level, so two placements of the same terrain
+can have different vegetation. Instances follow the terrain's height and
+disappear over cutouts until you fill them. Foliage uses shared mesh geometry
+for rendering, shadows and rays. The Level supports up to 16,384 instances.
 
 Radius and **Height per dab** use terrain-local meters. Dabs are spaced at one
 quarter of the radius along the pointer polyline, with both endpoints included,
@@ -84,8 +151,8 @@ full geometry; ordinary path transport follows the live LOD policy.
 All source samples and derived chunk levels remain resident on the CPU. This is
 camera-selected chunk LOD, not streamed terrain or a clipmap. Transitions can
 rebuild GPU geometry and ray acceleration, and currently have no geomorphing or
-hysteresis. Erosion, layered material painting, continuous 3D viewport brush
-dragging and foliage placement remain future work.
+hysteresis. Terrain supports one painted overlay. Additional paint layers,
+automatic slope texturing, erosion and foliage wind remain future work.
 
 ## Sky workflow
 
@@ -176,6 +243,10 @@ loading existing content preserves its original section layout and detail.
 Derived LODs are regenerated from the source and are not independent authoring
 data.
 
+Terrain with cutouts uses recipe version three. A hashed row-major byte map
+records the cut cells. An entirely filled terrain uses version two again,
+including the same height data.
+
 `assets.terrain_geometry` checks partial and thin grids, upward winding, complete
 area coverage, mixed-LOD seam segments, finite derivative frames, conservative
 triangle-interior error, immutable chunk reuse and atomic arc-length strokes.
@@ -193,10 +264,10 @@ The real editor workflow can be exercised in an isolated project with:
 python tools/validation/procedural_editor.py cmake-build-clang-development/TajsEngine.exe --hardware --artifacts .codex/temp/procedural-editor
 ```
 
-It checks pointer capture across presented frames, movement outside the map,
-one-step Undo/Redo, Escape and capture cancellation, LOD and sky controls, native
-save/reopen and preservation of unrelated documents. Omit `--hardware` to use
-WARP. These authoring and geometry checks do not claim reference-image agreement.
+It checks viewport and inspector-map pointer capture across presented frames,
+live 3D preview, one-step Undo/Redo, Escape and capture cancellation, LOD and sky
+controls, native save/reopen and preservation of unrelated documents. Omit
+`--hardware` to use WARP.
 
 ### Recorded terrain/editor verification — 2026-12-08
 

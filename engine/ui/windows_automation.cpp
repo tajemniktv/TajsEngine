@@ -1,4 +1,6 @@
 #include "engine/ui/windows_automation.h"
+#include "engine/ui/windows_text_range.h"
+#include "engine/ui/text_layout.h"
 #include "engine/core/log.h"
 
 #include <oleauto.h>
@@ -12,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <format>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -25,13 +29,14 @@ using ui::SemanticNode;
 using Microsoft::WRL::ComPtr;
 
 struct Snapshot {
-    std::vector<SemanticNode> nodes;
-    POINT                     origin{};
-    double                    dpi_scale = 1.0;
+    std::vector<SemanticNode>                         nodes;
+    POINT                                             origin{};
+    double                                            dpi_scale = 1.0;
+    std::unordered_map<std::string_view, std::size_t> index;
 
     [[nodiscard]] SemanticNode const* find(std::string_view const key) const {
-        auto const element = std::ranges::find(nodes, key, &SemanticNode::id);
-        return element == nodes.end() ? nullptr : &*element;
+        auto const element = index.find(key);
+        return element == index.end() ? nullptr : &nodes[element->second];
     }
 };
 
@@ -73,6 +78,20 @@ CONTROLTYPEID control_type(Role const role) {
             return UIA_ScrollBarControlTypeId;
         case Role::Splitter:
             return UIA_SeparatorControlTypeId;
+        case Role::List:
+            return UIA_ListControlTypeId;
+        case Role::ListItem:
+            return UIA_ListItemControlTypeId;
+        case Role::Table:
+            return UIA_DataGridControlTypeId;
+        case Role::Row:
+            return UIA_DataItemControlTypeId;
+        case Role::Cell:
+            return UIA_TextControlTypeId;
+        case Role::Header:
+            return UIA_HeaderItemControlTypeId;
+        case Role::Dialog:
+            return UIA_PaneControlTypeId;
         default:
             return UIA_GroupControlTypeId;
     }
@@ -116,9 +135,10 @@ HRESULT automation_id(std::string_view const utf8, BSTR& result) {
 
 struct UiAutomation::State {
     struct Pending {
-        std::string  id;
-        Action       action;
-        std::wstring value;
+        std::string               id;
+        Action                    action;
+        std::wstring              value;
+        std::function<void(HWND)> window_action{};
     };
 
     explicit State(HWND handle) : window(handle) {}
@@ -157,6 +177,26 @@ struct UiAutomation::State {
     } catch (...) {
         return E_FAIL;
     }
+    HRESULT post_window(std::function<void(HWND)> action) noexcept try {
+        auto const lock = std::scoped_lock(mutex);
+        auto const hwnd = window.load();
+        if (!hwnd) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        if (!IsWindowEnabled(hwnd)) {
+            return UIA_E_ELEMENTNOTENABLED;
+        }
+        pending.push_back({.id = {}, .action = Action::Activate, .value = {}, .window_action = std::move(action)});
+        if (!PostMessageW(hwnd, action_message, 0, 0)) {
+            pending.pop_back();
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        return S_OK;
+    } catch (std::bad_alloc const&) {
+        return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
+    }
 };
 
 namespace {
@@ -164,7 +204,21 @@ class Provider final : public IRawElementProviderSimple,
                        public IRawElementProviderFragment,
                        public IRawElementProviderFragmentRoot,
                        public IInvokeProvider,
-                       public IValueProvider {
+                       public IValueProvider,
+                       public IToggleProvider,
+                       public IExpandCollapseProvider,
+                       public IRangeValueProvider,
+                       public ISelectionProvider,
+                       public ISelectionItemProvider,
+                       public IScrollProvider,
+                       public IScrollItemProvider,
+                       public IGridProvider,
+                       public IGridItemProvider,
+                       public ITableProvider,
+                       public ITableItemProvider,
+                       public ITextProvider2,
+                       public IWindowProvider,
+                       public ITransformProvider {
 public:
     template <typename Interface>
     static HRESULT create(std::shared_ptr<UiAutomation::State> const& state, std::string_view const id, Interface** result) noexcept {
@@ -194,6 +248,36 @@ public:
             *result = static_cast<IInvokeProvider*>(this);
         } else if (iid == __uuidof(IValueProvider)) {
             *result = static_cast<IValueProvider*>(this);
+        } else if (iid == __uuidof(IToggleProvider)) {
+            *result = static_cast<IToggleProvider*>(this);
+        } else if (iid == __uuidof(IExpandCollapseProvider)) {
+            *result = static_cast<IExpandCollapseProvider*>(this);
+        } else if (iid == __uuidof(IRangeValueProvider)) {
+            *result = static_cast<IRangeValueProvider*>(this);
+        } else if (iid == __uuidof(ISelectionProvider)) {
+            *result = static_cast<ISelectionProvider*>(this);
+        } else if (iid == __uuidof(ISelectionItemProvider)) {
+            *result = static_cast<ISelectionItemProvider*>(this);
+        } else if (iid == __uuidof(IScrollProvider)) {
+            *result = static_cast<IScrollProvider*>(this);
+        } else if (iid == __uuidof(IScrollItemProvider)) {
+            *result = static_cast<IScrollItemProvider*>(this);
+        } else if (iid == __uuidof(IGridProvider)) {
+            *result = static_cast<IGridProvider*>(this);
+        } else if (iid == __uuidof(IGridItemProvider)) {
+            *result = static_cast<IGridItemProvider*>(this);
+        } else if (iid == __uuidof(ITableProvider)) {
+            *result = static_cast<ITableProvider*>(this);
+        } else if (iid == __uuidof(ITableItemProvider)) {
+            *result = static_cast<ITableItemProvider*>(this);
+        } else if (iid == __uuidof(ITextProvider)) {
+            *result = static_cast<ITextProvider*>(this);
+        } else if (iid == __uuidof(ITextProvider2)) {
+            *result = static_cast<ITextProvider2*>(this);
+        } else if (iid == __uuidof(IWindowProvider)) {
+            *result = static_cast<IWindowProvider*>(this);
+        } else if (iid == __uuidof(ITransformProvider)) {
+            *result = static_cast<ITransformProvider*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -232,11 +316,41 @@ public:
         if (node == nullptr) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
+        auto const& state = node->capabilities;
         if (pattern == UIA_InvokePatternId && supports(*node, Action::Activate)) {
             *result = static_cast<IInvokeProvider*>(this);
-        }
-        if (pattern == UIA_ValuePatternId && supports(*node, Action::SetValue)) {
+        } else if (pattern == UIA_ValuePatternId && (state.text || supports(*node, Action::SetValue))) {
             *result = static_cast<IValueProvider*>(this);
+        } else if (pattern == UIA_TogglePatternId && (state.toggle.has_value())) {
+            *result = static_cast<IToggleProvider*>(this);
+        } else if (pattern == UIA_ExpandCollapsePatternId && (state.expansion.has_value())) {
+            *result = static_cast<IExpandCollapseProvider*>(this);
+        } else if (pattern == UIA_RangeValuePatternId && (state.range.has_value())) {
+            *result = static_cast<IRangeValueProvider*>(this);
+        } else if (pattern == UIA_SelectionPatternId && (state.selection.has_value())) {
+            *result = static_cast<ISelectionProvider*>(this);
+        } else if (pattern == UIA_SelectionItemPatternId && (state.item.has_value())) {
+            *result = static_cast<ISelectionItemProvider*>(this);
+        } else if (pattern == UIA_ScrollPatternId && (state.scroll.has_value())) {
+            *result = static_cast<IScrollProvider*>(this);
+        } else if (pattern == UIA_ScrollItemPatternId && (supports(*node, Action::ScrollIntoView))) {
+            *result = static_cast<IScrollItemProvider*>(this);
+        } else if (pattern == UIA_GridPatternId && (state.grid.has_value())) {
+            *result = static_cast<IGridProvider*>(this);
+        } else if (pattern == UIA_GridItemPatternId && (state.cell.has_value())) {
+            *result = static_cast<IGridItemProvider*>(this);
+        } else if (pattern == UIA_TablePatternId && (state.grid && !state.grid->column_headers.empty())) {
+            *result = static_cast<ITableProvider*>(this);
+        } else if (pattern == UIA_TableItemPatternId && (state.cell && node->role == Role::Cell)) {
+            *result = static_cast<ITableItemProvider*>(this);
+        } else if (pattern == UIA_TextPatternId && (state.text.has_value())) {
+            *result = static_cast<ITextProvider*>(this);
+        } else if (pattern == UIA_TextPattern2Id && (state.text.has_value())) {
+            *result = static_cast<ITextProvider2*>(this);
+        } else if (pattern == UIA_WindowPatternId && (id_.empty())) {
+            *result = static_cast<IWindowProvider*>(this);
+        } else if (pattern == UIA_TransformPatternId && (id_.empty())) {
+            *result = static_cast<ITransformProvider*>(this);
         }
         if (*result != nullptr) {
             static_cast<void>(AddRef());
@@ -278,6 +392,10 @@ public:
                 result->vt = static_cast<VARTYPE>(VT_I4);
                 result->lVal = control_type(node->role);
                 break;
+            case UIA_HelpTextPropertyId:
+                result->vt = VT_BSTR;
+                result->bstrVal = bstr(node->capabilities.help);
+                return result->bstrVal ? S_OK : E_OUTOFMEMORY;
             case UIA_IsEnabledPropertyId:
                 boolean(node->enabled);
                 break;
@@ -461,11 +579,479 @@ public:
         if (node == nullptr) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        *result = supports(*node, Action::SetValue) ? FALSE : TRUE;
+        *result = node->capabilities.range ? node->capabilities.range->read_only : !supports(*node, Action::SetValue);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Toggle() override { return state_->post(id_, Action::Toggle); }
+    HRESULT STDMETHODCALLTYPE Expand() override { return state_->post(id_, Action::Expand); }
+    HRESULT STDMETHODCALLTYPE Collapse() override { return state_->post(id_, Action::Collapse); }
+    HRESULT STDMETHODCALLTYPE get_ToggleState(::ToggleState* result) override {
+        return capability(&Semantics::toggle, [&](Snapshot const&, auto const& state) {
+            *result = state == ui::ToggleState::Mixed ? ToggleState_Indeterminate
+                      : state == ui::ToggleState::On  ? ToggleState_On
+                                                      : ToggleState_Off;
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* result) override {
+        return capability(&Semantics::expansion, [&](Snapshot const&, auto const& state) {
+            *result = state == ExpansionState::Expanded    ? ExpandCollapseState_Expanded
+                      : state == ExpansionState::Collapsed ? ExpandCollapseState_Collapsed
+                                                           : ExpandCollapseState_LeafNode;
+            return S_OK;
+        });
+    }
+
+    HRESULT STDMETHODCALLTYPE SetValue(double value) override {
+        return capability(&Semantics::range, [&](Snapshot const&, RangeSemantics const& range) -> HRESULT {
+            if (!std::isfinite(value) || value < range.minimum || value > range.maximum) {
+                return E_INVALIDARG;
+            }
+            return range.read_only ? UIA_E_NOTSUPPORTED : state_->post(id_, Action::SetValue, std::format(L"{:.17g}", value));
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_Value(double* result) override { return range_value(&RangeSemantics::value, result); }
+    HRESULT STDMETHODCALLTYPE get_Minimum(double* result) override { return range_value(&RangeSemantics::minimum, result); }
+    HRESULT STDMETHODCALLTYPE get_Maximum(double* result) override { return range_value(&RangeSemantics::maximum, result); }
+    HRESULT STDMETHODCALLTYPE get_SmallChange(double* result) override { return range_value(&RangeSemantics::small_change, result); }
+    HRESULT STDMETHODCALLTYPE get_LargeChange(double* result) override { return range_value(&RangeSemantics::large_change, result); }
+
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** result) override {
+        *result = nullptr;
+        auto const  tree = state_->snapshot();
+        auto const* node = element(*tree);
+        if (!node) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        if (node->capabilities.selection) {
+            return elements(*tree, node->capabilities.selection->selected, result);
+        }
+        if (node->capabilities.text) {
+            auto const& text = *node->capabilities.text;
+            return text_ranges(std::min(text.anchor, text.caret), std::max(text.anchor, text.caret), result);
+        }
+        return UIA_E_NOTSUPPORTED;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL* result) override { return selection_flag(&SelectionSemantics::multiple, result); }
+    HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL* result) override {
+        return selection_flag(&SelectionSemantics::required, result);
+    }
+    HRESULT STDMETHODCALLTYPE Select() override { return state_->post(id_, Action::Select); }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override { return state_->post(id_, Action::AddToSelection); }
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return state_->post(id_, Action::RemoveFromSelection); }
+    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* result) override {
+        return capability(&Semantics::item, [&](Snapshot const&, ItemSemantics const& item) {
+            *result = item.selected;
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** result) override {
+        *result = nullptr;
+        return capability(&Semantics::item,
+                          [&](Snapshot const& tree, ItemSemantics const& item) { return simple(tree, item.container, result); });
+    }
+
+    HRESULT STDMETHODCALLTYPE Scroll(ScrollAmount horizontal, ScrollAmount vertical) override {
+        return capability(&Semantics::scroll, [&](Snapshot const&, ScrollSemantics const& scroll) {
+            auto const delta = [](ScrollAmount amount, ScrollAxis const& axis) -> std::optional<float> {
+                if (amount == ScrollAmount_NoAmount) {
+                    return 0.F;
+                }
+                if (!scrollable(axis)) {
+                    return std::nullopt;
+                }
+                switch (amount) {
+                    case ScrollAmount_SmallIncrement:
+                        return 42.F;
+                    case ScrollAmount_SmallDecrement:
+                        return -42.F;
+                    case ScrollAmount_LargeIncrement:
+                        return axis.viewport;
+                    case ScrollAmount_LargeDecrement:
+                        return -axis.viewport;
+                    default:
+                        return std::nullopt;
+                }
+            };
+            auto const x = delta(horizontal, scroll.horizontal);
+            auto const y = delta(vertical, scroll.vertical);
+            return x && y ? state_->post(id_, Action::Scroll, std::format(L"{} {}", *x, *y)) : UIA_E_INVALIDOPERATION;
+        });
+    }
+
+    HRESULT STDMETHODCALLTYPE SetScrollPercent(double horizontal, double vertical) override {
+        return capability(&Semantics::scroll, [&](Snapshot const&, ScrollSemantics const& scroll) {
+            auto const valid = [](double value, ScrollAxis const& axis) {
+                return value == -1. || (value >= 0. && value <= 100. && scrollable(axis));
+            };
+            return valid(horizontal, scroll.horizontal) && valid(vertical, scroll.vertical)
+                       ? state_->post(id_, Action::SetScrollPercent, std::format(L"{} {}", horizontal, vertical))
+                       : E_INVALIDARG;
+        });
+    }
+
+    HRESULT STDMETHODCALLTYPE get_HorizontalScrollPercent(double* result) override { return scroll_percent(true, result); }
+    HRESULT STDMETHODCALLTYPE get_VerticalScrollPercent(double* result) override { return scroll_percent(false, result); }
+    HRESULT STDMETHODCALLTYPE get_HorizontalViewSize(double* result) override { return view_percent(true, result); }
+    HRESULT STDMETHODCALLTYPE get_VerticalViewSize(double* result) override { return view_percent(false, result); }
+    HRESULT STDMETHODCALLTYPE get_HorizontallyScrollable(BOOL* result) override { return can_scroll(true, result); }
+    HRESULT STDMETHODCALLTYPE get_VerticallyScrollable(BOOL* result) override { return can_scroll(false, result); }
+    HRESULT STDMETHODCALLTYPE ScrollIntoView() override { return state_->post(id_, Action::ScrollIntoView); }
+
+    HRESULT STDMETHODCALLTYPE GetItem(int row, int column, IRawElementProviderSimple** result) override {
+        *result = nullptr;
+        return capability(&Semantics::grid, [&](Snapshot const& tree, GridSemantics const& grid) -> HRESULT {
+            if (row < 0 || column < 0 || row >= grid.rows || column >= grid.columns) {
+                return E_INVALIDARG;
+            }
+            auto const found = std::ranges::find_if(tree.nodes, [&](SemanticNode const& item) {
+                auto const& cell = item.capabilities.cell;
+                return cell && cell->grid == id_ && cell->row == row && cell->column == column;
+            });
+            return found == tree.nodes.end() ? UIA_E_ELEMENTNOTAVAILABLE : simple(tree, found->id, result);
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_RowCount(int* result) override { return grid_value(&GridSemantics::rows, result); }
+    HRESULT STDMETHODCALLTYPE get_ColumnCount(int* result) override { return grid_value(&GridSemantics::columns, result); }
+    HRESULT STDMETHODCALLTYPE get_Row(int* result) override { return cell_value(&CellSemantics::row, result); }
+    HRESULT STDMETHODCALLTYPE get_Column(int* result) override { return cell_value(&CellSemantics::column, result); }
+    HRESULT STDMETHODCALLTYPE get_RowSpan(int* result) override {
+        *result = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_ColumnSpan(int* result) override {
+        *result = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_ContainingGrid(IRawElementProviderSimple** result) override {
+        *result = nullptr;
+        return capability(&Semantics::cell,
+                          [&](Snapshot const& tree, CellSemantics const& item) { return simple(tree, item.grid, result); });
+    }
+    HRESULT STDMETHODCALLTYPE GetRowHeaders(SAFEARRAY** result) override { return headers(&GridSemantics::row_headers, result); }
+    HRESULT STDMETHODCALLTYPE GetColumnHeaders(SAFEARRAY** result) override { return headers(&GridSemantics::column_headers, result); }
+    HRESULT STDMETHODCALLTYPE get_RowOrColumnMajor(RowOrColumnMajor* result) override {
+        *result = RowOrColumnMajor_RowMajor;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRowHeaderItems(SAFEARRAY** result) override { return cell_headers(true, result); }
+    HRESULT STDMETHODCALLTYPE GetColumnHeaderItems(SAFEARRAY** result) override { return cell_headers(false, result); }
+
+    HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** result) override {
+        *result = nullptr;
+        auto const text = text_source();
+        auto const view = text.text();
+        return view ? make_text_range(text, 0, view->text.size(), result) : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY** result) override {
+        *result = nullptr;
+        auto const text = text_source();
+        auto const view = text.text();
+        if (!view) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        auto const clip = intersect(view->visible, view->edit.interior);
+        if (clip.empty()) {
+            return automation_array({}, result);
+        }
+        TextLine const line(view->text, view->edit.interior.height, view->edit.font_size);
+        auto const     begin = line.hit(clip.x - view->edit.interior.x + view->edit.scroll, clip.height * .5F);
+        auto const     end = line.hit(clip.right() - view->edit.interior.x + view->edit.scroll, clip.height * .5F);
+        return text_ranges(std::min(begin, end), std::max(begin, end), result);
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*, ITextRangeProvider** result) override {
+        *result = nullptr;
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromAnnotation(IRawElementProviderSimple*, ITextRangeProvider** result) override {
+        *result = nullptr;
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint point, ITextRangeProvider** result) override {
+        *result = nullptr;
+        auto const text = text_source();
+        auto const view = text.text();
+        if (!view) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        auto const     area = view->edit.interior;
+        TextLine const line(view->text, area.height, view->edit.font_size);
+        auto const     x =
+            std::clamp((point.x - view->origin.x) / view->dpi - area.x + view->edit.scroll, 0., static_cast<double>(line.width()));
+        auto const at = line.hit(static_cast<float>(x), area.height * .5F);
+        return make_text_range(text, at, at, result);
+    }
+    HRESULT STDMETHODCALLTYPE GetCaretRange(BOOL* active, ITextRangeProvider** result) override {
+        *result = nullptr;
+        *active = FALSE;
+        auto const text = text_source();
+        auto const view = text.text();
+        if (!view) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        *active = view->focused;
+        return make_text_range(text, view->edit.caret, view->edit.caret, result);
+    }
+    HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection* result) override {
+        *result = SupportedTextSelection_Single;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Close() override {
+        return native_action([](HWND window) { PostMessageW(window, WM_CLOSE, 0, 0); });
+    }
+    HRESULT STDMETHODCALLTYPE SetVisualState(WindowVisualState state) override {
+        WPARAM command = SC_RESTORE;
+        if (state == WindowVisualState_Maximized) {
+            command = SC_MAXIMIZE;
+        } else if (state == WindowVisualState_Minimized) {
+            command = SC_MINIMIZE;
+        } else if (state != WindowVisualState_Normal) {
+            return E_INVALIDARG;
+        }
+        return native_action([command](HWND window) { PostMessageW(window, WM_SYSCOMMAND, command, 0); });
+    }
+    HRESULT STDMETHODCALLTYPE WaitForInputIdle(int milliseconds, BOOL* result) override {
+        *result = FALSE;
+        if (milliseconds < 0) {
+            return E_INVALIDARG;
+        }
+        return native_window([&](HWND window) {
+            DWORD_PTR unused = 0;
+            *result =
+                SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, static_cast<UINT>(milliseconds), &unused) != 0;
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_CanMaximize(BOOL* result) override { return style_flag(GWL_STYLE, WS_MAXIMIZEBOX, result); }
+    HRESULT STDMETHODCALLTYPE get_CanMinimize(BOOL* result) override { return style_flag(GWL_STYLE, WS_MINIMIZEBOX, result); }
+    HRESULT STDMETHODCALLTYPE get_IsTopmost(BOOL* result) override { return style_flag(GWL_EXSTYLE, WS_EX_TOPMOST, result); }
+    HRESULT STDMETHODCALLTYPE get_IsModal(BOOL* result) override {
+        return native_window([&](HWND window) {
+            auto const owner = GetWindow(window, GW_OWNER);
+            *result = owner && !IsWindowEnabled(owner);
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_WindowVisualState(WindowVisualState* result) override {
+        return native_window([&](HWND window) {
+            *result = IsIconic(window)   ? WindowVisualState_Minimized
+                      : IsZoomed(window) ? WindowVisualState_Maximized
+                                         : WindowVisualState_Normal;
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_WindowInteractionState(WindowInteractionState* result) override {
+        return native_window([&](HWND window) {
+            *result =
+                !IsWindowEnabled(window) ? WindowInteractionState_BlockedByModalWindow : WindowInteractionState_ReadyForUserInteraction;
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE Move(double x, double y) override {
+        if (!native_coordinate(x) || !native_coordinate(y)) {
+            return E_INVALIDARG;
+        }
+        return native_action([x, y](HWND window) {
+            if (!IsZoomed(window) && !IsIconic(window)) {
+                SetWindowPos(window, nullptr, static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), 0, 0,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+            }
+        });
+    }
+    HRESULT STDMETHODCALLTYPE Resize(double width, double height) override {
+        if (!native_coordinate(width) || !native_coordinate(height) || width <= 0. || height <= 0.) {
+            return E_INVALIDARG;
+        }
+        return native_action([width, height](HWND window) {
+            if (!IsZoomed(window) && !IsIconic(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME)) {
+                MINMAXINFO limits{};
+                SendMessageW(window, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&limits));
+                auto constrain = [](double value, LONG minimum, LONG maximum) {
+                    return static_cast<int>(std::clamp(std::lround(value), minimum, maximum > minimum ? maximum : LONG_MAX));
+                };
+                SetWindowPos(window, nullptr, 0, 0, constrain(width, limits.ptMinTrackSize.x, limits.ptMaxTrackSize.x),
+                             constrain(height, limits.ptMinTrackSize.y, limits.ptMaxTrackSize.y),
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+            }
+        });
+    }
+    HRESULT STDMETHODCALLTYPE Rotate(double) override { return UIA_E_NOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE get_CanMove(BOOL* result) override {
+        return native_window([&](HWND window) {
+            *result = !IsZoomed(window) && !IsIconic(window) && IsWindowEnabled(window);
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_CanResize(BOOL* result) override {
+        return native_window([&](HWND window) {
+            *result =
+                !IsZoomed(window) && !IsIconic(window) && IsWindowEnabled(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME);
+            return S_OK;
+        });
+    }
+    HRESULT STDMETHODCALLTYPE get_CanRotate(BOOL* result) override {
+        *result = FALSE;
         return S_OK;
     }
 
 private:
+    template <class Value, class Read> HRESULT capability(std::optional<Value> Semantics::* member, Read read) const noexcept try {
+        auto const  snapshot = state_->snapshot();
+        auto const* node = element(*snapshot);
+        if (!node) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        auto const& value = node->capabilities.*member;
+        return value ? read(*snapshot, *value) : UIA_E_NOTSUPPORTED;
+    } catch (std::bad_alloc const&) {
+        return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
+    }
+
+    HRESULT simple(Snapshot const& tree, std::string_view id, IRawElementProviderSimple** result) const {
+        *result = nullptr;
+        if (auto const* node = tree.find(id)) {
+            return create(state_, node == &tree.nodes.front() ? std::string_view{} : id, result);
+        }
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    }
+
+    HRESULT elements(Snapshot const& tree, std::span<std::string const> ids, SAFEARRAY** result) const {
+        std::vector<ComPtr<IRawElementProviderSimple>> providers;
+        std::vector<IUnknown*>                         entries;
+        for (auto const& id : ids) {
+            ComPtr<IRawElementProviderSimple> provider;
+            auto const                        status = simple(tree, id, provider.GetAddressOf());
+            if (SUCCEEDED(status)) {
+                entries.push_back(provider.Get());
+                providers.push_back(std::move(provider));
+            } else if (status != static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE)) {
+                return status;
+            }
+        }
+        return automation_array(entries, result);
+    }
+
+    HRESULT range_value(double RangeSemantics::* member, double* result) const {
+        return capability(&Semantics::range, [&](Snapshot const&, RangeSemantics const& value) {
+            *result = value.*member;
+            return S_OK;
+        });
+    }
+    HRESULT selection_flag(bool SelectionSemantics::* member, BOOL* result) const {
+        return capability(&Semantics::selection, [&](Snapshot const&, SelectionSemantics const& value) {
+            *result = value.*member;
+            return S_OK;
+        });
+    }
+    static bool scrollable(ScrollAxis const& axis) { return axis.extent > axis.viewport && axis.viewport > 0.F; }
+    HRESULT scroll_percent(bool horizontal, double* result) const {
+        return capability(&Semantics::scroll, [&](Snapshot const&, ScrollSemantics const& scroll) {
+            auto const& axis = horizontal ? scroll.horizontal : scroll.vertical;
+            *result = scrollable(axis) ? std::clamp(100. * axis.offset / (axis.extent - axis.viewport), 0., 100.) : -1.;
+            return S_OK;
+        });
+    }
+    HRESULT view_percent(bool horizontal, double* result) const {
+        return capability(&Semantics::scroll, [&](Snapshot const&, ScrollSemantics const& scroll) {
+            auto const& axis = horizontal ? scroll.horizontal : scroll.vertical;
+            *result = scrollable(axis) ? 100. * axis.viewport / axis.extent : 100.;
+            return S_OK;
+        });
+    }
+    HRESULT can_scroll(bool horizontal, BOOL* result) const {
+        return capability(&Semantics::scroll, [&](Snapshot const&, ScrollSemantics const& scroll) {
+            *result = scrollable(horizontal ? scroll.horizontal : scroll.vertical);
+            return S_OK;
+        });
+    }
+    HRESULT grid_value(int GridSemantics::* member, int* result) const {
+        return capability(&Semantics::grid, [&](Snapshot const&, GridSemantics const& value) {
+            *result = value.*member;
+            return S_OK;
+        });
+    }
+    HRESULT cell_value(int CellSemantics::* member, int* result) const {
+        return capability(&Semantics::cell, [&](Snapshot const&, CellSemantics const& value) {
+            *result = value.*member;
+            return S_OK;
+        });
+    }
+    HRESULT headers(std::vector<std::string> GridSemantics::* member, SAFEARRAY** result) const {
+        *result = nullptr;
+        return capability(&Semantics::grid,
+                          [&](Snapshot const& tree, GridSemantics const& grid) { return elements(tree, grid.*member, result); });
+    }
+    HRESULT cell_headers(bool rows, SAFEARRAY** result) const {
+        *result = nullptr;
+        return capability(&Semantics::cell, [&](Snapshot const& tree, CellSemantics const& cell) -> HRESULT {
+            auto const* table = tree.find(cell.grid);
+            if (!table || !table->capabilities.grid) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+            auto const& grid = *table->capabilities.grid;
+            auto const& ids = rows ? grid.row_headers : grid.column_headers;
+            auto const  index = static_cast<std::size_t>(rows ? cell.row : cell.column);
+            return elements(tree, index < ids.size() ? std::span(&ids[index], 1) : std::span<std::string const>{}, result);
+        });
+    }
+
+    TextRangeSource text_source() const {
+        return {.host = state_,
+                .id = id_,
+                .text = [state = state_, id = id_]() -> std::optional<AutomationText> {
+                    auto const  snapshot = state->snapshot();
+                    auto const* node = snapshot->find(id);
+                    if (!state->window.load() || !node || !node->capabilities.text) {
+                        return std::nullopt;
+                    }
+                    return AutomationText{.text = node->value,
+                                          .edit = *node->capabilities.text,
+                                          .visible = node->bounds,
+                                          .origin = {static_cast<float>(snapshot->origin.x), static_cast<float>(snapshot->origin.y)},
+                                          .dpi = snapshot->dpi_scale,
+                                          .focused = node->focused};
+                },
+                .element = [state = state_, id = id_](IRawElementProviderSimple** result) { return create(state, id, result); },
+                .select =
+                    [state = state_, id = id_](std::size_t first, std::size_t last, bool reveal) {
+                        return state->post(id, reveal ? Action::RevealText : Action::SelectText, std::format(L"{} {}", first, last));
+                    }};
+    }
+
+    HRESULT text_ranges(std::size_t first, std::size_t last, SAFEARRAY** result) const {
+        ComPtr<ITextRangeProvider> range;
+        if (auto const status = make_text_range(text_source(), first, last, range.GetAddressOf()); FAILED(status)) {
+            return status;
+        }
+        IUnknown* entry = range.Get();
+        return automation_array(std::span(&entry, 1), result);
+    }
+
+    template <class Read> HRESULT native_window(Read read) const {
+        auto const window = state_->window.load();
+        return window && id_.empty() ? read(window) : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+
+    HRESULT native_action(std::function<void(HWND)> callback) const {
+        return id_.empty() ? state_->post_window(std::move(callback)) : UIA_E_NOTSUPPORTED;
+    }
+
+    HRESULT style_flag(int index, LONG_PTR mask, BOOL* result) const {
+        return native_window([&](HWND window) {
+            *result = (GetWindowLongPtrW(window, index) & mask) != 0;
+            return S_OK;
+        });
+    }
+
+    static bool native_coordinate(double value) {
+        return value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max();
+    }
+
     Provider(std::shared_ptr<UiAutomation::State> const& state, std::string_view const id) : state_(state), id_(id) {}
 
     SemanticNode const* element(Snapshot const& tree) const {
@@ -507,6 +1093,10 @@ LRESULT UiAutomation::object(WPARAM const wparam, LPARAM const lparam, ui::Tree 
 void UiAutomation::publish(ui::Tree const& tree) {
     auto next = std::make_shared<Snapshot>();
     next->nodes = tree.semantics();
+    next->index.reserve(next->nodes.size());
+    for (std::size_t index = 0; index < next->nodes.size(); ++index) {
+        next->index.try_emplace(next->nodes[index].id, index);
+    }
     auto const hwnd = state_->window.load();
     if (hwnd == nullptr || ClientToScreen(hwnd, &next->origin) == FALSE) {
         return;
@@ -520,21 +1110,120 @@ void UiAutomation::publish(ui::Tree const& tree) {
         auto const match = std::ranges::find(snapshot.nodes, true, &SemanticNode::focused);
         return match != snapshot.nodes.end() ? std::string_view(match->id) : std::string_view{};
     };
-    std::string const focus(focused(*next));
-    bool const        changed = focus != focused(*state_->snapshot());
+    auto const previous = state_->snapshot();
     {
         auto const lock = std::scoped_lock(state_->mutex);
-        state_->tree = std::move(next);
+        state_->tree = next;
     }
-    if (changed && !focus.empty() && UiaClientsAreListening() != FALSE) {
+    if (UiaClientsAreListening() == FALSE) {
+        return;
+    }
+    auto provider_for = [&](std::string_view id) {
         ComPtr<Provider> provider;
-        auto             status = Provider::create(state_, focus, provider.GetAddressOf());
-        if (SUCCEEDED(status)) {
-            status = UiaRaiseAutomationEvent(provider.Get(), UIA_AutomationFocusChangedEventId);
+        Provider::create(state_, id, provider.GetAddressOf());
+        return provider;
+    };
+    if (auto const focus = focused(*next); !focus.empty() && focus != focused(*previous)) {
+        if (auto provider = provider_for(focus)) {
+            UiaRaiseAutomationEvent(provider.Get(), UIA_AutomationFocusChangedEventId);
         }
-        if (FAILED(status)) {
-            log_format(core::LogLevel::Debug, "accessibility", "Focus notification failed (HRESULT 0x{:08X})",
-                       static_cast<std::uint32_t>(status));
+    }
+    bool const structure = !std::ranges::equal(next->nodes, previous->nodes, [](SemanticNode const& current, SemanticNode const& old) {
+        return current.id == old.id && current.parent_id == old.parent_id && current.role == old.role;
+    });
+    for (auto const& node : next->nodes) {
+        auto const* old = previous->find(node.id);
+        if (!old || (old->enabled == node.enabled && old->value == node.value && old->label == node.label &&
+                     old->capabilities == node.capabilities)) {
+            continue;
+        }
+        auto provider = provider_for(node.id == next->nodes.front().id ? std::string_view{} : node.id);
+        if (!provider) {
+            continue;
+        }
+        auto notify = [&](PROPERTYID id, VARIANT before, VARIANT after) {
+            UiaRaiseAutomationPropertyChangedEvent(provider.Get(), id, before, after);
+            VariantClear(&before);
+            VariantClear(&after);
+        };
+        auto integer = [](int value) {
+            VARIANT result{};
+            result.vt = VT_I4;
+            result.lVal = value;
+            return result;
+        };
+        auto number = [](double value) {
+            VARIANT result{};
+            result.vt = VT_R8;
+            result.dblVal = value;
+            return result;
+        };
+        auto boolean = [](bool value) {
+            VARIANT result{};
+            result.vt = VT_BOOL;
+            result.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+            return result;
+        };
+        auto string = [](std::wstring const& value) {
+            VARIANT result{};
+            result.vt = VT_BSTR;
+            result.bstrVal = bstr(value);
+            return result;
+        };
+        auto const& before = old->capabilities;
+        auto const& after = node.capabilities;
+        if (old->enabled != node.enabled) {
+            notify(UIA_IsEnabledPropertyId, boolean(old->enabled), boolean(node.enabled));
+        }
+        if (old->label != node.label) {
+            notify(UIA_NamePropertyId, string(old->label), string(node.label));
+        }
+        if (old->value != node.value && (after.text || supports(node, Action::SetValue))) {
+            notify(UIA_ValueValuePropertyId, string(old->value), string(node.value));
+            if (after.text) {
+                UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextChangedEventId);
+            }
+        }
+        if (before.toggle && after.toggle && before.toggle != after.toggle) {
+            notify(UIA_ToggleToggleStatePropertyId, integer(static_cast<int>(*before.toggle)), integer(static_cast<int>(*after.toggle)));
+        }
+        if (before.expansion && after.expansion && before.expansion != after.expansion) {
+            auto state = [](ExpansionState value) {
+                return value == ExpansionState::Leaf       ? ExpandCollapseState_LeafNode
+                       : value == ExpansionState::Expanded ? ExpandCollapseState_Expanded
+                                                           : ExpandCollapseState_Collapsed;
+            };
+            notify(UIA_ExpandCollapseExpandCollapseStatePropertyId, integer(state(*before.expansion)), integer(state(*after.expansion)));
+        }
+        if (before.range && after.range && before.range->value != after.range->value) {
+            notify(UIA_RangeValueValuePropertyId, number(before.range->value), number(after.range->value));
+        }
+        if (before.selection && after.selection && before.selection != after.selection) {
+            UiaRaiseAutomationEvent(provider.Get(), UIA_Selection_InvalidatedEventId);
+        }
+        if (before.item && after.item && before.item->selected != after.item->selected) {
+            notify(UIA_SelectionItemIsSelectedPropertyId, boolean(before.item->selected), boolean(after.item->selected));
+        }
+        if (before.scroll && after.scroll && before.scroll != after.scroll) {
+            auto percent = [](ScrollAxis const& axis) {
+                return axis.extent > axis.viewport ? 100. * axis.offset / (axis.extent - axis.viewport) : -1.;
+            };
+            if (before.scroll->horizontal != after.scroll->horizontal) {
+                notify(UIA_ScrollHorizontalScrollPercentPropertyId, number(percent(before.scroll->horizontal)),
+                       number(percent(after.scroll->horizontal)));
+            }
+            if (before.scroll->vertical != after.scroll->vertical) {
+                notify(UIA_ScrollVerticalScrollPercentPropertyId, number(percent(before.scroll->vertical)),
+                       number(percent(after.scroll->vertical)));
+            }
+        }
+        if (before.text && after.text && (before.text->anchor != after.text->anchor || before.text->caret != after.text->caret)) {
+            UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextSelectionChangedEventId);
+        }
+    }
+    if (structure) {
+        if (auto provider = provider_for({})) {
+            UiaRaiseStructureChangedEvent(provider.Get(), StructureChangeType_ChildrenInvalidated, nullptr, 0);
         }
     }
 }
@@ -545,8 +1234,12 @@ void UiAutomation::perform_pending(ui::Tree& tree) {
         auto const lock = std::scoped_lock(state_->mutex);
         pending.swap(state_->pending);
     }
-    for (auto const& [id, action, value] : pending) {
-        if (!tree.perform(id, action, value)) {
+    for (auto const& [id, action, value, window_action] : pending) {
+        if (window_action) {
+            if (auto const hwnd = state_->window.load()) {
+                window_action(hwnd);
+            }
+        } else if (!tree.perform(id, action, value)) {
             core::log(core::LogLevel::Debug, "accessibility", "A queued action no longer applies to its target.");
         }
     }

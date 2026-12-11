@@ -31,6 +31,8 @@ public:
     [[nodiscard]] bool captured() const { return tree_.captured() != nullptr; }
     [[nodiscard]] Widget const* find(std::string_view id) const { return tree_.find(id); }
     [[nodiscard]] Tree& tree();
+    // Builders may bind callbacks to the retained tree while layout is in progress.
+    [[nodiscard]] Tree& event_tree() { return tree_; }
     [[nodiscard]] DrawList const& draw();
     [[nodiscard]] Controls& controls() { return controls_; }
     [[nodiscard]] PopupMenu& menu() { return menu_; }

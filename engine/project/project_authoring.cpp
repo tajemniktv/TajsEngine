@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace tajs::scene {
@@ -65,6 +66,18 @@ void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId c
         }
         if (auto const* collider = world.try_get<ColliderComponent>(entity)) {
             add(collider->mesh, "Collider mesh");
+        }
+    }
+    std::unordered_set<EntityId> terrain_owners;
+    for (auto const& instance : world.foliage) {
+        if (instance.mesh == target && terrain_owners.insert(instance.terrain).second) {
+            refs.push_back({.kind = ProjectReferenceKind::Level,
+                            .owner = draft.id,
+                            .name = draft.name,
+                            .path = draft.path,
+                            .entity = instance.terrain,
+                            .entity_name = world.get<NameComponent>(instance.terrain).value,
+                            .property = "Terrain foliage"});
         }
     }
 }

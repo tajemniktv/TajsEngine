@@ -41,16 +41,20 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
         throw std::runtime_error("The Level must be inside its native project.");
     }
     bool const project_file = scene::is_native_project(source);
+    auto const level_path = [&](scene::NativeProject const& project) {
+        return project_file ? project.find_startup_level() : std::optional(source);
+    };
     if (session_.project() && session_.project()->path() == *descriptor) {
-        return {session_.open_level(project_file ? session_.project()->startup_level() : source), false, project_file};
+        auto const path = level_path(*session_.project());
+        return {path ? session_.open_level(*path) : assets::AssetId{}, false, project_file, !path};
     }
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
-    auto const                     path = project_file ? project->startup_level() : source;
+    auto const                     path = level_path(*project);
     scene::ProjectAuthoringSession next;
     next.reset(std::move(project));
-    auto const level = next.open_level(path);
+    auto const level = path ? next.open_level(*path) : assets::AssetId{};
     replace(std::move(next));
-    return {level, true, project_file};
+    return {level, true, project_file, !path};
 }
 
 assets::AssetId EditorProject::load_level(assets::AssetId id) {
@@ -90,15 +94,9 @@ assets::AssetId EditorProject::create_level() {
 
 assets::AssetId EditorProject::save_as_project(fs::path const& destination, assets::AssetId startup) {
     TAJS_PROFILE_SCOPE_CATEGORY("Save project", diagnostics::Category::Editor);
-    if (!startup) {
-        auto const available = std::ranges::find_if(session_.levels(), [](auto const& entry) { return entry.second.document != nullptr; });
-        startup = available == session_.levels().end() ? assets::new_asset_id() : available->first;
-    }
-    auto const* level = session_.find_level(startup);
-    auto        document = level && level->document ? *level->document : scene::LevelDocument{};
-    scene::create_native_project(destination, utf8(destination.stem().wstring()),
-                                 {.id = startup, .name = "Main", .document = std::move(document)}, *session_.database());
-    return open(destination).level;
+    auto const saved = session_.publish_new_project(destination, utf8(destination.stem().wstring()), startup);
+    ++generation_;
+    return saved;
 }
 
 void EditorProject::refresh_levels() {

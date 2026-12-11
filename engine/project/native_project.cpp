@@ -304,13 +304,17 @@ std::vector<NativeLevelEntry> NativeProject::levels_locked() const {
     return result;
 }
 
-fs::path NativeProject::startup_level() const {
+std::optional<fs::path> NativeProject::find_startup_level() const {
     auto const entries = levels();
     auto const entry = std::ranges::find_if(entries, [&](auto const& level) { return level.metadata.id == descriptor_.startup_level; });
-    if (entry == entries.end()) {
-        throw std::runtime_error("The startup level could not be found in the project.");
+    return entry == entries.end() ? std::nullopt : std::optional(entry->path);
+}
+
+fs::path NativeProject::startup_level() const {
+    if (auto path = find_startup_level()) {
+        return std::move(*path);
     }
-    return entry->path;
+    throw std::runtime_error("The startup level could not be found in the project.");
 }
 
 RenderSettings NativeProject::effective_render_settings() const { return descriptor_.render_settings.values; }
@@ -437,6 +441,9 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
                 }
             }
             auto references = graph_references(level.document);
+            if (!level.document.foliage.empty()) {
+                references.dependencies = graph_asset_references(level.document);
+            }
             batch.levels.push_back({.level = std::move(level), .path = destination, .references = std::move(references)});
             batch.changes_level_set |= !expected || document.copy_source;
         } else {
@@ -449,7 +456,8 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
 }
 
 void NativeProject::validate_documents(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                                       assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const {
+                                       assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup,
+                                       bool require_startup) const {
     std::unordered_map<assets::AssetId, assets::AssetRecord, assets::AssetIdHash> records;
     for (auto const& record : staged.records) {
         records.emplace(record.id, record);
@@ -526,6 +534,8 @@ void NativeProject::validate_documents(DocumentBatch const& batch, std::span<ass
 
     std::unordered_set<assets::AssetId, assets::AssetIdHash> ids;
     for (auto const& entry : levels_locked()) {
+        // A transaction may preserve a stale reference, but it cannot remove an existing startup Level without a replacement.
+        require_startup |= entry.metadata.id == startup;
         if (std::ranges::any_of(batch.files, [&](auto const& file) {
                 return same_path(file.previous, entry.path) || same_path(file.destination, entry.path);
             })) {
@@ -554,7 +564,7 @@ void NativeProject::validate_documents(DocumentBatch const& batch, std::span<ass
                 throw std::invalid_argument("The transaction would duplicate a native Level identity: " + path_string(entry.path));
             }
         }
-        if (!ids.contains(startup)) {
+        if (require_startup && !ids.contains(startup)) {
             throw std::invalid_argument("Choose a saved Level as the startup Level.");
         }
     }
@@ -584,8 +594,9 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
         for (auto const& entry : batch.levels) {
             references.push_back({entry.path, entry.references});
         }
-        auto staged = assets_.stage(writes, deletions, references);
-        validate_documents(batch, deletions, staged, batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
+        auto       staged = assets_.stage(writes, deletions, references);
+        auto const startup = batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level;
+        validate_documents(batch, deletions, staged, startup, creating || startup != on_disk.startup_level);
         std::ranges::move(batch.files, std::back_inserter(staged.files));
         check_edits(staged.files);
         assets_.encode(staged);
@@ -607,6 +618,10 @@ void NativeProject::set_startup_level(assets::AssetId id) {
         assets_.with_read_lock([&] {
             if (read_document(path_) != descriptor_contents_) {
                 throw std::runtime_error("The project document changed since editing began: " + path_string(path_));
+            }
+            auto const entries = levels_locked();
+            if (std::ranges::none_of(entries, [&](auto const& entry) { return entry.metadata.id == id; })) {
+                throw std::invalid_argument("Choose a saved Level as the startup Level.");
             }
         });
         return;
@@ -644,8 +659,10 @@ void NativeProject::delete_level(NativeLevelSnapshot const& source, assets::Asse
     write({}, writes);
 }
 
-void NativeProject::create(fs::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
-                           ProjectContentLayout layout) {
+std::pair<std::unique_ptr<NativeProject>, NativeLevelSnapshot> NativeProject::create(fs::path const& destination, std::string name,
+                                                                                     NativeLevel                  level,
+                                                                                     assets::AssetDatabase const& database,
+                                                                                     ProjectContentLayout         layout) {
     normalize_layout(layout);
     if (!level.id) {
         level.id = assets::new_asset_id();
@@ -660,18 +677,20 @@ void NativeProject::create(fs::path const& destination, std::string name, Native
         throw std::invalid_argument("Use a .tproject descriptor for the new project.");
     }
     static_cast<void>(fs::create_directories(path.parent_path()));
-    auto const    level_path = path.parent_path() / layout.levels_root / L"Main.tlevel";
-    NativeProject project(OpenDescriptor{.path = path,
-                                         .descriptor = {.id = assets::new_asset_id(),
-                                                        .name = std::move(name),
-                                                        .startup_level = level.id,
-                                                        .render_settings = {},
-                                                        .layout = std::move(layout)},
-                                         .contents = {}});
-    std::array    documents{
+    auto           level_path = path.parent_path() / layout.levels_root / L"Main.tlevel";
+    OpenDescriptor opened{.path = path,
+                          .descriptor = {.id = assets::new_asset_id(),
+                                         .name = std::move(name),
+                                         .startup_level = level.id,
+                                         .render_settings = {},
+                                         .layout = std::move(layout)},
+                          .contents = {}};
+    auto           project = std::unique_ptr<NativeProject>(new NativeProject(std::move(opened)));
+    std::array     documents{
         project::NativeDocumentWrite{.path = level_path, .expected_contents = std::nullopt, .contents = encode_native_level(level)},
-        project::NativeDocumentWrite{.path = path, .expected_contents = std::nullopt, .contents = encode_project(project.descriptor())}};
-    project.write(writes, documents);
+        project::NativeDocumentWrite{.path = path, .expected_contents = std::nullopt, .contents = encode_project(project->descriptor())}};
+    project->write(writes, documents);
+    return {std::move(project), NativeLevelSnapshot{std::move(level), std::move(level_path), std::move(documents.front().contents)}};
 }
 
 void create_native_project(fs::path const& destination, std::string name, ProjectContentLayout layout) {

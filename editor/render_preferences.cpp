@@ -1,4 +1,5 @@
 #include "editor/render_preferences.h"
+#include "editor/editor_shortcuts.h"
 
 #include <windows.h>
 
@@ -47,6 +48,39 @@ void read_layout_size(std::string_view const value, int& size) {
     if (auto const parsed = std::from_chars(value.data(), end, pixels);
         parsed.ec == std::errc{} && parsed.ptr == end && pixels >= 100 && pixels <= 4096) {
         size = pixels;
+    }
+}
+
+constexpr std::string_view binding_key_prefix = "keybind.";
+
+void read_key_binding(KeyBindings& bindings, std::string_view id, std::string_view value) {
+    auto const commands = editor_commands();
+    auto const command = std::ranges::find(commands, id, &EditorCommand::id);
+    auto const chord = parse_shortcut(value);
+    if (command != commands.end() && (chord || value == "none")) {
+        bindings.insert_or_assign(command->action, chord);
+    }
+}
+
+void remove_conflicting_bindings(KeyBindings& bindings) {
+    for (auto binding = bindings.begin(); binding != bindings.end();) {
+        auto const& [action, chord] = *binding;
+        if (chord && shortcut_conflict(action, *chord, bindings)) {
+            bindings.erase(binding);
+            // Erasing an override restores its default, which may conflict with an earlier action.
+            binding = bindings.begin();
+        } else {
+            ++binding;
+        }
+    }
+}
+
+void append_key_bindings(std::string& contents, KeyBindings const& bindings) {
+    for (auto const& [action, chord] : bindings) {
+        auto const* command = command_descriptor(action);
+        if (command && (!chord || (bindable_shortcut(*chord) && !shortcut_conflict(action, *chord, bindings)))) {
+            contents += std::format("{}{}={}\n", binding_key_prefix, command->id, format_shortcut(chord));
+        }
     }
 }
 
@@ -243,6 +277,8 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
                 } catch (std::invalid_argument const&) {
                     // Old INI files can contain obsolete or malformed fields.
                 }
+            } else if (key.starts_with(binding_key_prefix)) {
+                read_key_binding(preferences.keybindings, key.substr(binding_key_prefix.size()), value);
             } else if (key == "outliner_width") {
                 read_layout_size(value, outliner_width);
             } else if (key == "details_width") {
@@ -256,6 +292,7 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
             }
         }
     }
+    remove_conflicting_bindings(preferences.keybindings);
     if (!has_left_dock_width) {
         workspace.left_dock_width = swap_sides ? details_width : outliner_width;
     }
@@ -294,6 +331,8 @@ bool store_editor_preferences(std::filesystem::path const& path, EditorPreferenc
         }
         contents += std::format("{}={}\n", setting.key, core::format_setting_value(value));
     }
+
+    append_key_bindings(contents, preferences.keybindings);
 
     if (!std::in_range<DWORD>(contents.size())) {
         throw std::length_error("Editor preferences are too large to write.");

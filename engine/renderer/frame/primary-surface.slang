@@ -55,8 +55,11 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     const float3 world = primary_world(float2(pixel) + 0.5, depth);
     const float3 view = normalize(camera_position.xyz - world);
     const float4 vertex_modulation = primary_vertex_modulation.Load(int3(pixel, 0));
-    const float3 base = source.color_opacity.rgb * vertex_modulation.rgb * primary_sample(source.textures.x, uv).rgb;
-    const float metallic = saturate(source.material_factors.y * primary_sample(source.textures.y, uv).b);
+    const MaskedSurfaceSample overlay = sample_masked_surface(advanced_materials[row], uv, true);
+    const float3 base = lerp(source.color_opacity.rgb * primary_sample(source.textures.x, uv).rgb, overlay.color,
+            overlay.weight) * vertex_modulation.rgb;
+    const float metallic = lerp(saturate(source.material_factors.y * primary_sample(source.textures.y, uv).b),
+            overlay.roughness_metallic.y, overlay.weight);
     output.hit.position = world;
     output.hit.geometric_normal = geometric;
     output.hit.uv0 = uv.xy;

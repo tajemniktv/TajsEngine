@@ -16,6 +16,15 @@ bool inside_folder(fs::path const& path, fs::path const& folder) {
     auto const relative = path.lexically_relative(folder);
     return !relative.empty() && !relative.has_root_path() && *relative.begin() != L"..";
 }
+
+struct ContentSelectionHash {
+    std::size_t operator()(ContentSelection const& selection) const {
+        if (auto const* key = std::get_if<scene::DocumentKey>(&selection)) {
+            return assets::AssetIdHash{}(key->id) ^ static_cast<std::size_t>(key->kind);
+        }
+        return fs::hash_value(std::get<fs::path>(selection));
+    }
+};
 }
 
 ContentSelection ContentEntry::selection() const {
@@ -38,12 +47,27 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     }
     asset_paths_ = std::move(assets);
     startup_ = startup;
+    selection_.reconcile([this](ContentSelection const& entry) {
+        if (auto const* doc = std::get_if<scene::DocumentKey>(&entry)) {
+            return doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
+                   std::ranges::contains(asset_paths_, doc->id, &ContentAssetPath::id);
+        }
+        std::error_code error;
+        return fs::exists(std::get<fs::path>(entry), error) || static_cast<bool>(error);
+    });
     scanned_folder_.clear();
     disk_entries_.clear();
     child_folders_.clear();
 }
 
-void ContentBrowser::set_levels(std::span<scene::NativeLevelEntry const> levels) { levels_.assign(levels.begin(), levels.end()); }
+void ContentBrowser::set_levels(std::span<scene::NativeLevelEntry const> levels) {
+    levels_.assign(levels.begin(), levels.end());
+    selection_.reconcile([this](ContentSelection const& entry) {
+        auto const* doc = std::get_if<scene::DocumentKey>(&entry);
+        return !doc || doc->kind != scene::DocumentKind::Level ||
+               std::ranges::any_of(levels_, [&](auto const& level) { return level.metadata.id == doc->id; });
+    });
+}
 
 void ContentBrowser::remap(fs::path const& source, fs::path const& destination) {
     auto const remap_path = [&](fs::path& path) {
@@ -64,15 +88,16 @@ void ContentBrowser::remap(fs::path const& source, fs::path const& destination) 
         expanded_.insert(std::move(path));
     }
     child_folders_.clear();
-    for (auto& entry : selection_) {
+    selection_.remap([&](ContentSelection& entry) {
         if (auto* path = std::get_if<fs::path>(&entry)) {
             remap_path(*path);
         }
-    }
+    });
 }
 
 void ContentBrowser::reset_selection() {
     selection_.clear();
+    collection_ = {};
     scroll_ = 0.F;
 }
 
@@ -156,48 +181,44 @@ std::span<fs::path const> ContentBrowser::child_folders(fs::path const& path) {
 }
 
 void ContentBrowser::select(ContentSelection const& entry, std::span<ContentSelection const> order, bool control, bool shift) {
-    if (shift && !selection_.empty()) {
-        auto const first = std::ranges::find(order, selection_.front());
-        auto const last = std::ranges::find(order, entry);
-        if (first != order.end() && last != order.end()) {
-            auto const [begin, end] = std::minmax(first, last);
-            selection_.assign(begin, end + 1);
-        }
-    } else if (control) {
-        if (std::erase(selection_, entry) == 0) {
-            selection_.push_back(entry);
-        }
-    } else {
-        selection_ = {entry};
+    select(entry, order, shift ? ui::SelectionChange::Extend : control ? ui::SelectionChange::Toggle : ui::SelectionChange::Replace);
+}
+
+void ContentBrowser::select(ContentSelection const& entry, std::span<ContentSelection const> order, ui::SelectionChange operation) {
+    selection_.change(entry, order, operation);
+}
+
+bool ContentBrowser::selected(ContentSelection const& entry) const { return selection_.contains(entry); }
+
+std::vector<bool> ContentBrowser::selected_entries(std::span<ContentSelection const> order) const {
+    auto const                                                       picked = selection_.items();
+    std::unordered_set<ContentSelection, ContentSelectionHash> const keys(picked.begin(), picked.end());
+    std::vector<bool>                                                selected;
+    selected.reserve(order.size());
+    for (auto const& entry : order) {
+        selected.push_back(keys.contains(entry));
+    }
+    return selected;
+}
+
+void ContentBrowser::set_filter(ContentFilter filter) {
+    if (filter_ != filter) {
+        filter_ = filter;
+        collection_ = {};
+        scroll_ = 0.F;
     }
 }
 
-bool ContentBrowser::selected(ContentSelection const& entry) const { return std::ranges::contains(selection_, entry); }
-
-void ContentBrowser::set_filter(ContentFilter filter) {
-    filter_ = filter;
-    scroll_ = 0.F;
-}
-
 void ContentBrowser::set_search(std::wstring search) {
-    search_ = std::move(search);
-    scroll_ = 0.F;
+    if (search_ != search) {
+        search_ = std::move(search);
+        collection_ = {};
+        scroll_ = 0.F;
+    }
 }
-
-void ContentBrowser::set_grid(bool grid) {
-    grid_ = grid;
-    scroll_ = 0.F;
-}
-
-void ContentBrowser::set_thumbnail_width(float width) {
-    thumbnail_width_ = width;
-    scroll_ = 0.F;
-}
-
-void ContentBrowser::reverse_sort() {
-    descending_ = !descending_;
-    scroll_ = 0.F;
-}
+void ContentBrowser::set_grid(bool grid) { grid_ = grid; }
+void ContentBrowser::set_thumbnail_width(float width) { thumbnail_width_ = width; }
+void ContentBrowser::reverse_sort() { descending_ = !descending_; }
 
 bool ContentBrowser::allows(assets::AssetKind kind) const {
     using enum assets::AssetKind;

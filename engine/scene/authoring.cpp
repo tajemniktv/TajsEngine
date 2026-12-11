@@ -711,6 +711,9 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
         case SetTerrainParameter:
         case SculptTerrain:
         case ImportTerrainHeightmap:
+        case BakeTerrainMesh:
+        case SetTerrainPaintMaterial:
+        case ImportTerrainPaintWeights:
             return edit_terrain_asset(database, edit);
         case SetSkyParameter:
             return edit_sky_asset(database, edit);

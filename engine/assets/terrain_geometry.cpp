@@ -104,7 +104,7 @@ std::shared_ptr<MeshAsset const> full_grid(TerrainSource const& source, unsigned
     for (unsigned z = 0U; z <= cells_z; ++z) {
         for (unsigned x = 0U; x <= cells_x; ++x) {
             mesh->vertices.push_back(grid_vertex(source, first_x + x, first_z + z));
-            if (x < cells_x && z < cells_z) {
+            if (x < cells_x && z < cells_z && !terrain_cell_cutout(source, first_x + x, first_z + z)) {
                 auto const a = z * (cells_x + 1U) + x;
                 auto const b = a + 1U;
                 auto const c = a + cells_x + 1U;
@@ -197,6 +197,15 @@ bool reusable_chunk(TerrainSource const& source, TerrainSource const& previous, 
         source.chunk_cells != previous.chunk_cells) {
         return false;
     }
+    if (!source.cutout_cells.empty() || !previous.cutout_cells.empty()) {
+        for (unsigned z = chunk.first_row; z < chunk.first_row + chunk.cell_rows; ++z) {
+            for (unsigned x = chunk.first_column; x < chunk.first_column + chunk.cell_columns; ++x) {
+                if (terrain_cell_cutout(source, x, z) != terrain_cell_cutout(previous, x, z)) {
+                    return false;
+                }
+            }
+        }
+    }
     // One sample beyond the chunk is part of its boundary normal stencil.
     unsigned const first_x = chunk.first_column == 0U ? 0U : chunk.first_column - 1U;
     unsigned const first_z = chunk.first_row == 0U ? 0U : chunk.first_row - 1U;
@@ -212,6 +221,25 @@ bool reusable_chunk(TerrainSource const& source, TerrainSource const& previous, 
     return true;
 }
 } // namespace
+
+std::optional<float> terrain_surface_height(TerrainSource const& source, float x_m, float z_m, bool include_cutouts) {
+    if (!(std::abs(x_m) <= source.width_m * .5F && std::abs(z_m) <= source.depth_m * .5F)) {
+        return std::nullopt;
+    }
+    float const x = (x_m / source.width_m + .5F) * static_cast<float>(source.columns - 1U);
+    float const z = (z_m / source.depth_m + .5F) * static_cast<float>(source.rows - 1U);
+    auto const  column = std::min(static_cast<unsigned>(x), source.columns - 2U);
+    auto const  row = std::min(static_cast<unsigned>(z), source.rows - 2U);
+    if (!include_cutouts && terrain_cell_cutout(source, column, row)) {
+        return std::nullopt;
+    }
+    double const u = x - column, v = z - row;
+    double const b = elevation(source, column + 1U, row), c = elevation(source, column, row + 1U);
+    if (u + v <= 1.0) {
+        return static_cast<float>((1.0 - u - v) * elevation(source, column, row) + u * b + v * c);
+    }
+    return static_cast<float>((1.0 - v) * b + (1.0 - u) * c + (u + v - 1.0) * elevation(source, column + 1U, row + 1U));
+}
 
 std::shared_ptr<MeshAsset const> build_terrain_mesh(TerrainSource const& source) {
     TAJS_PROFILE_SCOPE_CATEGORY("Terrain.BuildMesh", tajs::diagnostics::Category::Asset);
@@ -248,7 +276,9 @@ build_terrain_chunks(TerrainSource const& source, TerrainSource const* previous_
                 }
             }
             chunk.levels.push_back({.mesh = full_grid(source, x, z, chunk.cell_columns, chunk.cell_rows)});
-            for (unsigned step = 2U; step / 2U < std::max(chunk.cell_columns, chunk.cell_rows); step *= 2U) {
+            bool const complete =
+                chunk.levels.front().mesh->indices.size() == static_cast<std::size_t>(chunk.cell_columns) * chunk.cell_rows * 6U;
+            for (unsigned step = 2U; complete && step / 2U < std::max(chunk.cell_columns, chunk.cell_rows); step *= 2U) {
                 auto level = coarse_grid(source, chunk, step);
                 if (level.mesh->indices.size() < chunk.levels.back().mesh->indices.size()) {
                     level.maximum_error_m = std::max(level.maximum_error_m, chunk.levels.back().maximum_error_m);

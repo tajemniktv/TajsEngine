@@ -1,8 +1,11 @@
 #include "tests/support/environment.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/assets/native_asset_codec.h"
+#include "engine/platform/tga_image.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/document_validation.h"
+#include "engine/scene/native_level.h"
 #include "engine/scene/procedural_authoring.h"
 #include "thirdparty/nlohmann/json.hpp"
 
@@ -235,6 +238,11 @@ void native_and_history(std::filesystem::path const& root) {
                 old.primitives.front().mesh->indices.size() == 64U * 64U * 6U,
             "Legacy v1 terrain must keep its original one-section, full-resolution publication without automatic LOD changes.");
     auto const encoded = nlohmann::json::parse(encode_native_asset(*session.database()->find(id), directory));
+    for (unsigned const unsupported : {0U, 4U}) {
+        auto malformed = encoded;
+        malformed["payload"]["terrain"]["version"] = unsupported;
+        EXPECT_THROW(static_cast<void>(decode_native_asset(malformed.dump(), directory)), std::runtime_error);
+    }
     for (auto const& [property, value] :
          std::array{std::pair{"chunk_cells", 12.0}, std::pair{"lod_error_pixels", -1.0}, std::pair{"lod_error_pixels", 65.0}}) {
         auto malformed = encoded;
@@ -242,6 +250,161 @@ void native_and_history(std::filesystem::path const& root) {
         rejects([&] { static_cast<void>(decode_native_asset(malformed.dump(), directory)); },
                 "Native v2 load must reject invalid chunk dimensions and error budgets before publishing geometry.");
     }
+
+    auto cutouts = *saved.terrain;
+    cutouts.cutout_cells.resize(16U * 12U);
+    cutouts.heights.front() = -100.F; // Only the completely cut chunk owns this sample.
+    for (unsigned row = 0; row < 8; ++row) {
+        std::fill_n(cutouts.cutout_cells.begin() + row * 16U, 8, 1U);
+    }
+    cutouts.cutout_cells[8U] = 1U;
+    auto cut_mesh = saved;
+    rebuild_terrain_geometry(cut_mesh, cutouts);
+    auto cut_catalog = *reopened.database();
+    cut_catalog.replace(id, std::move(cut_mesh));
+    auto const  cut_record = decode_native_asset(encode_native_asset(*cut_catalog.find(id), directory), directory);
+    auto const& cut_asset = *cut_record.get<StaticMeshAsset>();
+    require(cut_asset.terrain == cutouts && cut_asset.primitives.size() == 4U && cut_asset.primitives[0].mesh->indices.empty() &&
+                cut_asset.primitives[1].terrain_lods->levels.size() == 1U,
+            "Version-three reopen must preserve empty chunk identity and retain fine topology next to cutouts.");
+    require(!terrain_surface_height(cutouts, -7.5F, -5.5F) && terrain_surface_height(cutouts, -7.5F, -5.5F, true) &&
+                terrain_surface_height(cutouts, 2.F, 2.F),
+            "Surface queries must miss cutouts while the fill tool can sample the underlying grid.");
+    auto const resized = resize_terrain(cutouts, 33, 25);
+    require(terrain_cell_cutout(resized, 15, 15) && !terrain_cell_cutout(resized, 17, 15),
+            "Resizing the terrain grid must preserve existing openings in local space.");
+    auto       collision_source = cut_asset;
+    auto const cut_collision = shared_collision_geometry(collision_source);
+    require(cut_collision && cut_collision->minimum.y > cut_asset.primitives.front().mesh->min.y,
+            "An empty chunk cannot contribute to triangle collision bounds.");
+    collision_source.primitives = {};
+    require(cut_collision && cut_collision->triangles.size() == 3U && cut_collision->triangles.front().mesh->indices.size() == 63U * 6U,
+            "Mesh-triangle collision must omit both triangles of each cut cell and skip erased chunks.");
+    auto  invalid_lod = cut_asset;
+    auto& intact = invalid_lod.primitives.back();
+    auto  lods = std::make_shared<TerrainChunkGeometry>(*intact.terrain_lods);
+    auto  empty = std::make_shared<MeshAsset>(*intact.mesh);
+    empty->indices.clear();
+    lods->levels.push_back({std::move(empty), lods->levels.back().maximum_error_m});
+    intact.terrain_lods = std::move(lods);
+    EXPECT_THROW(cut_catalog.replace(id, std::move(invalid_lod)), std::invalid_argument);
+    auto const cut_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    require(cut_world.sections.size() == 3U && cut_world.sections.front().primitive == 1U &&
+                cut_world.sections.front().mesh->indices.size() == 63U * 6U,
+            "Render extraction must skip fully cut chunks while retaining the other section ordinals.");
+    auto const baked_id =
+        apply_asset_edit(cut_catalog, {.operation = AssetOperation::BakeTerrainMesh, .asset = id, .value = "Cave terrain mesh"}).selected;
+    auto const  baked_record = decode_native_asset(encode_native_asset(*cut_catalog.find(baked_id), directory), directory);
+    auto const& baked = *baked_record.get<StaticMeshAsset>();
+    require(baked_id != id && !baked.terrain && baked.primitives.size() == 3U &&
+                baked.primitives.front().mesh->indices == cut_asset.primitives[1].mesh->indices && !baked.primitives.front().terrain_lods &&
+                baked.slots.front().material == cut_asset.slots.front().material && baked.collision == cut_asset.collision,
+            "Baking must keep the authored fine opening, material and collision in an independent ordinary Static Mesh asset.");
+    MaterialAsset overlay_material;
+    overlay_material.surface.base_color = {.1F, .3F, .2F};
+    auto const overlay = cut_catalog.create("Moss", std::move(overlay_material));
+    apply_asset_edit(cut_catalog, {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = id, .reference = overlay});
+    auto const original_mesh = cut_catalog.find(id)->get<StaticMeshAsset>()->primitives[1U].mesh;
+    AssetEdit  paint{.operation = AssetOperation::SculptTerrain,
+                     .asset = id,
+                     .terrain_brush = TerrainBrush{.mode = TerrainBrushMode::Paint, .radius_m = 2},
+                     .terrain_stroke = {{2, 2}}};
+    require(apply_asset_edit(cut_catalog, paint).changed, "The material brush must author a new mask.");
+    auto const* painted_record = cut_catalog.find(id);
+    auto const& painted_asset = *painted_record->get<StaticMeshAsset>();
+    auto const  painted = decode_native_asset(encode_native_asset(*painted_record, directory), directory);
+    require(painted_asset.terrain == cut_asset.terrain && painted_asset.primitives[1U].mesh == original_mesh &&
+                painted.get<StaticMeshAsset>()->paint->weights == painted_asset.paint->weights &&
+                painted.get<StaticMeshAsset>()->paint->weights[8U * 17U + 10U] == 128U,
+            "Painting must retain native topology and round-trip the authored linear mask.");
+    auto const  painted_world = extract_render_world(*reopened.find_level(reopened_level)->document, cut_catalog);
+    auto const& surface = painted_world.sections.front().material.masked_layer;
+    require(surface && surface->mask.texcoord == 1U && surface->mask.image == painted_asset.paint->mask && surface->color.y == .3F,
+            "Terrain paint must resolve through the ordinary render-world material overlay.");
+    auto const weight_image = directory / "Terrain paint weights.exr";
+    export_terrain_paint_weights(cut_catalog, id, weight_image);
+    paint.terrain_brush->mode = TerrainBrushMode::ErasePaint;
+    paint.terrain_brush->paint_strength = 1.F;
+    require(apply_asset_edit(cut_catalog, paint).changed && !cut_catalog.find(id)->get<StaticMeshAsset>()->paint->mask,
+            "Erasing the painted stroke must restore the unpainted substrate without removing its material choice.");
+    auto const      image_name = weight_image.u8string();
+    AssetEdit const import_weights{
+        .operation = AssetOperation::ImportTerrainPaintWeights, .asset = id, .value = std::string(image_name.begin(), image_name.end())};
+    require(apply_asset_edit(cut_catalog, import_weights).changed &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->paint->weights == painted.get<StaticMeshAsset>()->paint->weights &&
+                cut_catalog.find(id)->get<StaticMeshAsset>()->primitives[1U].mesh == original_mesh &&
+                !apply_asset_edit(cut_catalog, import_weights).changed,
+            "The EXR weight map must restore the exact paint bytes without rebuilding terrain or republishing identical weights.");
+
+    auto             foliage_level = *reopened.find_level(reopened_level)->document;
+    auto const       plant = cut_catalog.create("Test plant", StaticMeshAsset{.primitives = {{.mesh = primitive_mesh(PrimitiveKind::Box)}},
+                                                                              .slots = {{.name = "Plant", .material = {}}}});
+    std::array const foliage_points{TerrainStrokePoint{2, 1}, TerrainStrokePoint{4, 2}};
+    TerrainFoliageStroke const scatter{
+        .terrain = entity, .mesh = plant, .radius_m = 2, .spacing_m = 1, .erase = false, .points = foliage_points};
+    require(edit_terrain_foliage(foliage_level, cut_catalog, scatter) && foliage_level.foliage.size() > 5U &&
+                !edit_terrain_foliage(foliage_level, cut_catalog, scatter),
+            "The same foliage stroke must produce deterministic positions and avoid duplicates.");
+    auto const foliage_bytes = encode_native_level({.id = level, .name = "Foliage", .document = foliage_level});
+    auto       malformed_foliage = nlohmann::json::parse(foliage_bytes);
+    malformed_foliage["settings"]["foliage"].front().erase("yaw");
+    EXPECT_THROW(static_cast<void>(inspect_native_level(malformed_foliage.dump())), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(decode_native_level(malformed_foliage.dump())), std::invalid_argument);
+    auto const foliage_metadata = inspect_native_level(foliage_bytes);
+    auto const persisted = decode_native_level(foliage_bytes).document;
+    require(std::ranges::contains(foliage_metadata.dependencies, plant) && persisted.foliage == foliage_level.foliage &&
+                persisted.next_entity_id == foliage_level.next_entity_id,
+            "Only the Level owns the placed foliage and must retain its mesh references and identities on reopen.");
+    auto       invalid_foliage_catalog = cut_catalog;
+    auto       flora = *invalid_foliage_catalog.find(plant)->get<StaticMeshAsset>();
+    auto const uv0_only = std::make_shared<MeshAsset>(*flora.primitives.front().mesh);
+    uv0_only->texcoord_mask = 1U;
+    flora.primitives.front().mesh = uv0_only;
+    auto const texture = invalid_foliage_catalog.create(
+        "Test plant texture", Texture2DAsset{.image = std::make_shared<ImageAsset const>(
+                                                 ImageAsset{platform::encode_grayscale_tga({1, 1}, std::array<std::uint8_t, 1>{255})})});
+    auto const material = invalid_foliage_catalog.create("Test plant material", MaterialAsset{});
+    invalid_foliage_catalog.set_material_texture(material, "base_color_texture", AssetTextureBinding{texture, 1});
+    flora.slots.front().material = material;
+    invalid_foliage_catalog.replace(plant, std::move(flora));
+    EXPECT_THROW(validate_authored_level(foliage_level, invalid_foliage_catalog), std::runtime_error);
+    reopened.commit({.level = reopened_level, .document = foliage_level, .database = std::make_shared<AssetDatabase>(cut_catalog)});
+    reopened.save({DocumentKind::Level, reopened_level});
+    NativeProject foliage_project(path);
+    require(foliage_project.read_level(foliage_project.startup_level()).level.document.foliage == persisted.foliage &&
+                foliage_project.asset_store().find(plant),
+            "Saving a Level must publish a new foliage mesh dependency with its placements.");
+    auto const foliage_world = extract_render_world(persisted, cut_catalog);
+    auto const instance = foliage_level.foliage.front();
+    auto const view = std::ranges::find(foliage_world.sections, instance.id, &EvaluatedStaticMeshSection::id);
+    require(view != foliage_world.sections.end() && view->foliage_owner == entity &&
+                view->mesh == cut_catalog.find(plant)->get<StaticMeshAsset>()->primitives.front().mesh,
+            "Published foliage must use shared mesh geometry, a durable instance ID and the correct terrain owner.");
+    auto        lifted_catalog = cut_catalog;
+    auto        lifted_mesh = *lifted_catalog.find(id)->get<StaticMeshAsset>();
+    auto        lifted = *lifted_mesh.terrain;
+    float const elevation = lifted.height_scale_m * .5F;
+    for (auto& sample : lifted.heights) {
+        sample += .5F;
+    }
+    rebuild_terrain_geometry(lifted_mesh, std::move(lifted));
+    lifted_catalog.replace(id, std::move(lifted_mesh));
+    auto const lifted_world = extract_render_world(persisted, lifted_catalog);
+    auto const moved = std::ranges::find(lifted_world.sections, instance.id, &EvaluatedStaticMeshSection::id);
+    require(moved != lifted_world.sections.end() && std::abs(moved->transform._42 - view->transform._42 - elevation) < .0001F,
+            "Foliage must follow edited heights without mutating its saved Level placements.");
+    auto erased = persisted;
+    auto erase = scatter;
+    erase.erase = true;
+    require(edit_terrain_foliage(erased, cut_catalog, erase) && erased.foliage.empty(),
+            "Erasing the same foliage stroke must remove only its placed mesh instances.");
+    std::ranges::fill(cutouts.cutout_cells, 1U);
+    cut_mesh = cut_asset;
+    rebuild_terrain_geometry(cut_mesh, std::move(cutouts));
+    require(!shared_collision_geometry(cut_mesh), "A completely cut terrain contributes no triangle colliders.");
+    cut_catalog.replace(id, std::move(cut_mesh));
+    require(extract_render_world(foliage_level, cut_catalog).sections.empty(),
+            "A completely cut terrain contributes no terrain or anchored foliage render sections.");
     std::cout << "Terrain native/undo fixture: " << directory.string() << '\n';
 }
 } // namespace

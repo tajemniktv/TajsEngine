@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
 
 #include <algorithm>
@@ -204,6 +205,20 @@ void strokes() {
     auto             first = source, second = source;
     require(sculpt_terrain_stroke(first, brush, sparse) && sculpt_terrain_stroke(second, brush, dense) && first == second,
             "Identical polylines must produce identical strokes regardless of pointer event segmentation or duplicate events.");
+    auto             disconnected = source;
+    std::array const points{TerrainStrokePoint{-6, 0}, TerrainStrokePoint{6, 0}};
+    std::array const breaks{std::size_t{1}};
+    require(sculpt_terrain_stroke(disconnected, brush, points, breaks) && terrain_surface_height(disconnected, -6, 0) > 0 &&
+                terrain_surface_height(disconnected, 6, 0) > 0 && terrain_surface_height(disconnected, 0, 0) == 0,
+            "The stroke must not interpolate across an interval without a surface hit.");
+    auto const disconnected_before = disconnected;
+    rejects([&] { sculpt_terrain_stroke(disconnected, brush, points, std::array{points.size()}); },
+            "A break after the last point cannot start another segment.");
+    require(disconnected == disconnected_before, "Invalid breaks must leave the entire stroke unpublished.");
+    TerrainSource triangle{.columns = 2, .rows = 2, .width_m = 2, .depth_m = 2, .height_scale_m = 2, .heights = {0, 2, 4, 12}};
+    require(terrain_surface_height(triangle, -.5F, -.5F) == 3 && terrain_surface_height(triangle, .5F, .5F) == 15 &&
+                terrain_surface_height(triangle, 1, 1) == 24 && !terrain_surface_height(triangle, 1.01F, 1),
+            "The surface query must follow the actual diagonal on both triangles and clip at the terrain boundary.");
     auto         inverse = source;
     TerrainBrush opposite{.x_m = .23F, .z_m = -.47F, .radius_m = 1.7F, .strength_m = .37F};
     require(sculpt_terrain(inverse, opposite), "The nonintegral inverse-dab fixture must change.");
@@ -238,6 +253,31 @@ void strokes() {
     require(sculpt_terrain(source, {.mode = TerrainBrushMode::Lower, .radius_m = 2, .strength_m = 1}) &&
                 source.heights[16U * source.columns + 16U] == -.5F,
             "Lowering must preserve signed heights with metre-scaled brush strength.");
+    TerrainSource masked{.columns = 9U, .rows = 9U, .width_m = 8, .depth_m = 8, .height_scale_m = 1, .heights = {}};
+    auto const    image = std::make_shared<tajs::core::RgbaImage>(tajs::core::RgbaImage{
+        .width = 4U, .height = 1U, .pixels = {255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255}});
+    TerrainBrush  textured{.radius_m = 4, .strength_m = 1, .mask = image};
+    require(sculpt_terrain(masked, textured) && terrain_surface_height(masked, -2, 0) == 0 && terrain_surface_height(masked, 2, 0) > .5F &&
+                terrain_surface_height(masked, 4, 0) == 0,
+            "The textured sculpt brush must respect both alpha and luminance without changing the support radius.");
+    PaintedMeshSurface painted{.columns = 9U, .rows = 9U};
+    textured.mode = TerrainBrushMode::Paint;
+    textured.paint_strength = 1;
+    std::array<TerrainStrokePoint, 1> const dab{{{0, 0}}};
+    EXPECT_FALSE(terrain_stroke_dabs(masked, {.mode = TerrainBrushMode::EraseFoliage}, dab).empty());
+    EXPECT_THROW(static_cast<void>(paint_terrain_stroke(painted, masked, {.mode = TerrainBrushMode::EraseFoliage}, dab)),
+                 std::invalid_argument);
+    require(paint_terrain_stroke(painted, masked, textured, dab) && painted.weights[4U * 9U + 2U] == 0U &&
+                painted.weights[4U * 9U + 6U] > 127U,
+            "The material brush must apply the same textured weight as sculpting.");
+    TerrainSource      grade{.columns = 9U, .rows = 9U, .width_m = 8, .depth_m = 8, .height_scale_m = 2, .heights = {}};
+    TerrainSlope const slope{.start = {-2, 0}, .end = {2, 0}, .start_height_m = -2, .end_height_m = 2};
+    TerrainBrush const ramp{.mode = TerrainBrushMode::Slope, .radius_m = 1.1F, .strength_m = 200, .slope = slope};
+    require(sculpt_terrain_stroke(grade, ramp, std::array{slope.start, slope.end}) && terrain_surface_height(grade, -2, 0) == -2 &&
+                terrain_surface_height(grade, -1, 0) == -1 && terrain_surface_height(grade, 0, 0) == 0 &&
+                terrain_surface_height(grade, 1, 0) == 1 && terrain_surface_height(grade, 2, 0) == 2 &&
+                terrain_surface_height(grade, 1, 2) == 0,
+            "The grade brush must interpolate the endpoint heights using horizontal position and keep samples outside its footprint.");
     auto invalid_source = source;
     invalid_source.chunk_cells = 12;
     rejects([&] { validate_terrain(invalid_source); }, "Non-power-of-two chunk dimensions must fail.");

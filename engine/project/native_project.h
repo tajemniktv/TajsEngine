@@ -5,7 +5,9 @@
 #include "engine/scene/native_level.h"
 #include "engine/scene/render_settings.h"
 
+#include <memory>
 #include <span>
+#include <utility>
 
 namespace tajs::scene {
 inline constexpr auto native_levels_path = L"Content/Levels";
@@ -56,6 +58,7 @@ public:
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
 
     [[nodiscard]] std::vector<NativeLevelEntry> levels() const;
+    [[nodiscard]] std::optional<std::filesystem::path> find_startup_level() const;
     [[nodiscard]] std::filesystem::path startup_level() const;
     [[nodiscard]] RenderSettings effective_render_settings() const;
     [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
@@ -72,6 +75,7 @@ public:
     void delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement = {});
 
 private:
+    friend class ProjectAuthoringSession;
     friend void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout);
     friend void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
                                       assets::AssetDatabase const& database);
@@ -87,13 +91,14 @@ private:
 
     explicit NativeProject(OpenDescriptor opened);
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
-    static void create(std::filesystem::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
-                       ProjectContentLayout layout);
+    static std::pair<std::unique_ptr<NativeProject>, NativeLevelSnapshot> create(std::filesystem::path const& destination, std::string name,
+                                                                                 NativeLevel level, assets::AssetDatabase const& database,
+                                                                                 ProjectContentLayout layout);
     [[nodiscard]] std::vector<std::filesystem::path> level_roots() const;
     [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
     [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;
     void validate_documents(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                            assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const;
+                            assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup, bool require_startup) const;
 
     std::filesystem::path    path_;
     assets::NativeAssetStore assets_;
