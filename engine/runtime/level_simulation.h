@@ -33,6 +33,7 @@ struct TickSystems {
 };
 
 // Owns one live Level on the calling thread. Hosts materialize linked entities before handing it over.
+// The simulation has a stable address for callbacks throughout its lifetime.
 class LevelSimulation {
 public:
     explicit LevelSimulation(scene::LevelDocument level, TickSchedule schedule = {}, TickSystems systems = {});

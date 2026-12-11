@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -128,7 +129,8 @@ TEST(RuntimeLevelSimulation, AccumulatesSmallStepsAndRebasesWhenLiveClockChanges
     simulation.advance(20ms);
     EXPECT_EQ(active_clock(simulation.level()), initial);
     simulation.advance(140ms);
-    EXPECT_GT(active_clock(simulation.level()).hours, initial.hours);
+    EXPECT_EQ(active_clock(simulation.level()).date, initial.date);
+    EXPECT_EQ(active_clock(simulation.level()).hours, std::nextafter(initial.hours, 24.F));
     simulation.advance(20ms);
     EXPECT_EQ(simulation.level().active_environment, second);
     auto const first_clock = simulation.level().get<scene::Environment>(first).sky_clock;
@@ -139,17 +141,27 @@ TEST(RuntimeLevelSimulation, AccumulatesSmallStepsAndRebasesWhenLiveClockChanges
     EXPECT_EQ(simulation.level().get<scene::Environment>(first).sky_clock, first_clock);
 }
 
+TEST(RuntimeLevelSimulation, RejectsEmptySystemsBeforeAdvancing) {
+    EXPECT_THROW(LevelSimulation(scene::LevelDocument{}, {}, {.fixed = {TickSystems::Fixed{}}}), std::invalid_argument);
+    EXPECT_THROW(LevelSimulation(scene::LevelDocument{}, {}, {.variable = {TickSystems::Variable{}}}), std::invalid_argument);
+}
+
 TEST(RuntimeLevelSimulation, FaultedSystemCannotReplayPartialWrites) {
     scene::LevelDocument level;
     level.active_environment = add_environment(level, {.minutes_per_second = 60.F, .playing = true});
-    bool            presented = false;
-    LevelSimulation simulation(std::move(level), {},
-                               {.fixed = {[](scene::LevelDocument&, FixedTick const&) { throw std::runtime_error("Failed tick"); }},
-                                .variable = {[&](scene::LevelDocument const&, VariableTick const&) { presented = true; }}});
+    bool       presented = false;
+    auto const fail_after_write = [](scene::LevelDocument& live, FixedTick const&) {
+        live.patch<scene::NameComponent>(live.active_environment, [](auto& name) { name.value = "Changed before failure"; });
+        throw std::runtime_error("Failed tick");
+    };
+    LevelSimulation simulation(
+        std::move(level), {},
+        {.fixed = {fail_after_write}, .variable = {[&](scene::LevelDocument const&, VariableTick const&) { presented = true; }}});
     EXPECT_THROW(simulation.advance(-1ms), std::invalid_argument);
     EXPECT_THROW(simulation.advance(20ms), std::runtime_error);
     EXPECT_THROW(simulation.advance(0ms), std::logic_error);
     EXPECT_FLOAT_EQ(active_clock(simulation.level()).hours, 12.02F);
+    EXPECT_EQ(simulation.level().get<scene::NameComponent>(simulation.level().active_environment).value, "Changed before failure");
     EXPECT_FALSE(presented);
 }
 } // namespace

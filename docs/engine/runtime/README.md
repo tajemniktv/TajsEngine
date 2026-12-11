@@ -14,9 +14,10 @@ Level, its tick counter, and pending fixed time on the host's calling thread.
 The host supplies nonnegative elapsed time in nanoseconds. Fixed steps default
 to 20 ms, with a budget of eight per frame. Unprocessed time carries into the
 next advance, including when a host passes zero elapsed time to catch up.
-Each fixed step runs the active sky clock followed by the configured systems
-in registration order. Fixed systems can mutate the live Level and use the
-one-based tick index to consume replay inputs. Variable systems run in order
+The host supplies callable systems when creating the simulation. Each fixed
+step runs the active sky clock followed by those systems in registration
+order. Fixed systems can mutate the live Level and use the one-based tick
+index to consume replay inputs. Variable systems run in order
 once after each frame's fixed work and receive a read-only Level and timing
 state for presentation. A system exception faults the simulation. The host
 can inspect its state and must discard it before restarting.
@@ -53,6 +54,5 @@ controls. Stopping Play discards the live simulation, keeping authored files
 and authoring history separate.
 
 Future subsystems include gameplay and input actions, scripting, physics, audio,
-and broader animation. Networking, replay, and game-save formats remain design
-questions. A documentation home does not imply a source directory or subsystem
-implementation.
+and broader animation. Networking, replay files, and game-save formats remain
+design questions.
