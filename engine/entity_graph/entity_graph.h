@@ -120,7 +120,7 @@ struct LightProperties {
 };
 
 struct SkyClock {
-    std::uint32_t date = 20260320U; // Gregorian YYYYMMDD.
+    std::uint32_t date = 20260320U; // Gregorian YYYYMMDD, 1900–2100 inclusive.
     float         hours = 12.0F;
     float         latitude_degrees = 35.0F;
     float         longitude_degrees = 0.0F;

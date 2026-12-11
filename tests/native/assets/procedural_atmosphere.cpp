@@ -179,6 +179,7 @@ void clouds_and_night() {
     state.moon = {.direction = {0.F, 1.F, 0.F}, .illuminance = 1.F};
     auto const night = assets::bake_procedural_sky(sky, sun, state);
     state.moon.illuminance = 0.F;
+    state.moon.direction = {0.F, 0.F, 0.F};
     require(assets::bake_procedural_sky(sky, sun, state).pixels == night.pixels,
             "A lunar disc must never add a direct source to the environment bake.");
     sky.star_strength = 0.F;

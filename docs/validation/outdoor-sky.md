@@ -55,3 +55,8 @@ reopen the Level and the native sky recipe.
 The capture directory contains the PNGs and a native `Outdoor.tproject` for
 the same fixture. The editor workflow retains a separate project, UI event
 traces, and a report with executable and script hashes.
+
+WARP passed the matched outdoor and metric atmosphere cases. The separate
+HDR, image-based environment and view-layer cases reached a fence timeout on
+WARP and passed on the RX 5700 XT. The image-based environment timeout also
+reproduced on the earlier local Debug build.

@@ -104,6 +104,19 @@ scene::CelestialSky const* LevelViewport::displayed_sky_clock(scene::EntityId co
     return entity == clock_entity_ && world_.environment.celestial ? &*world_.environment.celestial : nullptr;
 }
 
+std::optional<scene::SkyClock> LevelViewport::edit_preview_clock(scene::LevelDocument const& document) const {
+    auto const* displayed = displayed_sky_clock(document.active_environment);
+    auto const& environment = scene::scene_environment(document);
+    if (!displayed || !environment.sky_clock || environment.sky_clock != authored_clock_ ||
+        environment.texture != world_.environment.texture) {
+        return std::nullopt;
+    }
+    auto clock = *environment.sky_clock;
+    clock.date = displayed->date;
+    clock.hours = displayed->hours;
+    return clock;
+}
+
 void LevelViewport::begin_sky_preview() { sky_preview_bake_->seed_from(*sky_bake_); }
 
 void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
@@ -117,8 +130,10 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
 
 void LevelViewport::set_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
                                      std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision) {
-    auto const visibility = viewport_scene(document, hidden);
-    auto       preview = scene::extract_render_world(visibility.document(document), database, &animation_);
+    auto const  visibility = viewport_scene(document, hidden);
+    auto const& visible = visibility.document(document);
+    auto const  clock = edit_preview_clock(visible);
+    auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr);
     preview.camera = world_.camera;
     set_drag_world(&preview, revision);
 }

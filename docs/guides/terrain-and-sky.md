@@ -254,8 +254,9 @@ scene-linear space. Their optical depths add before evaluating one combined
 transmittance. Path mode applies the approximation up to the first visible hit
 or medium-scattering event. Secondary and light-connection rays use the
 existing transport. Raster screen-space reflections and refraction reuse the
-haze in already shaded pixels. Terrain-cast atmosphere shadows, curved finite
-segments and spectral transport are outside this approximation.
+haze in already shaded pixels. A refractive surface's own radiance is
+attenuated along its camera segment. Terrain-cast atmosphere shadows, curved
+finite segments and spectral transport are outside this approximation.
 
 `RendererAtmosphereViewGpu.MetricOpticalDepth` compares near, valley, and
 elevated surface radiance against an independent numerical integration of the
@@ -273,6 +274,9 @@ Version two stores ozone density and the multiple scattering selection.
 Version-one skies reopen with zero ozone and single scattering. Earlier recipes
 reopen with clear sky and neutral night exposure. The optional clock and
 camera-segment atmosphere settings belong to the Environment in the Level.
+Opening a Level that uses these newer Environment fields requires a build
+with the outdoor sky milestone. Older Level files load with the existing
+manual sky and disabled finite-segment effects.
 Terrain samples use a hashed little-endian float32 bulk file;
 an empty field is represented explicitly as flat. The recipe is authoritative,
 and native load regenerates the product so it cannot silently disagree with

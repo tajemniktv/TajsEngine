@@ -17,13 +17,10 @@ Painted foliage belongs to the Level. It uses ordinary mesh geometry and
 materials, with placement heights evaluated against the current terrain.
 Terrain streaming, global weather simulation and water remain future scope.
 
-The active Level Environment can own a civil clock. Scene extraction resolves
-its world-space celestial directions once for each published state. The clock
-can drive the selected atmosphere sun and contributes a dedicated moon light.
-The procedural sky asset owns the atmospheric and cloud recipe. Interactive
-extraction can coalesce clock requests behind the previous compatible sky
-publication, which pairs the HDR product with its original celestial state.
-Offline and capture hosts can extract the exact authored sample synchronously.
+The Level Environment owns the civil clock and finite-segment atmosphere
+controls. An environment texture asset owns the procedural sky recipe. Each
+published sky pairs the evaluated world-space celestial state with the HDR
+product generated for it, including during interactive coalescing.
 
 The generated HDR supplies diffuse and indirect environment light, including
 clouds and twilight. The renderer adds visible discs and stars to primary

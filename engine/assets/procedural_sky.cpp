@@ -364,7 +364,9 @@ core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters,
         throw std::invalid_argument("The procedural sky requires a finite clock and twilight weight.");
     }
     auto const   light = normalized({sun.direction[0], sun.direction[1], sun.direction[2]});
-    auto const   moon = normalized({state.moon.direction[0], state.moon.direction[1], state.moon.direction[2]});
+    auto const   moon = state.moon.illuminance > 0.0F
+                            ? normalized({state.moon.direction[0], state.moon.direction[1], state.moon.direction[2]})
+                            : Vector{0.0, 1.0, 0.0};
     auto         sun_color = color_for(sun);
     auto const   moon_color = color_for(state.moon);
     double const daylight = 1.0 - smooth_unit((state.night - 0.8) / 0.2);

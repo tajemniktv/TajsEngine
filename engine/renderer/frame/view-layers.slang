@@ -131,6 +131,9 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
     }
     else
     {
+        // The opaque source already contains camera haze. Attenuate only the
+        // radiance originating at the refractive surface.
+        radiance *= surface_atmosphere_transmittance(input.position.xy, input.position.z);
         radiance += screen_transmission(input, material.pbr, normalize(camera_position.xyz - input.world));
     }
     ViewLayerTargets output;

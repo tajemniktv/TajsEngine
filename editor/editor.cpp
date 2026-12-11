@@ -1809,8 +1809,12 @@ private:
             scene::set_level_environment(graph, database, environment);
         }
         if (view.document.kind == DocumentKind::Level) {
-            auto const visible = viewport_scene(graph, view.level_state->hidden);
-            return scene::extract_render_world(visible.document(graph), database, nullptr, sky_bake);
+            auto const  visibility = viewport_scene(graph, view.level_state->hidden);
+            auto const& visible = visibility.document(graph);
+            auto const  runtime = level_runtimes_.find(view.id);
+            auto const  clock =
+                !sky_bake && runtime != level_runtimes_.end() ? runtime->second.viewport.edit_preview_clock(visible) : std::nullopt;
+            return scene::extract_render_world(visible, database, nullptr, sky_bake, clock ? &*clock : nullptr);
         }
         return build_composition_preview(graph, database, view.level_state->hidden);
     }

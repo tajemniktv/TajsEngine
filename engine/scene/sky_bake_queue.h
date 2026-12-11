@@ -2,10 +2,16 @@
 
 #include "engine/scene/render_world.h"
 
+#include <array>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <stop_token>
 #include <thread>
+#include <vector>
 
 namespace tajs::scene {
 struct SkyBakeRequest {

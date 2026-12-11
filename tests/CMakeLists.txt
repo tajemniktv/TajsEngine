@@ -68,6 +68,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/material_extensions.cpp
     native/renderer/metric_rendering.cpp
     native/renderer/motion_surface.cpp
+    native/renderer/outdoor_sky.cpp
     native/renderer/path_reconstruction.cpp
     native/renderer/pbrt_transport.cpp
     native/renderer/primary_modes.cpp
@@ -77,7 +78,6 @@ add_library(tajs_native_tests OBJECT
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp
-    native/renderer/outdoor_sky.cpp
     native/renderer/terrain_rendering.cpp
     native/renderer/texture_sampling.cpp
     native/renderer/textured_scene.cpp

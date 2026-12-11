@@ -291,6 +291,32 @@ void verify_closed_transmission(renderer::Renderer& renderer) {
     response(partial_clear, "The partial-refraction prepass must preserve a two-sided sheet seen from its back face.");
 }
 
+void verify_fogged_transmission(renderer::Renderer& renderer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.front().properties.intensity = 0;
+    world.environment.strength = 0;
+    constexpr float density = 0.12F;
+    world.environment.atmosphere.fog_density_per_m = density;
+    auto const           mesh = quad();
+    constexpr std::array background{0.25F, 0.5F, 0.75F};
+    constexpr std::array emission{0.4F, 0.3F, 0.2F};
+    auto                 glass = layer(2, mesh, -1, {1, 1, 1}, 1, false);
+    glass.material.unlit = false;
+    glass.material.transmission = 1;
+    glass.material.index_of_refraction = 1.5F;
+    glass.material.roughness = 0;
+    glass.material.emission = {emission[0], emission[1], emission[2]};
+    world.sections = {layer(1, mesh, 0, {background[0], background[1], background[2]}, 1, false), glass};
+    static_cast<void>(test::publish(renderer, world, false));
+    renderer.draw(world.camera, {});
+
+    std::array<float, 3> expected{};
+    for (unsigned channel = 0; channel < expected.size(); ++channel) {
+        expected[channel] = std::exp(-density * 5) * emission[channel] + 0.96F * std::exp(-density * 6) * background[channel];
+    }
+    require_color(renderer, expected, "Fog must attenuate refractive surface emission and the sampled backdrop exactly once each.");
+}
 } // namespace
 
 TEST(RendererViewLayersGpu, Contracts) {
@@ -302,5 +328,6 @@ TEST(RendererViewLayersGpu, Contracts) {
     verify_ordered_layers(renderer);
     verify_screen_transmission(renderer);
     verify_closed_transmission(renderer);
+    verify_fogged_transmission(renderer);
     device.wait_idle();
 }

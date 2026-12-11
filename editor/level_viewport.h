@@ -44,6 +44,7 @@ public:
     void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     [[nodiscard]] scene::CelestialSky const* displayed_sky_clock(scene::EntityId entity) const;
+    [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::LevelDocument const& document) const;
     scene::SkyBakeQueue& sky_preview_queue() { return *sky_preview_bake_; }
     void begin_sky_preview();
     void end_sky_preview() { sky_preview_bake_->reset(); }
