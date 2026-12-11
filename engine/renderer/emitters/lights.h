@@ -16,5 +16,6 @@ struct AnalyticLight {
     std::uint32_t     padding = 0;
 };
 
+DirectX::XMFLOAT3 photometric_rgb(DirectX::XMFLOAT3 const& color, float magnitude);
 std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world);
 } // namespace tajs::renderer

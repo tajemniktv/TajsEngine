@@ -5,9 +5,11 @@
 #include "engine/scene/document_validation.h"
 #include "engine/scene/composition.h"
 #include "engine/scene/animation.h"
+#include "engine/scene/sky_bake_queue.h"
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <unordered_map>
 #include <stdexcept>
 #include <utility>
@@ -15,6 +17,94 @@
 namespace tajs::scene {
 namespace {
 using namespace DirectX;
+
+using Direction = std::array<double, 3>;
+
+double radians(double const degrees) { return std::remainder(degrees, 360.0) * std::numbers::pi / 180.0; }
+
+Direction horizontal_direction(double const longitude, double const latitude, double const tilt, double const sidereal,
+                               double const observer_latitude) {
+    double const x = std::cos(longitude) * std::cos(latitude);
+    double const y = std::sin(longitude) * std::cos(latitude);
+    double const z = std::sin(latitude);
+    double const equatorial_y = y * std::cos(tilt) - z * std::sin(tilt);
+    double const equatorial_z = y * std::sin(tilt) + z * std::cos(tilt);
+    double const meridian = x * std::cos(sidereal) + equatorial_y * std::sin(sidereal);
+    return {-x * std::sin(sidereal) + equatorial_y * std::cos(sidereal),
+            meridian * std::cos(observer_latitude) + equatorial_z * std::sin(observer_latitude),
+            -meridian * std::sin(observer_latitude) + equatorial_z * std::cos(observer_latitude)};
+}
+
+struct LunarOrbit {
+    double longitude;
+    double latitude;
+    double distance_earth_radii;
+};
+
+LunarOrbit lunar_orbit(double const days_j2000, double const sun_mean_longitude, double const sun_mean_anomaly) {
+    // Low-precision orbital elements and lunar perturbations from Schlyter's sections 4 and 9.
+    // https://stjarnhimlen.se/comp/ppcomp.html
+    double const     days = days_j2000 + 1.5; // Epoch 1999-12-31 00:00 UT.
+    double const     node = radians(125.1228 - 0.0529538083 * days);
+    double const     periapsis = radians(318.0634 + 0.1643573223 * days);
+    double const     mean_anomaly = radians(115.3654 + 13.0649929509 * days);
+    double const     inclination = radians(5.1454);
+    constexpr double eccentricity = 0.054900;
+    double           eccentric_anomaly = mean_anomaly;
+    for (unsigned iteration = 0; iteration < 3; ++iteration) {
+        eccentric_anomaly -= (eccentric_anomaly - eccentricity * std::sin(eccentric_anomaly) - mean_anomaly) /
+                             (1.0 - eccentricity * std::cos(eccentric_anomaly));
+    }
+    double const x = std::cos(eccentric_anomaly) - eccentricity;
+    double const y = std::sqrt(1.0 - eccentricity * eccentricity) * std::sin(eccentric_anomaly);
+    double const argument = std::atan2(y, x) + periapsis;
+    double const mean_longitude = mean_anomaly + periapsis + node;
+    double const elongation = mean_longitude - sun_mean_longitude;
+    double const latitude_argument = mean_longitude - node;
+    double const longitude_correction = -1.274 * std::sin(mean_anomaly - 2.0 * elongation) + 0.658 * std::sin(2.0 * elongation) -
+                                        0.186 * std::sin(sun_mean_anomaly) - 0.059 * std::sin(2.0 * (mean_anomaly - elongation)) -
+                                        0.057 * std::sin(mean_anomaly - 2.0 * elongation + sun_mean_anomaly) +
+                                        0.053 * std::sin(mean_anomaly + 2.0 * elongation);
+    return {.longitude = node + std::atan2(std::sin(argument) * std::cos(inclination), std::cos(argument)) + radians(longitude_correction),
+            .latitude = std::asin(std::sin(argument) * std::sin(inclination)) +
+                        radians(-0.173 * std::sin(latitude_argument - 2.0 * elongation) -
+                                0.055 * std::sin(mean_anomaly - latitude_argument - 2.0 * elongation) -
+                                0.046 * std::sin(mean_anomaly + latitude_argument - 2.0 * elongation)),
+            .distance_earth_radii =
+                60.2666 * std::hypot(x, y) - 0.58 * std::cos(mean_anomaly - 2.0 * elongation) - 0.46 * std::cos(2.0 * elongation)};
+}
+
+std::array<float, 3> float_direction(Direction const& direction) {
+    return {static_cast<float>(direction[0]), static_cast<float>(direction[1]), static_cast<float>(direction[2])};
+}
+
+float altitude_fade(float const altitude_sine, float const upper, float const lower = 0.F) {
+    float const t = std::clamp((altitude_sine - lower) / (upper - lower), 0.F, 1.F);
+    return t * t * (3.F - 2.F * t);
+}
+
+void apply_celestial_lights(RenderWorldSnapshot& world, EntityId const sun_entity) {
+    auto const& sky = *world.environment.celestial;
+    auto const  set_light = [](EvaluatedLightProperties& light, assets::ProceduralSkySun const& source, float const direct_illuminance) {
+        light.direction = {source.direction[0], source.direction[1], source.direction[2]};
+        light.color = {source.color[0], source.color[1], source.color[2]};
+        light.intensity = direct_illuminance;
+    };
+    auto const add_light = [&](assets::ProceduralSkySun const& source, float const direct_illuminance) {
+        if (direct_illuminance > 0) {
+            EvaluatedLight light{.kind = LightKind::Directional, .properties = {}};
+            set_light(light.properties, source, direct_illuminance);
+            world.lights.push_back(light);
+        }
+    };
+    auto const sun = std::ranges::find(world.lights, sun_entity, &EvaluatedLight::entity);
+    if (sun != world.lights.end()) {
+        set_light(sun->properties, sky.sun, sky.sun_direct_illuminance);
+    } else if (sun_entity == 0U) {
+        add_light(sky.sun, sky.sun_direct_illuminance);
+    }
+    add_light(sky.moon, sky.moon_direct_illuminance);
+}
 
 struct ResolvedPrimitive {
     assets::StaticMeshPrimitive const*                primitive = nullptr;
@@ -159,6 +249,46 @@ void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent c
 }
 } // namespace
 
+CelestialSky evaluate_sky_clock(SkyClock const& clock) {
+    Environment environment;
+    environment.sky_clock = clock;
+    validate_environment(environment);
+    auto const   civil_day = sky_clock_days(clock.date);
+    double const days = static_cast<double>(civil_day - sky_clock_days(20000101U)) - 0.5 +
+                        (static_cast<double>(clock.hours) - clock.utc_offset_hours) / 24.0;
+    // USNO approximate solar coordinates and Greenwich mean sidereal time.
+    // https://aa.usno.navy.mil/faq/sun_approx and https://aa.usno.navy.mil/faq/GAST
+    double const mean_anomaly = radians(357.529 + 0.98560028 * days);
+    double const mean_longitude = radians(280.459 + 0.98564736 * days);
+    double const sun_longitude = mean_longitude + radians(1.915 * std::sin(mean_anomaly) + 0.020 * std::sin(2.0 * mean_anomaly));
+    double const tilt = radians(23.439 - 0.00000036 * days);
+    double const sidereal = radians(280.460625 + 360.985647366 * days + clock.longitude_degrees);
+    double const latitude = radians(clock.latitude_degrees);
+    auto const   sun = horizontal_direction(sun_longitude, 0.0, tilt, sidereal, latitude);
+    auto const   orbit = lunar_orbit(days, mean_longitude, mean_anomaly);
+    auto         moon = horizontal_direction(orbit.longitude, orbit.latitude, tilt, sidereal, latitude);
+    float const  moon_phase =
+        static_cast<float>(0.5 * (1.0 - std::clamp(std::cos(orbit.latitude) * std::cos(orbit.longitude - sun_longitude), -1.0, 1.0)));
+    moon[1] -= 1.0 / orbit.distance_earth_radii; // Observer parallax.
+    double const moon_length = std::hypot(moon[0], moon[1], moon[2]);
+    for (auto& component : moon) {
+        component /= moon_length;
+    }
+    float const sun_height = static_cast<float>(sun[1]);
+    float const warm = altitude_fade(sun_height, 0.3F, -0.02F);
+    float const lunar_source = clock.moon_lux * moon_phase;
+    return {.sun = {.direction = float_direction(sun),
+                    .color = {1.F, std::lerp(.42F, 1.F, warm), std::lerp(.17F, 1.F, warm)},
+                    .illuminance = clock.sun_lux},
+            .moon = {.direction = float_direction(moon), .color = {.74F, .85F, 1.F}, .illuminance = lunar_source},
+            .sun_direct_illuminance = clock.sun_lux * altitude_fade(sun_height, .15F),
+            .moon_direct_illuminance = lunar_source * altitude_fade(static_cast<float>(moon[1]), .17F),
+            .moon_phase = moon_phase,
+            .hours = clock.hours,
+            .date = clock.date,
+            .elapsed_hours = static_cast<double>(civil_day - sky_clock_days(SkyClock{}.date)) * 24.0 + clock.hours};
+}
+
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                    assets::AssetDatabase const& database, AnimationSystem* animation) {
@@ -207,9 +337,19 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
 } // namespace
 
 namespace {
+assets::ProceduralSkySun environment_light(assets::ProceduralSkySun light, XMFLOAT4 const& rotation, float yaw_degrees) {
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&direction,
+                  XMVector3Rotate(XMVectorSet(light.direction[0], light.direction[1], light.direction[2], 0), XMLoadFloat4(&rotation)));
+    float const angle = XMConvertToRadians(yaw_degrees);
+    float const cosine = std::cos(angle), sine = std::sin(angle);
+    light.direction = {cosine * direction.x - sine * direction.z, direction.y, sine * direction.x + cosine * direction.z};
+    return light;
+}
+
 void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                          Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
-                         EvaluatedLight const* atmosphere_sun) {
+                         EvaluatedLight const* atmosphere_sun, SkyClock const* clock = nullptr, SkyBakeQueue* sky_bake = nullptr) {
     world.environment = {.strength = active_environment.strength,
                          .yaw_degrees = active_environment.yaw_degrees,
                          .texture = active_environment.texture,
@@ -222,8 +362,14 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     XMFLOAT4 orientation{};
     XMStoreFloat4(&orientation, XMQuaternionConjugate(XMQuaternionRotationMatrix(rotation)));
     world.environment.world_to_environment = {orientation.x, orientation.y, orientation.z, orientation.w};
-    if (active_entity != 0U && !entity_visible(document, active_entity)) {
+    bool const visible = active_entity == 0U || entity_visible(document, active_entity);
+    if (!visible) {
         world.environment.strength = 0;
+    } else {
+        world.environment.atmosphere.fog_density_per_m = active_environment.fog_density_per_m;
+        world.environment.atmosphere.fog_base_height_m = active_environment.fog_base_height_m;
+        world.environment.atmosphere.fog_height_falloff_m = active_environment.fog_height_falloff_m;
+        world.environment.atmosphere.fog_range_m = active_environment.fog_range_m;
     }
     if (active_environment.texture) {
         auto const* record = database.find(active_environment.texture);
@@ -232,23 +378,53 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
             throw std::invalid_argument("An environment needs an Environment Texture asset.");
         }
         if (texture->sky) {
-            // Use the same orientation and yaw as environment_uv so the sky's
-            // forward-scattering lobe stays aligned with the active world sun.
-            auto const sun_direction = atmosphere_sun ? XMLoadFloat3(&atmosphere_sun->properties.direction) : XMVectorSet(0, 1, 0, 0);
-            auto const color = atmosphere_sun ? atmosphere_sun->properties.color : XMFLOAT3{};
-            XMFLOAT3   direction{};
-            XMStoreFloat3(&direction, XMVector3Rotate(sun_direction, XMLoadFloat4(&orientation)));
-            float const                    angle = XMConvertToRadians(active_environment.yaw_degrees);
-            float const                    cosine = std::cos(angle), sine = std::sin(angle);
-            assets::ProceduralSkySun const sun{
-                .direction = {cosine * direction.x - sine * direction.z, direction.y, sine * direction.x + cosine * direction.z},
-                .color = {color.x, color.y, color.z},
-                .illuminance = atmosphere_sun ? atmosphere_sun->properties.intensity : 0.0F};
-            world.environment.encoded = assets::procedural_sky_environment(*texture->sky, sun);
+            if (visible) {
+                world.environment.sky = *texture->sky;
+                world.environment.atmosphere.aerial_strength = active_environment.aerial_strength;
+                world.environment.atmosphere.rayleigh_density = texture->sky->rayleigh_density;
+                world.environment.atmosphere.mie_density = texture->sky->mie_density;
+                world.environment.atmosphere.observer_altitude_m = texture->sky->observer_altitude_m;
+            }
+            if (clock && visible) {
+                auto const     celestial = evaluate_sky_clock(*clock);
+                SkyBakeRequest request{.texture = active_environment.texture,
+                                       .environment_entity = active_entity,
+                                       .world_to_environment = world.environment.world_to_environment,
+                                       .yaw_degrees = active_environment.yaw_degrees,
+                                       .parameters = *texture->sky,
+                                       .sun = environment_light(celestial.sun, orientation, active_environment.yaw_degrees),
+                                       .state = {.moon = environment_light(celestial.moon, orientation, active_environment.yaw_degrees),
+                                                 .elapsed_hours = celestial.elapsed_hours,
+                                                 .night = assets::procedural_night_weight(celestial.sun.direction[1])},
+                                       .celestial = celestial};
+                // A below-horizon Moon supplies no useful diffuse illumination in this approximation.
+                request.state.moon.illuminance = celestial.moon_direct_illuminance;
+                auto const product =
+                    sky_bake
+                        ? sky_bake->resolve(std::move(request))
+                        : SkyBakePublication{celestial, assets::procedural_sky_environment(request.parameters, request.sun, request.state)};
+                world.environment.encoded = product.encoded;
+                world.environment.celestial = product.celestial;
+                world.environment.sky_sun = product.celestial.sun;
+                return;
+            }
+            if (atmosphere_sun) {
+                auto const& light = atmosphere_sun->properties;
+                world.environment.sky_sun = {.direction = {light.direction.x, light.direction.y, light.direction.z},
+                                             .color = {light.color.x, light.color.y, light.color.z},
+                                             .illuminance = light.intensity};
+            }
+            // Use the same orientation and yaw as environment_uv to keep
+            // forward scattering aligned with the direct source in world space.
+            world.environment.encoded = assets::procedural_sky_environment(
+                *texture->sky, environment_light(world.environment.sky_sun, orientation, active_environment.yaw_degrees));
         } else {
             world.environment.encoded = {record->payload_data(), &texture->encoded};
             world.environment.image_based = texture->image_based;
         }
+    }
+    if (sky_bake) {
+        sky_bake->reset();
     }
 }
 
@@ -257,7 +433,8 @@ bool needs_resolution(EntityWorld const& world) {
 }
 }
 
-RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
+RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
+                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
@@ -286,9 +463,14 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     world.camera = evaluate_scene_camera(document, transforms);
     extract_graph(world, document, transforms, database, animation);
     extract_foliage(world, document, transforms, database);
-    auto const atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
-    extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database,
-                        atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);
+    auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
+    auto const& environment = scene_environment(document);
+    auto const* clock = environment.sky_clock ? (playback_clock ? playback_clock : &*environment.sky_clock) : nullptr;
+    extract_environment(world, document, transforms, environment, document.active_environment, database,
+                        atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun, clock, sky_bake);
+    if (world.environment.celestial) {
+        apply_celestial_lights(world, document.active_sun);
+    }
     return world;
 }
 

@@ -15,7 +15,22 @@ ray visibility, picking, and mesh-triangle collision.
 
 Painted foliage belongs to the Level. It uses ordinary mesh geometry and
 materials, with placement heights evaluated against the current terrain.
-Terrain streaming, broader atmosphere and weather interactions, and water
-are future scope.
+Terrain streaming, global weather simulation and water remain future scope.
+
+The active Level Environment can own a civil clock. Scene extraction resolves
+its world-space celestial directions once for each published state. The clock
+can drive the selected atmosphere sun and contributes a dedicated moon light.
+The procedural sky asset owns the atmospheric and cloud recipe. Interactive
+extraction can coalesce clock requests behind the previous compatible sky
+publication, which pairs the HDR product with its original celestial state.
+Offline and capture hosts can extract the exact authored sample synchronously.
+
+The generated HDR supplies diffuse and indirect environment light, including
+clouds and twilight. The renderer adds visible discs and stars to primary
+camera sky radiance. Directional lights supply direct solar and lunar energy
+to surfaces and the corresponding shadow paths. Low fog and aerial
+perspective are Level Environment controls evaluated on the camera segment in
+scene-linear space. Their optical depths add before evaluating the shared
+transmittance. Distant sky samples already include the distant atmosphere.
 
 [Terrain and sky guide](../../guides/terrain-and-sky.md)

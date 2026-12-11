@@ -26,6 +26,14 @@ public cbuffer Frame : register(b0)
     public float4 environment_irradiance[9];
     public float4 camera_medium_absorption; // sigma_a (m^-1), HG anisotropy
     public float4 camera_medium_scattering; // sigma_s (m^-1), explicit scene boundaries
+    public float4 sky_sun_direction; // World direction
+    public float4 sky_sun_radiance;
+    public float4 sky_moon_direction_phase; // World direction, illuminated fraction
+    public float4 sky_moon_radiance;
+    public float4 sky_cloud_controls; // Coverage, altitude, observer altitude, drift in noise cells
+    public float4 sky_night_controls; // Twilight weight, star intensity, procedural sky, night exposure scale
+    public float4 aerial_controls; // strength, Rayleigh density, Mie density, reference altitude in meters
+    public float4 height_fog_controls; // extinction per meter, base height, scale height, distance cap
 };
 
 // All primary providers use the same projected near plane. Far zero denotes

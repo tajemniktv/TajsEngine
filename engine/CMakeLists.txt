@@ -117,6 +117,7 @@ add_library(tajs_engine STATIC
         scene/document.cpp
         scene/document_validation.cpp
         scene/render_world.cpp
+        scene/sky_bake_queue.cpp
         scene/animation.cpp
         scene/material_variants.cpp
         scene/navigation.cpp

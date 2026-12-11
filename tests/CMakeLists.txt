@@ -51,6 +51,7 @@ add_library(tajs_native_tests OBJECT
     native/graphics/descriptor_publication.cpp
     native/graphics/graphics_runtime_diagnostics.cpp
     native/graphics/resource_lifetimes.cpp
+    native/renderer/atmosphere_view.cpp
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
     native/renderer/capture_report.cpp
@@ -76,6 +77,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp
+    native/renderer/outdoor_sky.cpp
     native/renderer/terrain_rendering.cpp
     native/renderer/texture_sampling.cpp
     native/renderer/textured_scene.cpp
@@ -95,6 +97,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/scene_hierarchy.cpp
     native/scene/scene_publication.cpp
     native/scene/scene_units.cpp
+    native/scene/sky_bake.cpp
     native/scene/terrain_lod.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp

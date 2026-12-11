@@ -157,13 +157,32 @@ automatic slope texturing, erosion and foliage wind remain future work.
 ## Sky workflow
 
 Use **New sky** in the Content browser, then assign it to the Level's Environment
-component using the existing environment asset action. The asset inspector
-exposes air density, aerosol density and directionality, ozone density,
-multiple scattering, observer altitude, ground RGB albedo and bake resolution. Preview images use a neutral default sun;
-the Level's generated image uses its atmosphere sun, including intensity and
-color. Changing this selection or the recipe regenerates the cached HDR
-environment. Every visible directional light contributes its own direct
-illumination independently of the atmosphere selection.
+component using the environment asset action. Select that Environment in the
+Level and enable **Sky clock**. Drag **Hour** to scrub or enter a local civil
+hour directly. Set the Gregorian date, latitude, longitude and UTC offset
+together. Longitude is positive east and world +Z points north. The step
+buttons move five minutes, including across midnight. Enable playback to
+advance the same clock at the chosen minutes per second. Playback previews time
+from the authored starting point. Pausing captures the displayed date and hour
+as an edit, so the same view opens again after saving. The sun and moon use
+approximate ephemerides for scene authoring. [Solar coordinates](https://aa.usno.navy.mil/faq/sun_approx) ·
+[Lunar orbital elements](https://stjarnhimlen.se/comp/ppcomp.html)
+
+When a clock controls the active procedural sky, it drives the effective sun
+and moon directions and illuminance, their shadows, and the HDR environment.
+The selected atmosphere sun supplies the authored directional light identity
+and shadow setting. The clock supplies its own sun when no light is selected.
+Other directional lights retain their authored values. Turn off the clock to
+continue using the selected atmosphere sun directly.
+
+The asset inspector exposes air density, aerosol density and directionality,
+ozone density, observer altitude, ground albedo and bake resolution. The cloud
+controls set coverage, altitude in meters and drift in meters per second. Use
+coverage 0 for clear sky, around 0.5 for broken clouds and 1 for overcast. The
+layer changes both the background and the HDR used to light objects. Its drift
+follows the authored clock across midnight. **Star strength** adjusts visible
+stars. **Night exposure (EV)** adjusts stars, airglow and the night HDR over
+twilight. A sky asset preview uses a fixed daytime sample.
 
 Reusable Compositions have no active-sun selector, so their procedural sky uses
 the first visible directional light in document order, including inherited
@@ -192,35 +211,69 @@ It is not a full angular or spectral transport solution, and accuracy degrades
 for strongly forward-scattering dense aerosols.
 
 Up to three atmospheric table sets are cached. Sun movement, source intensity,
-observer altitude and bake resolution reuse these tables. The resulting HDR is
-still a CPU-baked distant environment; this does not apply aerial perspective
-between the camera and nearby terrain. Clouds, stars, terrain shadows in the
-atmosphere and a spectral model remain future work.
+observer altitude and bake resolution reuse these tables. Clock updates keep
+one background bake in flight and replace any queued request with the latest
+edit. The viewport displays the last complete HDR, discs and direct lights
+together until the next publication. Synchronous captures use the exact
+authored sample. Bake size controls both the cloud detail and the CPU work.
 
-The direct solar disc is deliberately excluded from the environment texture.
-The directional light owns direct sun illumination; putting the same source in
-the HDR environment would also inject it through environment transport. The
-active sun is transformed into the same environment coordinates used by the
-renderer, so its forward-scattering lobe remains aligned when the environment's
-orientation or yaw changes. Rotating an environment can still rotate its horizon.
-
-The generated HDR is shared by ordinary raster ambient lighting, environment
-preview and path transport. Environment strength continues to scale that image.
-No second sky-specific lighting component is introduced.
+Raster and software path camera rays see the solar disc, phase-lit moon and
+stars. The diffuse atmosphere, airglow and cloud layer live in the HDR sampled
+for environment lighting. Solar and lunar direct energy comes from their
+directional lights. The background discs and stars stay out of environment
+sampling, including filtered reflections and secondary path misses. Environment
+strength scales the sky; camera exposure sets the overall displayed exposure.
+Cloud shadows and volumetric clouds are outside the single-layer backdrop.
 
 The atmospheric geometry, Beer–Lambert formulation and transmittance-table
 coordinates follow the public equations documented in
 [Bruneton's atmosphere functions](https://ebruneton.github.io/precomputed_atmospheric_scattering/atmosphere/functions.glsl.html).
 The C++ integration and cache implementation are native to this engine.
 
+### Aerial perspective and low fog
+
+On the active Environment entity, set **Aerial perspective** above zero to
+apply the procedural recipe's Rayleigh and aerosol density to distant geometry.
+Start at 1 for the recipe's density. World Y is altitude above the sky recipe's
+reference observer, and the camera-to-surface segment is limited to 100 km.
+The shader uses the published sky radiance for the airlight source. It uses a
+local exponential density approximation and keeps the existing spherical
+atmosphere for the distant sky.
+
+Set **Fog density** in inverse meters to put haze in valleys. Try 0.02 with
+**Fog base height** at the valley floor, **Fog falloff height** at 10 m, and
+**Fog range** at 500 m. Fog density is uniform below the base, then drops to
+37% one falloff height above it. Range caps the length of the fog column along
+each view ray, including rays that reach the sky. The fog color follows the
+environment light and uses the built-in sky gradient with no assigned texture.
+Zero density disables fog. These Level properties support Undo and save
+independently of the sky recipe.
+
+Raster and software path modes apply both profiles to the camera segment in
+scene-linear space. Their optical depths add before evaluating one combined
+transmittance. Path mode applies the approximation up to the first visible hit
+or medium-scattering event. Secondary and light-connection rays use the
+existing transport. Raster screen-space reflections and refraction reuse the
+haze in already shaded pixels. Terrain-cast atmosphere shadows, curved finite
+segments and spectral transport are outside this approximation.
+
+`RendererAtmosphereViewGpu.MetricOpticalDepth` compares near, valley, and
+elevated surface radiance against an independent numerical integration of the
+two density profiles in raster and software Path Reference. The reference
+isolates view transport using an unlit receiver and the built-in gradient.
+See [outdoor sky validation](../validation/outdoor-sky.md) for the matched
+camera captures, hardware timings and clock editor check.
+
 ## Persistence and validation
 
 `StaticMeshAsset::terrain` and `EnvironmentTextureAsset::sky` are optional and
 backward compatible. Native assets retain both recipe metadata and their normal
-mesh/HDR product. Sky recipe version two stores ozone density and the multiple
-scattering selection. Version-one skies reopen with zero ozone and single
-scattering, so loading old content does not silently enable new effects. New
-skies default to unit ozone density and multiple scattering. Terrain samples use a hashed little-endian float32 bulk file;
+mesh/HDR product. Sky recipe version three stores clouds and night controls.
+Version two stores ozone density and the multiple scattering selection.
+Version-one skies reopen with zero ozone and single scattering. Earlier recipes
+reopen with clear sky and neutral night exposure. The optional clock and
+camera-segment atmosphere settings belong to the Environment in the Level.
+Terrain samples use a hashed little-endian float32 bulk file;
 an empty field is represented explicitly as flat. The recipe is authoritative,
 and native load regenerates the product so it cannot silently disagree with
 editable controls. Immutable asset replacement provides the existing project
@@ -229,8 +282,8 @@ transaction, undo/redo, save, duplicate, rename and reference behavior.
 `assets.procedural_atmosphere` checks an independent analytic ozone-only
 Beer–Lambert/Lambertian reference, nonnegative higher-order contributions,
 linearity in illumination, ground-to-sky bounce, monotonic absorption and finite
-results at the supported density/altitude limits. Native tests also check both
-recipe versions, strict boolean decoding, invalid edit rollback and persistence.
+results at the supported density/altitude limits. Native tests also check older
+recipes, cloud drift, strict decoding, invalid edit rollback and persistence.
 
 `assets.procedural_geometry` verifies analytic plane normals/tangents, grid
 resampling, brush symmetry and rollback, image value semantics, and sky

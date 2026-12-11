@@ -295,7 +295,9 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
-    auto& preview = result.preview.emplace(authored);
+    auto&       preview = result.preview.emplace(authored);
+    auto const* environment = scene::authored_environment(authored);
+    bool const  clock_binds_sun = environment && environment->sky_clock && !result.is_hidden(*authored.index(authored.active_environment));
     for (std::size_t remaining = authored.size(); remaining != 0; --remaining) {
         auto const index = remaining - 1;
         if (result.is_hidden(index)) {
@@ -307,6 +309,12 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
                 preview.active_environment = 0;
             }
             if (id == preview.active_sun) {
+                if (clock_binds_sun) {
+                    // Retain the binding so a hidden authored sun does not become an unbound, generated light.
+                    preview.set<scene::VisibilityComponent>(id, {false});
+                    preview.set<scene::ParentComponent>(id, {});
+                    continue;
+                }
                 preview.active_sun = 0;
             }
             // The visibility mask includes descendants, so no remaining entity loses its parent.
@@ -353,6 +361,9 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
                  section.foliage_owner ? std::nullopt : std::optional{section.primitive});
     }
     for (auto const& light : world.lights) {
+        if (light.entity == 0U) {
+            continue;
+        }
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};
         float                distance = 0.0F;
         if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {

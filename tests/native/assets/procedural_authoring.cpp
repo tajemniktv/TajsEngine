@@ -231,6 +231,19 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const edited = database.find(id)->get<EnvironmentTextureAsset>()->sky;
     require(edited && edited->ozone_density == 2.5F && edited->multiple_scattering,
             "The same sky authoring operations used by the editor must update both new native parameters.");
+    for (auto const& [property, value] :
+         std::array{std::pair{"cloud_coverage", "0.47"}, std::pair{"cloud_height_m", "2.5 km"}, std::pair{"cloud_drift_mps", "-5"},
+                    std::pair{"star_strength", "2.25"}, std::pair{"night_exposure_ev", "1.5"}}) {
+        static_cast<void>(
+            apply_asset_edit(database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = property, .value = value}));
+    }
+    auto const& authored = *database.find(id)->get<EnvironmentTextureAsset>();
+    auto const  reopened = decode_native_asset(encode_native_asset(*database.find(id), directory), directory);
+    auto const& saved = *reopened.get<EnvironmentTextureAsset>();
+    require(saved.sky == authored.sky && saved.encoded == authored.encoded && saved.sky->cloud_coverage == .47F &&
+                saved.sky->cloud_height_m == 2'500.F && saved.sky->cloud_drift_mps == -5.F && saved.sky->star_strength == 2.25F &&
+                saved.sky->night_exposure_ev == 1.5F,
+            "The native sky recipe must reopen with the authored clouds, stars and identical HDR.");
 }
 
 void history_and_reopen(std::filesystem::path const& root) {

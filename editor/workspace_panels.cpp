@@ -1209,8 +1209,75 @@ void Workspace::State::build_details(Item& root, Box b) {
         setting_field("environment.yaw", L"Yaw (°)", number(parts.environment->yaw_degrees));
         setting_field("environment.pitch", L"Pitch (°)", number(parts.environment->pitch_degrees));
         setting_field("environment.roll", L"Roll (°)", number(parts.environment->roll_degrees));
+        if (auto const* texture = asset ? asset->get<assets::EnvironmentTextureAsset>() : nullptr; texture && texture->sky) {
+            setting_field("environment.aerial_strength", L"Aerial perspective", number(parts.environment->aerial_strength));
+        }
+        setting_field("environment.fog_density", L"Fog density (1/m)", number(parts.environment->fog_density_per_m));
+        setting_field("environment.fog_base_height", L"Fog base height (m)", number(parts.environment->fog_base_height_m));
+        setting_field("environment.fog_height_falloff", L"Fog falloff height (m)", number(parts.environment->fog_height_falloff_m));
+        setting_field("environment.fog_range", L"Fog range (m)", number(parts.environment->fog_range_m));
         if (level) {
             activation("environment", L"Active Level environment", L"Set as Level environment", active_environment_entity == entity);
+            auto const* texture = asset ? asset->get<assets::EnvironmentTextureAsset>() : nullptr;
+            auto const& clock = parts.environment->sky_clock;
+            if ((texture && texture->sky) || clock) {
+                auto const edit_clock = [this, entity](std::string key, std::wstring value) {
+                    send_asset({.action = AssetAction::SetEntityProperty,
+                                .property = "environment.clock." + std::move(key),
+                                .value = std::move(value),
+                                .entity = entity});
+                };
+                auto& toggle = button(
+                    list, "details.environment.clock.enabled", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F}, L"Sky clock",
+                    [edit_clock, enabled = clock.has_value()] { edit_clock("enabled", enabled ? L"false" : L"true"); }, true, false,
+                    Role::Toggle, clock ? L"On" : L"Off");
+                style_button(toggle, Icon::None, false, false, true);
+                y += row;
+                if (clock) {
+                    bool const live = active_environment_entity == entity && texture && texture->sky;
+                    auto const date = clock->date;
+                    setting_field("environment.clock.date", clock->playing ? L"Start date" : L"Date",
+                                  std::format(L"{:04}-{:02}-{:02}", date / 10000U, date / 100U % 100U, date % 100U));
+                    auto const hour_title = clock->playing ? L"Start hour (local)" : L"Hour (local)";
+                    label(list, "details.environment.clock.hours.label", {.x = 4.F, .y = y, .width = w * .55F, .height = 24.F}, hour_title);
+                    auto       hour = node("details.environment.clock.hours", Role::TextField,
+                                           {.x = w * .57F, .y = y, .width = w * .41F, .height = 24.F}, hour_title);
+                    auto const view = active_tab() ? active_tab()->view : ViewId{};
+                    controls.bind_numeric(
+                        hour, number(clock->hours), {.minimum = 0, .maximum = std::nextafter(24.F, 0.F), .step = .1},
+                        [edit_clock](std::wstring value) { edit_clock("hours", std::move(value)); },
+                        [this, entity, view, live](std::optional<std::wstring> value) {
+                            if (property_preview && live) {
+                                property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
+                                                                                  .property = "environment.clock.hours",
+                                                                                  .value = std::move(value),
+                                                                                  .entity = entity,
+                                                                                  .view = view})
+                                                       : std::nullopt);
+                            }
+                        });
+                    list.add(std::move(hour));
+                    y += row;
+                    float const step_width = (w - 12.F) * .5F;
+                    button(
+                        list, "details.environment.clock.previous", {.x = 4.F, .y = y, .width = step_width, .height = 24.F}, L"−5 min",
+                        [edit_clock] { edit_clock("step_minutes", L"-5"); }, !clock->playing);
+                    button(
+                        list, "details.environment.clock.next", {.x = step_width + 8.F, .y = y, .width = step_width, .height = 24.F},
+                        L"+5 min", [edit_clock] { edit_clock("step_minutes", L"5"); }, !clock->playing);
+                    y += row;
+                    component_button(
+                        "details.environment.clock.playing", clock->playing ? L"Pause sky clock" : L"Play sky clock",
+                        [edit_clock, playing = clock->playing] { edit_clock("playing", playing ? L"false" : L"true"); },
+                        live || clock->playing);
+                    setting_field("environment.clock.minutes_per_second", L"Minutes per second", number(clock->minutes_per_second));
+                    setting_field("environment.clock.latitude", L"Latitude (°)", number(clock->latitude_degrees));
+                    setting_field("environment.clock.longitude", L"Longitude (° E)", number(clock->longitude_degrees));
+                    setting_field("environment.clock.utc_offset", L"UTC offset (h)", number(clock->utc_offset_hours));
+                    setting_field("environment.clock.sun_lux", L"Sun intensity (lx)", number(clock->sun_lux));
+                    setting_field("environment.clock.moon_lux", L"Full moon intensity (lx)", number(clock->moon_lux));
+                }
+            }
         }
     }
     if (parts.collider && section(5U, L"Collider", "collider")) {

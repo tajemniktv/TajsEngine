@@ -119,12 +119,36 @@ struct LightProperties {
     bool              shadows = true;
 };
 
+struct SkyClock {
+    std::uint32_t date = 20260320U; // Gregorian YYYYMMDD.
+    float         hours = 12.0F;
+    float         latitude_degrees = 35.0F;
+    float         longitude_degrees = 0.0F;
+    float         utc_offset_hours = 0.0F;
+    float         sun_lux = 4.0F;
+    float         moon_lux = 0.1F;
+    float         minutes_per_second = 12.0F;
+    bool          playing = false;
+
+    bool operator==(SkyClock const&) const = default;
+};
+
+// Civil date at local midnight, in days from 1970-01-01. Time changes use the same calendar for steps and playback.
+std::int64_t sky_clock_days(std::uint32_t date);
+SkyClock advance_sky_clock(SkyClock clock, double minutes);
+
 struct Environment {
-    float           strength = 1; // cd/m² per source unit.
-    float           yaw_degrees = 0;
-    assets::AssetId texture;
-    float           pitch_degrees = 0;
-    float           roll_degrees = 0;
+    float                   strength = 1; // cd/m² per source unit.
+    float                   yaw_degrees = 0;
+    assets::AssetId         texture;
+    float                   pitch_degrees = 0;
+    float                   roll_degrees = 0;
+    std::optional<SkyClock> sky_clock{};
+    float                   aerial_strength = 0;
+    float                   fog_density_per_m = 0;
+    float                   fog_base_height_m = 0;
+    float                   fog_height_falloff_m = 12;
+    float                   fog_range_m = 1000;
 
     bool operator==(Environment const&) const = default;
 };

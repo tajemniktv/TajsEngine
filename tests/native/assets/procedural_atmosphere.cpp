@@ -128,6 +128,69 @@ void absorption_monotonicity_and_bounds() {
         require(rejected, "Invalid ozone density must be rejected before table generation.");
     }
 }
+
+void clouds_and_night() {
+    assets::ProceduralSkyParameters sky{.rayleigh_density = 0.F,
+                                        .mie_density = 0.F,
+                                        .ground_albedo = {},
+                                        .width = 64U,
+                                        .height = 32U,
+                                        .ozone_density = 0.F,
+                                        .multiple_scattering = false};
+    assets::ProceduralSkySun        sun{.direction = {0.F, 1.F, 0.F}};
+    assets::ProceduralSkyState      state;
+    auto const                      clear = assets::bake_procedural_sky(sky, sun, state);
+    auto const                      coverage = [](core::LinearImage const& image) {
+        unsigned   count = 0U;
+        auto const half_pixels = static_cast<std::size_t>(image.width) * image.height / 2U;
+        for (std::size_t index = 0; index < half_pixels; ++index) {
+            count += image.pixels[4U * index] > 0.01F ? 1U : 0U;
+        }
+        return count;
+    };
+    sky.cloud_coverage = 0.46F;
+    auto const broken = assets::bake_procedural_sky(sky, sun, state);
+    finite_image(broken);
+    require(coverage(clear) == 0U && coverage(broken) > 102U && coverage(broken) < 922U,
+            "Broken clouds must cover only some of the otherwise clear upper hemisphere.");
+    require(assets::bake_procedural_sky(sky, sun, state).pixels == broken.pixels,
+            "A sky recipe and evaluated time must reproduce the same cloudy environment.");
+    state.elapsed_hours += 1.0;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels != broken.pixels,
+            "Advancing the clock must drift clouds even with a fixed sun.");
+    sky.cloud_drift_mps = 0.F;
+    auto const stationary = assets::bake_procedural_sky(sky, sun, state);
+    state.elapsed_hours += 1.0;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels == stationary.pixels,
+            "Zero drift must keep the same cloud pattern as time advances.");
+    sky.cloud_height_m *= 2.F;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels != stationary.pixels,
+            "Cloud altitude must change the apparent shape of a fixed cloud field.");
+    sky.cloud_coverage = 1.F;
+    auto const overcast = assets::bake_procedural_sky(sky, sun, state);
+    require(coverage(overcast) == 1024U, "Overcast must cover the whole upper hemisphere.");
+    sky.night_exposure_ev = 2.F;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels == overcast.pixels, "Night exposure must preserve the daytime sky.");
+
+    sky.cloud_coverage = 0.F;
+    sky.night_exposure_ev = 0.F;
+    sun.illuminance = 0.F;
+    state.night = 1.F;
+    state.moon = {.direction = {0.F, 1.F, 0.F}, .illuminance = 1.F};
+    auto const night = assets::bake_procedural_sky(sky, sun, state);
+    state.moon.illuminance = 0.F;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels == night.pixels,
+            "A lunar disc must never add a direct source to the environment bake.");
+    sky.star_strength = 0.F;
+    require(assets::bake_procedural_sky(sky, sun, state).pixels == night.pixels && night.pixels[0] > 0.F,
+            "Star visibility must leave the diffuse night background and environment lighting unchanged.");
+    sky.night_exposure_ev = 2.F;
+    auto const brighter_night = assets::bake_procedural_sky(sky, sun, state);
+    require(brighter_night.pixels[0] == 4.F * night.pixels[0], "Two stops of night exposure must quadruple the midnight sky radiance.");
+    require(assets::procedural_night_weight(0.F) == 0.F && assets::procedural_night_weight(-0.15F) > 0.F &&
+                assets::procedural_night_weight(-0.15F) < 1.F && assets::procedural_night_weight(-0.3F) == 1.F,
+            "Night details must fade through twilight rather than switching abruptly at sunset.");
+}
 } // namespace
 
 TEST(AssetsProceduralAtmosphere, Contracts) {
@@ -138,3 +201,5 @@ TEST(AssetsProceduralAtmosphere, Contracts) {
     std::cout << "Analytic ozone transport, higher-order radiometry, ground bounce and atmosphere bounds passed in "
               << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s.\n";
 }
+
+TEST(AssetsProceduralAtmosphere, CloudsAndNight) { clouds_and_night(); }

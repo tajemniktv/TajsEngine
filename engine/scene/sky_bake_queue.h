@@ -1,0 +1,61 @@
+#pragma once
+
+#include "engine/scene/render_world.h"
+
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
+
+namespace tajs::scene {
+struct SkyBakeRequest {
+    assets::AssetId                 texture;
+    EntityId                        environment_entity = 0;
+    std::array<float, 4>            world_to_environment{0, 0, 0, 1};
+    float                           yaw_degrees = 0;
+    assets::ProceduralSkyParameters parameters;
+    assets::ProceduralSkySun        sun;
+    assets::ProceduralSkyState      state;
+    CelestialSky                    celestial;
+
+    bool operator==(SkyBakeRequest const&) const = default;
+};
+
+struct SkyBakePublication {
+    CelestialSky                                     celestial;
+    std::shared_ptr<std::vector<std::uint8_t> const> encoded;
+};
+
+// Driven by one viewport thread. The worker keeps one in-flight bake and one
+// replaceable request. A publication always pairs the HDR with its light state.
+class SkyBakeQueue {
+public:
+    SkyBakePublication resolve(SkyBakeRequest request);
+    [[nodiscard]] bool ready() const;
+    [[nodiscard]] bool pending() const;
+    void seed_from(SkyBakeQueue const& source);
+    void reset();
+
+private:
+    struct Job {
+        std::uint64_t  serial;
+        SkyBakeRequest request;
+    };
+
+    struct Completed {
+        Job                                              job;
+        std::shared_ptr<std::vector<std::uint8_t> const> encoded;
+        std::exception_ptr                               error{};
+    };
+
+    void work(std::stop_token stop);
+
+    mutable std::mutex          mutex_;
+    std::condition_variable_any wake_;
+    std::optional<Job>          pending_, running_;
+    std::optional<Completed>    complete_, published_;
+    std::uint64_t               serial_ = 0;
+    std::uint64_t               discard_through_ = 0;
+    std::jthread                worker_;
+};
+} // namespace tajs::scene

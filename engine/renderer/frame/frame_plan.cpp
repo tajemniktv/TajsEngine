@@ -435,7 +435,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         }
     }
     if (plan.composite_radiance) {
-        auto const inputs = Product::Lighting | (plan.composite_reflections ? Product::Reflections : Product::None);
+        auto const inputs = Product::Lighting | (plan.composite_reflections ? Product::Reflections | Product::CameraDepth : Product::None);
         schedule(plan, Stage::Composition, inputs,
                  Product::CompositedRadiance | (availability.has_view_layers ? Product::OpaqueRadiance : Product::None));
         if (availability.has_view_layers) {

@@ -5,7 +5,6 @@
 namespace tajs::renderer {
 using namespace DirectX;
 
-namespace {
 XMFLOAT3 photometric_rgb(XMFLOAT3 const& color, float const magnitude) {
     // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
     // authored lux or candela does not change when the emitter is tinted.
@@ -18,8 +17,6 @@ XMFLOAT3 photometric_rgb(XMFLOAT3 const& color, float const magnitude) {
     float const    scale = magnitude / luminance;
     return {hue.x * scale, hue.y * scale, hue.z * scale};
 }
-} // namespace
-
 std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world) {
     std::vector<AnalyticLight> lights;
     lights.reserve(world.lights.size());

@@ -1,0 +1,130 @@
+#include "tests/support/environment.h"
+#include "engine/scene/authoring.h"
+#include "engine/scene/native_level.h"
+#include "engine/scene/sky_bake_queue.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <thread>
+
+namespace {
+using namespace tajs;
+using test::require;
+using Clock = std::chrono::steady_clock;
+
+double milliseconds(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
+
+scene::SkyBakeRequest request(float hour) {
+    auto const celestial = scene::evaluate_sky_clock({.hours = hour});
+    auto       moon = celestial.moon;
+    moon.illuminance = celestial.moon_direct_illuminance;
+    return {.texture = {},
+            .parameters = {.cloud_coverage = .52F},
+            .sun = celestial.sun,
+            .state = {.moon = moon,
+                      .elapsed_hours = celestial.elapsed_hours,
+                      .night = assets::procedural_night_weight(celestial.sun.direction[1])},
+            .celestial = celestial};
+}
+
+scene::SkyBakePublication settle(scene::SkyBakeQueue& queue, scene::SkyBakeRequest const& wanted) {
+    auto const deadline = Clock::now() + std::chrono::seconds(12);
+    while (Clock::now() < deadline) {
+        auto result = queue.resolve(wanted);
+        if (result.celestial == wanted.celestial) {
+            return result;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    throw std::runtime_error("The final queued clock request did not publish.");
+}
+} // namespace
+
+TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
+    scene::SkyBakeQueue queue;
+    auto const          initial = request(12.F);
+    auto const          midday = queue.resolve(initial);
+    require(midday.encoded && midday.celestial == initial.celestial, "The seed sky and its directional light must agree.");
+    auto const start = Clock::now();
+    for (int step = 0; step < 48; ++step) {
+        auto const current = queue.resolve(request(12.F + static_cast<float>(step + 1) / 8.F));
+        require(current.encoded != nullptr, "Scrubbing must always retain a complete environment publication.");
+    }
+    auto const submit_ms = milliseconds(start);
+    auto const latest = request(18.F);
+    auto const dusk = settle(queue, latest);
+    require(dusk.encoded && dusk.celestial == latest.celestial && dusk.encoded != midday.encoded &&
+                *dusk.encoded == *assets::procedural_sky_environment(latest.parameters, latest.sun, latest.state),
+            "The last scrub must publish the exact synchronous bake and the paired directional light.");
+    auto const settle_ms = milliseconds(start);
+    static_cast<void>(queue.resolve(request(8.F)));
+    auto const reverted = queue.resolve(latest);
+    require(!queue.pending() && reverted.encoded == dusk.encoded,
+            "Scrubbing back to the displayed state must retire the obsolete request.");
+    std::cout << "48 warm requests submitted in " << submit_ms << " ms, final publication in " << settle_ms << " ms\n";
+}
+
+TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {
+    auto const dawn = scene::evaluate_sky_clock({.hours = 6.F});
+    auto const noon = scene::evaluate_sky_clock({.hours = 12.F});
+    auto const dusk = scene::evaluate_sky_clock({.hours = 18.F});
+    auto const midnight = scene::evaluate_sky_clock({.hours = 0.F});
+    require(dawn.sun.direction[0] > .99F && dusk.sun.direction[0] < -.99F && noon.sun.direction[1] > .8F &&
+                midnight.sun.direction[1] < -.8F && midnight.sun_direct_illuminance == 0.F,
+            "Equinox day must rise east, set west, and extinguish direct sunlight at midnight.");
+    auto const utc_noon = scene::evaluate_sky_clock({.hours = 13.F, .utc_offset_hours = 1.F});
+    require(utc_noon.sun == noon.sun && utc_noon.moon == noon.moon, "Equivalent civil hours and UTC offsets must evaluate the same sky.");
+    // USNO Dates of Primary Phases of the Moon, 2026 Apr 2 02:12 and Apr 17 11:52 UTC.
+    // https://aa.usno.navy.mil/calculated/moon/phases?year=2026
+    auto const full = scene::evaluate_sky_clock({.date = 20260402U, .hours = 2.2F});
+    auto const new_moon = scene::evaluate_sky_clock({.date = 20260417U, .hours = 11.F + 52.F / 60.F});
+    require(full.moon_phase > .98F && new_moon.moon_phase < .02F && full.moon_direct_illuminance > new_moon.moon_direct_illuminance,
+            "Independent lunar phase dates must match the illumination of the simulated moon.");
+
+    scene::SkyClock const before_midnight{.date = 20240229U, .hours = 23.9375F};
+    auto const            next = scene::advance_sky_clock(before_midnight, 7.5);
+    require(next.date == 20240301U && next.hours == .0625F && scene::advance_sky_clock(next, -7.5) == before_midnight &&
+                scene::evaluate_sky_clock(next).elapsed_hours - scene::evaluate_sky_clock(before_midnight).elapsed_hours == .125,
+            "Leap-day stepping and playback must preserve continuous cloud time across midnight.");
+
+    assets::AssetDatabase                 assets;
+    assets::ProceduralSkyParameters const recipe{.width = 32U, .height = 16U, .multiple_scattering = false};
+    auto const sky = assets.create("Clock test sky",
+                                   assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
+    auto       level = scene::create_default_level({});
+    auto const environment = scene::create_entity(level, assets, scene::EntityTemplate::Environment, {});
+    auto const lamp = scene::create_entity(level, assets, scene::EntityTemplate::DirectionalLight, {});
+    scene::assign_entity_environment_texture(level, assets, environment, sky);
+    level.active_environment = environment;
+    auto const lamp_light = [](auto const& world, scene::EntityId id) -> scene::EvaluatedLightProperties const& {
+        auto const light = std::ranges::find(world.lights, id, &scene::EvaluatedLight::entity);
+        require(light != world.lights.end(), "The authored directional must remain in the render world.");
+        return light->properties;
+    };
+    auto const manual = scene::extract_render_world(level, assets);
+    scene::apply_property_edit(level, {environment, "environment.clock.enabled", "true"});
+    scene::apply_property_edit(level, {environment, "environment.clock.date", "2026-04-02"});
+    scene::apply_property_edit(level, {environment, "environment.clock.hours", "12"});
+    auto const  encoded = scene::encode_native_level({assets::new_asset_id(), "Clock test", 1U, level});
+    auto        reopened = scene::decode_native_level(encoded).document;
+    auto const  expected = scene::extract_render_world(level, assets);
+    auto const  restored = scene::extract_render_world(reopened, assets);
+    auto const& sun = lamp_light(restored, level.active_sun);
+    auto const& old_lamp = lamp_light(manual, lamp);
+    auto const& new_lamp = lamp_light(restored, lamp);
+    require(restored.environment.celestial && expected.environment.celestial == restored.environment.celestial &&
+                *expected.environment.encoded == *restored.environment.encoded &&
+                sun.direction.y == restored.environment.celestial->sun.direction[1] &&
+                sun.intensity == restored.environment.celestial->sun_direct_illuminance && old_lamp.direction.x == new_lamp.direction.x &&
+                old_lamp.direction.y == new_lamp.direction.y && old_lamp.direction.z == new_lamp.direction.z &&
+                old_lamp.intensity == new_lamp.intensity,
+            "Reopen must restore the exact sky and selected sun state while preserving other authored directionals.");
+    scene::apply_property_edit(reopened, {level.active_sun, "visibility.visible", "false"});
+    auto const hidden_sun = scene::extract_render_world(reopened, assets);
+    require(hidden_sun.environment.celestial == restored.environment.celestial &&
+                !std::ranges::contains(hidden_sun.lights, level.active_sun, &scene::EvaluatedLight::entity) &&
+                hidden_sun.lights.size() + 1U == restored.lights.size(),
+            "A hidden bound sun must keep the sky authored without replacing the disabled light with a synthetic sun.");
+}

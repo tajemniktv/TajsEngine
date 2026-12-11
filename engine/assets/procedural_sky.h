@@ -16,6 +16,11 @@ struct ProceduralSkyParameters {
     unsigned              height = 128U;
     float                 ozone_density = 1.0F;
     bool                  multiple_scattering = true;
+    float                 cloud_coverage = 0.0F;
+    float                 cloud_height_m = 2'200.0F;
+    float                 cloud_drift_mps = 8.0F;
+    float                 star_strength = 1.0F;
+    float                 night_exposure_ev = 0.0F;
 
     bool operator==(ProceduralSkyParameters const&) const = default;
 };
@@ -28,12 +33,22 @@ struct ProceduralSkySun {
     bool operator==(ProceduralSkySun const&) const = default;
 };
 
+struct ProceduralSkyState {
+    ProceduralSkySun moon{.illuminance = 0.0F};
+    double           elapsed_hours = 12.0;
+    float            night = 0.0F;
+
+    bool operator==(ProceduralSkyState const&) const = default;
+};
+
 void validate_procedural_sky(ProceduralSkyParameters const& parameters);
-// RGB Rayleigh/Mie scattering, ozone absorption, and optional isotropic
-// higher-order scattering above spherical ground. The direct solar disc is
-// excluded: the scene sun owns it. This bakes a distant environment, not fog
-// between the camera and nearby surfaces.
-core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun = {});
+float procedural_night_weight(float sun_altitude_sine);
+float procedural_cloud_drift(float speed_mps, double elapsed_hours);
+// Distant environment transport includes atmospheric scattering and clouds.
+// The camera shader adds the visible discs and stars separately.
+core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun = {},
+                                      ProceduralSkyState const& state = {});
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
-                                                                            ProceduralSkySun const&        sun = {});
+                                                                            ProceduralSkySun const&        sun = {},
+                                                                            ProceduralSkyState const&      state = {});
 } // namespace tajs::assets
