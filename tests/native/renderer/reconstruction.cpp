@@ -1,6 +1,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -48,6 +49,45 @@ void verify_reflections(renderer::Renderer& renderer) {
     const auto hybrid = capture();
     require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24,
             "Only the world-ray fallback should see the emitter behind the camera.");
+
+    document.environment.strength = 0;
+    document.environment.atmosphere.fog_base_height_m = 2;
+    document.environment.atmosphere.fog_range_m = 1;
+    auto const reflection_signal = [&](bool use_hybrid, float fog_density) {
+        document.environment.atmosphere.fog_density_per_m = fog_density;
+        test::publish(renderer, document, true);
+        renderer::FrameOptions lighting{.ambient_occlusion = false, .hybrid_reflections = use_hybrid};
+        renderer.draw(document.camera, lighting);
+        auto const base = renderer.capture_linear();
+        lighting.screen_reflections = true;
+        renderer.draw(document.camera, lighting);
+        auto const composited = renderer.capture_linear();
+        float      brightest = 0;
+        for (unsigned y = height / 2 - 4; y <= height / 2 + 4; ++y) {
+            for (unsigned x = width / 2 - 4; x <= width / 2 + 4; ++x) {
+                auto const red = (y * width + x) * 4;
+                brightest = std::max(brightest, composited.pixels[red] - base.pixels[red]);
+            }
+        }
+        return brightest;
+    };
+    constexpr float density = 0.5F;
+    auto const      check_atmosphere = [&](bool use_hybrid) {
+        auto const clear = reflection_signal(use_hybrid, 0);
+        require(clear > 0.05F, "The selected reflection provider must see the red emitter.");
+        // The entire 1 m fog column lies below the 2 m base for all rays.
+        // Zero environment strength removes airlight from the measurement.
+        EXPECT_NEAR(reflection_signal(use_hybrid, density), clear * std::exp(-density), 0.002F)
+            << (use_hybrid ? "World fallback camera extinction" : "Screen hit's existing camera extinction");
+    };
+    check_atmosphere(true);
+
+    // Tilt the mirror toward an off-axis emitter that is also visible onscreen.
+    DirectX::XMStoreFloat4x4(&document.sections[0].transform, DirectX::XMMatrixScaling(4, 3, 0.1F) * DirectX::XMMatrixRotationY(-0.464F));
+    test::set_scale(document.sections[1], {1, 2, 1});
+    test::set_translation(document.sections[1], {2.2F, 0, -1.5F});
+    check_atmosphere(false);
+
     document.sections.pop_back();
     test::publish(renderer, document, true);
     require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");

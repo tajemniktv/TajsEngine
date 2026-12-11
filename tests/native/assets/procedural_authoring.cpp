@@ -182,15 +182,25 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const directory = std::filesystem::absolute(root) / ("sky-codec-" + asset_id_string(new_asset_id()));
     std::filesystem::create_directories(directory);
     AssetDatabase           database;
-    ProceduralSkyParameters recipe{.width = 16U, .height = 8U, .ozone_density = 1.7F, .multiple_scattering = false};
+    ProceduralSkyParameters recipe{.width = 16U,
+                                   .height = 8U,
+                                   .ozone_density = 1.7F,
+                                   .multiple_scattering = false,
+                                   .cloud_coverage = 0.0F,
+                                   .cloud_height_m = 2'200.0F,
+                                   .cloud_drift_mps = 8.0F,
+                                   .star_strength = 1.0F,
+                                   .night_exposure_ev = 0.0F};
     auto const              id =
         database.create("Atmosphere recipe", EnvironmentTextureAsset{.encoded = *procedural_sky_environment(recipe), .sky = recipe});
     auto const encoded = encode_native_asset(*database.find(id), directory);
     auto const restored = decode_native_asset(encoded, directory);
     require(restored.get<EnvironmentTextureAsset>()->sky == recipe,
-            "Native version-two skies must retain explicit ozone density and scattering selection.");
+            "Version-two skies must retain their atmosphere and historical cloud and night defaults.");
     auto  legacy = nlohmann::json::parse(encoded);
     auto& legacy_recipe = legacy["payload"]["sky"];
+    require(legacy_recipe["version"] == 2U && !legacy_recipe.contains("cloud_coverage") && !legacy_recipe.contains("star_strength"),
+            "Historical cloud and night defaults must fit the version-two encoding.");
     legacy_recipe["version"] = 1U;
     legacy_recipe.erase("ozone_density");
     legacy_recipe.erase("multiple_scattering");
@@ -199,7 +209,7 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     recipe.ozone_density = 0.F;
     recipe.multiple_scattering = false;
     require(old_sky.sky == recipe && old_sky.encoded == *procedural_sky_environment(recipe),
-            "Version-one recipes must reopen without silently enabling newly added ozone or higher scattering orders.");
+            "Version-one skies must retain their historical defaults for newer atmosphere, cloud and night fields.");
     auto const rejects = [](auto&& operation) {
         try {
             operation();
@@ -231,9 +241,16 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const edited = database.find(id)->get<EnvironmentTextureAsset>()->sky;
     require(edited && edited->ozone_density == 2.5F && edited->multiple_scattering,
             "The same sky authoring operations used by the editor must update both new native parameters.");
-    for (auto const& [property, value] :
-         std::array{std::pair{"cloud_coverage", "0.47"}, std::pair{"cloud_height_m", "2.5 km"}, std::pair{"cloud_drift_mps", "-5"},
-                    std::pair{"star_strength", "2.25"}, std::pair{"night_exposure_ev", "1.5"}}) {
+    auto const old_hdr = database.find(id)->get<EnvironmentTextureAsset>()->encoded;
+    auto const star_edit = apply_asset_edit(
+        database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = "star_strength", .value = "2.25"});
+    auto const& star_asset = *database.find(id)->get<EnvironmentTextureAsset>();
+    auto const  star_recipe = nlohmann::json::parse(encode_native_asset(*database.find(id), directory))["payload"]["sky"];
+    require(star_edit.changed && star_edit.affects_world && star_asset.sky->star_strength == 2.25F && star_asset.encoded == old_hdr &&
+                star_recipe["version"] == 3U && star_recipe["star_strength"] == 2.25F,
+            "A star-only edit needs the version-three recipe and a live world refresh while preserving the original HDR.");
+    for (auto const& [property, value] : std::array{std::pair{"cloud_coverage", "0.47"}, std::pair{"cloud_height_m", "2.5 km"},
+                                                    std::pair{"cloud_drift_mps", "-5"}, std::pair{"night_exposure_ev", "1.5"}}) {
         static_cast<void>(
             apply_asset_edit(database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = property, .value = value}));
     }

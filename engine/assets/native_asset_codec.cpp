@@ -552,22 +552,26 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
     return source;
 }
 
+// Versions one and two omitted these fields. Their on-disk meaning stays
+// fixed when the defaults for newly created skies change.
+constexpr ProceduralSkyParameters pre_v3_sky{
+    .cloud_coverage = 0.0F, .cloud_height_m = 2'200.0F, .cloud_drift_mps = 8.0F, .star_strength = 1.0F, .night_exposure_ev = 0.0F};
+
 Json write_sky(ProceduralSkyParameters const& sky) {
     validate_procedural_sky(sky);
-    Json                          recipe{{"version", 2U},
-                                         {"rayleigh_density", sky.rayleigh_density},
-                                         {"mie_density", sky.mie_density},
-                                         {"mie_anisotropy", sky.mie_anisotropy},
-                                         {"observer_altitude_m", sky.observer_altitude_m},
-                                         {"ground_albedo", sky.ground_albedo},
-                                         {"ozone_density", sky.ozone_density},
-                                         {"multiple_scattering", sky.multiple_scattering},
-                                         {"width", sky.width},
-                                         {"height", sky.height}};
-    ProceduralSkyParameters const defaults;
-    if (sky.cloud_coverage != defaults.cloud_coverage || sky.cloud_height_m != defaults.cloud_height_m ||
-        sky.cloud_drift_mps != defaults.cloud_drift_mps || sky.star_strength != defaults.star_strength ||
-        sky.night_exposure_ev != defaults.night_exposure_ev) {
+    Json recipe{{"version", 2U},
+                {"rayleigh_density", sky.rayleigh_density},
+                {"mie_density", sky.mie_density},
+                {"mie_anisotropy", sky.mie_anisotropy},
+                {"observer_altitude_m", sky.observer_altitude_m},
+                {"ground_albedo", sky.ground_albedo},
+                {"ozone_density", sky.ozone_density},
+                {"multiple_scattering", sky.multiple_scattering},
+                {"width", sky.width},
+                {"height", sky.height}};
+    if (sky.cloud_coverage != pre_v3_sky.cloud_coverage || sky.cloud_height_m != pre_v3_sky.cloud_height_m ||
+        sky.cloud_drift_mps != pre_v3_sky.cloud_drift_mps || sky.star_strength != pre_v3_sky.star_strength ||
+        sky.night_exposure_ev != pre_v3_sky.night_exposure_ev) {
         recipe["version"] = 3U;
         recipe["cloud_coverage"] = sky.cloud_coverage;
         recipe["cloud_height_m"] = sky.cloud_height_m;
@@ -591,7 +595,12 @@ ProceduralSkyParameters read_sky(Json const& recipe) {
                                    .width = static_cast<unsigned>(read_unsigned(recipe.at("width"), 1024U)),
                                    .height = static_cast<unsigned>(read_unsigned(recipe.at("height"), 512U)),
                                    .ozone_density = version >= 2U ? read_number(recipe.at("ozone_density")) : 0.F,
-                                   .multiple_scattering = version >= 2U ? recipe.at("multiple_scattering").get<bool>() : false};
+                                   .multiple_scattering = version >= 2U ? recipe.at("multiple_scattering").get<bool>() : false,
+                                   .cloud_coverage = pre_v3_sky.cloud_coverage,
+                                   .cloud_height_m = pre_v3_sky.cloud_height_m,
+                                   .cloud_drift_mps = pre_v3_sky.cloud_drift_mps,
+                                   .star_strength = pre_v3_sky.star_strength,
+                                   .night_exposure_ev = pre_v3_sky.night_exposure_ev};
     if (version >= 3U) {
         result.cloud_coverage = read_number(recipe.at("cloud_coverage"));
         result.cloud_height_m = read_number(recipe.at("cloud_height_m"));

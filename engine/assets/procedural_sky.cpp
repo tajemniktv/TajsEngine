@@ -339,6 +339,11 @@ void validate_procedural_sky(ProceduralSkyParameters const& parameters) {
     }
 }
 
+ProceduralSkyParameters procedural_sky_bake_key(ProceduralSkyParameters parameters) {
+    parameters.star_strength = 0.0F;
+    return parameters;
+}
+
 float procedural_night_weight(float sun_altitude_sine) { return static_cast<float>(smooth_unit((-0.08 - sun_altitude_sine) / 0.18)); }
 
 float procedural_cloud_drift(float speed_mps, double elapsed_hours) {
@@ -432,8 +437,10 @@ core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters,
 
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
                                                                             ProceduralSkySun const& sun, ProceduralSkyState const& state) {
+    validate_procedural_sky(parameters);
+    auto const key = procedural_sky_bake_key(parameters);
     struct CachedSky {
-        ProceduralSkyParameters                        parameters;
+        ProceduralSkyParameters                        key;
         ProceduralSkySun                               sun;
         ProceduralSkyState                             state;
         std::weak_ptr<std::vector<std::uint8_t> const> image;
@@ -444,7 +451,7 @@ std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(Proc
         std::lock_guard lock(mutex);
         std::erase_if(cache, [](auto const& item) { return item.image.expired(); });
         for (auto const& item : cache) {
-            if (item.parameters == parameters && item.sun == sun && item.state == state) {
+            if (item.key == key && item.sun == sun && item.state == state) {
                 if (auto image = item.image.lock()) {
                     return image;
                 }
@@ -454,7 +461,7 @@ std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(Proc
     auto image =
         std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(bake_procedural_sky(parameters, sun, state)));
     std::lock_guard lock(mutex);
-    cache.push_back({.parameters = parameters, .sun = sun, .state = state, .image = image});
+    cache.push_back({.key = key, .sun = sun, .state = state, .image = image});
     return image;
 }
 } // namespace tajs::assets

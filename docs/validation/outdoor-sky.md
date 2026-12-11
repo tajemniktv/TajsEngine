@@ -3,7 +3,7 @@
 The December 11, 2026 run for [the outdoor sky milestone](https://github.com/tajemniktv/TajsEngine/issues/218)
 used the Windows Development build, an AMD Radeon RX 5700 XT (driver
 32.0.21045.29003) and D3D12 API validation. The fixture follows the outdoor
-authoring checks in [TajsGodot's Sky3D scene test](https://github.com/tajemniktv/TajsGodot/blob/main/engine-tests/lab/verify_sky_3d.gd).
+authoring checks in [TajsGodot's Sky3D scene test](https://github.com/tajemniktv/TajsGodot/blob/ff89289d3026afcfc294c75ba6ae21bc091196a0/engine-tests/lab/verify_sky_3d.gd).
 The measurements below are from TajsEngine.
 
 ```powershell
@@ -51,6 +51,11 @@ The native editor workflow checks that two drag samples render before release,
 that one Undo reverses the scrub, and that pause, a step across midnight, and
 reopening preserve the authored clock. The authoring and rendering cases also
 reopen the Level and the native sky recipe.
+
+Graph schema 4 now carries optional Environment fields for the clock, aerial
+perspective and fog. Earlier builds reject those fields when present. New
+builds reopen older files with their manual sky and disabled finite-segment
+effects.
 
 The capture directory contains the PNGs and a native `Outdoor.tproject` for
 the same fixture. The editor workflow retains a separate project, UI event

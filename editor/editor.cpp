@@ -1295,6 +1295,10 @@ private:
         try {
             viewport.tick_animation(graphics_, level_document(), *project_.session().database(), level_view(), elapsed);
             record_animation(viewport.animation_playback(), elapsed);
+            bool const finished = viewport.sky_clock_finished();
+            if (std::exchange(level_view().sky_clock_finished, finished) != finished) {
+                sync_inspector();
+            }
         } catch (std::exception const& error) {
             viewport.publication_failed();
             context_workspace().set_status(L"Animation: " + wide(error.what()));

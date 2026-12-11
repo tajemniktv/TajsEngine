@@ -44,6 +44,7 @@ public:
     void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     [[nodiscard]] scene::CelestialSky const* displayed_sky_clock(scene::EntityId entity) const;
+    [[nodiscard]] bool sky_clock_finished() const;
     [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::LevelDocument const& document) const;
     scene::SkyBakeQueue& sky_preview_queue() { return *sky_preview_bake_; }
     void begin_sky_preview();
@@ -100,6 +101,7 @@ private:
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
                  std::unique_ptr<renderer::Renderer> replacement = {});
     void sync_sky_clock(scene::LevelDocument const& document, assets::AssetDatabase const& database);
+    [[nodiscard]] bool sky_clock_playing() const;
     scene::RenderWorldSnapshot extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database);
 
     std::unique_ptr<renderer::Renderer>  renderer_;

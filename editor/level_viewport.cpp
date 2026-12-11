@@ -91,6 +91,9 @@ void LevelViewport::sync_sky_clock(scene::LevelDocument const& document, assets:
     }
     clock_entity_ = document.active_environment;
     authored_clock_ = playback_clock_ = clock;
+    if (playback_clock_ && playback_clock_->playing) {
+        playback_clock_ = scene::advance_sky_clock(*playback_clock_, 0.0);
+    }
     playback_minutes_ = 0.0;
     playback_sample_elapsed_ = 0.F;
 }
@@ -103,6 +106,14 @@ scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::LevelDocumen
 scene::CelestialSky const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
     return entity == clock_entity_ && world_.environment.celestial ? &*world_.environment.celestial : nullptr;
 }
+
+bool LevelViewport::sky_clock_finished() const {
+    auto const* displayed = displayed_sky_clock(clock_entity_);
+    return authored_clock_ && authored_clock_->playing && playback_clock_ && !playback_clock_->playing && displayed &&
+           displayed->date == playback_clock_->date && displayed->hours == playback_clock_->hours;
+}
+
+bool LevelViewport::sky_clock_playing() const { return playback_clock_ && playback_clock_->playing && world_.environment.celestial; }
 
 std::optional<scene::SkyClock> LevelViewport::edit_preview_clock(scene::LevelDocument const& document) const {
     auto const* displayed = displayed_sky_clock(document.active_environment);
@@ -176,7 +187,7 @@ void LevelViewport::tick_animation(graphics::Device const& device, scene::LevelD
         return;
     }
     animation_pending_ |= animation_.advance(elapsed);
-    if (authored_clock_ && authored_clock_->playing && world_.environment.celestial) {
+    if (sky_clock_playing()) {
         playback_minutes_ += static_cast<double>(elapsed) * authored_clock_->minutes_per_second;
         playback_sample_elapsed_ += elapsed;
         constexpr float sample_period = 0.125F;
@@ -250,8 +261,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
                                       (frame_.temporal_antialiasing || frame_.fsr_quality != 0U) && renderer_->temporal_pending();
     bool const     scene_pending =
         !ready || changed || animation_pending_ || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
-    bool const sky_updates = sky_bake_->pending() || sky_preview_bake_->pending() ||
-                             (authored_clock_ && authored_clock_->playing && world_.environment.celestial);
+    bool const sky_updates = sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
     auto       pipelines = renderer::PipelinePreparation{};

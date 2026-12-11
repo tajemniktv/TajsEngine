@@ -164,7 +164,9 @@ together. Longitude is positive east and world +Z points north. The step
 buttons move five minutes, including across midnight. Enable playback to
 advance the same clock at the chosen minutes per second. Playback previews time
 from the authored starting point. Pausing captures the displayed date and hour
-as an edit, so the same view opens again after saving. The sun and moon use
+as an edit, so the same view opens again after saving. Playback stops at the
+end of 2100 and preserves its authored starting point. **Use final clock time**
+saves the displayed endpoint as a paused clock edit. The sun and moon use
 approximate ephemerides for scene authoring. [Solar coordinates](https://aa.usno.navy.mil/faq/sun_approx) ·
 [Lunar orbital elements](https://stjarnhimlen.se/comp/ppcomp.html)
 
@@ -180,9 +182,10 @@ ozone density, observer altitude, ground albedo and bake resolution. The cloud
 controls set coverage, altitude in meters and drift in meters per second. Use
 coverage 0 for clear sky, around 0.5 for broken clouds and 1 for overcast. The
 layer changes both the background and the HDR used to light objects. Its drift
-follows the authored clock across midnight. **Star strength** adjusts visible
-stars. **Night exposure (EV)** adjusts stars, airglow and the night HDR over
-twilight. A sky asset preview uses a fixed daytime sample.
+follows the authored clock across midnight. **Star intensity** adjusts the
+visible stars without rebuilding the HDR. **Night exposure (EV)** adjusts
+stars, airglow and the night HDR over twilight. A sky asset preview uses a
+fixed daytime sample.
 
 Reusable Compositions have no active-sun selector, so their procedural sky uses
 the first visible directional light in document order, including inherited
@@ -223,6 +226,8 @@ for environment lighting. Solar and lunar direct energy comes from their
 directional lights. The background discs and stars stay out of environment
 sampling, including filtered reflections and secondary path misses. Environment
 strength scales the sky; camera exposure sets the overall displayed exposure.
+The visible solar disc divides its direct illuminance by the small disc's
+solid angle in steradians to approximate its scene-linear radiance.
 Cloud shadows and volumetric clouds are outside the single-layer backdrop.
 
 The atmospheric geometry, Beer–Lambert formulation and transmittance-table
@@ -254,9 +259,10 @@ scene-linear space. Their optical depths add before evaluating one combined
 transmittance. Path mode applies the approximation up to the first visible hit
 or medium-scattering event. Secondary and light-connection rays use the
 existing transport. Raster screen-space reflections and refraction reuse the
-haze in already shaded pixels. A refractive surface's own radiance is
-attenuated along its camera segment. Terrain-cast atmosphere shadows, curved
-finite segments and spectral transport are outside this approximation.
+haze in already shaded pixels. Hybrid world-ray reflection samples and a
+refractive surface's own radiance receive extinction along the camera-to-surface
+segment. Terrain-cast atmosphere shadows, curved finite segments and spectral
+transport are outside this approximation.
 
 `RendererAtmosphereViewGpu.MetricOpticalDepth` compares near, valley, and
 elevated surface radiance against an independent numerical integration of the

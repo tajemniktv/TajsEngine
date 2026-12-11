@@ -134,8 +134,9 @@ struct SkyClock {
 };
 
 // Civil date at local midnight, in days from 1970-01-01. Time changes use the same calendar for steps and playback.
-std::int64_t sky_clock_days(std::uint32_t date);
-SkyClock advance_sky_clock(SkyClock clock, double minutes);
+[[nodiscard]] std::int64_t sky_clock_days(std::uint32_t date);
+// The returned playback state stops at the upper calendar limit.
+[[nodiscard]] SkyClock advance_sky_clock(SkyClock clock, double minutes);
 
 struct Environment {
     float                   strength = 1; // cd/m² per source unit.

@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <iostream>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace tajs;
@@ -43,14 +46,49 @@ scene::SkyBakePublication settle(scene::SkyBakeQueue& queue, scene::SkyBakeReque
 } // namespace
 
 TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
-    scene::SkyBakeQueue queue;
-    auto const          initial = request(12.F);
-    auto const          midday = queue.resolve(initial);
+    constexpr float          first_scrub_hour = 12.125F;
+    std::promise<void>       first_bake_started;
+    std::shared_future<void> first_bake_can_finish;
+    std::mutex               observation_mutex;
+    std::vector<float>       baked_hours;
+    scene::SkyBakeQueue      queue([&](scene::SkyBakeRequest const& sample) {
+        {
+            std::lock_guard lock(observation_mutex);
+            baked_hours.push_back(sample.celestial.hours);
+        }
+        if (sample.celestial.hours == first_scrub_hour) {
+            first_bake_started.set_value();
+            require(first_bake_can_finish.wait_for(std::chrono::seconds(12)) == std::future_status::ready,
+                    "The test did not release its first background bake.");
+        }
+        return assets::procedural_sky_environment(sample.parameters, sample.sun, sample.state);
+    });
+    auto const               initial = request(12.F);
+    auto const               midday = queue.resolve(initial);
     require(midday.encoded && midday.celestial == initial.celestial, "The seed sky and its directional light must agree.");
+    auto stars = initial;
+    stars.parameters.star_strength = 2.F;
+    auto const stars_publication = queue.resolve(stars);
+    {
+        std::lock_guard lock(observation_mutex);
+        require(stars_publication.encoded == midday.encoded && baked_hours == std::vector{12.F} && !queue.pending(),
+                "A camera-only star edit must keep the published HDR without requesting another bake.");
+    }
     auto const start = Clock::now();
-    for (int step = 0; step < 48; ++step) {
-        auto const current = queue.resolve(request(12.F + static_cast<float>(step + 1) / 8.F));
-        require(current.encoded != nullptr, "Scrubbing must always retain a complete environment publication.");
+    {
+        // Destroying the promise also unblocks the worker if a check throws.
+        std::promise<void> release_first_bake;
+        first_bake_can_finish = release_first_bake.get_future().share();
+        auto const worker_started = first_bake_started.get_future();
+        auto const first = queue.resolve(request(first_scrub_hour));
+        require(first.encoded == midday.encoded && worker_started.wait_for(std::chrono::seconds(12)) == std::future_status::ready,
+                "A live edit must start a background bake and keep the last complete publication.");
+        for (int step = 2; step <= 48; ++step) {
+            auto const current = queue.resolve(request(12.F + static_cast<float>(step) / 8.F));
+            require(current.encoded == midday.encoded && current.celestial == midday.celestial,
+                    "Scrubbing must retain the paired HDR and light state while its current bake is in flight.");
+        }
+        release_first_bake.set_value();
     }
     auto const submit_ms = milliseconds(start);
     auto const latest = request(18.F);
@@ -58,6 +96,11 @@ TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
     require(dusk.encoded && dusk.celestial == latest.celestial && dusk.encoded != midday.encoded &&
                 *dusk.encoded == *assets::procedural_sky_environment(latest.parameters, latest.sun, latest.state),
             "The last scrub must publish the exact synchronous bake and the paired directional light.");
+    {
+        std::lock_guard lock(observation_mutex);
+        require(baked_hours == std::vector{12.F, first_scrub_hour, 18.F},
+                "The worker must skip all superseded requests while the first bake is in flight.");
+    }
     auto const settle_ms = milliseconds(start);
     static_cast<void>(queue.resolve(request(8.F)));
     auto const reverted = queue.resolve(latest);
@@ -89,6 +132,16 @@ TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {
                 scene::evaluate_sky_clock(next).elapsed_hours - scene::evaluate_sky_clock(before_midnight).elapsed_hours == .125,
             "Leap-day stepping and playback must preserve continuous cloud time across midnight.");
 
+    scene::SkyClock const final_date{.date = 21001231U, .hours = 23.5F, .playing = true};
+    auto const            rounded_sample = scene::advance_sky_clock(final_date, 1e-8);
+    auto const            endpoint = scene::advance_sky_clock(final_date, 60.0);
+    require(rounded_sample == final_date && rounded_sample.playing,
+            "An elapsed interval that rounds to the same displayed hour must leave playback running.");
+    require(endpoint.date == final_date.date && endpoint.hours == std::nextafter(24.F, 0.F) && !endpoint.playing && final_date.playing,
+            "Playback must stop on the final representable civil time while preserving the authored start.");
+    auto const restart_at_end = scene::advance_sky_clock({.date = endpoint.date, .hours = endpoint.hours, .playing = true}, 0.0);
+    require(restart_at_end == endpoint, "An authored clock already at the upper endpoint must stop without an elapsed interval.");
+
     assets::AssetDatabase                 assets;
     assets::ProceduralSkyParameters const recipe{.width = 32U, .height = 16U, .multiple_scattering = false};
     auto const sky = assets.create("Clock test sky",
@@ -104,6 +157,7 @@ TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {
         return light->properties;
     };
     auto const manual = scene::extract_render_world(level, assets);
+    EXPECT_THROW(scene::apply_property_edit(level, {lamp, "environment.clock.enabled", "true"}), std::invalid_argument);
     scene::apply_property_edit(level, {environment, "environment.clock.enabled", "true"});
     scene::apply_property_edit(level, {environment, "environment.clock.date", "2026-04-02"});
     scene::apply_property_edit(level, {environment, "environment.clock.hours", "12"});

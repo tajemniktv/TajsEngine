@@ -1,4 +1,5 @@
 import frame.frame_data;
+import frame.atmosphere_view;
 import indirect.screen_reflection_trace;
 import transport.ray_query;
 import transport.ray_surface;
@@ -87,9 +88,11 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
         return screen;
     }
 
-    // Keep the screen contribution and spend only its remaining confidence budget on the world hit.
-    // The preview multiplies scene-linear radiance by confidence, so return a weighted straight color.
+    // The screen sample already contains camera haze. Apply receiver-to-camera
+    // extinction only to the independently shaded world contribution.
+    const float3 transmission = surface_atmosphere_transmittance(position.xy, pass_input.Load(int3(pixel, 0)).r);
+    // Return a weighted straight color. Composition multiplies it by confidence.
     const float confidence = screen.a + world_weight;
-    const float3 radiance =(screen.rgb * screen.a + max(world, 0.0) * world_weight) / confidence;
+    const float3 radiance =(screen.rgb * screen.a + transmission * max(world, 0.0) * world_weight) / confidence;
     return float4(radiance, saturate(confidence));
 }

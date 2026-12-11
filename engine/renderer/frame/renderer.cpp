@@ -15,6 +15,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <utility>
 #include <type_traits>
@@ -30,6 +31,11 @@ using graphics::check;
 using graphics::Device;
 using scene::Bounds;
 using scene::Camera;
+
+// A 0.266 degree angular radius. At this scale the disc subtends pi*r²
+// steradians, which converts its direct illuminance to camera radiance.
+constexpr float solar_disc_angular_radius_rad = 0.00465F;
+constexpr float solar_disc_solid_angle_sr = std::numbers::pi_v<float> * solar_disc_angular_radius_rad * solar_disc_angular_radius_rad;
 
 bool needs_sky_background(RenderScene const& scene) {
     auto const& atmosphere = scene.environment().atmosphere;
@@ -756,7 +762,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         auto const& sun = environment.sky_sun;
         auto const& celestial = environment.celestial;
         auto const  solar_illuminance = celestial ? celestial->sun_direct_illuminance : sun.illuminance;
-        auto const  solar_radiance = photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, solar_illuminance / 6.78e-5F);
+        auto const  solar_radiance =
+            photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, solar_illuminance / solar_disc_solid_angle_sr);
         frame.sky_sun_direction = {sun.direction[0], sun.direction[1], sun.direction[2], 0.0F};
         frame.sky_sun_radiance = {solar_radiance.x, solar_radiance.y, solar_radiance.z, 0.0F};
         frame.sky_cloud_controls = {sky.cloud_coverage, sky.cloud_height_m, sky.observer_altitude_m,
@@ -1408,7 +1415,6 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     list.SetPipelineState(pipelines_.composition_pipeline_.Get());
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
-    list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     std::array<std::uint32_t, pass_constant_count> const options{plan.composite_reflections ? 1U : 0U,
                                                                  std::bit_cast<std::uint32_t>(plan.effective.reflection_strength)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);

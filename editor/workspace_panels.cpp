@@ -1266,8 +1266,17 @@ void Workspace::State::build_details(Item& root, Box b) {
                         list, "details.environment.clock.next", {.x = step_width + 8.F, .y = y, .width = step_width, .height = 24.F},
                         L"+5 min", [edit_clock] { edit_clock("step_minutes", L"5"); }, !clock->playing);
                     y += row;
+                    bool const finished = live && clock->playing && level_view().sky_clock_finished;
+                    if (finished) {
+                        label(list, "details.environment.clock.finished", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F},
+                              L"Playback stopped at the end of 2100", muted);
+                        y += row;
+                    }
                     component_button(
-                        "details.environment.clock.playing", clock->playing ? L"Pause sky clock" : L"Play sky clock",
+                        "details.environment.clock.playing",
+                        finished         ? L"Use final clock time"
+                        : clock->playing ? L"Pause sky clock"
+                                         : L"Play sky clock",
                         [edit_clock, playing = clock->playing] { edit_clock("playing", playing ? L"false" : L"true"); },
                         live || clock->playing);
                     setting_field("environment.clock.minutes_per_second", L"Minutes per second", number(clock->minutes_per_second));

@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,8 +24,6 @@ struct SkyBakeRequest {
     assets::ProceduralSkySun        sun;
     assets::ProceduralSkyState      state;
     CelestialSky                    celestial;
-
-    bool operator==(SkyBakeRequest const&) const = default;
 };
 
 struct SkyBakePublication {
@@ -36,6 +35,10 @@ struct SkyBakePublication {
 // replaceable request. A publication always pairs the HDR with its light state.
 class SkyBakeQueue {
 public:
+    using BakeImage = std::function<std::shared_ptr<std::vector<std::uint8_t> const>(SkyBakeRequest const&)>;
+
+    // The baker can run on both the viewport thread and the worker.
+    explicit SkyBakeQueue(BakeImage baker = {});
     SkyBakePublication resolve(SkyBakeRequest request);
     [[nodiscard]] bool ready() const;
     [[nodiscard]] bool pending() const;
@@ -64,6 +67,7 @@ private:
     std::optional<Completed>    complete_, published_;
     std::uint64_t               serial_ = 0;
     std::uint64_t               discard_through_ = 0;
+    BakeImage                   bake_image_;
     std::jthread                worker_;
 };
 } // namespace tajs::scene

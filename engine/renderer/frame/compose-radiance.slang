@@ -1,8 +1,6 @@
 import frame.frame_data;
-import frame.atmosphere_view;
 
 Texture2D<float4> reflected_radiance : register(t1);
-Texture2D<float> camera_depth : register(t2);
 
 cbuffer CompositionOptions : register(b1)
 {
@@ -17,8 +15,7 @@ float4 ComposeRadiance(float4 position : SV_Position, float2 uv : TEXCOORD0) : S
     if (include_reflections != 0u)
     {
         const float4 reflection = reflected_radiance.Load(pixel);
-        const float3 transmission = surface_atmosphere_transmittance(position.xy, camera_depth.Load(pixel));
-        color += transmission * reflection.rgb * (reflection.a * reflection_weight);
+        color += reflection.rgb * (reflection.a * reflection_weight);
     }
     // Alpha carries view-layer reactivity, not background opacity. Ordered blending
     // accumulates it independently of the scene-linear radiance in RGB.

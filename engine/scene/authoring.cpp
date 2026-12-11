@@ -86,16 +86,19 @@ std::uint32_t parse_sky_date(std::string_view const input) {
 }
 
 bool edit_sky_clock(EntityWorld& document, EntityId entity, std::string_view key, std::string_view input) {
-    auto const& current = document.get<Environment>(entity);
-    auto        staged = current;
-    auto const  toggle = [&] {
+    auto const* current = document.try_get<Environment>(entity);
+    if (!current) {
+        throw std::invalid_argument(std::format("The entity does not expose property 'environment.clock.{}'.", key));
+    }
+    auto       staged = *current;
+    auto const toggle = [&] {
         if (input != "true" && input != "false") {
             throw std::invalid_argument("Enter true or false for the sky clock toggle.");
         }
         return input == "true";
     };
     if (key == "enabled") {
-        staged.sky_clock = toggle() ? std::optional{current.sky_clock.value_or(SkyClock{})} : std::nullopt;
+        staged.sky_clock = toggle() ? std::optional{current->sky_clock.value_or(SkyClock{})} : std::nullopt;
     } else if (!staged.sky_clock) {
         throw std::invalid_argument("Enable the sky clock before setting its controls.");
     } else if (key == "playing") {
@@ -113,7 +116,7 @@ bool edit_sky_clock(EntityWorld& document, EntityId entity, std::string_view key
     } else {
         throw std::invalid_argument("Unknown sky clock property.");
     }
-    if (staged.sky_clock == current.sky_clock) {
+    if (staged.sky_clock == current->sky_clock) {
         return false;
     }
     validate_environment(staged);

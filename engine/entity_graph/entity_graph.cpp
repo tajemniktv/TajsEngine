@@ -448,14 +448,17 @@ SkyClock advance_sky_clock(SkyClock clock, double const minutes) {
     if (!std::isfinite(minutes) || !(clock.hours >= 0.0F && clock.hours < 24.0F)) {
         throw std::invalid_argument("Sky clock elapsed minutes and hours must be finite and in range.");
     }
-    auto const   current_day = sky_clock_days(clock.date);
-    double const hours = std::clamp(clock.hours + minutes / 60.0, static_cast<double>(sky_clock_days(19000101U) - current_day) * 24.0,
-                                    static_cast<double>(sky_clock_days(21001231U) - current_day) * 24.0 + std::nextafter(24.0F, 0.0F));
-    auto const   days_elapsed = static_cast<std::int64_t>(std::floor(hours / 24.0));
+    auto const           current_day = sky_clock_days(clock.date);
+    double const         requested_hours = clock.hours + minutes / 60.0;
+    double const         first_hour = static_cast<double>(sky_clock_days(19000101U) - current_day) * 24.0;
+    double const         last_hour = static_cast<double>(sky_clock_days(21001231U) - current_day) * 24.0 + std::nextafter(24.0F, 0.0F);
+    double const         hours = std::clamp(requested_hours, first_hour, last_hour);
+    auto const           days_elapsed = static_cast<std::int64_t>(std::floor(hours / 24.0));
     year_month_day const day{sys_days{days{current_day + days_elapsed}}};
     clock.date = static_cast<unsigned>(static_cast<int>(day.year())) * 10000U + static_cast<unsigned>(day.month()) * 100U +
                  static_cast<unsigned>(day.day());
     clock.hours = std::min(static_cast<float>(hours - static_cast<double>(days_elapsed) * 24.0), std::nextafter(24.0F, 0.0F));
+    clock.playing = clock.playing && requested_hours < last_hour;
     return clock;
 }
 

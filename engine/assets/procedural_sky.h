@@ -42,6 +42,9 @@ struct ProceduralSkyState {
 };
 
 void validate_procedural_sky(ProceduralSkyParameters const& parameters);
+// Star intensity belongs to the camera shader. Keep the authored recipe for
+// validation and display when comparing the inputs to the HDR product.
+ProceduralSkyParameters procedural_sky_bake_key(ProceduralSkyParameters parameters);
 float procedural_night_weight(float sun_altitude_sine);
 float procedural_cloud_drift(float speed_mps, double elapsed_hours);
 // Distant environment transport includes atmospheric scattering and clouds.

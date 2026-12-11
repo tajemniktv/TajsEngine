@@ -65,6 +65,7 @@ struct LevelDocumentViewState {
     float                               foliage_spacing_m = 2.F;
     renderer::Output                    output = renderer::Output::Lighting;
     bool                                reference_override = false;
+    bool                                sky_clock_finished = false;
     bool                                framed = false;
     float                               outliner_y = 0.F, details_y = 0.F;
     std::wstring                        outliner_search;

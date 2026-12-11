@@ -1,6 +1,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -63,10 +64,15 @@ void check_segment(renderer::Renderer& view, double distance, float camera_heigh
     double const aerosol = atmosphere.mie_density * reference_column(altitude, vertical, distance, 1200.0);
     double const fog = atmosphere.fog_density_per_m *
                        reference_column(camera_height, vertical, std::min(distance, static_cast<double>(atmosphere.fog_range_m)), 10.0);
+    // Compare against the procedural recipe's sea-level RGB Rayleigh and
+    // neutral Mie extinction (per meter) with an independent column integral.
     constexpr std::array rayleigh{5.802e-6, 13.558e-6, 33.1e-6};
-    double const         sky_mix = 0.5 + 0.005 / std::hypot(horizontal, 0.01);
+    constexpr double     mie_extinction = 4.44e-6;
+    // The airlight lookup lifts downward rays to a Y component of 0.01 before
+    // normalization so they sample the horizon sky instead of the ground.
+    double const sky_mix = 0.5 + 0.005 / std::hypot(horizontal, 0.01);
     for (unsigned channel = 0; channel < 3; ++channel) {
-        double const aerial = atmosphere.aerial_strength * (rayleigh[channel] * air + 4.44e-6 * aerosol);
+        double const aerial = atmosphere.aerial_strength * (rayleigh[channel] * air + mie_extinction * aerosol);
         double const total = aerial + fog;
         double const source = (aerial * std::lerp(ground[channel], zenith[channel], sky_mix) + fog * zenith[channel]) / total;
         double const expected = color[channel] * std::exp(-total) - source * std::expm1(-total);

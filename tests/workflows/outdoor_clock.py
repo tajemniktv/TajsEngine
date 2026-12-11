@@ -134,8 +134,12 @@ def main():
         "assert\tdocument.tab.1\tlabel\tMain", "snapshot\tStep crossed midnight and saved the new date",
     ])
     saved = level.read_bytes()
-    native = next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["graph"]["entities"]
-                  if entity["id"] == environment)
+
+    def saved_clock():
+        return next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["graph"]["entities"]
+                    if entity["id"] == environment)
+
+    native = saved_clock()
     assert native["date"] == 20260403 and abs(native["hours"] * 3600 - 75) < .001 and not native["playing"], native
     assert (native["latitude_degrees"], native["longitude_degrees"], native["utc_offset_hours"], native["minutes_per_second"]) == (34.25, -1.5, 1, 240)
     execute("reopen-clock", [
@@ -145,8 +149,26 @@ def main():
         "snapshot\tReopened authoring state and scene match the saved clock",
     ])
     assert level.read_bytes() == saved
+    at_end = [f"wait-for\t{clock}playing\tlabel\tUse final clock time", test_state(editor_clock, "eq", 86400, True)]
+    execute("stop-at-calendar-end", [
+        *active, perform(day_field, "set-value", "2100-12-31"), perform(field, "set-value", "23.99"),
+        perform(clock + "playing"), *at_end, *save, "assert\tdocument.tab.1\tlabel\tMain",
+        "wait\t300", "remember\tstopped_frames\tscene_frames", "wait\t500",
+        test_state("scene_frames", "eq", "$stopped_frames"),
+        "snapshot\tPlayback stopped scheduling frames at the calendar endpoint",
+    ])
+    start = saved_clock()
+    assert start["date"] == 21001231 and abs(start["hours"] - 23.99) < .00001 and start["playing"], start
+    execute("keep-calendar-end", [
+        *active, *at_end, "assert\tdocument.tab.1\tlabel\tMain", perform(clock + "playing"),
+        f"wait-for\t{clock}playing\tlabel\tPlay sky clock", "assert\tdocument.tab.1\tlabel\tMain *", *save,
+        "snapshot\tKeeping the final time is an explicit authoring edit",
+    ])
+    endpoint = saved_clock()
+    assert endpoint["date"] == 21001231 and 23.999 < endpoint["hours"] < 24 and not endpoint["playing"], endpoint
     (run / "report.json").write_text(json.dumps({"exe_sha256": sha256(args.exe), "warp": not args.hardware,
-                                                "level_sha256": sha256(level), "clock": native, "phases": phases}, indent=2) + "\n")
+                                                "level_sha256": sha256(level), "clock": native,
+                                                "endpoint_clock": endpoint, "phases": phases}, indent=2) + "\n")
 
 
 if __name__ == "__main__":

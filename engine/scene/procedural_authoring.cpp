@@ -390,7 +390,9 @@ AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const&
     if (recipe == *current->sky) {
         return {.selected = edit.asset, .changed = false};
     }
-    database.replace(edit.asset, assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
+    bool const reuse_hdr = assets::procedural_sky_bake_key(recipe) == assets::procedural_sky_bake_key(*current->sky);
+    auto       encoded = reuse_hdr ? current->encoded : *assets::procedural_sky_environment(recipe);
+    database.replace(edit.asset, assets::EnvironmentTextureAsset{.encoded = std::move(encoded), .sky = recipe});
     return {.selected = edit.asset, .affects_world = true};
 }
 } // namespace tajs::scene

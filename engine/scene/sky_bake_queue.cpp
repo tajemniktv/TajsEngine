@@ -5,14 +5,22 @@
 namespace tajs::scene {
 namespace {
 bool same_source(SkyBakeRequest const& a, SkyBakeRequest const& b) {
-    return a.texture == b.texture && a.environment_entity == b.environment_entity && a.parameters == b.parameters &&
+    return a.texture == b.texture && a.environment_entity == b.environment_entity &&
+           assets::procedural_sky_bake_key(a.parameters) == assets::procedural_sky_bake_key(b.parameters) &&
            a.world_to_environment == b.world_to_environment && a.yaw_degrees == b.yaw_degrees;
+}
+
+bool same_request(SkyBakeRequest const& a, SkyBakeRequest const& b) {
+    return same_source(a, b) && a.sun == b.sun && a.state == b.state && a.celestial == b.celestial;
 }
 
 auto bake(SkyBakeRequest const& request) { return assets::procedural_sky_environment(request.parameters, request.sun, request.state); }
 } // namespace
 
+SkyBakeQueue::SkyBakeQueue(BakeImage baker) : bake_image_(baker ? std::move(baker) : bake) {}
+
 SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
+    assets::validate_procedural_sky(request.parameters);
     std::unique_lock lock(mutex_);
     if (!published_ || !same_source(published_->job.request, request)) {
         // A newly selected recipe/orientation has no compatible HDR to hold
@@ -20,24 +28,24 @@ SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
         discard_pending();
         published_.reset();
         lock.unlock();
-        auto encoded = bake(request);
+        auto encoded = bake_image_(request);
         lock.lock();
         published_ = Completed{.job = {++serial_, std::move(request)}, .encoded = std::move(encoded)};
         return {published_->job.request.celestial, published_->encoded};
     }
-    if (published_->job.request != request) {
+    if (!same_request(published_->job.request, request)) {
         collect(request);
     }
-    if (published_->job.request == request) {
+    if (same_request(published_->job.request, request)) {
         // Undo or a scrub back to the displayed time supersedes outstanding bakes.
         discard_pending();
         return {published_->job.request.celestial, published_->encoded};
     }
-    if (running_ && running_->serial > discard_through_ && running_->request == request) {
+    if (running_ && running_->serial > discard_through_ && same_request(running_->request, request)) {
         pending_.reset();
         return {published_->job.request.celestial, published_->encoded};
     }
-    if (pending_ && pending_->request == request) {
+    if (pending_ && same_request(pending_->request, request)) {
         return {published_->job.request.celestial, published_->encoded};
     }
     pending_ = Job{++serial_, std::move(request)};
@@ -53,7 +61,7 @@ void SkyBakeQueue::collect(SkyBakeRequest const& request) {
         return;
     }
     auto completed = std::exchange(complete_, std::nullopt);
-    if (completed->error && completed->job.request == request) {
+    if (completed->error && same_request(completed->job.request, request)) {
         std::rethrow_exception(completed->error);
     }
     if (!completed->error) {
@@ -99,7 +107,7 @@ void SkyBakeQueue::work(std::stop_token stop) {
         Completed result{.job = *running_, .encoded = {}};
         lock.unlock();
         try {
-            result.encoded = bake(result.job.request);
+            result.encoded = bake_image_(result.job.request);
         } catch (...) {
             result.error = std::current_exception();
         }
