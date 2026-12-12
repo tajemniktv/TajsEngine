@@ -31,6 +31,18 @@ std::optional<std::filesystem::path> original_managed_source(assets::AssetDataba
 }
 } // namespace
 
+void ImportRequest::select_sources(std::vector<std::filesystem::path> paths) {
+    if (paths.empty()) {
+        return;
+    }
+    source = std::move(paths.front());
+    paths.erase(paths.begin());
+    additional_sources = std::move(paths);
+    if (!existing) {
+        kind.reset();
+    }
+}
+
 void ImportDraft::resolve_hierarchy(bool replace) {
     if (replace) {
         assets::replace_imported_hierarchy(catalog, std::move(imported.replace_hierarchy.value()));
@@ -55,7 +67,7 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
         .mode = request.mode,
         .refresh = static_cast<bool>(request.existing),
         .relink = request.relink,
-        .allow_missing_textures = request.allow_missing_textures,
+        .allow_missing_textures = assets::is_model_source(path) ? request.allow_missing_textures : std::nullopt,
         .destination_folder = std::move(destination_folder),
     };
     auto const kind = request.kind.value_or(assets::native_import_source_kind(path).value_or(assets::AssetKind::StaticMesh));

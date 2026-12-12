@@ -220,15 +220,19 @@ void project_workflow(Path const& directory, Path const& fixture) {
     auto opened = open_scene(level_path);
     check_render(opened.document, opened.assets, 2);
     auto const imported_scene = open_scene(source_path);
-    require(source_path.extension() == L".tscene" && reopened.read_scene(source_path).id == composition &&
-                encode_native_graph(imported_scene.document) == composition_graph,
+    require(source_path == project_file.parent_path() / "Content/Models/Workshop/Workshop.tscene" &&
+                reopened.read_scene(source_path).id == composition && encode_native_graph(imported_scene.document) == composition_graph,
             "A managed model import must reopen directly as a Scene with its original authored entity IDs.");
     require(database.find(material_id)->get<assets::MaterialAsset>()->textures[0].texture == texture_id &&
                 database.find(composition)->import_provenance->group == group &&
                 std::ranges::all_of(database.records(),
                                     [&](auto const& member) {
                                         return !member.import_provenance || member.import_provenance->group != group ||
-                                               member.folder == folder;
+                                               member.folder == folder / "Workshop" /
+                                                                    (member.kind() == assets::AssetKind::StaticMesh ? "Meshes"
+                                                                     : member.kind() == assets::AssetKind::Material ? "Materials"
+                                                                                                                    : "Textures") ||
+                                               (member.id == composition && member.folder == folder / "Workshop");
                                     }),
             "Reopening must retain every native ID, group provenance, and requested content folder.");
     auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),

@@ -36,10 +36,12 @@ constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tscene;
 constexpr auto capture_filter = L"PNG image (*.png)\0*.png\0";
 constexpr auto heightmap_filter =
     L"Heightmaps (*.png, *.tif, *.tiff, *.pfm, *.hdr, *.exr, *.jpg, *.tga)\0*.png;*.tif;*.tiff;*.pfm;*.hdr;*.exr;*.jpg;*.jpeg;*.tga\0";
-constexpr auto asset_source_filter =
-    L"Supported source files\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt;*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0"
-    L"Model sources\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0"
-    L"Image sources\0*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0";
+constexpr COMDLG_FILTERSPEC asset_source_filters[]{
+    {L"Supported source files",
+     L"*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt;*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp"},
+    {L"Model sources", L"*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt"},
+    {L"Image sources", L"*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp"},
+};
 
 bool acquire_pointer_capture(HWND window) {
     // SetCapture returns the previous target. GetCapture confirms the new target.
@@ -409,7 +411,39 @@ void Window::title(std::wstring const& text) const {
 
 std::filesystem::path Window::select_document_file() const { return file_dialog(false, open_filter, nullptr, {}); }
 
-std::filesystem::path Window::select_asset_source() const { return file_dialog(false, asset_source_filter, nullptr, {}); }
+std::vector<std::filesystem::path> Window::select_asset_sources(bool multiple) const {
+    WicApartment const                      apartment{"Could not initialize COM for the source picker."};
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    FILEOPENDIALOGOPTIONS                   options{};
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
+        FAILED(dialog->GetOptions(&options)) ||
+        FAILED(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR |
+                                  (multiple ? FOS_ALLOWMULTISELECT : 0U))) ||
+        FAILED(dialog->SetFileTypes(static_cast<UINT>(std::size(asset_source_filters)), asset_source_filters))) {
+        throw std::runtime_error("Could not open the source picker.");
+    }
+    auto const result = dialog->Show(window_);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        return {};
+    }
+    Microsoft::WRL::ComPtr<IShellItemArray> selected;
+    DWORD                                   count{};
+    if (FAILED(result) || FAILED(dialog->GetResults(&selected)) || FAILED(selected->GetCount(&count))) {
+        throw std::runtime_error("Could not read the selected sources.");
+    }
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(count);
+    for (DWORD i = 0; i < count; ++i) {
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        PWSTR                              path = nullptr;
+        if (FAILED(selected->GetItemAt(i, &item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            throw std::runtime_error("Could not read a selected source path.");
+        }
+        std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> const owned(path, CoTaskMemFree);
+        paths.emplace_back(owned.get());
+    }
+    return paths;
+}
 
 std::filesystem::path Window::select_folder(std::filesystem::path const& initial) const {
     WicApartment const                      apartment{"Could not initialize COM for the folder picker."};

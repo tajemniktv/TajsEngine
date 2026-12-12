@@ -49,7 +49,7 @@ public:
     [[nodiscard]] bool waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
     [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
     using DetachedAssetTree = std::function<ui::Tree*(assets::AssetId)>;
-    using FileDrop = std::function<bool(std::filesystem::path const&, ui::Point)>;
+    using FileDrop = std::function<bool(std::vector<std::filesystem::path>, ui::Point)>;
     using CameraStep = std::function<bool(float forward, float right, float up, float yaw, float pitch)>;
     using InputDispatch = std::function<bool(ui::InputEvent const&)>;
     using HostTree = std::function<ui::Tree*(std::string_view)>;

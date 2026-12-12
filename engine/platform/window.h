@@ -75,7 +75,7 @@ public:
     [[nodiscard]] float dpi_scale() const;
     void title(std::wstring const& text) const;
     [[nodiscard]] std::filesystem::path select_document_file() const;
-    [[nodiscard]] std::filesystem::path select_asset_source() const;
+    [[nodiscard]] std::vector<std::filesystem::path> select_asset_sources(bool multiple) const;
     [[nodiscard]] std::filesystem::path select_folder(std::filesystem::path const& initial) const;
     [[nodiscard]] std::filesystem::path select_heightmap() const;
     [[nodiscard]] std::filesystem::path select_exr_destination(std::wstring const& filename) const;

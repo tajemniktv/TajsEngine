@@ -126,7 +126,7 @@ if initialized.returncode:
 source = project.parent / "Content" / "Source" / "Recovery.obj"
 source.parent.mkdir(parents=True)
 destination = project.parent / "Content" / "Locations" / "Castle"
-destination.mkdir(parents=True)
+assert not destination.exists()
 source.write_text("""mtllib Recovery.mtl
 o Recovery
 v -1 0 0
@@ -226,7 +226,10 @@ assert all(value["source"]["options"]["allow_missing_textures"] for value in mem
 assert all(value["source"]["options"]["source_mode"] == "standalone" for value in members.values()), members
 assert all(value["source"]["group"] == composition["source"]["group"] for value in members.values()), members
 assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values()), members
-assert {read(path)["id"] for path in (*destination.glob("*.tasset"), *destination.glob("*.tscene"))} == set(members), "Import escaped the chosen folder"
+model_folder = destination / source.stem
+assert read(model_folder / "Recovery.tscene")["id"] == composition["id"]
+assert {read(path)["id"] for path in model_folder.rglob("*.tasset")} == set(members) - {composition["id"]}
+assert {folder.name for folder in model_folder.iterdir() if folder.is_dir()} == {"Materials", "Meshes", "Textures"}
 assert any(value.get("components", {}).get("static_mesh", {}).get("mesh") == mesh["id"]
            for value in composition["payload"]["graph"]["entities"]), composition
 assert all(not (value["kind"] == "texture_2d" and value["name"] == "Restored") for value in members.values()), members
@@ -248,7 +251,7 @@ refreshed = records()
 assert set(recovered).issubset(refreshed), "Reimport lost an existing native asset identity"
 restored = source_member(refreshed, "texture:path:textures/Restored.tga")
 assert set(refreshed) - set(recovered) == {restored["id"]}, (set(refreshed) - set(recovered), restored)
-assert any(read(path)["id"] == restored["id"] for path in (*destination.glob("*.tasset"), *destination.glob("*.tscene"))), restored
+assert any(read(path)["id"] == restored["id"] for path in (model_folder / "Textures").glob("*.tasset")), restored
 assert texture_binding(refreshed[found["id"]]) == texture_binding(found), "Reimport replaced an authored texture binding"
 assert texture_binding(refreshed[missing["id"]]) is None, "Reimport silently filled an authored empty material slot"
 assert refreshed[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"], "Reimport changed an unchanged hierarchy"
@@ -346,6 +349,22 @@ assert records()[mesh["id"]]["id"] == mesh["id"]
 assert records()[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"]
 print("PASS author folders: created a Scene and material, and moved a mesh without changing its linked Scene.", flush=True)
 
+batch_folder = project.parent / "Content" / "Batch" / "Images"
+first_image, last_image = source.parent / "First.tga", source.parent / "Last.dds"
+write_tga(first_image, (130, 180, 230))
+write_dds(last_image, (130, 180, 230, 255))
+execute("mixed-batch", [
+    perform("command.126"),
+    f"drop-file\tcontent.entries\t{first_image}\t{broken}\t{last_image}",
+    wait_for("modal.title", "label", "Import assets"),
+    perform("import.destination", "set-value", str(batch_folder)),
+    perform("import.allow_missing_textures"), perform("modal.save"),
+    wait_for("status.message", "label-prefix", "Imported 2 of 3 files · 1 failed · Broken.obj"),
+    "assert-missing\tmodal",
+])
+assert {read(path)["name"] for path in batch_folder.rglob("*.tasset")} == {"First", "Last"}
+print("PASS batch import: one dialog, nested destination created, failed model did not prevent either image.", flush=True)
+
 project = run / "ChairProject" / "Chairs.tproject"
 
 
@@ -375,7 +394,7 @@ execute("chair-import-and-first-placement", [
     perform("details.field.3", "set-value", "3"),
     *menu_command(659),
 ])
-chair_scene_path, = furniture.glob("*.tscene")
+chair_scene_path = furniture / "Chair" / "Chair.tscene"
 chair_scene = read(chair_scene_path)
 chair_source_bytes = chair_scene_path.read_bytes()
 chair_id = chair_scene["id"]

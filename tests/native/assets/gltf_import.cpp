@@ -555,15 +555,27 @@ TEST(AssetsGltfImport, Contracts) {
 
     const auto external = make_json(R"({"uri": "caf%C3%A9%20image.png"})", R"({"uri": "caf%C3%A9%20buffer.bin", "byteLength": 96})");
     write(directory / L"external.gltf", external);
-    check_asset(tajs::assets::load_gltf(directory / L"external.gltf"));
+    auto const external_asset = tajs::assets::load_gltf(directory / L"external.gltf");
+    check_asset(external_asset);
+    require(external_asset.images.at(0).name == "caf\u00e9 image" && external_asset.images.at(0).key == "index:0",
+            "Unnamed external images use the decoded filename without changing reimport keys.");
 
     const auto inline_json = make_json("{\"uri\":\"data:image/png;base64," + base64(png) + "\"}",
                                        "{\"byteLength\":96,\"uri\":\"data:application/octet-stream;base64," + base64(geometry) + "\"}");
     write(directory / L"inline.gltf", inline_json);
     check_asset(tajs::assets::load_gltf(directory / L"inline.gltf"));
+    auto packed_map = nlohmann::json::parse(inline_json);
+    packed_map["materials"][0]["name"] = "Walnut";
+    packed_map["materials"][0]["pbrMetallicRoughness"].erase("baseColorTexture");
+    write(directory / L"packed.gltf", packed_map.dump());
+    require(tajs::assets::load_gltf(directory / L"packed.gltf").images.at(0).name == "Walnut Metallic-roughness map",
+            "Packed maps use a filename-safe material and channel name.");
 
     write(directory / L"embedded.glb", make_glb());
-    check_asset(tajs::assets::load_gltf(directory / L"embedded.glb"));
+    auto const embedded_asset = tajs::assets::load_gltf(directory / L"embedded.glb");
+    check_asset(embedded_asset);
+    require(embedded_asset.images.at(0).name == "Material 1 Base color map" && embedded_asset.images.at(0).key == "index:0",
+            "Unnamed embedded images use their first material and texture role.");
 
     check_material_extensions(directory, external);
     check_texture_filters(directory, external);

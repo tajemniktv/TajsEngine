@@ -5,6 +5,7 @@
 
 #include <future>
 #include <optional>
+#include <vector>
 
 namespace tajs::editor {
 struct ImportPlacement {
@@ -15,6 +16,7 @@ struct ImportPlacement {
 
 struct ImportRequest {
     std::filesystem::path                   source{}, destination{};
+    std::vector<std::filesystem::path>      additional_sources{};
     assets::AssetId                         existing{};
     std::optional<assets::AssetKind>        kind{};
     std::optional<assets::ImportSourceMode> mode{};
@@ -22,6 +24,8 @@ struct ImportRequest {
     std::optional<ImportPlacement>          placement{};
     bool                                    relink = false;
     bool                                    place = false;
+
+    void select_sources(std::vector<std::filesystem::path> paths);
 };
 
 struct ImportDraft {
@@ -46,6 +50,11 @@ public:
     [[nodiscard]] bool missing_texture_retry_available() const { return retry_.has_value(); }
     [[nodiscard]] std::optional<std::filesystem::path> retry_without_missing_textures(scene::ProjectAuthoringSession const& session,
                                                                                       std::uint64_t                         generation);
+    void discard_ready() {
+        if (ready()) {
+            request_.reset();
+        }
+    }
     void discard_retry() { retry_.reset(); }
 
 private:

@@ -128,6 +128,38 @@ std::string clean_import_name(std::string name) {
     return name.find_first_not_of(" .") == std::string::npos ? "Imported" : name;
 }
 
+fs::path import_folder(AssetDatabase const& database, ImportRun const& run) {
+    std::set<fs::path, project::native_files::PathLess> occupied;
+    std::optional<fs::path>                             existing;
+    auto const                                          parent = run.destination_folder.value_or(fs::path{});
+    for (auto const& entry : database.records()) {
+        bool const member = run.provenance && entry.import_provenance ? run.provenance->group == entry.import_provenance->group
+                                                                      : same_path(entry.source, run.source);
+        if (member) {
+            if (entry.source_key == scene_source_key) {
+                return entry.folder;
+            }
+            existing = entry.folder.parent_path();
+        }
+        auto folder = entry.folder;
+        while (!folder.empty() && !same_path(folder.parent_path(), parent)) {
+            folder = folder.parent_path();
+        }
+        if (!folder.empty()) {
+            occupied.insert(folder);
+        }
+    }
+    if (existing) {
+        return *existing;
+    }
+    auto const stem = native_asset_filename(clean_import_name(utf8_stem(run.source)), AssetKind::Scene).stem();
+    auto       folder = parent / stem;
+    for (unsigned suffix = 2; occupied.contains(folder); ++suffix) {
+        folder = parent / (stem.native() + L" " + std::to_wstring(suffix));
+    }
+    return folder;
+}
+
 AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::string name, std::filesystem::path const& default_folder,
               AssetPayload payload, bool const refresh, std::string imported_graph = {}) {
     auto provenance = run.provenance;
@@ -144,13 +176,15 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
         }
         return id;
     }
-    auto const& folder = run.destination_folder ? *run.destination_folder : default_folder;
+
     if (!run.occupied_names_initialized) {
+        run.destination_folder = import_folder(database, run);
         for (auto const& entry : database.records()) {
             run.occupied_names.insert(entry.folder / native_asset_filename(entry.name, entry.kind()).stem());
         }
         run.occupied_names_initialized = true;
     }
+    auto const folder = default_folder.empty() ? *run.destination_folder : *run.destination_folder / default_folder;
     name = clean_import_name(std::move(name));
     std::string candidate = name;
     auto const  kind = std::holds_alternative<SceneAsset>(payload) ? AssetKind::Scene : AssetKind::StaticMesh;
@@ -483,7 +517,7 @@ AssetId import_model_scene(AssetDatabase& database, fs::path const& input, Model
         }
         incoming = *current;
     }
-    auto const result = store(staged, run, scene_source_key, utf8_stem(input), L"Scenes", std::move(incoming), reimport);
+    auto const result = store(staged, run, scene_source_key, utf8_stem(input), {}, std::move(incoming), reimport);
     staged.validate();
     database = std::move(staged);
     return result;
@@ -842,11 +876,6 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         } else if (!destination->empty() && !destination->has_filename()) {
             *destination = destination->parent_path();
         }
-    } else if (selected != nullptr && std::ranges::all_of(database.records(), [&](AssetRecord const& record) {
-                   return !members(record) || same_path(record.folder, selected->folder);
-               })) {
-        // A group kept together can add new source objects beside its existing members.
-        destination = selected->folder;
     }
 
     ImportRun run{.source = effective,
@@ -929,8 +958,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                 staged.set_import_source(result.asset, effective, std::move(next));
             }
         } else {
-            result.asset =
-                store(staged, run, scene_source_key, utf8_stem(source.path), L"Scenes", std::move(incoming), false, incoming_hash);
+            result.asset = store(staged, run, scene_source_key, utf8_stem(source.path), {}, std::move(incoming), false, incoming_hash);
         }
     } else {
         result.asset = import_image_source(staged, std::get<AssetPayload>(std::move(source.payload)), run);

@@ -55,8 +55,11 @@ rejects unsupported versions without rewriting the files.
 
 [Assets](../engine/assets/) owns typed content identities, dependencies, codecs
 and payload lifetimes. Import records the source identity and management policy.
-Reimport uses that identity to reconcile changes with authored edits. The chosen
-folder controls placement in Content. Renames and moves preserve asset IDs.
+Reimport uses that identity to reconcile changes with authored edits. Each new import
+creates a folder named after its source under the chosen Content destination.
+The generated Scene sits directly in that folder, with assets grouped by kind
+in subfolders such as Meshes, Materials and Textures. Renames and moves preserve
+asset IDs.
 
 [Engine Content](../engine/assets/engine_content.cpp) ships in the executable.
 Its read-only catalog resolves reserved IDs through the same lookup as project

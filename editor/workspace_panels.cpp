@@ -2528,10 +2528,16 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     bool const  editing_source = !form.existing || form.relink;
     bool const  editing_destination = project_open && !form.existing;
     auto const  source_kind = assets::native_import_source_kind(form.source);
-    bool const  model = source_kind == assets::AssetKind::Scene;
+    bool const  batch = !form.additional_sources.empty();
+    bool const  model = source_kind == assets::AssetKind::Scene || std::ranges::any_of(form.additional_sources, assets::is_model_source);
     bool const  hdr = source_kind == assets::AssetKind::EnvironmentTexture;
     auto        format = form.source.extension().wstring();
-    if (source_kind) {
+    if (batch) {
+        auto const models =
+            std::ranges::count_if(form.additional_sources, assets::is_model_source) + (source_kind == assets::AssetKind::Scene ? 1 : 0);
+        format = std::format(L"Models · {}      Other files · {}", models,
+                             form.additional_sources.size() + 1U - static_cast<std::size_t>(models));
+    } else if (source_kind) {
         format.erase(0U, 1U);
         std::ranges::transform(format, format.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towupper(ch)); });
         if (format == L"GLB" || format == L"GLTF") {
@@ -2540,11 +2546,8 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     } else {
         format = form.source.empty() ? L"Choose a source file" : L"Unsupported source format";
     }
-    auto const source_changed = [this](std::filesystem::path path) {
-        modal->import_request->source = std::move(path);
-        if (!modal->import_request->existing) {
-            modal->import_request->kind.reset();
-        }
+    auto const source_changed = [this](std::vector<std::filesystem::path> paths) {
+        modal->import_request->select_sources(std::move(paths));
         modal->error.clear();
         refresh_import_defaults();
         request();
@@ -2571,15 +2574,26 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     };
     field_label("import.source.label", 48.F, L"Source");
     if (editing_source) {
-        edit_field(dialog, "import.source", {field_x, 48.F, field_width - 81.F, 27.F}, L"Source file", form.source.wstring(),
-                   source_changed);
-        button(dialog, "import.source.browse", {w - 92.F, 48.F, 75.F, 27.F}, L"Browse…",
-               [this, browse, source_changed] { browse([this] { return window.select_asset_source(); }, source_changed); });
+        if (batch) {
+            label(dialog, "import.source", {field_x, 48.F, field_width - 81.F, 27.F},
+                  std::format(L"{} files · {}", form.additional_sources.size() + 1U, form.source.filename().wstring()));
+            auto& names = tooltips["import.source"];
+            names = form.source.wstring();
+            for (auto const& path : form.additional_sources) {
+                names += L"\n" + path.wstring();
+            }
+        } else {
+            edit_field(dialog, "import.source", {field_x, 48.F, field_width - 81.F, 27.F}, L"Source file", form.source.wstring(),
+                       [source_changed](std::wstring const& value) { source_changed({value}); });
+        }
+        button(dialog, "import.source.browse", {w - 92.F, 48.F, 75.F, 27.F}, L"Browse…", [this, browse, source_changed] {
+            browse([this] { return window.select_asset_sources(!modal->import_request->existing); }, source_changed);
+        });
     } else {
         label(dialog, "import.source", {field_x, 48.F, field_width, 27.F}, form.source.filename().wstring());
         tooltips["import.source"] = form.source.wstring();
     }
-    field_label("import.format.label", 80.F, L"Format");
+    field_label("import.format.label", 80.F, batch ? L"Selection" : L"Format");
     label(dialog, "import.format", {field_x, 80.F, field_width, 27.F}, std::move(format));
     field_label("import.destination.label", 112.F, L"Destination");
     if (editing_destination) {
@@ -2623,6 +2637,10 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
                         : L"Reimport uses the original files. Keep them in place.",
           muted);
 
+    if (editing_destination) {
+        label(dialog, "import.layout", {17.F, 259.F, w - 34.F, 22.F}, L"Creates missing folders and a subfolder per new source.", muted);
+    }
+
     if (model) {
         bool const allow_missing = form.allow_missing_textures.value_or(modal->import_allow_missing_textures);
         button(
@@ -2634,14 +2652,15 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
             true, allow_missing, Role::Toggle, allow_missing ? L"On" : L"Off");
         if (form.placement) {
             button(
-                dialog, "import.place", {17.F, 230.F, w - 34.F, 27.F}, L"Place linked instance in Scene",
+                dialog, "import.place", {17.F, 230.F, w - 34.F, 27.F},
+                batch ? L"Place linked models in Scene" : L"Place linked instance in Scene",
                 [this] {
                     modal->import_request->place = !modal->import_request->place;
                     request();
                 },
                 true, form.place, Role::Toggle, form.place ? L"On" : L"Off");
         }
-    } else if (hdr && !form.existing) {
+    } else if (hdr && !form.existing && !batch) {
         bool const environment = form.kind != assets::AssetKind::Texture2D;
         button(
             dialog, "import.as_environment", {17.F, 198.F, w - 34.F, 27.F}, L"Import as environment map",
@@ -2663,7 +2682,7 @@ void Workspace::State::build_modal(Item& root) {
     auto const w = std::min(490.F, width - 24.0F);
     auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
-    auto const h = modal->import_request ? 342.F : pick ? 208.F : prompt_height;
+    auto const h = modal->import_request ? 350.F : pick ? 208.F : prompt_height;
     auto&      dialog =
         ui::add_modal_dialog(root, "modal", {.width = width, .height = height},
                              {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title, editor_theme);

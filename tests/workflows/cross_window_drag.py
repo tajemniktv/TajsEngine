@@ -58,7 +58,7 @@ def workflow(args, run):
         for operation in (("--init-project", "Cross-window drag workflow"), ("--import-asset", source)):
             subprocess.run([args.exe, "--project", project, *operation], env=profile, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=50)
-    manifest = project.parent / "Content" / "Scenes" / "DragTriangle.tscene"
+    manifest = project.parent / "Content" / source.stem / "DragTriangle.tscene"
     record = json.loads(manifest.read_bytes())
     assert record["kind"] == "scene"
     manifest.rename(project.parent / "Content" / manifest.name)

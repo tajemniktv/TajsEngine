@@ -50,7 +50,12 @@ document in Content. The overview lists available Scenes and recently opened
 documents from the current session. Select **Engine Content** for read-only
 primitives and defaults. Duplicate an item into the project to customize it.
 
-To try linked editing, use **Add content** in Content to import a model. Choose
+Use **Add content** in Content to import one or more files, or drop them into
+Content together. Choose a destination inside a content root. Import creates
+missing folders and groups each new model's Scene, meshes, materials and
+textures under the model name. If a file fails, the remaining imports continue.
+
+To try linked editing, import a single model. Choose
 **Place in Scene**, then drag the imported Scene into the viewport for a second
 copy. Select a mesh inside one copy and change its material slot in Details.
 That assignment affects only this copy. **Edit Source in Context** changes the

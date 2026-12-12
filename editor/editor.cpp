@@ -268,6 +268,14 @@ private:
         ImportRequest request;
     };
 
+    struct ImportBatch {
+        ImportRequest request;
+        std::size_t   total;
+        std::size_t   current = 0;
+        std::size_t   failed = 0;
+        std::wstring  first_error{};
+    };
+
     using Clock = platform::MessageTimer::Clock;
 
     struct ViewportCapture {
@@ -853,7 +861,7 @@ private:
             auto const      host = windows_.secondary(import.host) ? import.host : main_document_host;
             HostScope const scope(context_host_, host);
             try {
-                if (assets::native_import_source_kind(import.request.source)) {
+                if (!import.request.additional_sources.empty() || assets::native_import_source_kind(import.request.source)) {
                     choose_native_import(std::move(import.request));
                 } else {
                     context_workspace().set_status(L"No native importer for " + import.request.source.filename().wstring());
@@ -982,8 +990,8 @@ private:
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
             return host && !host->closing ? &host->workspace.semantic_tree() : nullptr;
         };
-        auto const drop_file = [this](std::filesystem::path const& source, ui::Point point) {
-            return queue_file_import(main_window(), source, point);
+        auto const drop_file = [this](std::vector<std::filesystem::path> sources, ui::Point point) {
+            return queue_file_import(main_window(), std::move(sources), point);
         };
         auto const camera_step = [this](float forward, float right, float up, float yaw, float pitch) {
             if (!active_level_id() || !level_runtime().viewport.available() || actions_.transition()) {
@@ -1233,9 +1241,7 @@ private:
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
         if (host.role != WindowRole::Panel || host.panel == DockPanel::Content) {
             host.set_file_import_handler([this, &host](ui::Point const point, std::vector<std::filesystem::path> paths) {
-                for (auto& path : paths) {
-                    static_cast<void>(queue_file_import(host, std::move(path), point));
-                }
+                static_cast<void>(queue_file_import(host, std::move(paths), point));
             });
         }
     }
@@ -1574,6 +1580,7 @@ private:
         graph_projections_.clear();
         inactive_views_.clear();
         content_imports_.clear();
+        import_batch_.reset();
         thumbnails_.clear();
         list_project_scenes();
         set_asset_catalog({}, true);
@@ -1676,6 +1683,7 @@ private:
             close_document(settings->id);
         }
         content_imports_.clear();
+        import_batch_.reset();
         list_project_scenes();
         set_asset_catalog();
         if (active_level_id() == id) {
@@ -1739,14 +1747,21 @@ private:
         }
     }
 
-    bool queue_file_import(EditorWindow& host, std::filesystem::path source, ui::Point point) {
-        bool const viewport = host.workspace.viewport_interactive(point) && assets::is_model_source(source);
+    bool queue_file_import(EditorWindow& host, std::vector<std::filesystem::path> paths, ui::Point point) {
+        bool const viewport = host.workspace.viewport_interactive(point);
+        if (viewport) {
+            std::erase_if(paths, [](auto const& path) { return !assets::is_model_source(path); });
+        }
+        if (paths.empty()) {
+            return false;
+        }
         if (!viewport && !host.workspace.content_interactive(point)) {
             return false;
         }
         HostScope const scope(context_host_, host.host);
         auto const      level = active_level_id();
-        ImportRequest   request{.source = std::move(source), .destination = host.workspace.import_destination()};
+        ImportRequest   request{.destination = host.workspace.import_destination()};
+        request.select_sources(std::move(paths));
         if (viewport && level && !level_view().source_edit) {
             bool       surface = false;
             auto const target = placement_position(3.F, point, &surface);
@@ -1763,6 +1778,42 @@ private:
             set_import_busy(true);
             context_workspace().set_status((request.existing ? L"Reimporting " : L"Importing ") + begun->filename().wstring());
         }
+    }
+
+    void record_batch_error(std::wstring const& error) {
+        auto& batch = *import_batch_;
+        ++batch.failed;
+        if (batch.first_error.empty()) {
+            batch.first_error = batch.request.source.filename().wstring() + L" · " + error;
+        }
+        core::log_format(core::LogLevel::Warning, "assets", "Import failed for {}: {}", utf8(batch.request.source.wstring()), utf8(error));
+    }
+
+    void continue_import_batch() {
+        auto& batch = *import_batch_;
+        while (batch.current < batch.total) {
+            if (batch.current != 0) {
+                batch.request.source = std::move(batch.request.additional_sources[batch.current - 1]);
+            }
+            ++batch.current;
+            try {
+                if (!assets::native_import_source_kind(batch.request.source)) {
+                    throw std::invalid_argument("Unsupported source format.");
+                }
+                begin_native_import(batch.request);
+                context_workspace().set_status(
+                    std::format(L"Importing {} of {} · {}", batch.current, batch.total, batch.request.source.filename().wstring()));
+                return;
+            } catch (std::exception const& error) {
+                record_batch_error(wide(error.what()));
+            }
+        }
+        auto summary = std::format(L"Imported {} of {} files", batch.total - batch.failed, batch.total);
+        if (batch.failed) {
+            summary += std::format(L" · {} failed · {}", batch.failed, batch.first_error);
+        }
+        import_batch_.reset();
+        context_workspace().set_status(std::move(summary));
     }
 
     void publish_native_import(ImportDraft& draft) {
@@ -1817,6 +1868,14 @@ private:
         if (!save_error.empty()) {
             status += L" · Save failed: " + save_error;
         }
+        if (import_batch_) {
+            if (!save_error.empty()) {
+                record_batch_error(L"Save failed · " + save_error);
+            } else {
+                core::log_format(core::LogLevel::Info, "assets", "{} ({})", utf8(status), utf8(draft.source.wstring()));
+            }
+            return;
+        }
         auto const* imported = session.database()->find(draft.imported.asset);
         bool const  offer = !placed && imported && imported->kind() == assets::AssetKind::Scene;
         context_workspace().set_status(std::move(status), offer ? draft.imported.asset : assets::AssetId{});
@@ -1829,6 +1888,27 @@ private:
         set_import_busy(false);
         auto const      host = windows_.secondary(import_host_) ? import_host_ : main_document_host;
         HostScope const scope(context_host_, host);
+        if (import_batch_) {
+            try {
+                try {
+                    finish_open_gestures();
+                } catch (...) {
+                    asset_import_.discard_ready();
+                    throw;
+                }
+                auto draft = asset_import_.take(project_.session(), project_.generation());
+                if (!draft) {
+                    import_batch_.reset();
+                    return;
+                }
+                publish_native_import(*draft);
+            } catch (std::exception const& error) {
+                asset_import_.discard_retry();
+                record_batch_error(wide(error.what()));
+            }
+            continue_import_batch();
+            return;
+        }
         try {
             finish_open_gestures();
             auto draft = asset_import_.take(project_.session(), project_.generation());
@@ -2780,25 +2860,26 @@ private:
         context_workspace().show_import(
             std::move(request),
             [this](ImportRequest const& draft) {
-                if (draft.source.empty() || !assets::native_import_source_kind(draft.source)) {
+                if (draft.additional_sources.empty() && (draft.source.empty() || !assets::native_import_source_kind(draft.source))) {
                     throw std::invalid_argument("Choose a supported model or image source file.");
                 }
-                if (!std::filesystem::is_regular_file(draft.source)) {
+                if (draft.additional_sources.empty() && !std::filesystem::is_regular_file(draft.source)) {
                     throw std::invalid_argument("The source file does not exist.");
                 }
                 if (!draft.existing && native_project()) {
                     auto const& store = native_project()->asset_store();
                     static_cast<void>(store.asset_folder(draft.destination));
-                    if (!std::filesystem::is_directory(draft.destination)) {
-                        throw std::invalid_argument("Choose an existing Content folder for the import.");
-                    }
                 }
             },
             [this, host](std::optional<ImportRequest> response) {
                 enqueue_dialog_action(
                     [&] {
-                        return [this, response = std::move(response)] {
-                            if (response) {
+                        return [this, response = std::move(response)]() mutable {
+                            if (response && !response->additional_sources.empty()) {
+                                auto const count = response->additional_sources.size() + 1U;
+                                import_batch_.emplace(ImportBatch{.request = std::move(*response), .total = count});
+                                continue_import_batch();
+                            } else if (response) {
                                 begin_native_import(*response);
                             } else {
                                 context_workspace().set_status(L"Import canceled.");
@@ -4825,6 +4906,7 @@ private:
     DocumentViews                                                     views_;
     SceneDocumentViewState                                            empty_level_view_;
     AssetImport                                                       asset_import_;
+    std::optional<ImportBatch>                                        import_batch_;
     std::deque<FileImport>                                            content_imports_;
     std::optional<NavigationJob>                                      navigation_job_;
     HostId                                                            import_host_ = main_document_host;

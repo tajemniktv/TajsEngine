@@ -295,7 +295,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     const auto    baseline = database;
     const auto    folder = project_path.parent_path() / "Shared/Models";
     const auto    destination = project.asset_store().asset_folder(folder);
-    database.create("SAMPLE", assets::MaterialAsset{}, destination);
+    database.create("Existing", assets::MaterialAsset{}, destination / "SAMPLE/Materials");
     const auto initial = assets::apply_native_import(
         database, assets::read_native_import(original, assets::AssetKind::Scene, true),
         {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed, .destination_folder = destination});
@@ -311,7 +311,9 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
             "Managed glTF must record group provenance and copy the root and both external sidecars.");
-    require(record.name == "sample 2", "Import names must avoid collisions with existing native files on Windows.");
+    auto const group_folder = destination / "sample 2";
+    require(record.name == "sample" && record.folder == group_folder && database.find(texture)->name == "parent",
+            "Import folders must avoid case-insensitive collisions while preserving source names.");
     require(assets::native_import_reads_managed_source(database, original, {}) &&
                 assets::native_import_reads_managed_source(
                     database, replacement, {.project_root = project_path.parent_path(), .existing = composition, .relink = true}),
@@ -324,7 +326,13 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     require(std::ranges::all_of(database.records(),
                                 [&](auto const& member) {
                                     return !member.import_provenance || member.import_provenance->group != group ||
-                                           reopened.asset_store().find(member.id)->path.parent_path() == folder;
+                                           reopened.asset_store().find(member.id)->path.parent_path() ==
+                                               (member.id == composition
+                                                    ? folder / "sample 2"
+                                                    : folder / "sample 2" /
+                                                          (member.kind() == assets::AssetKind::StaticMesh ? "Meshes"
+                                                           : member.kind() == assets::AssetKind::Material ? "Materials"
+                                                                                                          : "Textures"));
                                 }),
             "Every imported member must be saved in the selected folder in the secondary content root.");
     require(database.find(composition)->import_provenance->fingerprint == fingerprint &&
@@ -341,7 +349,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     auto        relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Scene, true),
                                                      {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
     auto const* new_mesh = database.find(database.find(composition)->source, "mesh:name:Mount");
-    require(new_mesh && new_mesh->folder == destination && database.find(removed_mesh)->folder == destination,
+    require(new_mesh && new_mesh->folder == group_folder / "Meshes" && database.find(removed_mesh)->folder == group_folder / "Meshes",
             "Relinking adds new members beside an existing group and leaves retained assets in place.");
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
                 database.find(composition)->source != snapshot &&

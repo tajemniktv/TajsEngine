@@ -31,7 +31,7 @@ struct NativeImportOptions {
     bool                            relink = false;
     bool                            allow_index_matches = false;
     std::optional<bool>             allow_missing_textures{};
-    // Catalog folder for newly created assets. An engaged empty path selects the primary content root.
+    // Catalog parent of the source folder. Defaults to the primary content root.
     std::optional<std::filesystem::path> destination_folder{};
 };
 

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <fstream>
 #include <format>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -253,7 +254,10 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
         Syntax{.name = "pointer", .operation = Operation::Pointer, .min_fields = 5ULL, .max_fields = 5ULL},
-        Syntax{.name = "drop-file", .operation = Operation::DropFile, .min_fields = 3ULL, .max_fields = 3ULL},
+        Syntax{.name = "drop-file",
+               .operation = Operation::DropFile,
+               .min_fields = 3ULL,
+               .max_fields = std::numeric_limits<std::size_t>::max()},
         Syntax{.name = "camera-step", .operation = Operation::CameraStep, .min_fields = 6ULL, .max_fields = 6ULL},
         Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
@@ -466,7 +470,11 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
                 fail(command.line, "The file-drop target is unavailable.");
             }
             ui::Point const center{target->bounds.x + target->bounds.width * 0.5F, target->bounds.y + target->bounds.height * 0.5F};
-            if (!file_drop(std::filesystem::path(wide_text(fields[2ULL])), center)) {
+            std::vector<std::filesystem::path> paths;
+            for (std::size_t i = 2; i < fields.size(); ++i) {
+                paths.emplace_back(wide_text(fields[i]));
+            }
+            if (!file_drop(std::move(paths), center)) {
                 fail(command.line, "The content target rejected the file drop.");
             }
             report("drop-file", command, state, std::format(R"(,"id":{},"path":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL])));

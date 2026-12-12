@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/gltf_codecs.h"
+#include "engine/assets/material_edit.h"
 #include "engine/core/log.h"
 #include "engine/platform/texture_container.h"
 #include "engine/platform/image.h"
@@ -1205,7 +1206,7 @@ template <class Entry> std::vector<SourceIdentity> identify_sources(std::span<En
     for (std::size_t i = 0U; i < result.size(); ++i) {
         auto& [name, key] = result[i];
         key = !name.empty() && counts.at(name) == 1U ? "name:" + name : "index:" + std::to_string(i);
-        if (name.empty()) {
+        if (name.empty() && !label.empty()) {
             name = std::string(label) + " " + std::to_string(i + 1U);
         }
     }
@@ -1921,10 +1922,48 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePa
     if (result.nodes.empty()) {
         throw std::runtime_error("The selected glTF scene has no nodes.");
     }
-    auto const image_sources = identify_sources(std::span<cgltf_image const>(data.images, data.images_count), "Texture");
+    // Keep source keys independent of display names inferred from texture usage.
+    auto image_sources = identify_sources(std::span<cgltf_image const>(data.images, data.images_count), {});
+    for (auto const& texture : std::span(data.textures, data.textures_count)) {
+        auto const* image = texture.has_basisu ? texture.basisu_image : texture.has_webp ? texture.webp_image : texture.image;
+        if (image && texture.name) {
+            auto& name = image_sources.at(cgltf_image_index(&data, image)).name;
+            if (name.empty()) {
+                name = decoded_json_string(texture.name);
+            }
+        }
+    }
+    std::unordered_map<ImageAsset const*, std::string> usage;
+    for (auto const& material : result.material_sources) {
+        if (!material.surface) {
+            continue;
+        }
+        for (std::size_t slot = 0; slot < material_texture_count; ++slot) {
+            auto const  property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            auto const* image = material_texture(*material.surface, property).image.get();
+            if (image && !usage.contains(image)) {
+                auto role = utf8_path(material_property_metadata(property).label);
+                if (auto const separator = role.find(" / "); separator != std::string::npos) {
+                    role.replace(separator, 3, "-");
+                }
+                usage.emplace(image, material.name + " " + role);
+            }
+        }
+    }
     for (std::size_t i = 0U; i < materials.images().size(); ++i) {
         if (auto const& image = materials.images()[i]) {
-            result.images.push_back({.image = image, .name = image_sources[i].name, .key = image_sources[i].key});
+            auto& [name, key] = image_sources[i];
+            if (name.empty()) {
+                auto const* uri = data.images[i].uri;
+                if (uri && *uri && !std::string_view(uri).starts_with("data:")) {
+                    name = utf8_path(relative_uri_path(decoded_json_string(uri)).stem());
+                } else if (auto const found = usage.find(image.get()); found != usage.end()) {
+                    name = found->second;
+                } else {
+                    name = "Embedded image " + std::to_string(i + 1U);
+                }
+            }
+            result.images.push_back({.image = image, .name = std::move(name), .key = std::move(key)});
         }
     }
     return result;
