@@ -1,5 +1,5 @@
 import frame.frame_data;
-import transport.ray_query;
+import frame.surface_visibility;
 import emitters.lights;
 
 cbuffer ShadowReceiverCamera : register(b1)
@@ -21,15 +21,8 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
         return 1.0;
     }
     const float3 normal = normalize(geometric_normals.Load(pixel).xyz);
-    const float3 direction = direction_to_light.xyz;
-    if (dot(normal, direction) <= 0.0)
-    {
-        return 0.0;
-    }
     const float4 homogeneous = mul(float4(uv * float2(2, -2) + float2(-1, 1), depth, 1),
             inverse_view_projection);
     const float3 world = homogeneous.xyz / homogeneous.w;
-    const float bias = world_ray_bias(world);
-    const float3 origin = world +(normal + direction) * bias;
-    return ray_shadowed(origin, direction, 0.0, 3.402823e38) ? 0.0 : 1.0;
+    return directional_surface_visibility(world, normal, 1u, 0u, 1.0);
 }

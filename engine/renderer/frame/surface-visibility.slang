@@ -8,7 +8,7 @@ import emitters.lights;
 public float directional_surface_visibility(float3 world, float3 normal, uint trace_shadows,
         uint filter_mode, float filter_scale)
 {
-    if (!directional_shadows_enabled())
+    if (!composable_shadows_enabled() || !directional_shadows_enabled())
     {
         return 1.0;
     }

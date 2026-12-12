@@ -657,7 +657,7 @@ float3 hemispherical_reflection(float3 direction, float roughness, float3 ground
     return lerp(ground, sky, fraction);
 }
 
-public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, float3 sky)
+public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, float3 sky, bool diffuse_indirect)
 {
     if (surface.unlit)
     {
@@ -681,12 +681,13 @@ public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, 
         }
         const float diffuse_weight =(1.0 - surface.metallic) *(1.0 - surface.transmission) *
                                      pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface);
-        base = lerp(surface.base_color * incoming, surface.diffuse_transmission_color * reverse,
-                surface.diffuse_transmission) * diffuse_weight +
+        const float3 diffuse = diffuse_indirect ? surface.base_color * incoming : float3(0.0);
+        base = lerp(diffuse, surface.diffuse_transmission_color * reverse, surface.diffuse_transmission) * diffuse_weight +
         reflected * pbr_environment_specular(surface, nv);
         if (pbr_thin_scatter(surface) > 0.0)
         {
-            base += (pbr_scatter_albedo(surface, false) * incoming + pbr_scatter_albedo(surface, true) * reverse) *
+            const float3 scattered = diffuse_indirect ? pbr_scatter_albedo(surface, false) * incoming : float3(0.0);
+            base += (scattered + pbr_scatter_albedo(surface, true) * reverse) *
                     (pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface));
         }
         if (pbr_max_component(surface.sheen_color) > 0.0)

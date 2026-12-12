@@ -99,8 +99,7 @@ private:
     friend class Renderer;
 
     [[nodiscard]] PrimitivePipelines geometry(ID3D12PipelineState* triangles) const;
-    PipelinePreparation prepare(FramePlan const& plan, bool sky, bool nontriangles, bool refractive, bool blended, bool ray_counters,
-                                bool wait);
+    PipelinePreparation prepare(FramePlan const& plan, bool nontriangles, bool refractive, bool blended, bool ray_counters, bool wait);
     void retry();
 
     using Pipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
@@ -123,7 +122,7 @@ private:
     };
     struct RayDiagnostics {
         Signature root;
-        Pipeline  optical, opaque;
+        Pipeline  optical, opaque, thin;
     };
     static Compiled compile(Recipe const& recipe, ID3D12Device& device, std::stop_token cancel);
     static RayDiagnostics compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
@@ -143,15 +142,15 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> ray_diagnostic_root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> path_counter_pipeline_, path_opaque_counter_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> path_counter_pipeline_, path_opaque_counter_pipeline_, path_thin_counter_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
         outline_pipeline_, overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_,
-        material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_,
-        probe_pipeline_, composition_pipeline_, view_layer_pipeline_, refractive_layer_pipeline_, path_denoise_pipeline_,
-        shared_surface_pipeline_, software_primary_pipeline_, primary_lighting_pipeline_, primary_visibility_pipeline_,
-        primary_material_pipeline_, blended_refraction_depth_pipeline_, blended_refraction_pipeline_, visibility_identity_pipeline_,
-        visibility_depth_pipeline_, visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_,
-        surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
+        material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, path_thin_pipeline_, hybrid_reflections_pipeline_,
+        ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, view_layer_pipeline_,
+        refractive_layer_pipeline_, path_denoise_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
+        primary_lighting_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_,
+        blended_refraction_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_pipeline_,
+        visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
 };
 } // namespace tajs::renderer

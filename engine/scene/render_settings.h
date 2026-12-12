@@ -13,10 +13,10 @@ namespace tajs::scene {
 enum class PrimaryVisibility { Raster, VisibilityBuffer, SoftwareRay };
 enum class DescriptorBinding { Automatic, Bounded };
 enum class LightingTransport { Composable, Path };
-enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced };
+enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
-enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback };
-enum class DiffuseIndirect { Environment, Probes };
+enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };
+enum class DiffuseIndirect { Environment, Probes, Off };
 enum class ReconstructionMethod { None, TemporalAA, Fsr };
 enum class FsrQuality : unsigned { NativeAA = 1, Quality, Balanced, Performance, UltraPerformance };
 enum class FsrFallback { None, TemporalAA };

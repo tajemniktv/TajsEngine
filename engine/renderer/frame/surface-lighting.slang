@@ -16,7 +16,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         float visibility, float openness, uint trace_local_shadows, uint filter_local_shadows,
         uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission)
 {
-    const float3 view = normalize(camera_position.xyz - input.world);
+    const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
     material.pbr.scatter_volume = false;
@@ -29,35 +29,34 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
         return screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
     }
-    float3 ambient = material_environment(material.pbr, view);
+    const bool diffuse_indirect = composable_diffuse_indirect_enabled();
+    float3 ambient = material_environment(material.pbr, view, diffuse_indirect);
     if (screen_transmission)
     {
         ambient = max(0.0, ambient - material_environment_transmission(material.pbr, view));
     }
-    const ProbeIrradiance probes = probe_irradiance(input.world, geometric_normal);
-    const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probes.value;
-    if (show_probe_diffuse != 0u)
+    if (diffuse_indirect || show_probe_diffuse != 0u)
     {
-        return probe_diffuse;
-    }
-    if (probes.coverage > 0.0)
-    {
-        ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
-                        view) * probes.coverage) + probe_diffuse;
+        const ProbeIrradiance probes = probe_irradiance(input.world, geometric_normal);
+        const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probes.value;
+        if (show_probe_diffuse != 0u)
+        {
+            return probe_diffuse;
+        }
+        if (probes.coverage > 0.0)
+        {
+            ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
+                            view) * probes.coverage) + probe_diffuse;
+        }
     }
 
     LightIterator iterator = light_iterator(input.world);
     const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
-    const bool primary_shadows = directional_shadows_enabled();
-    float directional_visibility = primary_shadows ? visibility : 1.0;
-    if (primary_shadows && (material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0)) && dot(geometric_normal,
-                    direction_to_light.xyz) < 0.0)
-    {
-        directional_visibility = trace_local_shadows == 0u ||
-        !ray_shadowed(input.world +(direction_to_light.xyz - geometric_normal) * bias,
-                direction_to_light.xyz, 0.0, 3.402823e38) ? 1.0 : 0.0;
-    }
+    const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
+    const bool can_transmit = material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0);
+    const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
+    const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
     material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
     float3 direct = pbr_evaluate(material.pbr, view,
@@ -76,7 +75,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         if (light.kind == 0u || local_light_incident(light, input.world, direction, incident, distance))
         {
             const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
-            if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0 && !any(pbr_scatter_albedo(material.pbr, true) > 0.0))
+            if (side < 0.0 && !can_transmit)
             {
                 continue;
             }

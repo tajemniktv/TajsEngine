@@ -120,7 +120,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
     return result;
 }
 
-float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
+float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
         uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel)
 {
     ray_counter_add(8u);
@@ -158,6 +158,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
             found = load_primary(pixel, primary);
             hit = primary.hit;
             material = primary.material;
+            hit.distance = dot(hit.position - origin, direction);
         }
         else
         {
@@ -179,10 +180,10 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
         const bool explicit_optics = medium_transport && material.pbr.interface_ior > 0.0;
         const float material_ior = material.pbr.ior;
         const bool optical_valid = explicit_optics || material_ior >= 1.0;
-        const float specular_share = medium_transport && optical_valid ? pbr_specular_transmission(material.pbr) : 0.0;
+        const float specular_share = optical_surface && optical_valid ? pbr_specular_transmission(material.pbr) : 0.0;
         const float dielectric_share = 1.0 - material.pbr.metallic;
         const float optical_fraction = dielectric_share * specular_share;
-        const float diffuse_fraction = medium_transport ?
+        const float diffuse_fraction = optical_surface ?
                 dielectric_share * (1.0 - specular_share) * material.pbr.diffuse_transmission : 0.0;
         const bool transmits = optical_fraction > 0.0 || diffuse_fraction > 0.0;
         const bool tracked_boundary = exiting && medium_count > 0u && media[medium_count - 1u].instance == hit.instance;
@@ -302,7 +303,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
 
         PathBoundary boundary;
         boundary.optical_only = inside && incident_medium.entered_optically && diffuse_fraction == 0.0;
-        boundary.fraction = medium_transport ? (boundary.optical_only ? 1.0 : optical_fraction) : 0.0;
+        boundary.fraction = optical_surface ? (boundary.optical_only ? 1.0 : optical_fraction) : 0.0;
         boundary.exiting = explicit_optics ? (!hit.front_face && !material.pbr.interface_thin) : inside;
         PathMedium opposite_medium = incident_medium;
         if (medium_transport)
@@ -392,7 +393,7 @@ float3 path_sample<let medium_transport : bool>(float3 origin, float3 direction,
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
 }
 
-float4 trace_reference<let medium_transport : bool>(float4 position, float2 uv)
+float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(float4 position, float2 uv)
 {
     const uint2 pixel = uint2(position.xy);
     const uint first_sample = path_options.x;
@@ -415,7 +416,7 @@ float4 trace_reference<let medium_transport : bool>(float4 position, float2 uv)
         float3 origin, direction;
         float near_distance, far_distance;
         camera_primary_ray(sample_uv, inverse_view_projection, origin, direction, near_distance, far_distance);
-        sum += path_sample<medium_transport>(origin, direction, near_distance, far_distance,
+        sum += path_sample<optical_surface, medium_transport>(origin, direction, near_distance, far_distance,
                 bounce_limit, random_state, raster_primary, int2(pixel));
     }
     const float3 batch = sum / float(sample_count);
@@ -430,24 +431,36 @@ float4 trace_reference<let medium_transport : bool>(float4 position, float2 uv)
 
 float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
-    return trace_reference<true>(position, uv);
+    return trace_reference<true, true>(position, uv);
 }
 
 // Selected only for scenes and camera media proven to need no optical or volume
 // transport. Specialization removes medium stacks while sharing BSDFs and RNG.
 float4 TraceReferenceOpaque(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
-    return trace_reference<false>(position, uv);
+    return trace_reference<false, false>(position, uv);
+}
+
+// Non-index-matched legacy sheets retain their surface scattering in vacuum.
+// Direct connections through their refracting lobe require a sampled path.
+float4 TraceReferenceThin(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return trace_reference<true, false>(position, uv);
 }
 
 #if TAJS_RAY_DIAGNOSTICS
 float4 TraceReferenceCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
-    return trace_reference<true>(position, uv);
+    return trace_reference<true, true>(position, uv);
 }
 
 float4 TraceReferenceOpaqueCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
-    return trace_reference<false>(position, uv);
+    return trace_reference<false, false>(position, uv);
+}
+
+float4 TraceReferenceThinCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return trace_reference<true, false>(position, uv);
 }
 #endif

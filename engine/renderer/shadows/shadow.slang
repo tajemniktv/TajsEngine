@@ -1,7 +1,7 @@
 import frame.frame_data;
 import frame.raster_surface;
 import materials.surface_eval;
-import shadows.directional_cascades;
+import frame.surface_visibility;
 import materials.material_sampling;
 import materials.material_layers;
 import emitters.lights;
@@ -41,8 +41,7 @@ float HardVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
     {
         return 1.0;
     }
-    const float3 normal = material_geometric_normal(input, front_face);
-    return dot(normal, direction_to_light.xyz) <= 0.0 ? 0.0 : directional_visibility(input.world, normal, 0u, filter_scale);
+    return directional_surface_visibility(input.world, material_geometric_normal(input, front_face), 0u, 0u, filter_scale);
 }
 
 float FilteredVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
@@ -52,6 +51,5 @@ float FilteredVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_T
     {
         return 1.0;
     }
-    const float3 normal = material_geometric_normal(input, front_face);
-    return dot(normal, direction_to_light.xyz) <= 0.0 ? 0.0 : directional_visibility(input.world, normal, 1u, filter_scale);
+    return directional_surface_visibility(input.world, material_geometric_normal(input, front_face), 0u, 1u, filter_scale);
 }

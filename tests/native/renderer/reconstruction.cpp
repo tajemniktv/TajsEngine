@@ -19,6 +19,7 @@ void verify_reflections(renderer::Renderer& renderer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
     document.lights.front().properties.intensity = 0;
+    document.environment.strength = 0;
 
     auto mirror = test::section(document.sections.size() + 1);
     test::set_scale(mirror, {4, 3, 0.1f});
@@ -47,10 +48,24 @@ void verify_reflections(renderer::Renderer& renderer) {
     const auto screen = capture();
     frame.hybrid_reflections = true;
     const auto hybrid = capture();
-    require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24,
-            "Only the world-ray fallback should see the emitter behind the camera.");
+    frame.hybrid_reflections = false;
+    frame.ray_reflections = true;
+    const auto rays = capture();
+    require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24 && rays == hybrid &&
+                renderer.frame_plan().reflections.effective == renderer::FrameProvider::RayTracedReflections,
+            "The hybrid fallback and pure ray provider must both see the emitter behind the camera.");
+    auto const raw = renderer.capture_linear(renderer::Output::Reflections);
+    auto const center = ((height / 2) * width + width / 2) * 4U;
+    require(raw.pixels[center] > 3.9F && raw.pixels[center + 3U] > .9F,
+            "Reflection diagnostics must expose scene-linear radiance and confidence.");
 
-    document.environment.strength = 0;
+    renderer::FrameOptions reference{
+        .output = renderer::Output::PathReference, .reference_samples = 4U, .reference_bounces = 2U, .reference_samples_per_frame = 4.0F};
+    renderer.draw(document.camera, reference);
+    auto const transported = renderer.capture_linear(renderer::Output::PathReference);
+    require(transported.pixels[center] > .3F && transported.pixels[center + 1U] < .01F && transported.pixels[center + 2U] < .01F,
+            "Independent path transport must see the same off-screen red emitter through the glossy lobe.");
+
     document.environment.atmosphere.fog_base_height_m = 2;
     document.environment.atmosphere.fog_range_m = 1;
     auto const reflection_signal = [&](bool use_hybrid, float fog_density) {
@@ -88,9 +103,30 @@ void verify_reflections(renderer::Renderer& renderer) {
     test::set_translation(document.sections[1], {2.2F, 0, -1.5F});
     check_atmosphere(false);
 
+    auto const original = reflection_signal(false, 0.0F);
+    auto       tilted_normals = std::make_shared<assets::MeshAsset>(*document.sections[1].mesh);
+    for (auto& vertex : tilted_normals->vertices) {
+        if (vertex.normal.x < -.9F) {
+            vertex.normal = {-.05F, 0.0F, -.99875F};
+        }
+    }
+    document.sections[1].mesh = std::move(tilted_normals);
+    // The modified left face still emits the same color. Its shading normal
+    // now faces away from the reflection ray while its depth plane is unchanged.
+    EXPECT_NEAR(reflection_signal(false, 0.0F), original, .002F);
+
     document.sections.pop_back();
     test::publish(renderer, document, true);
     require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");
+
+    test::set_translation(document.sections.front(), {0.0F, 0.0F, 1.0F});
+    test::publish(renderer, document, false);
+    static_cast<void>(capture());
+    require(renderer.frame_plan().reflections == renderer::ProviderChoice{renderer::FrameProvider::RayTracedReflections,
+                                                                          renderer::FrameProvider::Unavailable,
+                                                                          renderer::FrameFallback::RaySceneUnavailable} &&
+                !renderer.frame_plan().executes(renderer::Stage::Reflections),
+            "Pure rays must report missing acceleration without substituting a screen trace.");
 }
 
 void verify_temporal(renderer::Renderer& renderer) {

@@ -38,20 +38,20 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
-        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv};
-        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv};
+        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv};
+        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv, "Off"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
         static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, ReflectionMethod>) {
-        static constexpr std::array names{"screen_space"sv, "screen_space_with_ray_fallback"sv};
-        static constexpr std::array labels{"Screen space"sv, "Screen space with ray fallback"sv};
+        static constexpr std::array names{"screen_space"sv, "screen_space_with_ray_fallback"sv, "ray_traced"sv};
+        static constexpr std::array labels{"Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
-        static constexpr std::array names{"environment"sv, "probes"sv};
-        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv};
+        static constexpr std::array names{"environment"sv, "probes"sv, "off"sv};
+        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
         static constexpr std::array names{"none"sv, "taa"sv, "fsr"sv};
@@ -113,13 +113,14 @@ std::array const schema{
                                           Group::Geometry),
     field<&Settings::gpu_occlusion_culling>("gpu_occlusion_culling", "GPU occlusion culling",
                                             "Rejects occluded camera draws against conservative current-frame depth.", Group::Geometry),
-    field<&Settings::shadow_method>("shadow_method", "Shadow method", "Selects directional-light visibility for composable lighting.",
-                                    Group::Shadows),
+    field<&Settings::shadow_method>("shadow_method", "Shadow method",
+                                    "Controls shadows for composable lighting. Off leaves all lights unoccluded.", Group::Shadows),
     field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale", "Scales filtered and contact-hardening shadows.",
                                           Group::Shadows, {},
                                           core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
     field<&Settings::diffuse_indirect>("diffuse_indirect", "Diffuse indirect lighting",
-                                       "Selects the indirect diffuse estimate for composable lighting.", Group::GlobalIllumination),
+                                       "Controls diffuse light from the environment and probes in composable lighting.",
+                                       Group::GlobalIllumination),
     field<&Settings::probe_spacing>("probe_spacing_m", "Probe spacing", "Distance between adjacent diffuse probes.",
                                     Group::GlobalIllumination, "m",
                                     core::SettingRange{Settings::min_probe_spacing, Settings::max_probe_spacing}),
@@ -133,11 +134,11 @@ std::array const schema{
                                               "Maximum camera-near diffuse probes traced in one frame.", Group::GlobalIllumination, {},
                                               core::SettingRange{1, Settings::max_probe_updates_per_frame}),
     field<&Settings::reflections_enabled>("reflections_enabled", "Reflection supplement",
-                                          "Enables the screen-space reflection supplement; material specular reflection remains active.",
+                                          "Adds scene reflections to the material's environment specular estimate in composable lighting.",
                                           Group::Reflections),
-    field<&Settings::reflection_method>("reflection_method", "Reflection method", "Selects how the reflection supplement fills misses.",
-                                        Group::Reflections),
-    field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance used by screen-space reflections.",
+    field<&Settings::reflection_method>("reflection_method", "Reflection method",
+                                        "Selects how the reflection supplement traces scene geometry.", Group::Reflections),
+    field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance used by the reflection supplement.",
                                        Group::Reflections, "m",
                                        core::SettingRange{Settings::min_reflection_range, Settings::max_reflection_range}),
     field<&Settings::reflection_strength>("reflection_strength", "Strength", "Scales the reflection supplement in lighting.",
@@ -153,22 +154,23 @@ std::array const schema{
     field<&Settings::lighting_transport>("lighting_transport", "Lighting transport",
                                          "Selects composable effects or physical path lighting with the chosen primary visibility.",
                                          Group::PathTransport),
-    field<&Settings::path_sample_limit>("path_sample_limit", "Sample limit",
-                                        "Samples per pixel before a finite path view settles. Enter 1 to 1,048,576.", Group::PathTransport,
-                                        "spp", core::SettingRange{1, Settings::max_path_samples}),
+    field<&Settings::path_sample_limit>("path_sample_limit", "Target samples per pixel",
+                                        "Finite accumulation target. Continuous views ignore this target. Captures always use it.",
+                                        Group::PathTransport, "SPP", core::SettingRange{1, Settings::max_path_samples}),
     field<&Settings::path_max_bounces>("path_max_bounces", "Maximum bounces",
                                        "Maximum BSDF or phase-scattering events along a path. Enter 1 to 64.", Group::PathTransport, {},
                                        core::SettingRange{1, Settings::max_path_bounces}),
     field<&Settings::path_samples_per_frame>(
-        "path_samples_per_frame", "Samples per frame",
-        "Average samples per pixel per rendered frame. Enter 0.01 to 32. High bounce counts reduce the effective rate.",
-        Group::PathTransport, "spp", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
+        "path_samples_per_frame", "Samples per pixel per frame",
+        "Average rate from 0.01 to 32. Raster batches share one primary hit. High bounce counts can reduce the rate.", Group::PathTransport,
+        "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
     field<&Settings::path_denoise>("path_denoise", "Denoising",
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::path_continuous>(
         "path_continuous", "Continuous accumulation",
         "Keeps interactive path views accumulating up to 1,048,576 samples per pixel. Captures use a finite target.", Group::PathTransport),
-    field<&Settings::reconstruction_method>("reconstruction_method", "Reconstruction", "Selects temporal anti-aliasing or upscaling.",
+    field<&Settings::reconstruction_method>("reconstruction_method", "Reconstruction",
+                                            "Temporal AA and FSR apply to composable lighting. Path transport uses its own accumulation.",
                                             Group::Reconstruction),
     field<&Settings::fsr_quality>("fsr_quality", "FSR quality", "Chooses native-resolution anti-aliasing or an upscaling ratio.",
                                   Group::Reconstruction),
@@ -177,7 +179,8 @@ std::array const schema{
     field<&Settings::fsr_sharpness>("fsr_sharpness", "FSR sharpness", "Strength of the optional FSR sharpening pass.",
                                     Group::Reconstruction, {}, core::SettingRange{0, 1}),
     field<&Settings::frame_generation>("frame_generation", "Frame generation",
-                                       "Generates and paces additional presentation frames when supported.", Group::Presentation),
+                                       "Requires composable lighting, a perspective camera and supported presentation inputs.",
+                                       Group::Presentation),
     field<&Settings::exposure_ev>("exposure_ev", "Exposure", "Applies an exposure offset after scene-linear accumulation.", Group::Display,
                                   "EV", core::SettingRange{Settings::min_exposure_ev, Settings::max_exposure_ev}),
     field<&Settings::descriptor_binding>(

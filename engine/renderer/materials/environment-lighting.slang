@@ -80,7 +80,7 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
                     view) * sheen_substrate_weight(material, nv));
 }
 
-public float3 material_environment(PbrSurface material, float3 view)
+public float3 material_environment(PbrSurface material, float3 view, bool diffuse_indirect = true)
 {
     material.scatter_volume = false;
     material.diffuse_transmission_color *= material_slab_attenuation(material, material.normal);
@@ -88,7 +88,7 @@ public float3 material_environment(PbrSurface material, float3 view)
     if (environment_controls.w == 0.0)
     {
         ambient = pbr_ambient_light(material, view, float3(0.14, 0.13, 0.12), float3(0.23, 0.28,
-                        0.36)) * environment_controls.z;
+                        0.36), diffuse_indirect) * environment_controls.z;
     }
     else
     {
@@ -112,8 +112,11 @@ public float3 material_environment(PbrSurface material, float3 view)
             back += pbr_scatter_albedo(material, true) * environment_diffuse(-material.normal) *
                     pbr_diffuse_transmittance(material, nv);
         }
-        ambient = material_environment_diffuse(material,
-                view) +(reflected * reflectance_at_view + back) *(coat_weight * sheen_weight);
+        ambient = (reflected * reflectance_at_view + back) * (coat_weight * sheen_weight);
+        if (diffuse_indirect)
+        {
+            ambient += material_environment_diffuse(material, view);
+        }
         if (material.coat > 0.0)
         {
             const float3 coat_radiance = filtered_environment(reflect(-view, material.coat_normal),

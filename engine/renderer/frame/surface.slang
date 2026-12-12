@@ -48,7 +48,7 @@ PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_I
     const EvaluatedMaterial material = evaluate_material(input.surface, front_face);
     const float3 geometric = material_geometric_normal(input.surface, front_face);
     const bool physical_front = input.surface.emissive_sided.y == 2u ?
-            dot(input.surface.normal, camera_position.xyz - input.surface.world) >= 0.0 :
+            dot(input.surface.normal, surface_view_direction(input.surface.world)) >= 0.0 :
             (input.surface.orientation >= 0.0 ? front_face : !front_face);
     PrimaryTargets output;
     output.shading_normal_roughness = float4(material.normal, material.roughness);

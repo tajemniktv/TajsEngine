@@ -92,8 +92,10 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
         failed_configuration_ = false; // An explicit off/on cycle can retry a failed provider.
         return native_inputs();
     }
-    if (requested.output != Output::Lighting)
+    if (requested.output != Output::Lighting) {
+        status_.unavailable_reason = "Reference and diagnostic outputs bypass FSR.";
         return native_inputs();
+    }
     if (frame_uses_path_transport(requested)) {
         status_.unavailable_reason = "Progressive path accumulation uses its own reconstruction.";
         return native_inputs();

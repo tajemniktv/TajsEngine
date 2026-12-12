@@ -204,7 +204,8 @@ public float ray_surface_bias(float3 position)
     return world_ray_bias(position);
 }
 
-public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias, uint coverage_seed = 0u)
+public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias,
+        uint coverage_seed = 0u, bool shadows = true)
 {
     float3 result = 0.0;
     if (material.pbr.unlit)
@@ -234,7 +235,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         {
             continue;
         }
-        if (light.shadows != 0u)
+        if (shadows && light.shadows != 0u)
         {
             const float3 shadow_origin =
             hit.position +(side * material.geometric_normal + direction) * bias;

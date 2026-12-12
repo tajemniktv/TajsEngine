@@ -3,6 +3,7 @@ module screen_reflection_trace;
 import frame.frame_data;
 
 Texture2D<float4> reflection_normal_roughness : register(t1);
+Texture2D<float4> reflection_geometric_normal : register(t123);
 
 cbuffer ReflectionCamera : register(b1)
 {
@@ -56,6 +57,37 @@ public bool reflection_surface(int2 pixel, int2 dimensions, out float3 point,
     return true;
 }
 
+float3 reflection_geometric(int2 pixel)
+{
+    const float3 normal = reflection_geometric_normal.Load(int3(pixel, 0)).xyz;
+    const float length_squared = dot(normal, normal);
+    return length_squared > 1e-5 ? normal * rsqrt(length_squared) : float3(0.0);
+}
+
+public bool reflection_ray(float4 position, int2 dimensions, out float3 receiver, out float3 geometric,
+        out float3 direction, out float smoothness)
+{
+    receiver = 0.0;
+    geometric = 0.0;
+    direction = 0.0;
+    smoothness = 0.0;
+    const int2 pixel = int2(position.xy);
+    float4 surface;
+    if (!reflection_surface(pixel, dimensions, receiver, surface))
+    {
+        return false;
+    }
+    smoothness = 1.0 - smoothstep(0.45, 0.8, surface.w);
+    if (smoothness <= 0.0 || reflection_distance <= 0.0)
+    {
+        return false;
+    }
+    const float3 view = surface_view_direction(receiver);
+    geometric = reflection_geometric(pixel);
+    direction = reflect(-view, surface.xyz);
+    return dot(surface.xyz, view) > 0.0 && dot(direction, geometric) > 0.0;
+}
+
 float limit_reflection_segment(float4 start, float4 end)
 {
     // D3D's homogeneous frustum also has a near plane at z = 0.
@@ -97,25 +129,13 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
     const int2 pixel = int2(position.xy);
 
     float3 surface;
-    float4 geometry;
-    if (!reflection_surface(pixel, dimensions, surface, geometry))
+    float3 geometric, direction;
+    float smoothness;
+    if (!reflection_ray(position, dimensions, surface, geometric, direction, smoothness))
     {
         return float4(0.0);
     }
-    const float smoothness = 1.0 - smoothstep(0.45, 0.8, geometry.w);
-    const float3 to_eye = camera_position.xyz - surface;
-    const float eye_distance_squared = dot(to_eye, to_eye);
-    if (smoothness <= 0.0 || !(eye_distance_squared > 1.0e-6))
-    {
-        return float4(0.0);
-    }
-    const float3 view_direction = to_eye * rsqrt(eye_distance_squared);
-    if (dot(geometry.xyz, view_direction) <= 0.0)
-    {
-        return float4(0.0);
-    }
-    const float3 direction = reflect(-view_direction, geometry.xyz);
-    const float3 origin = surface + origin_offset * geometry.xyz;
+    const float3 origin = surface + origin_offset * geometric;
     const float4 start = mul(float4(origin, 1.0), view_projection);
     const float4 end = mul(float4(origin + reflection_range * direction, 1.0), view_projection);
     const float limit = limit_reflection_segment(start, end);
@@ -152,7 +172,10 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         {
             continue;
         }
-        const float facing = -dot(direction, sample_geometry.xyz);
+        // The depth surface lies on the triangle plane, which a shading normal
+        // (including normal maps and interpolated vertex normals) can tilt.
+        const float3 sample_plane = reflection_geometric(sample_pixel);
+        const float facing = -dot(direction, sample_plane);
         if (facing <= incidence_threshold)
         {
             continue;
@@ -160,7 +183,7 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
 
         // Approximate the visible surface locally by the plane from depth and
         // the stored world normal. Resolve the intersection back to a pixel.
-        const float hit_distance = dot(origin - sample_point, sample_geometry.xyz) / facing;
+        const float hit_distance = dot(origin - sample_point, sample_plane) / facing;
         if (!(hit_distance >= 2.0 * origin_offset && hit_distance < ray_extent))
         {
             continue;
@@ -177,12 +200,16 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         const int2 hit_pixel = int2(floor(hit_screen));
         float3 visible_point;
         float4 visible_geometry;
-        if (!reflection_surface(hit_pixel, dimensions, visible_point, visible_geometry) ||
-                dot(visible_geometry.xyz, sample_geometry.xyz) < 0.92)
+        if (!reflection_surface(hit_pixel, dimensions, visible_point, visible_geometry))
         {
             continue;
         }
-        const float separation = abs(dot(visible_point - hit, visible_geometry.xyz));
+        const float3 visible_plane = reflection_geometric(hit_pixel);
+        if (dot(visible_plane, sample_plane) < 0.92)
+        {
+            continue;
+        }
+        const float separation = abs(dot(visible_point - hit, visible_plane));
         const float thickness = min(0.018, 0.36 * camera_clip_distances.x) + 0.0015 * length(
                 visible_point - camera_position.xyz);
         if (separation >= thickness)

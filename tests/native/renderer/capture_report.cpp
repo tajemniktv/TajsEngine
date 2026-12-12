@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "tests/support/graphics.h"
 #include "engine/core/document_json.h"
 #include "tools/capture/capture.h"
 #include "engine/platform/image.h"
@@ -63,7 +64,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
         {
             .input = test::lab_level("Fixture.tlevel"),
             .capture_directory = output,
-            .warp = true,
+            .warp = test::use_warp(),
             .gpu_frustum_culling = false,
             .linear_capture = true,
             .publish_ray_scene = false,
@@ -71,6 +72,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
             .height = 24,
             .output = Output::Lighting,
             .technique = Technique::RayTraced,
+            .camera_entity = {},
         },
         assets);
     if (report.scenes.size() != 1 || report.scenes.front().captures.size() != 1) {
@@ -116,6 +118,10 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(serialized.at("status"), "success");
     auto const& captured = serialized.at("scenes").at(0).at("captures").at(0);
     auto const& visibility = captured.at("providers").at("visibility");
+    EXPECT_TRUE(captured.at("providers").contains("reconstruction"));
+    EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);
+    EXPECT_EQ(captured.at("frame_generation_inputs").at("effective"), false);
+    EXPECT_TRUE(captured.at("frame_generation_inputs").at("fallback").is_null());
     EXPECT_EQ(visibility.at("requested"), "ray_traced_shadows");
     EXPECT_EQ(visibility.at("effective"), "hard_shadows");
     EXPECT_EQ(visibility.at("fallback"), "ray_scene_unavailable");

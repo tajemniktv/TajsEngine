@@ -37,11 +37,6 @@ using scene::Camera;
 constexpr float solar_disc_angular_radius_rad = 0.00465F;
 constexpr float solar_disc_solid_angle_sr = std::numbers::pi_v<float> * solar_disc_angular_radius_rad * solar_disc_angular_radius_rad;
 
-bool needs_sky_background(RenderScene const& scene) {
-    auto const& atmosphere = scene.environment().atmosphere;
-    return scene.has_environment() || (atmosphere.fog_density_per_m > 0.0F && atmosphere.fog_range_m > 0.0F);
-}
-
 std::mutex                                              completed_history_mutex;
 std::deque<std::shared_ptr<CompletedRenderFrame const>> completed_history;
 std::uint64_t                                           completion_sequence = 0;
@@ -102,6 +97,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_ambient_occlusion);
         mix(o.screen_reflections);
         mix(o.hybrid_reflections);
+        mix(o.ray_reflections);
         mix(o.temporal_antialiasing);
         mix(o.exposure_ev);
         mix(o.ao_radius);
@@ -118,6 +114,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.reference_samples_per_frame);
         mix(o.reference_denoise);
         mix(o.diffuse_probes);
+        mix(o.diffuse_indirect_off);
         mix(o.probe_spacing);
         mix(o.probe_radius);
         mix(o.probe_strength);
@@ -138,6 +135,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
     mix(plan.path_transport);
     mix(plan.shared_surfaces);
     mix(plan.complex_path_transport);
+    mix(plan.thin_path_transport);
     mix(plan.raster_path_primary);
     mix(instrumented);
     return hash == 0 ? 1 : hash;
@@ -151,7 +149,7 @@ struct FrameConstants {
     float                         reflection_distance;
     std::uint32_t                 material_descriptor_base = 0;
     std::uint32_t                 material_sampler_base = 0;
-    std::uint32_t                 frame_padding = 0;
+    std::uint32_t                 composable_controls = 0;
     XMFLOAT4                      environment_controls;
     std::array<std::uint32_t, 4U> path_options{};
     XMFLOAT4                      ambient_controls;
@@ -178,6 +176,7 @@ struct FrameConstants {
     XMFLOAT4                      height_fog_controls;
 };
 
+static_assert(offsetof(FrameConstants, composable_controls) == 172U);
 static_assert(offsetof(FrameConstants, environment_controls) == 176U);
 static_assert(offsetof(FrameConstants, path_options) == 192U);
 static_assert(offsetof(FrameConstants, ambient_controls) == 208U);
@@ -461,6 +460,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .ray_ambient_occlusion = settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
             .screen_reflections = settings.reflections_enabled,
             .hybrid_reflections = settings.reflection_method == scene::ReflectionMethod::ScreenSpaceWithRayFallback,
+            .ray_reflections = settings.reflection_method == scene::ReflectionMethod::RayTraced,
             .temporal_antialiasing = settings.reconstruction_method == scene::ReconstructionMethod::TemporalAA ||
                                      (settings.reconstruction_method == scene::ReconstructionMethod::Fsr &&
                                       settings.fsr_fallback == scene::FsrFallback::TemporalAA),
@@ -479,6 +479,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .reference_samples_per_frame = settings.path_samples_per_frame,
             .reference_denoise = settings.path_denoise,
             .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes,
+            .diffuse_indirect_off = settings.diffuse_indirect == scene::DiffuseIndirect::Off,
             .probe_spacing = settings.probe_spacing,
             .probe_radius = settings.probe_radius,
             .probe_strength = settings.probe_strength,
@@ -588,14 +589,15 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
                                      camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
                                      camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
                                      camera.medium_scattering.z > 0.F,
-            .has_complex_path_transport = scene_.has_complex_path_transport()};
+            .has_complex_path_transport = scene_.has_complex_path_transport(),
+            .has_thin_path_transport = scene_.has_thin_path_transport()};
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
     auto* const worker = resources_->pipeline_worker();
     auto const  graphics =
-        pipelines_.prepare(plan, needs_sky_background(scene_), scene_.has_nontriangles(), scene_.has_refractive_layers(),
-                           scene_.has_blended_refractive_layers(), graphics::graphics_diagnostics_options().ray_counters, wait);
+        pipelines_.prepare(plan, scene_.has_nontriangles(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
+                           graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
     auto const culling =
         scene_.poll_culling_pipeline(worker, plan.pass(Stage::Culling).required || plan.pass(Stage::OcclusionCulling).required, wait);
@@ -744,6 +746,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                                  atmosphere.fog_range_m};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
+    frame.composable_controls = (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect_off ? 2U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
                                    camera.reflected_y ? 1.0F : 0.0F};
@@ -824,7 +827,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = samples_this_frame;
     recorded->path_samples_total = history_.path_samples() + samples_this_frame;
-    recorded->integrator = plan.path_transport ? (plan.complex_path_transport ? "optical_media" : "opaque_vacuum") : "none";
+    recorded->integrator = plan.path_transport ? plan.path_integrator() : "none";
     auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && accumulate;
     recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
@@ -836,7 +839,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         counters = slot.ray_counters;
     }
     if (plan.path_transport)
-        recorded->shader_variant = std::string(plan.complex_path_transport ? "TraceReference" : "TraceReferenceOpaque") +
+        recorded->shader_variant = std::string(plan.complex_path_transport ? "TraceReference"
+                                               : plan.thin_path_transport  ? "TraceReferenceThin"
+                                                                           : "TraceReferenceOpaque") +
                                    (instrument_rays ? "Counters" : "") + pipelines_.material_shader_suffix_ + ".dxil";
     graphics_.observe_recording(
         [recorded, timestamps = slot.timestamps, counters, destination = diagnostic_state_](auto const& submission) {
@@ -850,9 +855,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         if (stage != Stage::Count && plan.executes(stage)) {
             name = stages[index].key;
             if (stage == Stage::Reference)
-                name = instrument_rays
-                           ? (plan.complex_path_transport ? "reference.optical_media.instrumented" : "reference.opaque_vacuum.instrumented")
-                           : (plan.complex_path_transport ? "reference.optical_media" : "reference.opaque_vacuum");
+                name = plan.complex_path_transport ? (instrument_rays ? "reference.optical_media.instrumented" : "reference.optical_media")
+                       : plan.thin_path_transport  ? (instrument_rays ? "reference.thin_surface.instrumented" : "reference.thin_surface")
+                                                   : (instrument_rays ? "reference.opaque_vacuum.instrumented" : "reference.opaque_vacuum");
         }
         stage_events.next(name, recorded->frame_id);
     };
@@ -908,7 +913,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::Reflections);
     if (plan.executes(Stage::Reflections)) {
-        draw_reflections(list, view_projection, options.hybrid_reflections);
+        draw_reflections(list, view_projection, plan.reflections.effective);
     }
     stamp_stage(Stage::Materials);
     if (plan.executes(Stage::Materials)) {
@@ -916,13 +921,16 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::Reference);
     if (accumulate) {
-        auto* pipeline = plan.complex_path_transport ? pipelines_.path_pipeline_.Get() : pipelines_.path_opaque_pipeline_.Get();
+        auto* pipeline = plan.complex_path_transport ? pipelines_.path_pipeline_.Get()
+                         : plan.thin_path_transport  ? pipelines_.path_thin_pipeline_.Get()
+                                                     : pipelines_.path_opaque_pipeline_.Get();
         if (counters) {
             counters->begin(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
-            pipeline =
-                plan.complex_path_transport ? pipelines_.path_counter_pipeline_.Get() : pipelines_.path_opaque_counter_pipeline_.Get();
+            pipeline = plan.complex_path_transport ? pipelines_.path_counter_pipeline_.Get()
+                       : plan.thin_path_transport  ? pipelines_.path_thin_counter_pipeline_.Get()
+                                                   : pipelines_.path_opaque_counter_pipeline_.Get();
         }
         history_.record_path(list, centered_inverse_projection, *pipeline);
         if (counters) {
@@ -1247,6 +1255,12 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     viewport(list, targets_.width_, targets_.height_);
     auto const target = rtvs_.cpu(0U);
     auto const depth = dsvs_.cpu(2U);
+    if (technique == Technique::Off) {
+        list.ClearRenderTargetView(target, occlusion_background.data(), 0U, nullptr);
+        Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        return;
+    }
     bool const ray_traced = technique == Technique::RayTraced;
     list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || options.software_primary ? nullptr : &depth);
     list.ClearRenderTargetView(target, visibility_background.data(), 0U, nullptr);
@@ -1320,7 +1334,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
     auto const& background = frame.output == Output::ProbeDiffuse ? empty_background : light_background;
     list.ClearRenderTargetView(target, background.data(), 0U, nullptr);
-    if (needs_sky_background(scene_) && frame.output != Output::ProbeDiffuse) {
+    if (frame.output != Output::ProbeDiffuse) {
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         draw_sky(list, centered_inverse_projection);
         list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
@@ -1331,7 +1345,8 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     std::array<std::uint32_t, pass_constant_count> const options{
         frame.ambient_occlusion ? 1U : 0U, frame.technique == Technique::RayTraced && scene_.has_ray_geometry() ? 1U : 0U,
-        frame.technique == Technique::Hard ? 0U : 1U, frame.technique == Technique::RayTraced ? 0U : 1U,
+        frame.technique == Technique::Hard ? 0U : 1U,
+        frame.technique == Technique::RayTraced || frame.technique == Technique::Off ? 0U : 1U,
         frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     if (frame.software_primary) {
@@ -1366,21 +1381,25 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
     list.DrawInstanced(3U, 1U, 0U, 0U);
 }
 
-void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, bool const hybrid) const {
+void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FrameProvider const provider) const {
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(5U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Normals)));
-    list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(hybrid ? ray_nodes_srv : static_cast<unsigned>(Output::Lighting)));
-    if (hybrid) {
+    if (provider != FrameProvider::ScreenSpaceReflections) {
+        list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
+    } else {
+        list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     }
     XMFLOAT4X4 inverse_view_projection{};
     XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse_view_projection, 0U);
-    list.SetPipelineState(hybrid ? pipelines_.hybrid_reflections_pipeline_.Get() : pipelines_.reflections_pipeline_.Get());
+    list.SetPipelineState(provider == FrameProvider::RayTracedReflections ? pipelines_.ray_reflections_pipeline_.Get()
+                          : provider == FrameProvider::HybridReflections  ? pipelines_.hybrid_reflections_pipeline_.Get()
+                                                                          : pipelines_.reflections_pipeline_.Get());
     list.DrawInstanced(3U, 1U, 0U, 0U);
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -1462,12 +1481,13 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     bool const                                           trace = options.technique == Technique::RayTraced;
-    std::array<std::uint32_t, pass_constant_count> const parameters{trace ? 1U : 0U,
-                                                                    options.technique == Technique::Soft       ? 2U
-                                                                    : options.technique == Technique::Filtered ? 1U
-                                                                                                               : 0U,
-                                                                    !trace && shadows_.has_local_views() ? 1U : 0U,
-                                                                    std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
+    std::array<std::uint32_t, pass_constant_count> const parameters{
+        trace ? 1U : 0U,
+        options.technique == Technique::Soft       ? 2U
+        : options.technique == Technique::Filtered ? 1U
+                                                   : 0U,
+        !trace && options.technique != Technique::Off && shadows_.has_local_views() ? 1U : 0U,
+        std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     for (auto const layer : layers) {
         auto* layer_pipeline =
@@ -1596,6 +1616,9 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
             throw std::logic_error("The current frame has no motion vectors.");
         }
         return graphics::read_hdr_texture(graphics_, *targets_.motion_.Get(), sampled);
+    }
+    if (output == Output::Reflections && last_plan_.executes(Stage::Reflections)) {
+        return graphics::read_hdr_texture(graphics_, *targets_.reflections_.Get(), sampled);
     }
     if ((output == Output::PathReference || output == Output::Lighting) && last_plan_.pass(Stage::Reference).required) {
         if (auto* image = history_.resolved_path()) {

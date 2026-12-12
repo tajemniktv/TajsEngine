@@ -202,6 +202,12 @@ bool ray_material_is_constant_metal(RayGpuMaterial material)
     return material.material_factors.y == 1.0 && material.textures.y == 0u;
 }
 
+public bool ray_material_has_connection_boundary(GpuMaterialLayers layers)
+{
+    return material_has_explicit_boundary(layers) ||
+            (!material_is_unlit(layers) && (layers.transmission.y > 0.0 || layers.transmission.x > 0.0));
+}
+
 public float4 ray_vertex_color(RayGeometryTriangle triangle, float2 barycentrics)
 {
     return triangle.color_a + barycentrics.x * (triangle.color_b - triangle.color_a) +
@@ -281,10 +287,8 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     // Ordinary nonblocking surfaces do not change a light connection's medium.
     // Skip them in the BVH rather than spending the finite boundary-crossing
     // budget. Optical/volume interfaces remain visible even without shadows.
-    const bool connection_boundary = material_has_explicit_boundary(material.layers) ||
-            (!material_is_unlit(material.layers) &&
-                    (material.layers.transmission.y > 0.0 || material.layers.transmission.x > 0.0));
-    if (shadow_query && (ignore_occluders || instance.casts_shadows == 0u) && !connection_boundary)
+    if (shadow_query && (ignore_occluders || instance.casts_shadows == 0u) &&
+            !ray_material_has_connection_boundary(material.layers))
     {
         return false;
     }

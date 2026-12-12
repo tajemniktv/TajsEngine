@@ -103,6 +103,40 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
     require(view.frame_plan().reconstruction.fallback == renderer::FrameFallback::OrthographicUpscaling &&
                 view.upscaling_status().effective_quality == 0U && !view.frame_generation_inputs(),
             "Unsupported projection must report a full-resolution fallback and disable incompatible presentation inputs.");
+    for (unsigned primary = 0; primary < 3; ++primary) {
+        frame.software_primary = primary == 2;
+        frame.visibility_buffer = primary == 1;
+        for (auto projection : {scene::CameraProjection::Perspective, scene::CameraProjection::Orthographic}) {
+            world.camera.projection_kind = projection;
+            for (auto output : {renderer::Output::Lighting, renderer::Output::Normals, renderer::Output::PathReference}) {
+                frame.output = output;
+                for (bool path : {false, true}) {
+                    if (output != renderer::Output::Lighting && path)
+                        continue;
+                    frame.path_transport = path;
+                    frame.reference_bounces = 1;
+                    frame.reference_samples = 1;
+                    view.draw(world.camera, frame);
+                    auto const& plan = view.frame_plan();
+                    auto const  reason = output != renderer::Output::Lighting ? renderer::FrameFallback::NativeOutput
+                                         : path                               ? renderer::FrameFallback::ProgressiveUpscaling
+                                         : projection == scene::CameraProjection::Perspective
+                                             ? renderer::FrameFallback::None
+                                             : renderer::FrameFallback::OrthographicUpscaling;
+                    bool const  enabled = reason == renderer::FrameFallback::None;
+                    require(plan.reconstruction.fallback == reason && plan.generation_fallback == reason &&
+                                view.frame_generation_inputs().has_value() == enabled &&
+                                view.upscaling_status().effective_quality == (enabled ? 2U : 0U),
+                            "Hardware FSR bypass or presentation inputs disagree with the requested camera and transport.");
+                    std::wcout << L"Primary " << renderer::provider_label(plan.primary.effective) << L" output "
+                               << renderer::provider_label(plan.output_producer.effective) << L" perspective "
+                               << (projection == scene::CameraProjection::Perspective) << L" FSR 2 -> "
+                               << view.upscaling_status().effective_quality << L" generation inputs requested -> "
+                               << plan.effective.frame_generation << L" " << renderer::fallback_label(reason) << L'\n';
+                }
+            }
+        }
+    }
     device.wait_idle();
     std::cout << "FSR " << initial.provider
               << ": HDR reconstruction, history, resize, reflected film, infinite depth and native/upscaled presentation inputs passed.\n";

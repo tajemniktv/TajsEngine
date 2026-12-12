@@ -11,7 +11,7 @@
 namespace tajs::renderer {
 enum class FrameExecution { Wait, Queued };
 
-enum class Technique { Hard, Filtered, Soft, RayTraced };
+enum class Technique { Hard, Filtered, Soft, RayTraced, Off };
 
 enum class Output {
     ShadowMap,
@@ -91,6 +91,7 @@ struct FrameOptions {
     bool                     ray_ambient_occlusion = false;
     bool                     screen_reflections = false;
     bool                     hybrid_reflections = false;
+    bool                     ray_reflections = false;
     bool                     temporal_antialiasing = false;
     float                    exposure_ev = 0;
     float                    ao_radius = 1.15F;
@@ -107,6 +108,7 @@ struct FrameOptions {
     float                    reference_samples_per_frame = 1;
     bool                     reference_denoise = false;
     bool                     diffuse_probes = false;
+    bool                     diffuse_indirect_off = false;
     float                    probe_spacing = 1.25F;
     float                    probe_radius = 12.0F;
     float                    probe_strength = 1.0F;
@@ -166,7 +168,8 @@ inline constexpr std::array techniques{
     ShadowTechnique{.label = L"Hard shadows", .file_stem = L"hard", .shader_file = "HardVisibility.dxil"},
     ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
     ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
-    ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"}};
+    ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"},
+    ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr}};
 
 struct PassOutput {
     wchar_t const* label;

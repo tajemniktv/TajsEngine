@@ -1,7 +1,7 @@
 import frame.frame_data;
 import frame.raster_surface;
 import materials.surface_eval;
-import shadows.directional_cascades;
+import frame.surface_visibility;
 import emitters.lights;
 
 cbuffer ShadowFilter : register(b1)
@@ -16,6 +16,5 @@ float SoftVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
     {
         return 1.0;
     }
-    const float3 normal = material_geometric_normal(input, front_face);
-    return dot(normal, direction_to_light.xyz) <= 0.0 ? 0.0 : directional_visibility(input.world, normal, 2u, filter_scale);
+    return directional_surface_visibility(input.world, material_geometric_normal(input, front_face), 0u, 2u, filter_scale);
 }

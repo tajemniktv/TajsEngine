@@ -9,7 +9,7 @@ public cbuffer Frame : register(b0)
     public float reflection_distance;
     public uint material_descriptor_base;
     public uint material_sampler_base;
-    public uint frame_padding;
+    public uint composable_controls; // bit 0: shadows off, bit 1: diffuse indirect off
     public float4 environment_controls;
     public uint4 path_options;
     public float4 ambient_controls;
@@ -36,6 +36,16 @@ public cbuffer Frame : register(b0)
     public float4 height_fog_controls; // extinction per meter, base height, scale height, distance cap
 };
 
+public bool composable_shadows_enabled()
+{
+    return (composable_controls & 1u) == 0u;
+}
+
+public bool composable_diffuse_indirect_enabled()
+{
+    return (composable_controls & 2u) == 0u;
+}
+
 // All primary providers use the same projected near plane. Far zero denotes
 // an infinite perspective projection; orthographic depth is affine.
 public float camera_linear_depth(float depth)
@@ -46,6 +56,15 @@ public float camera_linear_depth(float depth)
         return camera_clip_distances.x / max(1.0 - depth, 1e-8);
     return camera_clip_distances.x * camera_clip_distances.y /
         max(camera_clip_distances.y - depth * (camera_clip_distances.y - camera_clip_distances.x), 1e-8);
+}
+
+public float3 surface_view_direction(float3 world)
+{
+    if (camera_clip_distances.z != 0.0)
+    {
+        return -normalize(float3(view_projection[0][2], view_projection[1][2], view_projection[2][2]));
+    }
+    return normalize(camera_position.xyz - world);
 }
 
 public void camera_primary_ray(float2 uv, row_major float4x4 centered_inverse_projection,

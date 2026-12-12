@@ -739,12 +739,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     medium_interfaces_ = std::ranges::any_of(
         sections, [](SceneInstance const& instance) { return instance.material.null_interface || instance.material.medium_interface; });
-    // Only a proven opaque/vacuum scene may use binary light visibility. Keep
-    // legacy glTF volumes and optical interfaces on the medium-aware path too.
+    // Closed and explicit boundaries can change the medium along a light
+    // connection. Legacy index-matched sheets can transmit a straight connection.
     complex_path_transport_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
         auto const& material = instance.material;
-        return material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.transmission > 0.F ||
-               material.diffuse_transmission > 0.F || material.thickness_m > 0.F;
+        return material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.thickness_m > 0.F ||
+               (material.transmission > 0.F && material.index_of_refraction == 1.F);
+    });
+    thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
+        return instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F;
     });
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);

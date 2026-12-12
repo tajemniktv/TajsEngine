@@ -49,6 +49,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "contact_hardening_shadows";
         case FrameProvider::RayTracedShadows:
             return "ray_traced_shadows";
+        case FrameProvider::UnoccludedLights:
+            return "unoccluded_lights";
         case FrameProvider::VisibilityBufferSurfaces:
             return "visibility_buffer";
         case FrameProvider::CameraSurfaces:
@@ -69,10 +71,14 @@ std::string_view provider_id(FrameProvider provider) {
             return "screen_space_reflections";
         case FrameProvider::HybridReflections:
             return "hybrid_reflections";
+        case FrameProvider::RayTracedReflections:
+            return "ray_traced_reflections";
         case FrameProvider::RasterMaterial:
             return "raster_material";
         case FrameProvider::EnvironmentDiffuse:
             return "environment_diffuse";
+        case FrameProvider::DiffuseIndirectOff:
+            return "diffuse_indirect_off";
         case FrameProvider::DiffuseProbes:
             return "diffuse_probes";
         case FrameProvider::SoftwarePath:
@@ -103,6 +109,10 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "orthographic_upscaling";
         case FrameFallback::ProgressiveUpscaling:
             return "progressive_upscaling";
+        case FrameFallback::NativeOutput:
+            return "native_output";
+        case FrameFallback::PresentationUnavailable:
+            return "presentation_unavailable";
         case FrameFallback::InvalidProbeGrid:
             return "invalid_probe_grid";
     }
@@ -131,8 +141,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
         "         \"linear_product\": {}, \"path_sequence\": {},\n"
         "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
+        "         \"frame_generation_inputs\": {{\"requested\": {}, \"effective\": {}, \"fallback\": {}}},\n"
         "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
-        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}}},\n"
+        "                       \"reflections\": {}, \"diffuse\": {}, \"primary\": {}, \"reconstruction\": {}}},\n"
         "         \"stages\": {{\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
@@ -140,15 +151,16 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise),
-        plan.path_transport ? json_string(plan.complex_path_transport ? "optical_media" : "opaque_vacuum") : "null", report.camera_entity,
-        camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees,
-        camera.near_distance_m, camera.far_distance_m, camera.roll,
-        json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"), camera.aspect_ratio,
-        camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
+        plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
+        camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
+        camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
+        camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
         report.linear.empty() ? "null" : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
         samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
+        plan.requested.frame_generation, plan.effective.frame_generation,
+        plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)),
         json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion), json_provider(plan.reflections),
-        json_provider(plan.diffuse), json_provider(plan.primary));
+        json_provider(plan.diffuse), json_provider(plan.primary), json_provider(plan.reconstruction));
     for (unsigned index = 0; index < stages.size(); ++index) {
         const auto  stage = static_cast<Stage>(index);
         const auto& pass = plan.pass(stage);

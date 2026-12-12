@@ -102,6 +102,81 @@ void check_fog_background(renderer::Renderer& view, bool path) {
             << "Built-in background with fog, channel " << channel << ", path " << path;
     }
 }
+
+void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette, bool authored_sky) {
+    using namespace renderer;
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 8.0F;
+    world.lights.clear();
+    if (authored_sky) {
+        world.camera.pitch = .17F;
+        world.environment.sky = assets::ProceduralSkyParameters{.cloud_coverage = .35F};
+        world.environment.encoded = assets::procedural_sky_environment(*world.environment.sky);
+    }
+    if (has_silhouette) {
+        auto& object = world.sections.emplace_back(test::section(1));
+        object.material.unlit = true;
+        object.material.base_color = {0.72F, .08F, .03F};
+        test::set_scale(object, {3.0F, 3.0F, .25F});
+    }
+    static_cast<void>(test::publish(view, world, true));
+
+    FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
+    view.draw(world.camera, frame);
+    auto const forward = view.capture_linear();
+    auto const center = 4U * ((forward.height / 2U) * forward.width + forward.width / 2U);
+    if (!authored_sky) {
+        EXPECT_NEAR(forward.pixels[0], static_cast<float>((ground[0] + zenith[0]) * .5), 1e-5F);
+    }
+    EXPECT_NEAR(forward.pixels[center], has_silhouette ? .72F : forward.pixels[0], 1e-5F);
+    for (bool const path : {false, true}) {
+        frame.path_transport = path;
+        for (auto const provider :
+             {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
+            frame.visibility_buffer = provider == FrameProvider::VisibilityBufferSurfaces;
+            frame.software_primary = provider == FrameProvider::SoftwarePrimary;
+            for (float const batch : {0.F, 1.F, 4.F, 8.F}) {
+                if (batch > 0.F && (!path || !authored_sky)) {
+                    continue;
+                }
+                SCOPED_TRACE(::testing::Message() << "path " << path << ", provider " << static_cast<int>(provider) << ", batch " << batch);
+                frame.reference_samples = batch > 0.F ? 8U : 1U;
+                frame.reference_samples_per_frame = std::max(batch, 1.F);
+                view.reset_surface_history();
+                for (unsigned iteration = 0; iteration < 8; ++iteration) {
+                    view.draw(world.camera, frame);
+                    if (!path || view.path_samples() == frame.reference_samples) {
+                        break;
+                    }
+                }
+                auto const& plan = view.frame_plan();
+                EXPECT_EQ(plan.primary.effective, provider);
+                EXPECT_EQ(plan.raster_path_primary, path && !frame.software_primary);
+                if (path) {
+                    EXPECT_EQ(view.path_samples(), frame.reference_samples);
+                }
+                auto const image = view.capture_linear();
+                // Orthographic sky rays are parallel. An independent camera ray
+                // and a jittered raster frame can sample different edges. Check
+                // both stable regions at the matched total, including when a
+                // raster batch shares one edge sample across several paths.
+                if (!has_silhouette) {
+                    test::require_close_images(image, forward, 3, [](float, float) { return 1e-5F; }, "Sky-only primary provider parity");
+                } else {
+                    for (unsigned channel = 0; channel < 3; ++channel) {
+                        EXPECT_NEAR(image.pixels[channel], forward.pixels[channel], 1e-5F);
+                        // The raster guides store vertex modulation in FP16.
+                        // Allow the adjacent value below unity and FP32 accumulation error.
+                        auto const expected = forward.pixels[center + channel];
+                        EXPECT_NEAR(image.pixels[center + channel], expected, expected / 2048.0F + 1e-6F);
+                    }
+                }
+            }
+        }
+    }
+}
 } // namespace
 
 TEST(RendererAtmosphereViewGpu, MetricOpticalDepth) {
@@ -114,4 +189,13 @@ TEST(RendererAtmosphereViewGpu, MetricOpticalDepth) {
         check_segment(view, 2000, 150, path);
         check_fog_background(view, path);
     }
+}
+
+TEST(RendererAtmosphereViewHardware, PrimaryProviderParity) {
+    graphics::Device   device(false, test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(21U, 21U);
+    check_primary_provider_parity(view, false, false);
+    check_primary_provider_parity(view, false, true);
+    check_primary_provider_parity(view, true, true);
 }

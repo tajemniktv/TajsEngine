@@ -69,6 +69,15 @@ void verify_reconstruction(renderer::Renderer& renderer) {
             "A new camera view must receive an immediate sample at a fractional rate.");
 
     renderer.reset_surface_history();
+    frame.reference_samples = 4;
+    frame.reference_samples_per_frame = .5F;
+    for (unsigned index = 0; index < 10; ++index) {
+        renderer.draw(world.camera, frame);
+        require(renderer.path_samples() == std::min(4U, 1U + index / 2U) &&
+                    renderer.frame_plan().executes(renderer::Stage::Reference) == (index < 8 && index % 2 == 0),
+                "Half SPP/frame should show a first preview and settle at four SPP.");
+    }
+    renderer.reset_surface_history();
     frame.reference_samples = 1;
     frame.reference_samples_per_frame = 1.F;
     renderer.draw(world.camera, frame);

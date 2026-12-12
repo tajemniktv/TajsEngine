@@ -24,6 +24,7 @@ struct FrameAvailability {
     bool           has_nontriangles = false;
     bool           has_medium_interfaces = false;
     bool           has_complex_path_transport = false;
+    bool           has_thin_path_transport = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -94,7 +95,10 @@ enum class FrameProvider {
     RasterPath,
     VisibilityBufferSurfaces,
     FsrUpscaling,
-    VisibilityLighting
+    VisibilityLighting,
+    UnoccludedLights,
+    DiffuseIndirectOff,
+    RayTracedReflections
 };
 
 enum class FrameFallback {
@@ -106,7 +110,9 @@ enum class FrameFallback {
     ProgressiveUpscaling,
     NonTriangleRasterPrimary,
     MediumInterfacePrimary,
-    NonTriangleMediumTransport
+    NonTriangleMediumTransport,
+    NativeOutput,
+    PresentationUnavailable
 };
 
 struct ProviderChoice {
@@ -138,6 +144,7 @@ struct FramePlan {
     ProviderChoice diffuse;
     ProviderChoice primary;
     ProviderChoice reconstruction;
+    FrameFallback  generation_fallback = FrameFallback::None;
     bool           uses_probes = false;
     bool           update_directional_shadow = false;
     bool           update_local_shadows = false;
@@ -145,12 +152,16 @@ struct FramePlan {
     bool           composite_radiance = false;
     bool           path_transport = false;
     bool           complex_path_transport = false;
+    bool           thin_path_transport = false;
     bool           shared_surfaces = false;
     bool           raster_path_primary = false;
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
     [[nodiscard]] bool available() const { return output_producer.effective != FrameProvider::Unavailable; }
+    [[nodiscard]] char const* path_integrator() const {
+        return complex_path_transport ? "optical_media" : thin_path_transport ? "thin_surface" : "opaque_vacuum";
+    }
     void set_probes_cached(bool cached);
     void set_reference_cached(bool cached);
 };

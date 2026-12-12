@@ -492,6 +492,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
     auto const hybrid_reflections_ps = material_shader("HybridReflections.dxil");
+    auto const ray_reflections_ps = material_shader("RayTracedReflections.dxil");
     auto const temporal_ps = assets / "TemporalResolve.dxil";
     auto const probes_ps = material_shader("UpdateDiffuseProbes.dxil");
     auto const probes_vs = assets / "ProbeUpdateVertex.dxil";
@@ -499,6 +500,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const sky_ps = assets / "SkyPreview.dxil";
     auto const path_ps = material_shader("TraceReference.dxil");
     auto const path_opaque_ps = material_shader("TraceReferenceOpaque.dxil");
+    auto const path_thin_ps = material_shader("TraceReferenceThin.dxil");
 
     Description desc(geometry_pipeline);
     desc.pRootSignature = root_.Get();
@@ -577,6 +579,9 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     desc.RTVFormats[0] = visibility_format;
     for (unsigned index = 0U; index < techniques.size(); ++index) {
+        if (static_cast<Technique>(index) == Technique::Off) {
+            continue;
+        }
         auto const shader = material_shader(techniques[index].shader_file);
         auto       visibility_desc = desc;
         visibility_desc.pixel = shader;
@@ -674,6 +679,8 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     create_pipeline(desc, path_pipeline_, "Create software reference pipeline", L"Path transport: optical and participating media");
     desc.pixel = path_opaque_ps;
     create_pipeline(desc, path_opaque_pipeline_, "Create opaque software reference pipeline", L"Path transport: opaque vacuum");
+    desc.pixel = path_thin_ps;
+    create_pipeline(desc, path_thin_pipeline_, "Create thin software reference pipeline", L"Path transport: thin surface");
     desc.pixel = probes_ps;
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
@@ -683,6 +690,8 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
     desc.pixel = hybrid_reflections_ps;
     create_pipeline(desc, hybrid_reflections_pipeline_, "Create hybrid reflection pipeline");
+    desc.pixel = ray_reflections_ps;
+    create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
     desc.pixel = temporal_ps;
     desc.NumRenderTargets = 2U;
     desc.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
@@ -735,10 +744,11 @@ FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Dev
     auto const vertex = load_shader(directory / "PreviewVertex.dxil");
     auto const optical = load_shader(directory / ("TraceReferenceCounters" + material_suffix + ".dxil"));
     auto const opaque = load_shader(directory / ("TraceReferenceOpaqueCounters" + material_suffix + ".dxil"));
+    auto const thin = load_shader(directory / ("TraceReferenceThinCounters" + material_suffix + ".dxil"));
     description_pipeline.pRootSignature = root.Get();
     description_pipeline.VS = bytecode(vertex);
     description_pipeline.PS = bytecode(optical);
-    ComPtr<ID3D12PipelineState> optical_pipeline, opaque_pipeline;
+    ComPtr<ID3D12PipelineState> optical_pipeline, opaque_pipeline, thin_pipeline;
     check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&optical_pipeline)),
           "Create instrumented optical software path pipeline");
     if (cancel.stop_requested())
@@ -746,10 +756,16 @@ FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Dev
     description_pipeline.PS = bytecode(opaque);
     check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&opaque_pipeline)),
           "Create instrumented opaque software path pipeline");
+    if (cancel.stop_requested())
+        return {};
+    description_pipeline.PS = bytecode(thin);
+    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&thin_pipeline)),
+          "Create instrumented thin software path pipeline");
     check(optical_pipeline->SetName(L"Instrumented path transport: optical and participating media"),
           "Name instrumented optical path pipeline");
     check(opaque_pipeline->SetName(L"Instrumented path transport: opaque vacuum"), "Name instrumented opaque path pipeline");
-    return {std::move(root), std::move(optical_pipeline), std::move(opaque_pipeline)};
+    check(thin_pipeline->SetName(L"Instrumented path transport: thin surface"), "Name instrumented thin path pipeline");
+    return {std::move(root), std::move(optical_pipeline), std::move(opaque_pipeline), std::move(thin_pipeline)};
 }
 
 FramePipelines::Compiled FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, std::stop_token cancel) {
@@ -780,8 +796,8 @@ FramePipelines::Compiled FramePipelines::compile(Recipe const& recipe, ID3D12Dev
     return result;
 }
 
-PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool sky, bool nontriangles, bool refractive, bool blended,
-                                            bool ray_counters, bool wait) {
+PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool nontriangles, bool refractive, bool blended, bool ray_counters,
+                                            bool wait) {
     auto const&               frame = plan.effective;
     std::array<Pipeline*, 32> needed{};
     std::size_t               count = 0;
@@ -805,14 +821,14 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool sky, boo
         if (nontriangles && (frame.visibility_buffer || frame.software_primary))
             add(raster_surface);
     }
-    if (plan.pass(Stage::Visibility).required)
+    if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
         add(frame.software_primary ? primary_visibility_pipeline_ : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
     if (plan.pass(Stage::Occlusion).required)
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
     if (plan.pass(Stage::Probes).required)
         add(probe_pipeline_);
     if (plan.pass(Stage::Lighting).required) {
-        if (sky && frame.output != Output::ProbeDiffuse)
+        if (frame.output != Output::ProbeDiffuse)
             add(sky_pipeline_);
         if (frame.software_primary) {
             add(primary_lighting_pipeline_);
@@ -825,12 +841,14 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool sky, boo
         }
     }
     if (plan.pass(Stage::Reflections).required)
-        add(frame.hybrid_reflections ? hybrid_reflections_pipeline_ : reflections_pipeline_);
+        add(frame.ray_reflections      ? ray_reflections_pipeline_
+            : frame.hybrid_reflections ? hybrid_reflections_pipeline_
+                                       : reflections_pipeline_);
     if (plan.pass(Stage::Materials).required)
         add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);
     bool const instrument = ray_counters && plan.pass(Stage::Reference).required;
     if (plan.pass(Stage::Reference).required && !instrument)
-        add(plan.complex_path_transport ? path_pipeline_ : path_opaque_pipeline_);
+        add(plan.complex_path_transport ? path_pipeline_ : plan.thin_path_transport ? path_thin_pipeline_ : path_opaque_pipeline_);
     if (plan.pass(Stage::Denoise).required)
         add(path_denoise_pipeline_);
     if (plan.pass(Stage::Composition).required)
@@ -905,6 +923,7 @@ PipelinePreparation FramePipelines::prepare_ray_diagnostics(bool wait) {
             ray_diagnostic_root_ = std::move(result.root);
             path_counter_pipeline_ = std::move(result.optical);
             path_opaque_counter_pipeline_ = std::move(result.opaque);
+            path_thin_counter_pipeline_ = std::move(result.thin);
         });
 }
 

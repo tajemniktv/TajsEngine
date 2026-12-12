@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
+#include "engine/assets/terrain.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/authoring.h"
 
@@ -437,9 +438,13 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
         renderer::FrameOptions frame;
         frame.ambient_occlusion = false;
         frame.software_primary = software;
-        frame.technique = renderer::Technique::RayTraced;
-        verify_sun_shadow_case(device, asset_directory, warm, backlit, frame,
-                               software ? "Software primary backlit transmission" : "Raster primary backlit transmission", false);
+        for (auto const technique :
+             {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::Soft, renderer::Technique::RayTraced}) {
+            frame.technique = technique;
+            auto const context =
+                std::string(software ? "Software primary backlit " : "Raster primary backlit ") + names[static_cast<unsigned>(technique)];
+            verify_sun_shadow_case(device, asset_directory, warm, backlit, frame, context, false);
+        }
     }
 
     world.lights.front().properties.intensity = 0;
@@ -469,6 +474,58 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
             require_receiver_shadow(no_local_shadow, local_shadow, ids, "Independent local-light shadow flag");
         }
     }
+}
+
+void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
+    using namespace renderer;
+    auto                  world = cascade_world();
+    assets::TerrainSource ground{.columns = 17U, .rows = 17U, .width_m = 9.0F, .depth_m = 9.0F, .heights = {}};
+    ground.heights.resize(ground.rows * ground.columns);
+    auto& receiver = world.sections.front();
+    receiver = test::section(1);
+    receiver.mesh = assets::build_terrain_mesh(ground);
+    receiver.authored_outward_normals = false;
+    receiver.material.base_color = {.55F, .55F, .55F};
+    receiver.material.roughness = .8F;
+    test::set_translation(receiver, {0, 0, 1});
+
+    FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
+    world.sections.back().casts_shadows = false;
+    auto const no_caster = lighting_image(renderer, world, frame);
+    auto const ids = renderer.capture_surface_ids().pixels;
+    world.sections.back().casts_shadows = true;
+    for (auto const technique : {Technique::Hard, Technique::Filtered, Technique::Soft, Technique::RayTraced}) {
+        frame.technique = technique;
+        auto const shaded = lighting_image(renderer, world, frame);
+        require_receiver_shadow(no_caster, shaded, ids, "Directional shadow on authored heightfield");
+    }
+
+    frame.technique = Technique::Off;
+    require_same_radiance(lighting_image(renderer, world, frame), no_caster, "Global shadows Off versus caster excluded");
+    require(renderer.frame_plan().visibility.effective == FrameProvider::UnoccludedLights && !renderer.frame_plan().executes(Stage::Shadow),
+            "Global shadows Off must leave incident illumination and skip shadow maps.");
+
+    frame.path_transport = true;
+    for (bool const software : {false, true}) {
+        frame.software_primary = software;
+        auto const shaded = lighting_image(renderer, world, frame);
+        world.sections.back().casts_shadows = false;
+        auto const lit = lighting_image(renderer, world, frame);
+        world.sections.back().casts_shadows = true;
+        require_receiver_shadow(lit, shaded, ids, "Path direct shadow on authored heightfield");
+    }
+
+    frame.path_transport = false;
+    frame.software_primary = false;
+    frame.diffuse_indirect_off = true;
+    require_same_radiance(lighting_image(renderer, world, frame), no_caster, "Diffuse indirect Off with direct-only light");
+    world.environment.strength = 1;
+    auto const diffuse_off = lighting_image(renderer, world, frame);
+    require(renderer.frame_plan().diffuse.effective == FrameProvider::DiffuseIndirectOff && !renderer.frame_plan().uses_probes,
+            "Diffuse indirect Off must omit environment diffuse and probes.");
+    frame.diffuse_indirect_off = false;
+    auto const diffuse_on = lighting_image(renderer, world, frame);
+    require_receiver_shadow(diffuse_on, diffuse_off, ids, "Diffuse environment contribution on the terrain");
 }
 
 void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp) {
@@ -611,6 +668,13 @@ TEST(RendererLightVisibilityHardware, DirectionalLightsVisibilityBuffer) {
     frame.technique = renderer::Technique::Filtered;
     frame.visibility_buffer = true;
     verify_multiple_directionals(frame, false);
+}
+
+TEST(RendererLightVisibilityHardware, HeightfieldAndGlobalControls) {
+    graphics::Device   device(false, test::validation());
+    renderer::Renderer renderer(device, test::shader_assets());
+    renderer.resize(width, height);
+    verify_terrain_shadows_and_global_controls(renderer);
 }
 
 TEST(RendererLightVisibilityGpu, DirectionalLightsPathReference) {

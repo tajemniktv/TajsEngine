@@ -8,7 +8,6 @@ import materials.pbr;
 import materials.environment_lighting;
 
 Texture2D<float4> reflection_source : register(t125);
-Texture2D<float4> reflection_geometric_normal : register(t123);
 
 float3 reflected_surface_radiance(RayHit hit, float3 view)
 {
@@ -17,14 +16,13 @@ float3 reflected_surface_radiance(RayHit hit, float3 view)
     {
         return material.emission;
     }
-    return material.emission + ray_surface_direct(hit, material, view) + material_environment(
-            material.pbr, view);
+    return material.emission + ray_surface_direct(hit, material, view, ray_surface_bias(hit.position),
+            0u, composable_shadows_enabled()) +
+            material_environment(material.pbr, view, composable_diffuse_indirect_enabled());
 }
 
-float4 HybridReflections(float4 position : SV_Position) : SV_Target0
+float4 trace_ray_reflection(float4 position, float4 screen)
 {
-    const float4 traced_screen = trace_screen_reflections(position, reflection_source);
-    const float4 screen = all(isfinite(traced_screen)) ? traced_screen : 0.0;
     if (path_options.z == 0u)
     {
         return screen;
@@ -32,15 +30,9 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
     uint width, height;
     pass_input.GetDimensions(width, height);
     const int2 pixel = int2(position.xy);
-    float3 receiver;
-    float4 geometry;
-    if (!reflection_surface(pixel, int2(width, height), receiver, geometry))
-    {
-        return screen;
-    }
-
-    const float smoothness = 1.0 - smoothstep(0.45, 0.8, geometry.w);
-    if (smoothness <= 0.0 || reflection_distance <= 0.0)
+    float3 receiver, geometric, direction;
+    float smoothness;
+    if (!reflection_ray(position, int2(width, height), receiver, geometric, direction, smoothness))
     {
         return screen;
     }
@@ -51,20 +43,7 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
         return screen;
     }
 
-    const float3 view = ray_surface_normalize(camera_position.xyz - receiver, 0.0);
-    if (dot(view, geometry.xyz) <= 0.0)
-    {
-        return screen;
-    }
-    const float3 geometric = ray_surface_normalize(reflection_geometric_normal.Load(int3(pixel,
-                            0)).xyz,
-            geometry.xyz);
-    const float3 direction = reflect(-view, geometry.xyz);
     const float hemisphere = dot(direction, geometric);
-    if (hemisphere <= 0.0)
-    {
-        return screen;
-    }
     const float bias = ray_surface_bias(receiver);
     const float3 origin = receiver +(geometric + direction) * bias;
     RayHit hit;
@@ -95,4 +74,15 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
     const float confidence = screen.a + world_weight;
     const float3 radiance =(screen.rgb * screen.a + transmission * max(world, 0.0) * world_weight) / confidence;
     return float4(radiance, saturate(confidence));
+}
+
+float4 HybridReflections(float4 position : SV_Position) : SV_Target0
+{
+    const float4 screen = trace_screen_reflections(position, reflection_source);
+    return trace_ray_reflection(position, all(isfinite(screen)) ? screen : float4(0.0));
+}
+
+float4 RayTracedReflections(float4 position : SV_Position) : SV_Target0
+{
+    return trace_ray_reflection(position, float4(0.0));
 }

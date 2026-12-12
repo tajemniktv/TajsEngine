@@ -139,14 +139,8 @@ float medium_shadow_bias(RayHit hit, float3 direction)
 // paths are reached by sampled surface transport instead of a false straight
 // transparent shadow. This deliberately does not approximate specular caustics.
 public float3 medium_light_connection(float3 origin, float3 direction, float maximum,
-        PathMedium media[path_medium_capacity], uint medium_count, PathMedium background, bool shadows, uint coverage_seed)
+        inout PathMedium stack[path_medium_capacity], uint count, PathMedium background, bool shadows, uint coverage_seed)
 {
-    PathMedium stack[path_medium_capacity];
-    [unroll] for (uint index = 0u; index < path_medium_capacity; ++index)
-    {
-        stack[index] = media[index];
-    }
-    uint count = medium_count;
     float remaining = maximum;
     float3 weight = 1.0;
     [loop] for (uint crossing = 0u; crossing < 32u; ++crossing)
@@ -154,6 +148,12 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         RayHit hit = {};
         const bool found = path_options.z != 0u && ray_nearest(origin, direction, 0.0, remaining,
                 hit, true, coverage_seed, false, false, true, float2(0.0, medium_infinity), !shadows);
+        // Traversal discards these non-boundaries if they do not cast shadows.
+        // A covered opaque caster makes the connection zero even in a medium.
+        if (found && !ray_material_has_connection_boundary(ray_materials[hit.instance].layers))
+        {
+            return 0.0;
+        }
         const PathMedium current = path_current_medium(stack, count, background);
         const float distance = found ? hit.distance : remaining;
         weight *= path_medium_transmittance(current, distance);
@@ -252,8 +252,13 @@ public float3 path_volume_direct(float3 position, float3 incident_direction,
         const float phase = path_hg_phase(incident_direction, outgoing, current.phase_g);
         if (phase > 0.0)
         {
+            PathMedium connection_media[path_medium_capacity];
+            [unroll] for (uint i = 0u; i < path_medium_capacity; ++i)
+            {
+                connection_media[i] = media[i];
+            }
             radiance += incident * phase * medium_light_connection(position, outgoing, distance,
-                    media, medium_count, background, light.shadows != 0u, coverage_seed ^ coverage_hash(index));
+                    connection_media, medium_count, background, light.shadows != 0u, coverage_seed ^ coverage_hash(index));
         }
     }
     return radiance;

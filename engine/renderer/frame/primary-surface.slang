@@ -53,7 +53,7 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     const float3 coat_normal = coat_frame.xyz;
     const float depth = primary_depth.Load(int3(pixel, 0));
     const float3 world = primary_world(float2(pixel) + 0.5, depth);
-    const float3 view = normalize(camera_position.xyz - world);
+    const float3 view = surface_view_direction(world);
     const float4 vertex_modulation = primary_vertex_modulation.Load(int3(pixel, 0));
     const MaskedSurfaceSample overlay = sample_masked_surface(advanced_materials[row], uv, true);
     const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced_materials[row], uv, true);

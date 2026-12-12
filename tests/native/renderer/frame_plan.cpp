@@ -369,6 +369,30 @@ void verify_upscaling() {
     plan = make_frame_plan(options, available);
     require(!plan.executes(Stage::Upscaling) && plan.effective.fsr_quality == 0U,
             "Diagnostic outputs must retain native pixel identities.");
+    options.frame_generation = true;
+    available.presentation_inputs = true;
+    for (auto output : {Output::Normals, Output::PathReference, Output::Lighting}) {
+        for (auto primary : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
+            for (bool perspective : {false, true}) {
+                for (bool path : {false, true}) {
+                    options.output = output;
+                    options.visibility_buffer = primary == FrameProvider::VisibilityBufferSurfaces;
+                    options.software_primary = primary == FrameProvider::SoftwarePrimary;
+                    options.path_transport = path;
+                    available.perspective_camera = perspective;
+                    plan = make_frame_plan(options, available);
+                    auto const reason = output != Output::Lighting ? FrameFallback::NativeOutput
+                                        : path                     ? FrameFallback::ProgressiveUpscaling
+                                        : perspective              ? FrameFallback::None
+                                                                   : FrameFallback::OrthographicUpscaling;
+                    require(plan.reconstruction.fallback == reason && plan.generation_fallback == reason &&
+                                plan.effective.frame_generation == (reason == FrameFallback::None) &&
+                                plan.executes(Stage::Upscaling) == (reason == FrameFallback::None),
+                            "FSR and generation must expose bypasses for every primary, projection and output.");
+                }
+            }
+        }
+    }
 }
 
 void verify_combinations() {
