@@ -236,7 +236,7 @@ def main() -> int:
     validate = commands.add_parser("validate", help="Build and run a CTest validation profile.")
     add_build_options(validate)
     add_test_options(validate)
-    validate.add_argument("--profile", choices=("cpu", "warp", "desktop", "full"), default="cpu")
+    validate.add_argument("--profile", choices=("cpu", "warp", "hardware", "desktop", "full"), default="cpu")
     validate.add_argument("--instrumentation", choices=("none", "address", "coverage"), default="none")
     validate.add_argument("--keep-raw-profiles", action="store_true")
     add_lifetime_options(validate)

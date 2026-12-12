@@ -338,7 +338,7 @@ void write_usage() {
               << "TajsEngine --gltf-runtime-probe PROJECT COMPOSITION_ID REPORT\n"
               << "TajsEngine --gltf-render-probe MANIFEST\n";
 #if defined(TAJS_WITH_NATIVE_TESTS)
-    std::cout << "TajsEngine --test [--gtest_list_tests | --gtest_filter=PATTERN] [--test-hardware] "
+    std::cout << "TajsEngine --test [--gtest_list_tests | --gtest_filter=PATTERN] [--test-hardware | --test-warp] "
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout

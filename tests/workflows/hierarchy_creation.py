@@ -30,7 +30,7 @@ def execute(phase, steps):
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run([args.exe, "--open", project, "--warp", "--ui-script", script],
+        result = subprocess.run([args.exe, "--open", project, "--ui-script", script],
                                 env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=85)
     text = output.read_text(encoding="utf-8", errors="replace")
     if result.returncode:

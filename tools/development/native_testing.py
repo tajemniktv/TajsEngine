@@ -23,6 +23,8 @@ def build_directory(preset: str, *, root: Path | None = None) -> Path:
 
 def ctest_command(build: Path, labels: list[str], pattern: str | None = None) -> list[str]:
     command = ["ctest", "--test-dir", str(build)]
+    if "warp" not in labels:
+        command.extend(["-LE", "^warp$"])
     for label in labels:
         command.extend(["-L", "^" + re.escape(label) + "$"])
     if pattern:

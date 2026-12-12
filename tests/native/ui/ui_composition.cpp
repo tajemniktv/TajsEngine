@@ -1,4 +1,4 @@
-#include "tests/support/environment.h"
+#include "tests/support/graphics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/ui/d3d12_compositor.h"
@@ -18,7 +18,7 @@ constexpr unsigned width = 96, height = 80;
 using tajs::test::require;
 
 void verify(std::filesystem::path const& shaders) {
-    graphics::Device                                      device(true, graphics::ValidationMode::Api);
+    graphics::Device                                      device(test::use_warp(), graphics::ValidationMode::Api);
     ui::D3D12Compositor                                   compositor(device, shaders);
     graphics::DescriptorHeap                              rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6);
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 6> targets;

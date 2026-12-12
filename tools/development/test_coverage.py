@@ -13,6 +13,14 @@ from .source_state import capture_source_state
 
 
 class CoverageTests(unittest.TestCase):
+    def test_warp_requires_explicit_selection(self):
+        for labels in ([], ["native"], ["offscreen"], ["hardware"], ["cpu"]):
+            command = native_testing.ctest_command(Path("build"), labels)
+            self.assertEqual(command[command.index("-LE") + 1], "^warp$")
+        smoke = native_testing.ctest_command(Path("build"), ["warp"])
+        self.assertNotIn("-LE", smoke)
+        self.assertEqual(smoke[smoke.index("-L") + 1], "^warp$")
+
     def test_discovery_rejects_empty_selection(self):
         with self.assertRaisesRegex(ValueError, "selected zero tests"):
             coverage.validate_discovered_tests([], Path("TajsEngine.exe").resolve())

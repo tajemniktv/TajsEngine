@@ -57,7 +57,22 @@ List the selection before running an expensive suite.
 python tools/tajs.py test --list --environment cpu
 python tools/tajs.py test --subsystem scene --environment cpu
 python tools/tajs.py validate --profile cpu
+python tools/tajs.py test --environment hardware
+python tools/tajs.py test --environment warp
 ```
+
+Renderer qualification, native storage captures and interactive editor
+workflows use hardware. Run the hardware suite on a machine with a supported
+GPU and an interactive desktop. Use `--environment offscreen` for the
+hardware checks that can run without a desktop.
+
+The development CLI excludes WARP from ordinary runs, including the full
+profile. The optional WARP suite checks Shader Model 6.8, bounded texture
+descriptors and diagnostic recording ownership. The Windows validation
+workflow offers the same checks through its manual `warp_smoke` input.
+For individual diagnostics, use `--warp` with the application or
+`--test-warp` with a filtered native test. Hardware is the default.
+
 
 Use `--filter` with a CTest name regex to narrow a failure. Check the labels and
 skip reason when a case needs graphics hardware or an interactive desktop.

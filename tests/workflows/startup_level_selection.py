@@ -43,7 +43,9 @@ def execute(phase, steps, intervene=None):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-parser.add_argument("--hardware", action="store_true", help="Run on the default hardware adapter.")
+adapter_options = parser.add_mutually_exclusive_group()
+adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
+adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-startup-level-"))

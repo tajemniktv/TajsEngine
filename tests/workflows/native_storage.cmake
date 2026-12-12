@@ -332,11 +332,8 @@ if(no_overrides STREQUAL "NOTFOUND")
 endif()
 
 function(capture label output)
-    if(NOT HARDWARE)
-        set(adapter --warp)
-    endif()
     engine(--open "${project}" --capture-dir "${run}/${label}" --capture-report "${run}/${label}/report.json"
-           ${adapter} --size 96x64 ${ARGN})
+           --size 96x64 ${ARGN})
     file(READ "${run}/${label}/report.json" report)
     string(JSON actual_output GET "${report}" scenes 0 captures 0 output)
     string(JSON meshes GET "${report}" scenes 0 resident_meshes)

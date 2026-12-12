@@ -35,7 +35,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--artifacts", type=Path, help="Create a directory for the project, UI traces, and report.")
-    parser.add_argument("--hardware", action="store_true", help="Use the default hardware adapter instead of WARP.")
+    adapter_options = parser.add_mutually_exclusive_group()
+    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
+    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-outdoor-clock-"))
     if args.artifacts:

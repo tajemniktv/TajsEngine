@@ -30,6 +30,11 @@ on:
       - 'codecov.yml'
       - '.github/workflows/coverage.yml'
   workflow_dispatch:
+    inputs:
+      warp_smoke:
+        description: Run the three optional WARP smoke checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -150,7 +155,7 @@ jobs:
         if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/CTestTestfile.cmake') != ''
         run: python tools/tajs.py test --preset coverage --type python --filter '^python\.diagnostics_'
       - name: Verify the packaged WARP runtime
-        if: always() && !cancelled() && hashFiles('cmake-build-clang-coverage/TajsEngine.exe') != ''
+        if: always() && !cancelled() && inputs.warp_smoke && hashFiles('cmake-build-clang-coverage/TajsEngine.exe') != ''
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/tajs-warp-%p.profraw
         shell: pwsh
@@ -164,7 +169,7 @@ jobs:
             if ($previous -ne 1) {
               New-ItemProperty -LiteralPath $key -Name $name -Value 1 -PropertyType DWord -Force | Out-Null
             }
-            python tools/tajs.py test --preset coverage --environment warp --filter '^(graphics\.shader_model_6_8|RendererTextureSamplingGpu\.BoundedDescriptors|GraphicsRuntimeDiagnosticsGpu\.RecordingRetainsOwner)$'
+            python tools/tajs.py test --preset coverage --environment warp
             $testExit = $LASTEXITCODE
           } finally {
             if ($null -eq $previous) {

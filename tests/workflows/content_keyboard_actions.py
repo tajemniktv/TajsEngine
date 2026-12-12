@@ -18,7 +18,9 @@ def focused(widget):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--hardware", action="store_true", help="Use the default adapter instead of WARP.")
+    adapter_options = parser.add_mutually_exclusive_group()
+    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
+    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     args = parser.parse_args()
     run = Path(tempfile.mkdtemp(prefix="tajs-content-keyboard-"))
     print(f"Artifacts: {run}", flush=True)

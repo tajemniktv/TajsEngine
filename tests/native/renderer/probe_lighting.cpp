@@ -114,6 +114,7 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     same_image(viewer.capture_linear(frame.output), fresh_image(device, assets, world, world.camera, frame),
                "Bounded warm geometry invalidation must match a fresh renderer.");
 
+    world.lights = test::world().lights;
     world.lights.front().properties.color = {1.0F, 1.0F, 1.0F};
     world.lights.front().properties.intensity = 4.0F;
     world.lights.front().properties.direction = {-0.2F, 0.4F, -1.0F};
