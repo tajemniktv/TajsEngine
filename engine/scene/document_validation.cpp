@@ -65,6 +65,18 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
             database.validate_authored_material_geometry(*primitive.mesh, material->second);
         }
     };
+    // Check ordinary registered references without loading unrelated asset payloads.
+    for_each_authored_component([&]<class T>(AuthoredComponent<T> d) {
+        if constexpr (!d.asset_fields().empty()) {
+            graph.each<T>([&](EntityId, T const& component) {
+                for (auto const& [name, field] : d.asset_fields()) {
+                    if (auto asset = component.*field; asset && !database.find(asset)) {
+                        throw std::invalid_argument(std::format("Missing asset for {}.{}.", d.field, name));
+                    }
+                }
+            });
+        }
+    });
     for (auto const id : graph.entities()) {
         validate_entity_asset_types(graph, id, database);
         if (auto const* node = graph.try_get<AnimationNodeComponent>(id); node && node->apply_transform) {
@@ -108,36 +120,12 @@ bool same_vector(DirectX::XMFLOAT3 const& first, DirectX::XMFLOAT3 const& second
     return first.x == second.x && first.y == second.y && first.z == second.z;
 }
 
-template <typename T, typename Equals> bool same_component(std::optional<T> const& first, std::optional<T> const& second, Equals equals) {
-    return first.has_value() == second.has_value() && (!first || equals(*first, *second));
-}
-
-bool same_mesh(StaticMeshComponent const& first, StaticMeshComponent const& second) {
-    return first.mesh == second.mesh && first.terrain_region == second.terrain_region && first.anchor_height_m == second.anchor_height_m &&
-           first.visible == second.visible && first.casts_shadows == second.casts_shadows &&
-           first.collision_enabled == second.collision_enabled &&
-           std::ranges::equal(first.materials, second.materials,
-                              [](auto const& a, auto const& b) { return a.slot == b.slot && a.material == b.material; });
-}
-
-bool same_camera(CameraComponent const& first, CameraComponent const& second) { return first == second; }
-
-bool same_light(LightComponent const& first, LightComponent const& second) {
-    auto const& a = first.properties;
-    auto const& b = second.properties;
-    return first.kind == second.kind && same_vector(a.color, b.color) && a.intensity == b.intensity && a.range == b.range &&
-           a.inner_degrees == b.inner_degrees && a.outer_degrees == b.outer_degrees && a.shadows == b.shadows;
-}
-
 bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
     return first.id == second.id && first.parent == second.parent && same_vector(first.position, second.position) &&
            std::ranges::equal(first.local_basis.m, second.local_basis.m,
                               [](auto const& a, auto const& b) { return std::ranges::equal(a, b); }) &&
-           same_component(first.components.static_mesh, second.components.static_mesh, same_mesh) &&
-           same_component(first.components.terrain, second.components.terrain,
-                          [](auto const& a, auto const& b) { return a.local == b.local && same_mesh(a.surface, b.surface); }) &&
-           same_component(first.components.camera, second.components.camera, same_camera) &&
-           same_component(first.components.light, second.components.light, same_light) &&
+           first.components.static_mesh == second.components.static_mesh && first.components.terrain == second.components.terrain &&
+           first.components.camera == second.components.camera && first.components.light == second.components.light &&
            first.components.environment == second.components.environment && first.components.visibility == second.components.visibility &&
            first.components.animation_player == second.components.animation_player &&
            first.components.animation_node == second.components.animation_node && first.composition == second.composition;
@@ -176,32 +164,6 @@ StaticMeshPlacement resolve_static_mesh_placement(EntityId entity, StaticMeshCom
         placement.materials[static_cast<std::size_t>(slot - mesh->slots.begin())] = material;
     }
     return placement;
-}
-
-void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDatabase const& database) {
-    if (entity.components.animation_player &&
-        !is_kind(database, entity.components.animation_player->source, assets::AssetKind::AnimationSet)) {
-        throw std::invalid_argument("An animation player needs an Animation Set asset.");
-    }
-    if (entity.components.animation_player) {
-        auto const& player = *entity.components.animation_player;
-        auto const& clips = database.find(player.source)->get<assets::AnimationSetAsset>()->clips;
-        if ((!clips.empty() && player.clip >= clips.size()) || (clips.empty() && player.clip != 0U)) {
-            throw std::invalid_argument("An animation player references a nonexistent clip.");
-        }
-    }
-    if (entity.composition && !is_kind(database, entity.composition->source, assets::AssetKind::Scene)) {
-        throw std::invalid_argument("A linked Scene requires a Scene source asset.");
-    }
-    if (auto const& environment = entity.components.environment;
-        environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
-        throw std::invalid_argument("An environment needs an Environment Texture asset.");
-    }
-    if (auto const& collider = entity.components.collider; collider && collider->mesh &&
-                                                           !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh) &&
-                                                           !is_kind(database, collider->mesh, assets::AssetKind::Terrain)) {
-        throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
-    }
 }
 
 void validate_entity_asset_types(EntityWorld const& world, EntityId entity, assets::AssetDatabase const& database) {

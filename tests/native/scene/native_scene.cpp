@@ -321,3 +321,72 @@ TEST(SceneNativeComponents, NativeScene) { native_scene(); }
 TEST(SceneNativeComponents, SharedAuthoring) { shared_authoring(); }
 
 TEST(SceneNativeComponents, CameraMedium) { camera_medium(); }
+
+TEST(SceneNativeComponents, ComponentClipboardPreservesBindingsAndRoles) {
+    using namespace tajs;
+    using scene::ComponentKind;
+    using scene::ComponentOperation;
+
+    scene::SceneDocument world;
+    auto const           source = world.insert({.name = "Source"});
+    auto const           target = world.insert({.name = "Target"});
+    scene::edit_entity_component(world, source, ComponentOperation::Attach, "point-light");
+    scene::edit_entity_component(world, target, ComponentOperation::Attach, "directional-light");
+    scene::edit_entity_component(world, target, ComponentOperation::Activate, "directional-light");
+    auto const point = scene::copy_component_values(world.record(source).components, ComponentKind::PointLight);
+    ASSERT_TRUE(point);
+    auto const before_mismatch = world.registry().cursor();
+    EXPECT_THROW(scene::set_component_values(world, target, "directional-light", &*point), std::invalid_argument);
+    EXPECT_FALSE(world.registry().changed_since(before_mismatch));
+    EXPECT_EQ(world.active_sun, target);
+    EXPECT_FALSE(scene::copy_component_values(world.record(target).components, ComponentKind::PointLight));
+
+    auto const source_mesh = assets::new_asset_id();
+    auto const target_mesh = assets::new_asset_id();
+    scene::edit_entity_component(world, source, ComponentOperation::Attach, "static-mesh", source_mesh);
+    scene::edit_entity_component(world, target, ComponentOperation::Attach, "static-mesh", target_mesh);
+    world.patch<scene::StaticMeshComponent>(source, [](auto& mesh) {
+        mesh.visible = false;
+        mesh.anchor_height_m = 2.F;
+    });
+    world.patch<scene::StaticMeshComponent>(target, [](auto& mesh) {
+        mesh.terrain_region = scene::TerrainRegion{1, 2};
+        mesh.anchor_height_m = 3.F;
+    });
+    auto const mesh = scene::copy_component_values(world.record(source).components, ComponentKind::StaticMesh);
+    ASSERT_TRUE(mesh);
+    scene::set_component_values(world, target, "static-mesh", &*mesh);
+    auto const pasted = world.get<scene::StaticMeshComponent>(target);
+    EXPECT_EQ(pasted.mesh, source_mesh);
+    EXPECT_FALSE(pasted.visible);
+    EXPECT_EQ(pasted.anchor_height_m, 3.F);
+    EXPECT_EQ(pasted.terrain_region, (scene::TerrainRegion{1, 2}));
+    scene::set_component_values(world, target, "static-mesh", nullptr);
+    auto const reset = world.get<scene::StaticMeshComponent>(target);
+    EXPECT_EQ(reset.mesh, source_mesh);
+    EXPECT_TRUE(reset.visible);
+    EXPECT_EQ(reset.anchor_height_m, pasted.anchor_height_m);
+    EXPECT_EQ(reset.terrain_region, pasted.terrain_region);
+
+    auto const before_geometry_conflict = world.registry().cursor();
+    EXPECT_THROW(scene::edit_entity_component(world, target, ComponentOperation::Attach, "terrain", target_mesh), std::invalid_argument);
+    EXPECT_FALSE(world.registry().changed_since(before_geometry_conflict));
+
+    scene::edit_entity_component(world, source, ComponentOperation::Remove, "static-mesh");
+    scene::edit_entity_component(world, target, ComponentOperation::Remove, "static-mesh");
+    scene::edit_entity_component(world, source, ComponentOperation::Attach, "terrain", source_mesh);
+    scene::edit_entity_component(world, target, ComponentOperation::Attach, "terrain", target_mesh);
+    world.patch<scene::TerrainComponent>(source, [](auto& terrain) { terrain.surface.visible = false; });
+    auto const terrain = scene::copy_component_values(world.record(source).components, ComponentKind::Terrain);
+    ASSERT_TRUE(terrain);
+    scene::set_component_values(world, target, "terrain", &*terrain);
+    EXPECT_EQ(world.get<scene::TerrainComponent>(target).surface.mesh, target_mesh);
+    EXPECT_FALSE(world.get<scene::TerrainComponent>(target).surface.visible);
+    scene::set_component_values(world, target, "terrain", nullptr);
+    EXPECT_EQ(world.get<scene::TerrainComponent>(target).surface.mesh, target_mesh);
+    EXPECT_TRUE(world.get<scene::TerrainComponent>(target).surface.visible);
+    EXPECT_EQ(world.active_sun, target);
+#ifdef TAJS_SCENE_TEST_COMPONENT
+    EXPECT_FALSE(scene::component_descriptor(ComponentKind::TestLink).show_in_inspector);
+#endif
+}

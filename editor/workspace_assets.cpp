@@ -542,6 +542,9 @@ std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_ite
     std::vector<MenuItem> items;
     items.reserve(scene::component_descriptors.size());
     for (auto const& descriptor : scene::component_descriptors) {
+        if (!descriptor.show_in_inspector) {
+            continue;
+        }
         auto const family = descriptor.family;
         bool const attached = scene::has_component(object->components, family);
         bool const geometry_conflict = (family == scene::ComponentFamily::StaticMesh && object->components.terrain) ||

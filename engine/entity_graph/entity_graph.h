@@ -6,6 +6,7 @@
 
 #include <DirectXMath.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <string>
@@ -180,6 +182,7 @@ struct Environment {
 struct MaterialSlotOverride {
     std::string     slot;
     assets::AssetId material;
+    bool operator==(MaterialSlotOverride const&) const = default;
 };
 
 struct TerrainRegion {
@@ -196,12 +199,14 @@ struct StaticMeshComponent {
     std::optional<TerrainRegion>      terrain_region{};
     // The parent is the supporting placement. Keep the unmodified local pose as the fallback over holes.
     std::optional<float> anchor_height_m{};
+    bool operator==(StaticMeshComponent const&) const = default;
 };
 
 struct TerrainComponent {
     // The shared data asset ID is stored in surface.mesh. Local data has no catalog entry.
     StaticMeshComponent                            surface;
     std::shared_ptr<assets::StaticMeshAsset const> local{};
+    bool operator==(TerrainComponent const&) const = default;
 };
 
 // Geometry backends consume the common material, visibility and collision settings.
@@ -215,6 +220,13 @@ constexpr bool is_local_light(LightKind const kind) { return kind == LightKind::
 struct LightComponent {
     LightKind       kind = LightKind::Point;
     LightProperties properties{}; // Lux for directional lights, candela for local lights.
+    bool operator==(LightComponent const& other) const {
+        auto const& a = properties;
+        auto const& b = other.properties;
+        return kind == other.kind && a.color.x == b.color.x && a.color.y == b.color.y && a.color.z == b.color.z &&
+               a.intensity == b.intensity && a.range == b.range && a.inner_degrees == b.inner_degrees &&
+               a.outer_degrees == b.outer_degrees && a.shadows == b.shadows;
+    }
 };
 
 struct ColliderComponent {
@@ -223,10 +235,15 @@ struct ColliderComponent {
     Kind              kind = Kind::Box;
     DirectX::XMFLOAT3 dimensions_m{1, 1, 1};
     assets::AssetId   mesh;
+    bool operator==(ColliderComponent const& other) const {
+        return kind == other.kind && mesh == other.mesh && dimensions_m.x == other.dimensions_m.x &&
+               dimensions_m.y == other.dimensions_m.y && dimensions_m.z == other.dimensions_m.z;
+    }
 };
 
 struct ScriptComponent {
     std::filesystem::path source;
+    bool operator==(ScriptComponent const&) const = default;
 };
 
 struct VisibilityComponent {
@@ -253,19 +270,96 @@ struct AnimationNodeComponent {
     bool operator==(AnimationNodeComponent const&) const = default;
 };
 
-// Aggregate values used only at serialization and transaction boundaries.
-struct EntityComponents {
-    std::optional<StaticMeshComponent>      static_mesh;
-    std::optional<LightComponent>           light;
-    std::optional<CameraComponent>          camera;
-    std::optional<Environment>              environment;
-    std::optional<ColliderComponent>        collider;
-    std::optional<ScriptComponent>          script;
-    std::optional<VisibilityComponent>      visibility;
-    std::optional<AnimationPlayerComponent> animation_player;
-    std::optional<AnimationNodeComponent>   animation_node;
-    std::optional<TerrainComponent>         terrain;
+#ifdef TAJS_SCENE_TEST_COMPONENT
+struct TestLinkComponent {
+    assets::AssetId asset{};
+    EntityId        target = 0;
+    int             weight = 0;
+    bool operator==(TestLinkComponent const&) const = default;
 };
+#define TAJS_SCENE_TEST_TYPES(X) X(TestLink, TestLinkComponent, test_link, "test-link", "Test Link", Test)
+#else
+#define TAJS_SCENE_TEST_TYPES(X)
+#endif
+
+// Family, pool value, persistent field, command key, display name, authoring policy.
+// The persistent field is a wire identifier. Reordering entries never changes its meaning.
+#define TAJS_SCENE_COMPONENTS(X) \
+    X(StaticMesh, StaticMeshComponent, static_mesh, "static-mesh", "Static Mesh Component", Standard) \
+    X(Terrain, TerrainComponent, terrain, "terrain", "Terrain", Standard) \
+    X(Light, LightComponent, light, "light", "Light", Light) \
+    X(Camera, CameraComponent, camera, "camera", "Camera", Active) \
+    X(Environment, Environment, environment, "environment", "Environment", Active) \
+    X(Collider, ColliderComponent, collider, "collider", "Collider", Standard) \
+    X(Script, ScriptComponent, script, "script", "Script Reference", Standard) \
+    X(Visibility, VisibilityComponent, visibility, "visibility", "Visibility", Hidden) \
+    X(AnimationPlayer, AnimationPlayerComponent, animation_player, "animation-player", "Animation Player", Standard) \
+    X(AnimationNode, AnimationNodeComponent, animation_node, "animation-node", "Animation Node", Standard) \
+    TAJS_SCENE_TEST_TYPES(X)
+
+// A detached transaction value. Live data resides only in typed ECS pools.
+struct EntityComponents {
+#define TAJS_DECLARE_VALUE(Family, T, Field, Key, Label, Policy) std::optional<T> Field{};
+    TAJS_SCENE_COMPONENTS(TAJS_DECLARE_VALUE)
+#undef TAJS_DECLARE_VALUE
+    bool operator==(EntityComponents const&) const = default;
+};
+
+template <class T> struct AuthoredComponent;
+
+template <class T> struct FieldDefaults {
+    using AssetField = std::pair<std::string_view, assets::AssetId T::*>;
+    using EntityField = std::pair<std::string_view, EntityId T::*>;
+    static constexpr auto asset_fields() { return std::array<AssetField, 0>{}; }
+    static constexpr auto entity_fields() { return std::array<EntityField, 0>{}; }
+};
+template <class T> struct ComponentFields : FieldDefaults<T> {};
+template <> struct ComponentFields<VisibilityComponent> : FieldDefaults<VisibilityComponent> {
+    static constexpr auto scalar_fields() { return std::make_tuple(std::pair{"visible", &VisibilityComponent::visible}); }
+};
+template <> struct ComponentFields<ColliderComponent> : FieldDefaults<ColliderComponent> {
+    static constexpr auto asset_fields() { return std::array{AssetField{"mesh", &ColliderComponent::mesh}}; }
+};
+template <> struct ComponentFields<Environment> : FieldDefaults<Environment> {
+    static constexpr auto asset_fields() { return std::array{AssetField{"texture", &Environment::texture}}; }
+};
+template <> struct ComponentFields<AnimationPlayerComponent> : FieldDefaults<AnimationPlayerComponent> {
+    static constexpr auto asset_fields() { return std::array{AssetField{"source", &AnimationPlayerComponent::source}}; }
+};
+#ifdef TAJS_SCENE_TEST_COMPONENT
+template <> struct ComponentFields<TestLinkComponent> : FieldDefaults<TestLinkComponent> {
+    static constexpr auto scalar_fields() { return std::make_tuple(std::pair{"weight", &TestLinkComponent::weight}); }
+    static constexpr auto asset_fields() { return std::array{AssetField{"asset", &TestLinkComponent::asset}}; }
+    static constexpr auto entity_fields() { return std::array{EntityField{"target", &TestLinkComponent::target}}; }
+};
+#endif
+
+#define TAJS_DESCRIBE_VALUE(Family, T, Field, Key, Label, Policy) \
+    template<> struct AuthoredComponent<T> : ComponentFields<T> { \
+        using type = T; \
+        static constexpr auto member = &EntityComponents::Field; \
+        static constexpr std::string_view field = #Field; \
+        static constexpr std::string_view key = Key; \
+        static constexpr std::string_view label = Label; \
+    };
+TAJS_SCENE_COMPONENTS(TAJS_DESCRIBE_VALUE)
+#undef TAJS_DESCRIBE_VALUE
+
+template <class F> constexpr void for_each_authored_component(F&& visit) {
+#define TAJS_VISIT_VALUE(Family, T, Field, Key, Label, Policy) visit(AuthoredComponent<T>{});
+    TAJS_SCENE_COMPONENTS(TAJS_VISIT_VALUE)
+#undef TAJS_VISIT_VALUE
+}
+
+inline constexpr std::size_t authored_component_count = [] {
+    std::size_t count = 0;
+    for_each_authored_component([&](auto) { ++count; });
+    return count;
+}();
+
+void remap_component_entities(EntityComponents& components, std::unordered_map<EntityId, EntityId> const& mapping,
+                              bool require_mapped = false);
+void validate_authored_component(EntityWorld const& graph, EntityId id, EntityComponents const& components);
 
 struct EntityRecord {
     std::string         name;

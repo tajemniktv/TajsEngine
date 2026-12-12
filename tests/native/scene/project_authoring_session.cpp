@@ -1,5 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/component_edit.h"
+#include "engine/entity_graph/native_graph.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/assets/engine_content.h"
 #include "engine/platform/png.h"
@@ -720,6 +722,196 @@ TEST(SceneProjectAuthoringSession, ScopedHistory) {
     ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
     EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents.size(), 2U);
     EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
+}
+
+TEST(SceneProjectAuthoringSession, RegisteredComponentLifecycle) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    SceneDocument source;
+    auto const    owner = source.insert({.name = "Owner"});
+    auto const    target = source.insert({.name = "Target", .parent = owner});
+    struct RuntimeCache {
+        int hits;
+    };
+    source.set<RuntimeCache>(owner, {17});
+    edit_entity_component(source, owner, ComponentOperation::Attach, "test-link");
+    TestLinkComponent const original{fixture.first_material, target, 3};
+    source.set<TestLinkComponent>(owner, original);
+    auto const descriptor = component_descriptor(ComponentKind::TestLink);
+    ASSERT_TRUE(has_component(source.record(owner).components, descriptor));
+    EXPECT_FALSE(descriptor.show_in_inspector);
+    auto const values = copy_component_values(source.record(owner).components, descriptor.kind);
+    ASSERT_TRUE(values);
+    auto const& registry = source.registry();
+    auto const  revision = registry.revision();
+    auto const  published = registry.revision<TestLinkComponent>(source.handle(owner));
+    source.replace(source.record(owner));
+    set_component_values(source, owner, descriptor.key, &*values);
+    EXPECT_EQ(registry.revision(), revision);
+    auto moved = source.record(owner);
+    moved.position.x += 1;
+    source.replace(moved);
+    EXPECT_EQ(registry.revision(), revision + 1);
+    EXPECT_EQ(registry.revision<TestLinkComponent>(source.handle(owner)), published);
+
+    auto  invalid = *values;
+    auto& link = std::get<TestLinkComponent>(invalid.value);
+    link.weight = -1;
+    EXPECT_THROW(set_component_values(source, owner, descriptor.key, &invalid), std::invalid_argument);
+    link = original;
+    link.target = source.next_entity_id;
+    EXPECT_THROW(set_component_values(source, owner, descriptor.key, &invalid), std::invalid_argument);
+    EXPECT_EQ(source.get<TestLinkComponent>(owner), original);
+    EXPECT_EQ(registry.revision(), revision + 1);
+    set_component_values(source, owner, descriptor.key, nullptr);
+    EXPECT_EQ(source.get<TestLinkComponent>(owner), TestLinkComponent{});
+    set_component_values(source, owner, descriptor.key, &*values);
+    EXPECT_EQ(source.get<TestLinkComponent>(owner), original);
+
+    auto const wire = encode_native_graph(source);
+    auto const dependencies = std::vector{fixture.first_material};
+    EXPECT_EQ(entity_asset_references(source.record(owner)), dependencies);
+    EXPECT_EQ(graph_asset_references(source), dependencies);
+    EXPECT_EQ(inspect_native_graph_references(wire).dependencies, dependencies);
+    for (std::string const field : {"test_link", "weight"}) {
+        auto malformed = wire;
+        ASSERT_NE(malformed.find(field), std::string::npos);
+        malformed.replace(malformed.find(field), field.size(), "unsupported");
+        EXPECT_THROW(decode_native_graph(malformed), std::invalid_argument);
+    }
+    auto const copy = duplicate_entity(source, owner);
+    auto const copied = source.get<TestLinkComponent>(copy);
+    EXPECT_NE(copied.target, target);
+    EXPECT_EQ(source.record(copied.target).parent, copy);
+    EXPECT_EQ(copied.asset, original.asset);
+    EXPECT_TRUE(source.has<RuntimeCache>(owner));
+    EXPECT_FALSE(source.has<RuntimeCache>(copy));
+
+    auto const path = session.project()->startup_scene().parent_path() / L"Links.tscene";
+    auto const id = session.add_scene(std::move(source), "Links", path);
+    session.save(level(id));
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    ASSERT_EQ(reopened.open_scene(path), id);
+    auto current = [&]() -> SceneDocument const& { return *reopened.find_scene(id)->document; };
+    EXPECT_FALSE(current().has<RuntimeCache>(owner));
+    EXPECT_EQ(current().get<TestLinkComponent>(owner), original);
+    EXPECT_EQ(current().get<TestLinkComponent>(copy), copied);
+    auto const before = current().registry().revision();
+    auto       draft = current();
+    draft.patch<TestLinkComponent>(owner, [](auto& value) { value.asset = assets::new_asset_id(); });
+    EXPECT_THROW(reopened.commit({.scene = id, .document = std::move(draft)}), std::exception);
+    EXPECT_FALSE(reopened.dirty(level(id)));
+    EXPECT_EQ(current().registry().revision(), before);
+    EXPECT_EQ(current().get<TestLinkComponent>(owner), original);
+    draft = current();
+    edit_entity_component(draft, owner, ComponentOperation::Remove, descriptor.key);
+    reopened.commit({.scene = id, .document = std::move(draft)});
+    EXPECT_FALSE(current().has<TestLinkComponent>(owner));
+    ASSERT_FALSE(reopened.restore(HistoryDirection::Undo, level(id)).documents.empty());
+    EXPECT_EQ(current().get<TestLinkComponent>(owner), original);
+    ASSERT_FALSE(reopened.restore(HistoryDirection::Redo, level(id)).documents.empty());
+    EXPECT_FALSE(current().has<TestLinkComponent>(owner));
+    EXPECT_EQ(current().get<TestLinkComponent>(copy), copied);
+}
+
+TEST(SceneProjectAuthoringSession, RegisteredNestedComponentReferences) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const    host = session.open_scene(session.project()->startup_scene());
+    SceneDocument source;
+    auto const    owner = source.insert({.name = "Owner"});
+    auto const    target = source.insert({.name = "Target"});
+    auto const    other = source.insert({.name = "Other"});
+    source.set<TestLinkComponent>(owner, {fixture.first_material, target, 3});
+    auto const    id = session.add_scene(std::move(source), "Source");
+    SceneDocument middle;
+    place_scene_instance(middle, *session.database(), id);
+    auto const relay = session.add_scene(std::move(middle), "Relay");
+    auto       campus = *session.find_scene(host)->document;
+    auto const first = place_scene_instance(campus, *session.database(), relay);
+    auto const second = duplicate_entity(campus, first);
+    auto const projection = resolve_scene_instances(campus, *session.database());
+    auto       member = [&](EntityId placement, EntityId local) {
+        for (auto const& origin : projection.origins) {
+            if (origin.instance == placement && origin.path.size() == 2 && origin.path.back().entity == local) {
+                return origin.entity;
+            }
+        }
+        throw std::runtime_error("Missing nested member");
+    };
+    auto const a = member(first, owner);
+    auto const b = member(second, owner);
+    EXPECT_EQ(projection.graph.get<TestLinkComponent>(a).target, member(first, target));
+    EXPECT_EQ(projection.graph.get<TestLinkComponent>(b).target, member(second, target));
+    auto displayed = campus;
+    static_cast<EntityWorld&>(displayed) = projection.graph;
+    auto preview = displayed;
+    preview.patch<TestLinkComponent>(a, [&](auto& value) { value.target = member(first, other); });
+    auto draft = *session.find_scene(relay)->document;
+    ASSERT_TRUE(store_source_context_edits(draft, projection, displayed, preview, first, *session.database()));
+    auto const projected_source = resolve_scene_instances(draft, *session.database());
+    auto const projected_target =
+        std::ranges::find_if(projected_source.origins, [&](auto const& origin) { return origin.path.back().entity == other; });
+    ASSERT_NE(projected_target, projected_source.origins.end());
+    auto const projected_owner =
+        std::ranges::find_if(projected_source.origins, [&](auto const& origin) { return origin.path.back().entity == owner; });
+    ASSERT_NE(projected_owner, projected_source.origins.end());
+    EXPECT_EQ(projected_source.graph.get<TestLinkComponent>(projected_owner->entity).target, projected_target->entity);
+
+    auto edited = projection.graph;
+    edited.set<TestLinkComponent>(a, {fixture.second_material, member(second, other), 7});
+    auto const revision = campus.registry().revision();
+    EXPECT_THROW(store_scene_edits(campus, projection, edited), std::invalid_argument);
+    EXPECT_EQ(campus.registry().revision(), revision);
+    TestLinkComponent const local{fixture.second_material, member(first, other), 7};
+    edited.set<TestLinkComponent>(a, local);
+    edited.remove<TestLinkComponent>(b);
+    edited.set<TestLinkComponent>(member(first, target), local);
+    ASSERT_TRUE(store_scene_edits(campus, projection, edited));
+    auto const dependencies = entity_asset_references(campus.record(first));
+    EXPECT_NE(std::ranges::find(dependencies, fixture.second_material), dependencies.end());
+    session.commit({.scene = host, .document = campus});
+    session.save(level(host));
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), host);
+    auto       restored = *reopened.find_scene(host)->document;
+    auto const resolved = resolve_scene_instances(restored, *reopened.database());
+    EXPECT_EQ(resolved.graph.get<TestLinkComponent>(a), local);
+    EXPECT_EQ(resolved.graph.get<TestLinkComponent>(member(first, target)), local);
+    EXPECT_FALSE(resolved.graph.has<TestLinkComponent>(b));
+    auto invalid = restored;
+    invalid.patch<LinkedSceneInstance>(first,
+                                       [](auto& link) { link.overrides.front().properties.front().property = "/components/unsupported"; });
+    EXPECT_THROW(encode_native_graph(invalid), std::invalid_argument);
+
+    auto const  third = duplicate_entity(restored, first);
+    auto const  copied = resolve_scene_instances(restored, *reopened.database());
+    auto const* original = scene_origin(resolved, a);
+    ASSERT_NE(original, nullptr);
+    auto const third_owner =
+        std::ranges::find_if(copied.origins, [&](auto const& origin) { return origin.instance == third && origin.path == original->path; });
+    ASSERT_NE(third_owner, copied.origins.end());
+    auto const& copy = copied.graph.get<TestLinkComponent>(third_owner->entity);
+    EXPECT_EQ(copy.asset, local.asset);
+    EXPECT_EQ(copy.weight, local.weight);
+    auto const* copied_target = scene_origin(copied, copy.target);
+    ASSERT_NE(copied_target, nullptr);
+    EXPECT_EQ(copied_target->instance, third);
+    EXPECT_EQ(copied_target->path.back().entity, other);
+    ASSERT_TRUE(detach_scene_instance(restored, *reopened.database(), first));
+    std::size_t links = 0;
+    restored.each<TestLinkComponent>([&](EntityId, auto const& value) {
+        ++links;
+        EXPECT_EQ(restored.record(value.target).name, "Other");
+        EXPECT_NE(value.target, local.target);
+    });
+    EXPECT_EQ(links, 2U);
 }
 
 TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {

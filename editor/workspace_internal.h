@@ -383,8 +383,7 @@ struct Workspace::State {
     std::wstring                                              source_edit_name;
     std::unordered_set<scene::EntityId>                       local_source_entities;
     scene::MaterialVariantOptions                             material_variants;
-    std::shared_ptr<scene::EntityComponents const>            copied_values;
-    std::string                                               copied_component;
+    std::shared_ptr<scene::ComponentValues const>             copied_values;
     ContentBrowser                                            content;
     bool                                                      content_action_available = false;
     KeyBindings                                               keybindings;

@@ -140,16 +140,7 @@ EntityRecord EntityWorld::record(EntityId const id) const {
             destination = *component;
         }
     };
-    read(value.components.static_mesh);
-    read(value.components.terrain);
-    read(value.components.light);
-    read(value.components.camera);
-    read(value.components.environment);
-    read(value.components.collider);
-    read(value.components.script);
-    read(value.components.visibility);
-    read(value.components.animation_player);
-    read(value.components.animation_node);
+    for_each_authored_component([&](auto d) { read(value.components.*d.member); });
     read(value.composition);
     return value;
 }
@@ -166,7 +157,7 @@ std::vector<EntityRecord> EntityWorld::records() const {
 void EntityWorld::prepare_record(ecs::Entity const entity, EntityRecord const& value) {
     // Prepare every potentially allocating pool operation before publishing any field.
     // The commit uses noexcept moves of the domain component value types.
-    registry_.ensure_revision_capacity(32);
+    registry_.ensure_revision_capacity(authored_component_count + 5U);
     registry_.prepare<PersistentIdentity>(entity);
     registry_.prepare<NameComponent>(entity);
     registry_.prepare<TransformComponent>(entity);
@@ -176,16 +167,7 @@ void EntityWorld::prepare_record(ecs::Entity const entity, EntityRecord const& v
             registry_.prepare<T>(entity);
         }
     };
-    prepare(value.components.static_mesh);
-    prepare(value.components.terrain);
-    prepare(value.components.light);
-    prepare(value.components.camera);
-    prepare(value.components.environment);
-    prepare(value.components.collider);
-    prepare(value.components.script);
-    prepare(value.components.visibility);
-    prepare(value.components.animation_player);
-    prepare(value.components.animation_node);
+    for_each_authored_component([&](auto d) { prepare(value.components.*d.member); });
     prepare(value.composition);
 }
 
@@ -206,21 +188,15 @@ void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
     }
     auto const commit = [&]<class T>(std::optional<T>& component) {
         if (component) {
-            registry_.set<T>(entity, std::move(*component));
+            auto const* current = registry_.try_get<T>(entity);
+            if (!current || !(*current == *component)) {
+                registry_.set<T>(entity, std::move(*component));
+            }
         } else {
             registry_.remove<T>(entity);
         }
     };
-    commit(value.components.static_mesh);
-    commit(value.components.terrain);
-    commit(value.components.light);
-    commit(value.components.camera);
-    commit(value.components.environment);
-    commit(value.components.collider);
-    commit(value.components.script);
-    commit(value.components.visibility);
-    commit(value.components.animation_player);
-    commit(value.components.animation_node);
+    for_each_authored_component([&](auto d) { commit(value.components.*d.member); });
     commit(value.composition);
 }
 
@@ -237,7 +213,7 @@ EntityId EntityWorld::insert(EntityRecord value) {
     if (order_.size() == order_.max_size()) {
         throw std::length_error("The scene has exhausted its entity storage.");
     }
-    registry_.ensure_revision_capacity(64);
+    registry_.ensure_revision_capacity(authored_component_count + 7U);
     // The registry checks structural guards before order_ can grow and invalidate
     // a document-order span. Its new entity already reserves rollback capacity.
     auto const entity = registry_.create();
@@ -588,130 +564,177 @@ StaticMeshComponent const* geometry_component(EntityWorld const& graph, EntityId
     return graph.try_get<StaticMeshComponent>(entity);
 }
 
-void validate_components(EntityWorld const& document) {
-    document.each<AnimationPlayerComponent>([](EntityId, AnimationPlayerComponent const& player) {
-        if (!player.source || !std::isfinite(player.time_seconds) || player.time_seconds < 0 || !std::isfinite(player.speed)) {
-            throw std::invalid_argument("An animation player needs a source, finite speed and nonnegative start time.");
+namespace {
+void validate_materials(StaticMeshComponent const& mesh) {
+    std::unordered_set<std::string_view> slots;
+    for (auto const& binding : mesh.materials) {
+        if (binding.slot.empty() || !binding.material || !slots.insert(binding.slot).second) {
+            throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
         }
-    });
-    document.each<AnimationNodeComponent>([](EntityId, AnimationNodeComponent const& node) {
-        if (node.morph_weights && !std::ranges::all_of(*node.morph_weights, [](float value) { return std::isfinite(value); })) {
-            throw std::invalid_argument("Authored morph weights must be finite.");
-        }
-    });
-    document.each<LinkedSceneInstance>([](EntityId, LinkedSceneInstance const& instance) { validate_scene_instance(instance); });
-    auto const validate_materials = [](StaticMeshComponent const& mesh) {
-        std::unordered_set<std::string_view> slots;
-        for (auto const& override : mesh.materials) {
-            if (override.slot.empty() || !override.material || !slots.insert(override.slot).second) {
-                throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
-            }
-        }
-    };
-    document.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
-        if (!mesh.mesh) {
-            throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
-        }
-        validate_materials(mesh);
-    });
-    document.each<TerrainComponent>([&](EntityId id, TerrainComponent const& terrain) {
-        if (document.has<StaticMeshComponent>(id) || bool(terrain.local) == bool(terrain.surface.mesh) || terrain.surface.anchor_height_m) {
-            throw std::invalid_argument("A Terrain component requires one local heightfield or shared terrain asset.");
-        }
-        validate_materials(terrain.surface);
-    });
-    document.each<LightComponent>([](EntityId, LightComponent const& light) { validate_light(light.kind, light.properties); });
-    document.each<CameraComponent>([](EntityId, CameraComponent const& camera) { validate_camera_clip(camera); });
-    document.each<Environment>([](EntityId, Environment const& environment) { validate_environment(environment); });
-    document.each<ColliderComponent>([](EntityId, ColliderComponent const& collider) {
-        if (auto const size = collider.dimensions_m; !valid_point(size) || size.x <= 0.0F || size.y <= 0.0F || size.z <= 0.0F ||
-                                                     collider.kind > ColliderComponent::Kind::Mesh ||
-                                                     (collider.kind == ColliderComponent::Kind::Mesh && !collider.mesh)) {
-            throw std::invalid_argument("A collider needs a valid shape and positive dimensions.");
-        }
-    });
-    document.each<ScriptComponent>([](EntityId, ScriptComponent const& script) {
-        if (script.source.empty()) {
-            throw std::invalid_argument("A script component needs a source path.");
-        }
-    });
+    }
 }
 
-namespace {
-void append_terrain_references(TerrainComponent const& terrain, std::vector<assets::AssetId>& references) {
-    if (terrain.surface.mesh) {
-        references.push_back(terrain.surface.mesh);
+void validate_value(StaticMeshComponent const& mesh) {
+    if (!mesh.mesh) {
+        throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
     }
-    for (auto const& binding : terrain.surface.materials) {
-        references.push_back(binding.material);
+    validate_materials(mesh);
+}
+
+void validate_value(TerrainComponent const& terrain) {
+    if (bool(terrain.local) == bool(terrain.surface.mesh) || terrain.surface.anchor_height_m) {
+        throw std::invalid_argument("A Terrain component requires one local heightfield or shared terrain asset.");
     }
+    validate_materials(terrain.surface);
+}
+
+void validate_value(AnimationPlayerComponent const& player) {
+    if (!player.source || !std::isfinite(player.time_seconds) || player.time_seconds < 0 || !std::isfinite(player.speed)) {
+        throw std::invalid_argument("An animation player needs a source, finite speed and nonnegative start time.");
+    }
+}
+void validate_value(AnimationNodeComponent const& node) {
+    if (node.morph_weights && !std::ranges::all_of(*node.morph_weights, [](float value) { return std::isfinite(value); })) {
+        throw std::invalid_argument("Authored morph weights must be finite.");
+    }
+}
+void validate_value(LightComponent const& light) { validate_light(light.kind, light.properties); }
+void validate_value(CameraComponent const& camera) { validate_camera_clip(camera); }
+void validate_value(Environment const& environment) { validate_environment(environment); }
+void validate_value(ColliderComponent const& collider) {
+    if (auto const size = collider.dimensions_m; !valid_point(size) || size.x <= 0.0F || size.y <= 0.0F || size.z <= 0.0F ||
+                                                 collider.kind > ColliderComponent::Kind::Mesh ||
+                                                 (collider.kind == ColliderComponent::Kind::Mesh && !collider.mesh)) {
+        throw std::invalid_argument("A collider needs a valid shape and positive dimensions.");
+    }
+}
+void validate_value(ScriptComponent const& script) {
+    if (script.source.empty()) {
+        throw std::invalid_argument("A script component needs a source path.");
+    }
+}
+void validate_value(VisibilityComponent const&) {}
+#ifdef TAJS_SCENE_TEST_COMPONENT
+void validate_value(TestLinkComponent const& link) {
+    if (link.weight < 0) {
+        throw std::invalid_argument("A Test Link requires a nonnegative weight.");
+    }
+}
+#endif
+
+template <class T> void validate_registered(EntityWorld const& graph, T const& value) {
+    validate_value(value);
+    for (auto const& [name, member] : AuthoredComponent<T>::entity_fields()) {
+        if (auto target = value.*member; target && !graph.contains(target)) {
+            throw std::invalid_argument(std::format("Unknown entity {} in {}.{}.", target, AuthoredComponent<T>::field, name));
+        }
+    }
+}
+
+void validate_geometry_pair(bool mesh, bool terrain) {
+    if (mesh && terrain) {
+        throw std::invalid_argument("A Terrain component and a Static Mesh cannot share an entity.");
+    }
+}
+
+using Dependencies = std::vector<assets::AssetId>;
+void collect_assets(LinkedSceneInstance const& instance, Dependencies& refs) {
+    auto const used = scene_override_references(instance);
+    refs.insert(refs.end(), used.begin(), used.end());
+    refs.push_back(instance.source);
+}
+void collect_assets(StaticMeshComponent const& mesh, Dependencies& refs) {
+    if (mesh.mesh) {
+        refs.push_back(mesh.mesh);
+    }
+    for (auto const& binding : mesh.materials) {
+        refs.push_back(binding.material);
+    }
+}
+void collect_assets(TerrainComponent const& terrain, Dependencies& refs) {
+    collect_assets(terrain.surface, refs);
     if (terrain.local) {
         auto const used = assets::terrain_data_references(*terrain.local);
-        references.insert(references.end(), used.begin(), used.end());
+        refs.insert(refs.end(), used.begin(), used.end());
     }
+}
+template <class T> void collect_assets(T const& value, Dependencies& refs) {
+    for (auto const& field : AuthoredComponent<T>::asset_fields()) {
+        if (auto asset = value.*field.second) {
+            refs.push_back(asset);
+        }
+    }
+}
+Dependencies unique_dependencies(Dependencies refs) {
+    std::ranges::sort(refs);
+    refs.erase(std::ranges::unique(refs).begin(), refs.end());
+    return refs;
 }
 } // namespace
 
-std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
-    std::vector<assets::AssetId> references;
-    if (entity.composition) {
-        references = scene_override_references(*entity.composition);
-        references.push_back(entity.composition->source);
+void validate_authored_component(EntityWorld const& graph, EntityId id, EntityComponents const& components) {
+    if (!graph.contains(id)) {
+        throw std::invalid_argument("Unknown component owner.");
     }
-    auto const& parts = entity.components;
-    if (parts.static_mesh) {
-        references.push_back(parts.static_mesh->mesh);
-        for (auto const& override : parts.static_mesh->materials) {
-            references.push_back(override.material);
+    validate_geometry_pair(components.static_mesh.has_value(), components.terrain.has_value());
+    for_each_authored_component([&](auto d) {
+        if (auto const& value = components.*d.member) {
+            validate_registered(graph, *value);
         }
+    });
+}
+
+void validate_components(EntityWorld const& document) {
+    document.each<LinkedSceneInstance>([](EntityId, LinkedSceneInstance const& instance) { validate_scene_instance(instance); });
+    for_each_authored_component([&]<class T>(AuthoredComponent<T>) {
+        document.each<T>([&](EntityId id, T const& value) {
+            if constexpr (std::is_same_v<T, TerrainComponent>) {
+                validate_geometry_pair(document.has<StaticMeshComponent>(id), true);
+            }
+            validate_registered(document, value);
+        });
+    });
+}
+
+void remap_component_entities(EntityComponents& components, std::unordered_map<EntityId, EntityId> const& mapping, bool require_mapped) {
+    for_each_authored_component([&](auto d) {
+        if constexpr (!d.entity_fields().empty()) {
+            if (auto& value = components.*d.member) {
+                for (auto const& field : d.entity_fields()) {
+                    auto& target = (*value).*field.second;
+                    if (auto found = mapping.find(target); found != mapping.end()) {
+                        target = found->second;
+                    } else if (target && require_mapped) {
+                        throw std::invalid_argument("Linked component references an entity outside the source Scene.");
+                    }
+                }
+            }
+        }
+    });
+}
+
+std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
+    Dependencies refs;
+    if (entity.composition) {
+        collect_assets(*entity.composition, refs);
     }
-    if (parts.terrain) {
-        append_terrain_references(*parts.terrain, references);
-    }
-    if (parts.environment && parts.environment->texture) {
-        references.push_back(parts.environment->texture);
-    }
-    if (parts.collider && parts.collider->mesh) {
-        references.push_back(parts.collider->mesh);
-    }
-    if (parts.animation_player) {
-        references.push_back(parts.animation_player->source);
-    }
-    std::ranges::sort(references);
-    auto const unique = std::ranges::unique(references);
-    static_cast<void>(references.erase(unique.begin(), unique.end()));
-    return references;
+    for_each_authored_component([&](auto d) {
+        if (auto const& value = entity.components.*d.member) {
+            collect_assets(*value, refs);
+        }
+    });
+    return unique_dependencies(std::move(refs));
 }
 
 std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document) {
-    std::vector<assets::AssetId> references;
-    document.each<AnimationPlayerComponent>([&](EntityId, AnimationPlayerComponent const& player) { references.push_back(player.source); });
-    document.each<LinkedSceneInstance>([&](EntityId, LinkedSceneInstance const& instance) {
-        auto const used = scene_override_references(instance);
-        references.insert(references.end(), used.begin(), used.end());
-        references.push_back(instance.source);
-    });
-    document.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
-        references.push_back(mesh.mesh);
-        for (auto const& slot : mesh.materials) {
-            references.push_back(slot.material);
+    Dependencies refs;
+    document.each<LinkedSceneInstance>([&](EntityId, LinkedSceneInstance const& instance) { collect_assets(instance, refs); });
+    for_each_authored_component([&]<class T>(AuthoredComponent<T> d) {
+        if constexpr (!d.asset_fields().empty() || std::is_same_v<T, StaticMeshComponent> || std::is_same_v<T, TerrainComponent>) {
+            document.each<T>([&](EntityId, T const& value) { collect_assets(value, refs); });
         }
     });
-    document.each<TerrainComponent>([&](EntityId, TerrainComponent const& terrain) { append_terrain_references(terrain, references); });
-    document.each<Environment>([&](EntityId, Environment const& environment) {
-        if (environment.texture) {
-            references.push_back(environment.texture);
-        }
-    });
-    document.each<ColliderComponent>([&](EntityId, ColliderComponent const& collider) {
-        if (collider.mesh) {
-            references.push_back(collider.mesh);
-        }
-    });
-    std::ranges::sort(references);
-    auto const unique = std::ranges::unique(references);
-    references.erase(unique.begin(), unique.end());
-    return references;
+    return unique_dependencies(std::move(refs));
 }
 
 GraphReferences graph_references(EntityWorld const& graph) {

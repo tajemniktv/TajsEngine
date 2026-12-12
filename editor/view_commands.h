@@ -8,6 +8,10 @@
 #include <functional>
 #include <variant>
 
+namespace tajs::scene {
+struct ComponentValues;
+}
+
 namespace tajs::editor {
 enum class DockPanel;
 enum class DockSide;
@@ -95,25 +99,25 @@ enum class AssetAction {
 };
 
 struct AssetEvent {
-    AssetAction                                    action;
-    assets::AssetId                                asset{}, reference{};
-    assets::AssetKind                              kind = assets::AssetKind::StaticMesh;
-    std::string                                    property{};
-    std::optional<std::wstring>                    value{};
-    assets::SharedCollision                        collision = assets::SharedCollision::None;
-    scene::EntityId                                entity = 0;
-    std::optional<assets::AssetTextureBinding>     texture_binding{};
-    std::filesystem::path                          path{}, destination{};
-    std::optional<core::Point>                     viewport_drop{};
-    std::optional<scene::ProjectReference>         project_reference{};
-    ViewId                                         view = 0;
-    std::optional<assets::TerrainBrush>            terrain_brush{};
-    std::vector<assets::TerrainStrokePoint>        terrain_stroke{};
-    std::vector<std::size_t>                       terrain_stroke_breaks{};
-    std::shared_ptr<assets::TerrainSource const>   terrain_stroke_source{};
-    std::shared_ptr<scene::EntityComponents const> component_values{};
-    scene::EntityId                                terrain_target = 0;
-    int                                            region_dx = 0, region_dz = 0;
+    AssetAction                                   action;
+    assets::AssetId                               asset{}, reference{};
+    assets::AssetKind                             kind = assets::AssetKind::StaticMesh;
+    std::string                                   property{};
+    std::optional<std::wstring>                   value{};
+    assets::SharedCollision                       collision = assets::SharedCollision::None;
+    scene::EntityId                               entity = 0;
+    std::optional<assets::AssetTextureBinding>    texture_binding{};
+    std::filesystem::path                         path{}, destination{};
+    std::optional<core::Point>                    viewport_drop{};
+    std::optional<scene::ProjectReference>        project_reference{};
+    ViewId                                        view = 0;
+    std::optional<assets::TerrainBrush>           terrain_brush{};
+    std::vector<assets::TerrainStrokePoint>       terrain_stroke{};
+    std::vector<std::size_t>                      terrain_stroke_breaks{};
+    std::shared_ptr<assets::TerrainSource const>  terrain_stroke_source{};
+    std::shared_ptr<scene::ComponentValues const> component_values{};
+    scene::EntityId                               terrain_target = 0;
+    int                                           region_dx = 0, region_dz = 0;
 };
 
 enum class DocumentAction { Open, Activate, Close, Detach, Dock };

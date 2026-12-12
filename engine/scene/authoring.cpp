@@ -572,6 +572,7 @@ EntityId duplicate_entity(EntityWorld& document, EntityId const root) {
         }
         auto copy = document.record(id);
         copy.id = found->second;
+        remap_component_entities(copy.components, remapping);
         if (auto const parent = remapping.find(copy.parent); parent != remapping.end()) {
             copy.parent = parent->second;
         }

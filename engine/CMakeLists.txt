@@ -163,6 +163,10 @@ add_library(tajs_engine STATIC
         ui/text_edit.cpp
 )
 add_library(Tajs::Engine ALIAS tajs_engine)
+if(BUILD_TESTING)
+    # The detached record layout must be identical across all consumers of the engine.
+    target_compile_definitions(tajs_engine PUBLIC TAJS_SCENE_TEST_COMPONENT)
+endif()
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)

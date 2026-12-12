@@ -2193,7 +2193,6 @@ void Workspace::transfer_panel_state(DockPanel panel, Workspace const& source) {
     if (panel == DockPanel::Content) {
         state_->content = source.state_->content;
     } else if (panel == DockPanel::Details) {
-        state_->copied_component = source.state_->copied_component;
         state_->copied_values = source.state_->copied_values;
     } else if (panel == DockPanel::OutputLog) {
         state_->log_y = source.state_->log_y;

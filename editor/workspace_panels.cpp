@@ -1076,10 +1076,13 @@ void Workspace::State::build_details(Item& root, Box b) {
             section_background->placement.height = y - section_background->placement.y - 4.0F;
         }
     };
-    auto const section = [&](unsigned index, std::wstring title, std::string_view component = {}) {
+    auto const section = [&](std::string id, std::wstring title, scene::ComponentDescriptor const* descriptor = nullptr,
+                             bool expanded_by_default = true) {
         finish_section();
-        if (!component.empty() && level_view().focus_component == component) {
-            level_view().sections[index] = true;
+        auto const component = descriptor ? descriptor->key : std::string_view{};
+        auto&      expanded = level_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
+        if (descriptor && level_view().focus_component == component) {
+            expanded = true;
             level_view().details_y = y;
             level_view().focus_component.clear();
         }
@@ -1087,61 +1090,61 @@ void Workspace::State::build_details(Item& root, Box b) {
         card.on_paint = [](Item const& self, DrawList& out) { surface(out, self.bounds, header, true); };
         section_background = &list.add(std::move(card));
         auto& widget = button(
-            list, key("details.disclosure", index),
-            {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 58.0F), .height = 25.0F}, title,
-            [this, index] {
-                level_view().sections[index] = !level_view().sections[index];
+            list, id, {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 58.0F), .height = 25.0F}, title,
+            [this, id, expanded_by_default] {
+                auto& open = level_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
+                open = !open;
                 request();
             },
-            true, false, Role::Toggle, level_view().sections[index] ? L"Expanded" : L"Collapsed");
-        widget.on_paint = [open = level_view().sections[index]](Item const& self, DrawList& out) {
+            true, false, Role::Toggle, expanded ? L"Expanded" : L"Collapsed");
+        widget.on_paint = [open = expanded](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             surface(out, b, self.hovered || self.focused ? selected : field, self.focused);
             draw_icon(out, {.x = b.x + 2.0F, .y = b.y, .width = 22.0F, .height = b.height}, open ? Icon::ChevronDown : Icon::ChevronRight,
                       text, 12.0F);
             caption(out, {.x = b.x + 25.0F, .y = b.y, .width = b.width - 31.0F, .height = b.height}, self.label, text, true);
         };
-        ui::bind_disclosure(widget, [this, index](bool expanded) {
-            level_view().sections[index] = expanded;
+        ui::bind_disclosure(widget, [this, id](bool open) {
+            level_view().inspector_sections[id] = open;
             request();
         });
-        if (!component.empty()) {
+        if (descriptor) {
             auto const actions = "details.component." + std::string(component) + ".actions";
-            auto&      more =
-                button(list, actions, {w - 54.F, y + 2.F, 25.F, 25.F}, title + L" actions",
-                       [this, entity, type = std::string(component), actions] {
-                           auto const* anchor = tree.find(actions);
-                           if (!anchor || !object || object->id != entity) {
-                               return;
-                           }
-                           open_menu("menu.component", anchor->bounds,
-                                     {{.id = "component.copy",
-                                       .label = L"Copy component values",
-                                       .choose =
-                                           [this, type, entity] {
-                                               if (object && object->id == entity) {
-                                                   copied_component = type;
-                                                   copied_values = std::make_shared<scene::EntityComponents const>(object->components);
-                                               }
-                                           }},
-                                      {.id = "component.paste",
-                                       .label = L"Paste component values",
-                                       .choose =
-                                           [this, type, entity] {
-                                               send_asset({.action = AssetAction::SetComponentValues,
-                                                           .property = type,
-                                                           .entity = entity,
-                                                           .component_values = copied_values});
-                                           },
-                                       .enabled = copied_values && copied_component == type},
-                                      {.id = "component.reset",
-                                       .label = L"Reset to defaults",
-                                       .choose =
-                                           [this, type, entity] {
-                                               send_asset({.action = AssetAction::SetComponentValues, .property = type, .entity = entity});
-                                           },
-                                       .enabled = type != "script"}});
-                       });
+            auto& more = button(list, actions, {w - 54.F, y + 2.F, 25.F, 25.F}, title + L" actions", [this, entity, descriptor, actions] {
+                auto const* anchor = tree.find(actions);
+                if (!anchor || !object || object->id != entity) {
+                    return;
+                }
+                auto const type = std::string(descriptor->key);
+                open_menu(
+                    "menu.component", anchor->bounds,
+                    {{.id = "component.copy",
+                      .label = L"Copy component values",
+                      .choose =
+                          [this, kind = descriptor->kind, entity] {
+                              if (object && object->id == entity) {
+                                  auto values = scene::copy_component_values(object->components, kind);
+                                  if (values) {
+                                      copied_values = std::make_shared<scene::ComponentValues const>(std::move(*values));
+                                  }
+                              }
+                          }},
+                     {.id = "component.paste",
+                      .label = L"Paste component values",
+                      .choose =
+                          [this, type, entity, values = copied_values] {
+                              send_asset({.action = AssetAction::SetComponentValues,
+                                          .property = type,
+                                          .entity = entity,
+                                          .component_values = values});
+                          },
+                      .enabled = copied_values && copied_values->kind == descriptor->kind},
+                     {.id = "component.reset",
+                      .label = L"Reset to defaults",
+                      .choose = [this, type,
+                                 entity] { send_asset({.action = AssetAction::SetComponentValues, .property = type, .entity = entity}); },
+                      .enabled = descriptor->can_reset}});
+            });
             style_button(more, Icon::More, false, true, true);
             tooltips[actions] = more.label;
             auto& remove = button(list, "details.component." + std::string(component) + ".remove",
@@ -1152,7 +1155,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             style_button(remove, Icon::Close, false, true, true);
         }
         y += disclosure;
-        return level_view().sections[index];
+        return expanded;
     };
     auto const three_fields = [&](std::array<Field, 3> ids, std::wstring_view const prefix, bool const third = true) {
         auto const           third_width = (w - 12.0F) / 3.0F;
@@ -1163,7 +1166,7 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         y += row;
     };
-    if (section(0U, object->parent != 0ULL ? L"Local transform" : L"Transform")) {
+    if (section(key("details.disclosure", 0U), object->parent != 0ULL ? L"Local transform" : L"Transform")) {
         constexpr std::array axes{L"X", L"Y", L"Z"};
         auto const           labels_width = std::min(90.F, .34F * w);
         auto const           column = (w - labels_width - 3.0F) / 3.0F;
@@ -1248,19 +1251,20 @@ void Workspace::State::build_details(Item& root, Box b) {
     auto const* geometry_record = mesh ? native_assets().find(object->components.static_mesh->mesh) : nullptr;
     bool const  terrain = object->components.terrain || (geometry_record && geometry_record->get<assets::StaticMeshAsset>() &&
                                                          geometry_record->get<assets::StaticMeshAsset>()->terrain);
-    if (terrain && section(1U, L"Terrain", object->components.terrain ? "terrain" : "static-mesh")) {
+    auto const  inspect_geometry = [&] {
+        if (!terrain) {
+            component_button("details.mesh_component.change", L"Assign mesh…", [this, entity] {
+                open_asset_choices(
+                    "menu.details.assign_mesh", "details.mesh_component.change",
+                    [](assets::AssetRecord const& candidate) { return candidate.kind() == assets::AssetKind::StaticMesh; },
+                    [this, entity](assets::AssetId id) {
+                        send_asset({.action = AssetAction::AssignMesh, .reference = id, .entity = entity});
+                    });
+            });
+        }
         y += build_mesh_slots(list, {.x = 1.0F, .y = y, .width = w - 2.0F}, *object);
-    } else if (!terrain && mesh && section(1U, L"Static Mesh Component", "static-mesh")) {
-        component_button("details.mesh_component.change", L"Assign mesh…", [this, entity] {
-            open_asset_choices(
-                "menu.details.assign_mesh", "details.mesh_component.change",
-                [](assets::AssetRecord const& candidate) { return candidate.kind() == assets::AssetKind::StaticMesh; },
-                [this, entity](assets::AssetId id) { send_asset({.action = AssetAction::AssignMesh, .reference = id, .entity = entity}); });
-        });
-        y += build_mesh_slots(list, {.x = 1.0F, .y = y, .width = w - 2.0F}, *object);
-    }
-    auto const light_name = directional ? L"Directional Light" : spot ? L"Spot Light" : L"Point Light";
-    if (light != nullptr && section(2U, light_name, directional ? "directional-light" : spot ? "spot-light" : "point-light")) {
+    };
+    auto const inspect_light = [&] {
         auto const light_row = [&](Field id, std::wstring const& title) {
             label(list, key("light.label", static_cast<unsigned>(id)), {.x = 3.0F, .y = y, .width = w * .56F, .height = 25.0F}, title);
             property_field(id, {.x = w * .57F, .y = y, .width = w * .42F, .height = 25.0F}, title);
@@ -1289,8 +1293,8 @@ void Workspace::State::build_details(Item& root, Box b) {
         if (level && directional) {
             activation("directional-light", L"Atmosphere sun", L"Set as atmosphere sun", active_sun_entity == entity);
         }
-    }
-    if (parts.camera && section(3U, L"Camera", "camera")) {
+    };
+    auto const inspect_camera = [&] {
         auto const& optics = *parts.camera;
         bool const  orthographic = optics.projection_kind == scene::CameraProjection::Orthographic;
         if (level) {
@@ -1332,8 +1336,8 @@ void Workspace::State::build_details(Item& root, Box b) {
                           std::wstring(L"Medium scattering ") + channels[channel] + L" (m⁻¹)", number(scattering[channel]));
         }
         setting_field("camera.medium_anisotropy", L"Medium anisotropy", number(optics.medium_anisotropy));
-    }
-    if (parts.environment && section(4U, L"Environment", "environment")) {
+    };
+    auto const inspect_environment = [&] {
         auto const& environment = *parts.environment;
         auto const  source = environment.sky_source();
         auto const* asset = native_assets().find(environment.texture);
@@ -1475,19 +1479,19 @@ void Workspace::State::build_details(Item& root, Box b) {
         if (source != scene::EnvironmentSource::None) {
             setting_field("environment.strength", L"Intensity (cd/m²)", number(environment.strength));
         }
-    }
-    if (parts.collider && section(5U, L"Collider", "collider")) {
+    };
+    auto const inspect_collider = [&] {
         constexpr std::array shapes{L"Box", L"Sphere", L"Mesh"};
         label(list, "details.collider.kind", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 24.0F},
               shapes.at(static_cast<unsigned>(parts.collider->kind)));
         y += row;
-    }
-    if (parts.script && section(6U, L"Script Reference", "script")) {
+    };
+    auto const inspect_script = [&] {
         label(list, "details.script.source", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 24.0F},
               parts.script->source.generic_wstring());
         y += row;
-    }
-    if (parts.animation_player && section(7U, L"Animation Player", "animation-player")) {
+    };
+    auto const inspect_animation_player = [&] {
         auto const  player = *parts.animation_player;
         auto const* record = native_assets().find(player.source);
         auto const* animation = record ? record->get<assets::AnimationSetAsset>() : nullptr;
@@ -1559,8 +1563,8 @@ void Workspace::State::build_details(Item& root, Box b) {
             label(list, "details.animation.rest_pose", {4.F, y, w - 8.F, 24.F}, L"Rest pose · no animation clips", muted);
             y += row;
         }
-    }
-    if (parts.animation_node && section(8U, L"Animation Node", "animation-node")) {
+    };
+    auto const inspect_animation_node = [&] {
         setting_field("animation_node.index", L"Source node", std::to_wstring(parts.animation_node->index));
         std::wstring weights;
         if (parts.animation_node->morph_weights) {
@@ -1573,6 +1577,48 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         setting_field("animation_node.weights", L"Morph override", weights);
         tooltips["details.animation_node.weights"] = L"Comma-separated weights. Leave empty to use the source or animation.";
+    };
+    for (auto const& descriptor : scene::component_descriptors) {
+        if (!descriptor.show_in_inspector || !scene::has_component(parts, descriptor)) {
+            continue;
+        }
+        auto const inspect = [&](unsigned index, auto const& draw, bool expanded = true, std::wstring title = {}) {
+            if (section(key("details.disclosure", index), title.empty() ? wide(descriptor.label) : std::move(title), &descriptor,
+                        expanded)) {
+                draw();
+            }
+        };
+        switch (descriptor.family) {
+            using enum scene::ComponentFamily;
+            case StaticMesh:
+            case Terrain:
+                inspect(1U, inspect_geometry, true, terrain ? L"Terrain" : L"");
+                break;
+            case Light:
+                inspect(2U, inspect_light);
+                break;
+            case Camera:
+                inspect(3U, inspect_camera);
+                break;
+            case Environment:
+                inspect(4U, inspect_environment);
+                break;
+            case Collider:
+                inspect(5U, inspect_collider, false);
+                break;
+            case Script:
+                inspect(6U, inspect_script, false);
+                break;
+            case AnimationPlayer:
+                inspect(7U, inspect_animation_player);
+                break;
+            case AnimationNode:
+                inspect(8U, inspect_animation_node, false);
+                break;
+            default:
+                section("details.disclosure." + std::string(descriptor.key), wide(descriptor.label), &descriptor, false);
+                break;
+        }
     }
     finish_section();
     controls.layout_scroll_content(list, level_view().details_y, y);

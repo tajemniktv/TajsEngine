@@ -6,242 +6,218 @@
 
 namespace tajs::scene {
 namespace {
-LightKind light_kind(ComponentKind kind) {
-    switch (kind) {
-        case ComponentKind::PointLight:
-            return LightKind::Point;
-        case ComponentKind::SpotLight:
-            return LightKind::Spot;
-        case ComponentKind::DirectionalLight:
-            return LightKind::Directional;
-        default:
-            throw std::invalid_argument("Expected a Light component kind.");
+template <class Function> decltype(auto) visit_component(ComponentFamily family, Function&& visit) {
+    switch (family) {
+#define TAJS_VISIT_COMPONENT(Symbol, Type, Field, Key, Label, Policy) \
+        case ComponentFamily::Symbol: \
+            return visit(&EntityComponents::Field);
+        TAJS_SCENE_COMPONENTS(TAJS_VISIT_COMPONENT)
+#undef TAJS_VISIT_COMPONENT
+    }
+    throw std::invalid_argument("Unknown component family.");
+}
+
+ComponentDescriptor const* find_descriptor(std::string_view key) {
+    auto const found = std::ranges::find(component_descriptors, key, &ComponentDescriptor::key);
+    return found == component_descriptors.end() ? nullptr : &*found;
+}
+
+template <class Component> bool matches(Component const* component, ComponentDescriptor const& descriptor) {
+    if constexpr (std::is_same_v<Component, LightComponent>) {
+        return component && component->kind == descriptor.light_kind;
+    }
+    return component != nullptr;
+}
+
+void check_attach(ComponentFamily family, bool attached, bool has_mesh, bool has_terrain) {
+    if (attached) {
+        throw std::invalid_argument("The entity already has this component.");
+    }
+    if (family == ComponentFamily::StaticMesh && has_terrain) {
+        throw std::invalid_argument("Remove the Terrain component before attaching a Static Mesh component.");
+    }
+    if (family == ComponentFamily::Terrain && has_mesh) {
+        throw std::invalid_argument("Remove the Static Mesh component before attaching terrain.");
     }
 }
 
-template <class Component> void edit_slot(EntityWorld& world, EntityId* active, EntityId entity, ComponentOperation operation) {
-    if (operation == ComponentOperation::Remove) {
-        world.remove<Component>(entity);
-        if (active != nullptr && *active == entity) {
-            *active = 0U;
+template <class Component>
+Component component_defaults(ComponentDescriptor const& descriptor, assets::AssetId reference = {},
+                             std::filesystem::path const& source = {}) {
+    if constexpr (std::is_same_v<Component, StaticMeshComponent>) {
+        if (!reference) {
+            throw std::invalid_argument("Attaching a Static Mesh component requires a Static Mesh asset.");
         }
+        return StaticMeshComponent{.mesh = reference};
+    } else if constexpr (std::is_same_v<Component, LightComponent>) {
+        auto const      kind = descriptor.light_kind.value();
+        LightProperties properties;
+        if (kind == LightKind::Directional) {
+            properties.intensity = default_directional_intensity;
+        }
+        return LightComponent{kind, properties};
+    } else if constexpr (std::is_same_v<Component, CameraComponent>) {
+        return CameraComponent{.inherit_clipping = true};
+    } else if constexpr (std::is_same_v<Component, Environment>) {
+        return Environment{.texture = {}, .sky_clock = SkyClock{}, .source = EnvironmentSource::ProceduralAtmosphere};
+    } else if constexpr (std::is_same_v<Component, ScriptComponent>) {
+        if (source.empty()) {
+            throw std::invalid_argument("Attaching a script requires an authored source path.");
+        }
+        return ScriptComponent{std::filesystem::absolute(source).lexically_normal()};
+    } else if constexpr (std::is_same_v<Component, AnimationPlayerComponent>) {
+        if (!reference) {
+            throw std::invalid_argument("An Animation Player requires an Animation Set asset.");
+        }
+        return AnimationPlayerComponent{.source = reference};
+    } else if constexpr (std::is_same_v<Component, TerrainComponent>) {
+        return TerrainComponent{.surface = {.mesh = reference},
+                                .local = reference ? nullptr : std::make_shared<assets::StaticMeshAsset const>(create_terrain_data())};
     } else {
-        if (!world.try_get<Component>(entity) || active == nullptr) {
-            throw std::invalid_argument("Attach the component before making it active.");
+        return Component{};
+    }
+}
+
+template <class Component>
+Component replacement_values(ComponentDescriptor const& descriptor, Component const& current, Component const* snapshot) {
+    if constexpr (std::is_same_v<Component, TerrainComponent>) {
+        auto next = current;
+        next.surface.visible = !snapshot || snapshot->surface.visible;
+        next.surface.casts_shadows = !snapshot || snapshot->surface.casts_shadows;
+        next.surface.collision_enabled = !snapshot || snapshot->surface.collision_enabled;
+        next.surface.materials = snapshot ? snapshot->surface.materials : std::vector<MaterialSlotOverride>{};
+        return next;
+    } else if constexpr (std::is_same_v<Component, StaticMeshComponent>) {
+        auto next = snapshot ? *snapshot : component_defaults<Component>(descriptor, current.mesh);
+        next.terrain_region = current.terrain_region;
+        next.anchor_height_m = current.anchor_height_m;
+        return next;
+    } else {
+        if (snapshot) {
+            return *snapshot;
         }
-        *active = entity;
+        if constexpr (std::is_same_v<Component, AnimationPlayerComponent>) {
+            return component_defaults<Component>(descriptor, current.source);
+        } else if constexpr (std::is_same_v<Component, ScriptComponent>) {
+            return component_defaults<Component>(descriptor, {}, current.source);
+        } else {
+            return component_defaults<Component>(descriptor);
+        }
+    }
+}
+
+template <class Component>
+void publish_component(EntityWorld& graph, EntityId entity, std::optional<Component> EntityComponents::* member, Component value) {
+    EntityComponents candidate;
+    (candidate.*member).emplace(std::move(value));
+    validate_authored_component(graph, entity, candidate);
+    auto const* current = graph.try_get<Component>(entity);
+    if (!current || *current != *(candidate.*member)) {
+        graph.set<Component>(entity, std::move(*(candidate.*member)));
     }
 }
 } // namespace
 
 bool has_component(EntityComponents const& parts, ComponentFamily family) {
-    switch (family) {
-        case ComponentFamily::StaticMesh:
-            return parts.static_mesh.has_value();
-        case ComponentFamily::Light:
-            return parts.light.has_value();
-        case ComponentFamily::Camera:
-            return parts.camera.has_value();
-        case ComponentFamily::Environment:
-            return parts.environment.has_value();
-        case ComponentFamily::Collider:
-            return parts.collider.has_value();
-        case ComponentFamily::Script:
-            return parts.script.has_value();
-        case ComponentFamily::AnimationPlayer:
-            return parts.animation_player.has_value();
-        case ComponentFamily::AnimationNode:
-            return parts.animation_node.has_value();
-        case ComponentFamily::Terrain:
-            return parts.terrain.has_value();
-    }
-    throw std::invalid_argument("Unknown component family.");
+    return visit_component(family, [&](auto member) { return (parts.*member).has_value(); });
+}
+
+bool has_component(EntityComponents const& parts, ComponentDescriptor const& descriptor) {
+    return visit_component(descriptor.family, [&](auto member) {
+        auto const& value = parts.*member;
+        return matches(value ? &*value : nullptr, descriptor);
+    });
 }
 
 void attach_component(EntityComponents& parts, ComponentKind kind, assets::AssetId reference, std::filesystem::path const& source) {
-    auto const family = component_descriptor(kind).family;
-    if (has_component(parts, family)) {
-        throw std::invalid_argument("The entity already has this component.");
-    }
-    switch (family) {
-        case ComponentFamily::StaticMesh:
-            if (!reference || parts.terrain) {
-                throw std::invalid_argument("Attaching a Static Mesh component requires a Static Mesh asset.");
-            }
-            parts.static_mesh = StaticMeshComponent{.mesh = reference};
-            break;
-        case ComponentFamily::Light: {
-            auto const      type = light_kind(kind);
-            LightProperties properties;
-            if (type == LightKind::Directional) {
-                properties.intensity = default_directional_intensity;
-            }
-            parts.light = LightComponent{type, properties};
-            break;
+    auto const& descriptor = component_descriptor(kind);
+    visit_component(descriptor.family, [&]<class Component>(std::optional<Component> EntityComponents::* member) {
+        auto& slot = parts.*member;
+        check_attach(descriptor.family, slot.has_value(), parts.static_mesh.has_value(), parts.terrain.has_value());
+        slot.emplace(component_defaults<Component>(descriptor, reference, source));
+    });
+}
+
+std::optional<ComponentValues> copy_component_values(EntityComponents const& parts, ComponentKind kind) {
+    auto const& descriptor = component_descriptor(kind);
+    return visit_component(descriptor.family, [&](auto member) -> std::optional<ComponentValues> {
+        auto const& value = parts.*member;
+        if (!matches(value ? &*value : nullptr, descriptor)) {
+            return std::nullopt;
         }
-        case ComponentFamily::Camera:
-            parts.camera = CameraComponent{.inherit_clipping = true};
-            break;
-        case ComponentFamily::Environment:
-            parts.environment = Environment{.texture = {}, .sky_clock = SkyClock{}, .source = EnvironmentSource::ProceduralAtmosphere};
-            break;
-        case ComponentFamily::Collider:
-            parts.collider.emplace();
-            break;
-        case ComponentFamily::Script:
-            if (source.empty()) {
-                throw std::invalid_argument("Attaching a script requires an authored source path.");
-            }
-            parts.script = ScriptComponent{std::filesystem::absolute(source).lexically_normal()};
-            break;
-        case ComponentFamily::AnimationPlayer:
-            if (!reference) {
-                throw std::invalid_argument("An Animation Player requires an Animation Set asset.");
-            }
-            parts.animation_player = AnimationPlayerComponent{.source = reference};
-            break;
-        case ComponentFamily::AnimationNode:
-            parts.animation_node.emplace();
-            break;
-        case ComponentFamily::Terrain:
-            if (parts.static_mesh) {
-                throw std::invalid_argument("Remove the Static Mesh component before attaching terrain.");
-            }
-            parts.terrain =
-                TerrainComponent{.surface = {.mesh = reference},
-                                 .local = reference ? nullptr : std::make_shared<assets::StaticMeshAsset const>(create_terrain_data())};
-            break;
-    }
+        return ComponentValues{kind, *value};
+    });
 }
 
-namespace {
-void publish_component(EntityWorld& document, EntityId entity, ComponentFamily family, EntityComponents parts) {
-    switch (family) {
-        case ComponentFamily::StaticMesh:
-            document.set<StaticMeshComponent>(entity, std::move(*parts.static_mesh));
-            break;
-        case ComponentFamily::Light:
-            document.set<LightComponent>(entity, std::move(*parts.light));
-            break;
-        case ComponentFamily::Camera:
-            document.set<CameraComponent>(entity, std::move(*parts.camera));
-            break;
-        case ComponentFamily::Environment:
-            document.set<Environment>(entity, std::move(*parts.environment));
-            break;
-        case ComponentFamily::Collider:
-            document.set<ColliderComponent>(entity, std::move(*parts.collider));
-            break;
-        case ComponentFamily::Script:
-            document.set<ScriptComponent>(entity, std::move(*parts.script));
-            break;
-        case ComponentFamily::AnimationPlayer:
-            document.set<AnimationPlayerComponent>(entity, std::move(*parts.animation_player));
-            break;
-        case ComponentFamily::AnimationNode:
-            document.set<AnimationNodeComponent>(entity, std::move(*parts.animation_node));
-            break;
-        case ComponentFamily::Terrain:
-            document.set<TerrainComponent>(entity, std::move(*parts.terrain));
-            break;
-    }
-}
-} // namespace
-
-void set_component_values(EntityWorld& graph, EntityId entity, std::string_view kind, EntityComponents const* snapshot) {
-    auto const descriptor = std::ranges::find(component_descriptors, kind, &ComponentDescriptor::key);
-    if (!graph.contains(entity) || descriptor == component_descriptors.end()) {
+void set_component_values(EntityWorld& graph, EntityId entity, std::string_view kind, ComponentValues const* snapshot) {
+    auto const* descriptor = find_descriptor(kind);
+    if (!graph.contains(entity) || !descriptor) {
         throw std::invalid_argument("Select an entity and component.");
     }
-    auto const family = descriptor->family;
-    auto const current = graph.record(entity).components;
-    auto const compatible = [&](EntityComponents const& parts) {
-        return has_component(parts, family) && (family != ComponentFamily::Light || parts.light->kind == light_kind(descriptor->kind));
-    };
-    if (!compatible(current) || (snapshot && !compatible(*snapshot))) {
+    if (snapshot && snapshot->kind != descriptor->kind) {
         throw std::invalid_argument("Component types do not match.");
     }
-    EntityComponents next;
-    if (family == ComponentFamily::Terrain) {
-        next.terrain = *current.terrain;
-        auto& surface = next.terrain->surface;
-        surface.visible = !snapshot || snapshot->terrain->surface.visible;
-        surface.casts_shadows = !snapshot || snapshot->terrain->surface.casts_shadows;
-        surface.collision_enabled = !snapshot || snapshot->terrain->surface.collision_enabled;
-        surface.materials = snapshot ? snapshot->terrain->surface.materials : std::vector<MaterialSlotOverride>{};
-    } else if (snapshot) {
-        next = *snapshot;
-    } else {
-        auto const reference = family == ComponentFamily::StaticMesh        ? current.static_mesh->mesh
-                               : family == ComponentFamily::AnimationPlayer ? current.animation_player->source
-                                                                            : assets::AssetId{};
-        attach_component(next, descriptor->kind, reference, current.script ? current.script->source : std::filesystem::path{});
-    }
-    if (family == ComponentFamily::StaticMesh) {
-        next.static_mesh->terrain_region = current.static_mesh->terrain_region;
-        next.static_mesh->anchor_height_m = current.static_mesh->anchor_height_m;
-    }
-    publish_component(graph, entity, family, std::move(next));
+    visit_component(descriptor->family, [&]<class Component>(std::optional<Component> EntityComponents::* member) {
+        auto const* current = graph.try_get<Component>(entity);
+        auto const* copied = snapshot ? std::get_if<Component>(&snapshot->value) : nullptr;
+        if (!matches(current, *descriptor) || (snapshot && !matches(copied, *descriptor))) {
+            throw std::invalid_argument("Component types do not match.");
+        }
+        publish_component(graph, entity, member, replacement_values(*descriptor, *current, copied));
+    });
 }
 
 namespace {
-void edit_graph_component(EntityWorld& document, SceneDocument* level, EntityId const entity, ComponentOperation operation,
-                          std::string_view const kind, assets::AssetId const reference, std::filesystem::path const& source) {
-    if (!document.contains(entity)) {
+void edit_graph_component(EntityWorld& graph, SceneDocument* scene, EntityId entity, ComponentOperation operation, std::string_view kind,
+                          assets::AssetId reference, std::filesystem::path const& source) {
+    if (!graph.contains(entity)) {
         throw std::invalid_argument("Select an entity.");
     }
-    auto const descriptor = std::ranges::find(component_descriptors, kind, &ComponentDescriptor::key);
-    if (descriptor == component_descriptors.end()) {
+    auto const* descriptor = find_descriptor(kind);
+    if (!descriptor) {
         throw std::invalid_argument("Unknown entity component.");
     }
-    if (operation == ComponentOperation::Attach) {
-        if (descriptor->family == ComponentFamily::Environment && level && level->active_environment) {
-            throw std::invalid_argument("This Scene already has an environment. Edit its Environment component or remove it first.");
+    auto* active_slot = scene && descriptor->active_slot ? &(scene->*descriptor->active_slot) : nullptr;
+    // Removing a Light clears the Scene sun regardless of the variant used by the command.
+    auto* removal_slot = scene && descriptor->family == ComponentFamily::Light ? &scene->active_sun : active_slot;
+    visit_component(descriptor->family, [&]<class Component>(std::optional<Component> EntityComponents::* member) {
+        switch (operation) {
+            case ComponentOperation::Attach:
+                if constexpr (std::is_same_v<Component, Environment>) {
+                    if (active_slot && *active_slot) {
+                        throw std::invalid_argument(
+                            "This Scene already has an environment. Edit its Environment component or remove it first.");
+                    }
+                }
+                check_attach(descriptor->family, graph.has<Component>(entity), graph.has<StaticMeshComponent>(entity),
+                             graph.has<TerrainComponent>(entity));
+                publish_component(graph, entity, member, component_defaults<Component>(*descriptor, reference, source));
+                if constexpr (std::is_same_v<Component, Environment>) {
+                    if (active_slot) {
+                        *active_slot = entity;
+                    }
+                }
+                break;
+            case ComponentOperation::Remove:
+                graph.remove<Component>(entity);
+                if (removal_slot && *removal_slot == entity) {
+                    *removal_slot = 0U;
+                }
+                break;
+            case ComponentOperation::Activate:
+                if (!active_slot) {
+                    throw std::invalid_argument("This component has no active Scene slot.");
+                }
+                if (!matches(graph.try_get<Component>(entity), *descriptor)) {
+                    if constexpr (std::is_same_v<Component, LightComponent>) {
+                        throw std::invalid_argument("Only an attached directional light can be the Scene sun.");
+                    }
+                    throw std::invalid_argument("Attach the component before making it active.");
+                }
+                *active_slot = entity;
+                break;
         }
-        auto parts = document.record(entity).components;
-        attach_component(parts, descriptor->kind, reference, source);
-        publish_component(document, entity, descriptor->family, std::move(parts));
-        if (level && descriptor->family == ComponentFamily::Environment) {
-            level->active_environment = entity;
-        }
-        return;
-    }
-    if (operation == ComponentOperation::Activate && (!descriptor->can_activate || level == nullptr)) {
-        throw std::invalid_argument("This component has no active Scene slot.");
-    }
-    switch (descriptor->family) {
-        case ComponentFamily::StaticMesh:
-            edit_slot<StaticMeshComponent>(document, nullptr, entity, operation);
-            break;
-        case ComponentFamily::Light:
-            if (auto const* light = document.try_get<LightComponent>(entity);
-                operation == ComponentOperation::Activate && (!light || light->kind != LightKind::Directional)) {
-                throw std::invalid_argument("Only an attached directional light can be the Scene sun.");
-            }
-            edit_slot<LightComponent>(document, level ? &level->active_sun : nullptr, entity, operation);
-            break;
-        case ComponentFamily::Camera:
-            edit_slot<CameraComponent>(document, level ? &level->active_camera : nullptr, entity, operation);
-            break;
-        case ComponentFamily::Environment:
-            edit_slot<Environment>(document, level ? &level->active_environment : nullptr, entity, operation);
-            break;
-        case ComponentFamily::Collider:
-            edit_slot<ColliderComponent>(document, nullptr, entity, operation);
-            break;
-        case ComponentFamily::Script:
-            edit_slot<ScriptComponent>(document, nullptr, entity, operation);
-            break;
-        case ComponentFamily::AnimationPlayer:
-            edit_slot<AnimationPlayerComponent>(document, nullptr, entity, operation);
-            break;
-        case ComponentFamily::AnimationNode:
-            edit_slot<AnimationNodeComponent>(document, nullptr, entity, operation);
-            break;
-        case ComponentFamily::Terrain:
-            edit_slot<TerrainComponent>(document, nullptr, entity, operation);
-            break;
-    }
+    });
 }
 } // namespace
 

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -46,7 +47,7 @@ void collect_entity_references(SceneReferenceOwner const& draft, assets::AssetId
         };
         if (auto const* composition = world.try_get<LinkedSceneInstance>(entity)) {
             add(composition->source, "Scene source");
-            if (composition->source != target && std::ranges::contains(entity_asset_references(world.record(entity)), target)) {
+            if (composition->source != target && std::ranges::contains(scene_override_references(*composition), target)) {
                 add(target, "Scene override");
             }
         }
@@ -62,15 +63,18 @@ void collect_entity_references(SceneReferenceOwner const& draft, assets::AssetId
                 add(target, "Local terrain material");
             }
         }
-        if (auto const* animation = world.try_get<AnimationPlayerComponent>(entity)) {
-            add(animation->source, "Animation source");
-        }
-        if (auto const* environment = world.try_get<Environment>(entity)) {
-            add(environment->texture, "Environment texture");
-        }
-        if (auto const* collider = world.try_get<ColliderComponent>(entity)) {
-            add(collider->mesh, "Collider mesh");
-        }
+        for_each_authored_component([&]<class T>(AuthoredComponent<T> d) {
+            if constexpr (!d.asset_fields().empty()) {
+                if (auto const* component = world.try_get<T>(entity)) {
+                    for (auto const& [field, member] : d.asset_fields()) {
+                        if (component->*member == target) {
+                            auto const label = std::is_same_v<T, AnimationPlayerComponent> ? "Animation" : d.label;
+                            add(target, std::format("{} {}", label, field));
+                        }
+                    }
+                }
+            }
+        });
     }
     std::unordered_set<EntityId> terrain_owners;
     for (auto const& instance : world.foliage) {

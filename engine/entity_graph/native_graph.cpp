@@ -1,8 +1,9 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/entity_graph/native_graph_json.h"
 
-#include <utility>
 #include <limits>
+#include <tuple>
+#include <utility>
 
 namespace tajs::scene::native_graph_json {
 using namespace document_json;
@@ -77,6 +78,94 @@ using DirectX::XMFLOAT4X4;
 
 constexpr unsigned graph_schema_version = 4U;
 
+template <typename Visitor> void visit_component(std::string_view kind, Visitor const& visit) {
+    bool found = false;
+    for_each_authored_component([&](auto descriptor) {
+        if (!found && descriptor.field == kind) {
+            visit(descriptor);
+            found = true;
+        }
+    });
+    if (!found) {
+        throw std::invalid_argument(std::format("Unknown component '{}'.", kind));
+    }
+}
+
+template <typename T> void write_asset_fields(Json& value, T const& component) {
+    for (auto const& [name, member] : AuthoredComponent<T>::asset_fields()) {
+        if (auto const id = component.*member) {
+            value[name] = assets::asset_id_string(id);
+        }
+    }
+}
+
+template <typename T> void read_asset_fields(Json const& value, T& component) {
+    for (auto const& [name, member] : AuthoredComponent<T>::asset_fields()) {
+        if (auto const field = value.find(name); field != value.end()) {
+            component.*member = read_id(*field);
+        }
+    }
+}
+
+template <typename T> void require_component_fields(Json const& value, std::initializer_list<std::string_view> ordinary) {
+    require_object(value);
+    auto const assets = AuthoredComponent<T>::asset_fields();
+    auto const entities = AuthoredComponent<T>::entity_fields();
+    for (auto const& [key, field] : value.items()) {
+        auto const matches = [&](auto const& reference) { return reference.first == key; };
+        if (!std::ranges::contains(ordinary, key) && !std::ranges::any_of(assets, matches) && !std::ranges::any_of(entities, matches)) {
+            throw std::invalid_argument(std::format("Unknown document field '{}'.", key));
+        }
+    }
+}
+
+template <typename T> void read_component_field(Json const& value, std::string_view name, T& field) {
+    if constexpr (std::is_integral_v<T> && std::is_signed_v<T>) {
+        auto const entry = value.find(name);
+        if (entry == value.end()) {
+            return;
+        }
+        if (!entry->is_number_integer() ||
+            (entry->is_number_unsigned() && entry->get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<T>::max()))) {
+            throw std::invalid_argument("Expected an integer in range.");
+        }
+        auto const number = entry->get<std::int64_t>();
+        if (number < std::numeric_limits<T>::min() || number > std::numeric_limits<T>::max()) {
+            throw std::invalid_argument("Expected an integer in range.");
+        }
+        field = static_cast<T>(number);
+    } else {
+        read_field(value, name, field);
+    }
+}
+
+template <typename T> Json write_component(T const& component, std::filesystem::path const&) {
+    Json value = Json::object();
+    std::apply([&](auto... field) { ((value[field.first] = component.*field.second), ...); }, AuthoredComponent<T>::scalar_fields());
+    write_asset_fields(value, component);
+    for (auto const& [name, member] : AuthoredComponent<T>::entity_fields()) {
+        if (auto const id = component.*member) {
+            value[name] = id;
+        }
+    }
+    return value;
+}
+
+template <typename T> T read_component(std::type_identity<T>, Json const& value, std::filesystem::path const&) {
+    T component;
+    std::apply(
+        [&](auto... field) {
+            require_component_fields<T>(value, {field.first...});
+            (read_component_field(value, field.first, component.*field.second), ...);
+        },
+        AuthoredComponent<T>::scalar_fields());
+    read_asset_fields(value, component);
+    for (auto const& [name, member] : AuthoredComponent<T>::entity_fields()) {
+        read_field(value, name, component.*member);
+    }
+    return component;
+}
+
 Json write_point(XMFLOAT3 value) { return Json::array({value.x, value.y, value.z}); }
 
 XMFLOAT3 read_point(Json const& value) {
@@ -116,7 +205,7 @@ void read_basis(Json const& object, std::string_view key, XMFLOAT4X4& basis) {
     }
 }
 
-Json write_camera(CameraComponent const& camera) {
+Json write_component(CameraComponent const& camera, std::filesystem::path const&) {
     Json result = {
         {"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
     if (camera.inherit_clipping) {
@@ -142,7 +231,7 @@ Json write_camera(CameraComponent const& camera) {
     return result;
 }
 
-CameraComponent read_camera(Json const& value) {
+CameraComponent read_component(std::type_identity<CameraComponent>, Json const& value, std::filesystem::path const&) {
     require_fields(value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m",
                            "orthographic_height_m", "medium_absorption", "medium_scattering", "medium_anisotropy", "inherit_clipping",
                            "aperture_f_number"});
@@ -169,7 +258,7 @@ CameraComponent read_camera(Json const& value) {
     return camera;
 }
 
-Json write_light(LightComponent const& light) {
+Json write_component(LightComponent const& light, std::filesystem::path const&) {
     auto const& properties = light.properties;
     auto const  kind = light.kind == LightKind::Directional ? "directional" : light.kind == LightKind::Spot ? "spot" : "point";
     return {{"kind", kind},
@@ -181,7 +270,7 @@ Json write_light(LightComponent const& light) {
             {"shadows", properties.shadows}};
 }
 
-LightComponent read_light(Json const& value) {
+LightComponent read_component(std::type_identity<LightComponent>, Json const& value, std::filesystem::path const&) {
     require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
     auto const     kind = value.at("kind").get<std::string>();
     LightComponent light;
@@ -202,7 +291,7 @@ LightComponent read_light(Json const& value) {
     return light;
 }
 
-Json write_environment(Environment const& environment) {
+Json write_component(Environment const& environment, std::filesystem::path const&) {
     Json value = {{"strength", environment.strength}, {"yaw_degrees", environment.yaw_degrees}};
     if (environment.pitch_degrees != 0.0F) {
         value["pitch_degrees"] = environment.pitch_degrees;
@@ -233,9 +322,7 @@ Json write_environment(Environment const& environment) {
                         {"height_falloff_m", environment.fog_height_falloff_m},
                         {"range_m", environment.fog_range_m}};
     }
-    if (environment.texture) {
-        value["texture"] = assets::asset_id_string(environment.texture);
-    }
+    write_asset_fields(value, environment);
     // Keep None explicit so a linked override can suppress a later source texture.
     if (!environment.texture || environment.source != EnvironmentSource::None) {
         value["source"] = environment_source_key(environment.sky_source());
@@ -249,9 +336,9 @@ Json write_environment(Environment const& environment) {
     return value;
 }
 
-Environment read_environment(Json const& value) {
-    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees", "sky_clock", "aerial_strength", "fog",
-                           "source", "procedural_sky", "solid_color"});
+Environment read_component(std::type_identity<Environment>, Json const& value, std::filesystem::path const&) {
+    require_component_fields<Environment>(value, {"strength", "yaw_degrees", "pitch_degrees", "roll_degrees", "sky_clock",
+                                                  "aerial_strength", "fog", "source", "procedural_sky", "solid_color"});
     Environment environment;
     read_field(value, "strength", environment.strength);
     read_field(value, "yaw_degrees", environment.yaw_degrees);
@@ -279,9 +366,7 @@ Environment read_environment(Json const& value) {
         read_field(*fog, "height_falloff_m", environment.fog_height_falloff_m);
         read_field(*fog, "range_m", environment.fog_range_m);
     }
-    if (auto const texture = value.find("texture"); texture != value.end()) {
-        environment.texture = read_id(*texture);
-    }
+    read_asset_fields(value, environment);
     if (auto const source = value.find("source"); source != value.end()) {
         environment.source = parse_environment_source(source->get_ref<std::string const&>());
         if (environment.source != EnvironmentSource::Texture) {
@@ -299,18 +384,16 @@ Environment read_environment(Json const& value) {
     return environment;
 }
 
-Json write_collider(ColliderComponent const& collider) {
+Json write_component(ColliderComponent const& collider, std::filesystem::path const&) {
     using Kind = ColliderComponent::Kind;
     auto const kind = collider.kind == Kind::Mesh ? "mesh" : collider.kind == Kind::Sphere ? "sphere" : "box";
     Json       value = {{"kind", kind}, {"dimensions_m", write_point(collider.dimensions_m)}};
-    if (collider.mesh) {
-        value["mesh"] = assets::asset_id_string(collider.mesh);
-    }
+    write_asset_fields(value, collider);
     return value;
 }
 
-ColliderComponent read_collider(Json const& value) {
-    require_object(value);
+ColliderComponent read_component(std::type_identity<ColliderComponent>, Json const& value, std::filesystem::path const&) {
+    require_component_fields<ColliderComponent>(value, {"kind", "dimensions_m"});
     using Kind = ColliderComponent::Kind;
     auto const        kind = value.at("kind").get<std::string>();
     ColliderComponent collider;
@@ -322,13 +405,11 @@ ColliderComponent read_collider(Json const& value) {
         throw std::invalid_argument("Unknown collider kind.");
     }
     read_point_field(value, "dimensions_m", collider.dimensions_m);
-    if (auto const mesh = value.find("mesh"); mesh != value.end()) {
-        collider.mesh = read_id(*mesh);
-    }
+    read_asset_fields(value, collider);
     return collider;
 }
 
-Json write_mesh(StaticMeshComponent const& component) {
+Json write_component(StaticMeshComponent const& component, std::filesystem::path const&) {
     Json value = Json::object();
     if (component.mesh) {
         value["mesh"] = assets::asset_id_string(component.mesh);
@@ -358,7 +439,10 @@ Json write_mesh(StaticMeshComponent const& component) {
 }
 
 StaticMeshComponent read_mesh(Json const& value, bool local = false) {
-    require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled", "anchor_height_m", "region"});
+    require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled", "anchor_height_m", "region", "data"});
+    if (!local && value.contains("data")) {
+        throw std::invalid_argument("Embedded terrain data requires a Terrain component.");
+    }
     StaticMeshComponent component;
     if (!local || value.contains("mesh")) {
         component.mesh = read_id(value.at("mesh"));
@@ -391,22 +475,112 @@ StaticMeshComponent read_mesh(Json const& value, bool local = false) {
     return component;
 }
 
-Json write_terrain(TerrainComponent const& component, std::filesystem::path const& project_root) {
-    auto value = write_mesh(component.surface);
+StaticMeshComponent read_component(std::type_identity<StaticMeshComponent>, Json const& value, std::filesystem::path const&) {
+    return read_mesh(value);
+}
+
+Json write_component(TerrainComponent const& component, std::filesystem::path const& project_root) {
+    auto value = write_component(component.surface, project_root);
     if (component.local) {
         value["data"] = assets::encode_local_terrain(*component.local, project_root);
     }
     return value;
 }
 
-TerrainComponent read_terrain(Json value, std::filesystem::path const& project_root) {
+TerrainComponent read_component(std::type_identity<TerrainComponent>, Json const& value, std::filesystem::path const& project_root) {
     TerrainComponent component;
     if (auto const local = value.find("data"); local != value.end()) {
         component.local = assets::decode_local_terrain(*local, project_root);
-        value.erase(local);
     }
     component.surface = read_mesh(value, bool(component.local));
     return component;
+}
+
+Json write_component(ScriptComponent const& component, std::filesystem::path const&) {
+    auto const source = component.source.generic_u8string();
+    return {{"source", std::string(source.begin(), source.end())}};
+}
+
+ScriptComponent read_component(std::type_identity<ScriptComponent>, Json const& value, std::filesystem::path const&) {
+    require_fields(value, {"source"});
+    auto const& source = value.at("source").get_ref<std::string const&>();
+    if (source.find('\0') != std::string::npos) {
+        throw std::invalid_argument("Expected a valid script path.");
+    }
+    return {std::filesystem::path(std::u8string(source.begin(), source.end()))};
+}
+
+Json write_component(AnimationPlayerComponent const& player, std::filesystem::path const&) {
+    Json value = Json::object();
+    write_asset_fields(value, player);
+    value["clip"] = player.clip;
+    value["time_seconds"] = player.time_seconds;
+    value["speed"] = player.speed;
+    value["playing"] = player.playing;
+    value["loop"] = player.loop;
+    return value;
+}
+
+AnimationPlayerComponent read_component(std::type_identity<AnimationPlayerComponent>, Json const& value, std::filesystem::path const&) {
+    require_component_fields<AnimationPlayerComponent>(value, {"clip", "time_seconds", "speed", "playing", "loop"});
+    AnimationPlayerComponent player;
+    read_asset_fields(value, player);
+    if (!player.source) {
+        throw std::invalid_argument("An animation player needs an Asset ID for its source.");
+    }
+    auto const clip = read_unsigned(value.at("clip"));
+    if (clip > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::invalid_argument("Animation clip index is too large.");
+    }
+    player.clip = static_cast<std::uint32_t>(clip);
+    read_field(value, "time_seconds", player.time_seconds);
+    read_field(value, "speed", player.speed);
+    read_field(value, "playing", player.playing);
+    read_field(value, "loop", player.loop);
+    return player;
+}
+
+Json write_component(AnimationNodeComponent const& node, std::filesystem::path const&) {
+    Json value = {{"index", node.index}, {"apply_transform", node.apply_transform}};
+    if (node.morph_weights) {
+        value["weights"] = *node.morph_weights;
+    }
+    return value;
+}
+
+AnimationNodeComponent read_component(std::type_identity<AnimationNodeComponent>, Json const& value, std::filesystem::path const&) {
+    require_fields(value, {"index", "apply_transform", "weights"});
+    AnimationNodeComponent node;
+    auto const             index = read_unsigned(value.at("index"));
+    if (index > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::invalid_argument("Animation node index is too large.");
+    }
+    node.index = static_cast<std::uint32_t>(index);
+    read_field(value, "apply_transform", node.apply_transform);
+    if (auto const weights = value.find("weights"); weights != value.end()) {
+        if (!weights->is_array()) {
+            throw std::invalid_argument("Morph weights must be an array.");
+        }
+        auto& values = node.morph_weights.emplace();
+        values.reserve(weights->size());
+        for (auto const& weight : *weights) {
+            values.push_back(read_number(weight));
+        }
+    }
+    return node;
+}
+
+constexpr std::string_view component_path_prefix = "/components/";
+
+struct ComponentPath {
+    std::string_view                component;
+    std::optional<std::string_view> field;
+};
+
+ComponentPath component_path(std::string_view path) {
+    path.remove_prefix(component_path_prefix.size());
+    auto const separator = path.find('/');
+    return {path.substr(0, separator), separator == std::string_view::npos ? std::nullopt : std::optional(path.substr(separator + 1U))};
 }
 
 Json write_scene_instance(LinkedSceneInstance const& instance) {
@@ -461,11 +635,15 @@ LinkedSceneInstance read_scene_instance(Json const& value) {
                 ScenePropertyOverride property{.property = field.at("property").get<std::string>()};
                 auto const&           key = property.property;
                 if (!(key == "/name" || key == "/position" || key.starts_with("/position/") || key == "/basis" ||
-                      key == "/rotation_degrees" || key == "/scale" || key.starts_with("/components/")) ||
+                      key == "/rotation_degrees" || key == "/scale" || key.starts_with(component_path_prefix)) ||
                     std::ranges::contains(override.properties, key, &ScenePropertyOverride::property)) {
                     throw std::invalid_argument("Scene overrides require unique editable property paths.");
                 }
                 static_cast<void>(Json::json_pointer(key));
+                if (key.starts_with(component_path_prefix)) {
+                    // Field-level overrides can stay dormant when the source removes a registered component.
+                    visit_component(component_path(key).component, [](auto) {});
+                }
                 bool const has_value = field.contains("value");
                 bool const remove = field.value("remove", false);
                 if (has_value == remove) {
@@ -494,49 +672,12 @@ Json write_entity(EntityRecord const& entity, std::filesystem::path const& proje
     if (entity.authored_scale) {
         value["scale"] = write_point(*entity.authored_scale);
     }
-    Json        components = Json::object();
-    auto const& parts = entity.components;
-    if (parts.static_mesh) {
-        components["static_mesh"] = write_mesh(*parts.static_mesh);
-    }
-    if (parts.terrain) {
-        components["terrain"] = write_terrain(*parts.terrain, project_root);
-    }
-    if (parts.light) {
-        components["light"] = write_light(*parts.light);
-    }
-    if (parts.camera) {
-        components["camera"] = write_camera(*parts.camera);
-    }
-    if (parts.environment) {
-        components["environment"] = write_environment(*parts.environment);
-    }
-    if (parts.collider) {
-        components["collider"] = write_collider(*parts.collider);
-    }
-    if (parts.script) {
-        auto const source = parts.script->source.generic_u8string();
-        components["script"] = {{"source", std::string(source.begin(), source.end())}};
-    }
-    if (parts.visibility) {
-        components["visibility"] = {{"visible", parts.visibility->visible}};
-    }
-    if (parts.animation_player) {
-        auto const& player = *parts.animation_player;
-        components["animation_player"] = {{"source", assets::asset_id_string(player.source)},
-                                          {"clip", player.clip},
-                                          {"time_seconds", player.time_seconds},
-                                          {"speed", player.speed},
-                                          {"playing", player.playing},
-                                          {"loop", player.loop}};
-    }
-    if (parts.animation_node) {
-        auto const& node = *parts.animation_node;
-        components["animation_node"] = {{"index", node.index}, {"apply_transform", node.apply_transform}};
-        if (node.morph_weights) {
-            components["animation_node"]["weights"] = *node.morph_weights;
+    Json components = Json::object();
+    for_each_authored_component([&](auto descriptor) {
+        if (auto const& component = entity.components.*descriptor.member) {
+            components[descriptor.field] = write_component(*component, project_root);
         }
-    }
+    });
     if (!components.empty()) {
         value["components"] = std::move(components);
     }
@@ -562,64 +703,11 @@ EntityRecord read_entity(Json const& value, std::filesystem::path const& project
     }
     if (auto const components = value.find("components"); components != value.end()) {
         require_object(*components);
-        auto& parts = entity.components;
         for (auto const& [kind, data] : components->items()) {
-            if (kind == "static_mesh") {
-                parts.static_mesh = read_mesh(data);
-            } else if (kind == "terrain") {
-                parts.terrain = read_terrain(data, project_root);
-            } else if (kind == "light") {
-                parts.light = read_light(data);
-            } else if (kind == "camera") {
-                parts.camera = read_camera(data);
-            } else if (kind == "environment") {
-                parts.environment = read_environment(data);
-            } else if (kind == "collider") {
-                parts.collider = read_collider(data);
-            } else if (kind == "visibility") {
-                require_fields(data, {"visible"});
-                parts.visibility = VisibilityComponent{};
-                read_field(data, "visible", parts.visibility->visible);
-            } else if (kind == "animation_player") {
-                require_fields(data, {"source", "clip", "time_seconds", "speed", "playing", "loop"});
-                auto& player = parts.animation_player.emplace();
-                player.source = read_id(data.at("source"));
-                auto const clip = read_unsigned(data.at("clip"));
-                if (clip > std::numeric_limits<std::uint32_t>::max()) {
-                    throw std::invalid_argument("Animation clip index is too large.");
-                }
-                player.clip = static_cast<std::uint32_t>(clip);
-                read_field(data, "time_seconds", player.time_seconds);
-                read_field(data, "speed", player.speed);
-                read_field(data, "playing", player.playing);
-                read_field(data, "loop", player.loop);
-            } else if (kind == "animation_node") {
-                require_fields(data, {"index", "apply_transform", "weights"});
-                auto&      node = parts.animation_node.emplace();
-                auto const index = read_unsigned(data.at("index"));
-                if (index > std::numeric_limits<std::uint32_t>::max()) {
-                    throw std::invalid_argument("Animation node index is too large.");
-                }
-                node.index = static_cast<std::uint32_t>(index);
-                read_field(data, "apply_transform", node.apply_transform);
-                if (auto const weights = data.find("weights"); weights != data.end()) {
-                    if (!weights->is_array()) {
-                        throw std::invalid_argument("Morph weights must be an array.");
-                    }
-                    auto& values = node.morph_weights.emplace();
-                    for (auto const& value : *weights) {
-                        values.push_back(read_number(value));
-                    }
-                }
-            } else if (kind == "script") {
-                auto const source = data.at("source").get<std::string>();
-                if (source.find('\0') != std::string::npos) {
-                    throw std::invalid_argument("Expected a valid script path.");
-                }
-                parts.script = ScriptComponent{std::filesystem::path(std::u8string(source.begin(), source.end()))};
-            } else {
-                throw std::invalid_argument(std::format("Unknown component '{}'.", kind));
-            }
+            visit_component(kind, [&](auto descriptor) {
+                using T = typename decltype(descriptor)::type;
+                entity.components.*descriptor.member = read_component(std::type_identity<T>{}, data, project_root);
+            });
         }
     }
     if (auto const instance = value.find("scene_instance"); instance != value.end()) {
@@ -664,23 +752,78 @@ void read_graph(Json const& graph, EntityWorld& document, std::filesystem::path 
 }
 
 void collect_reference(Json const& object, std::string_view key, std::vector<assets::AssetId>& references) {
-    require_object(object);
     if (auto const field = object.find(key); field != object.end()) {
         references.push_back(read_id(*field));
     }
 }
 
-void inspect_mesh_component(Json const& components, std::string_view key, Json const& entity, GraphReferences& result) {
-    auto const component = components.find(key);
-    if (component == components.end()) {
-        return;
+template <typename T>
+void collect_component_assets(std::type_identity<T>, Json const& value, std::vector<assets::AssetId>& references,
+                              std::optional<std::string_view> field = std::nullopt) {
+    if (!field) {
+        require_object(value);
     }
-    auto const& mesh = *component;
+    for (auto const& [name, member] : AuthoredComponent<T>::asset_fields()) {
+        if (!field) {
+            collect_reference(value, name, references);
+        } else if (*field == name) {
+            references.push_back(read_id(value));
+        }
+    }
+}
+
+void collect_terrain_assets(Json const& value, std::vector<assets::AssetId>& references) {
+    auto const dependencies = assets::inspect_local_terrain(value);
+    references.insert(references.end(), dependencies.begin(), dependencies.end());
+}
+
+template <typename Visitor> void visit_materials(Json const& materials, Visitor const& visit) {
+    require_object(materials);
+    for (auto const& [slot, value] : materials.items()) {
+        visit(slot, read_id(value));
+    }
+}
+
+void collect_materials(Json const& materials, std::vector<assets::AssetId>& references) {
+    visit_materials(materials, [&](std::string const&, assets::AssetId material) { references.push_back(material); });
+}
+
+void collect_surface_override_assets(Json const& value, std::vector<assets::AssetId>& references, std::optional<std::string_view> field) {
+    if (!field) {
+        require_object(value);
+        collect_reference(value, "mesh", references);
+        if (auto const materials = value.find("materials"); materials != value.end()) {
+            collect_materials(*materials, references);
+        }
+    } else if (*field == "mesh" || field->starts_with("materials/")) {
+        references.push_back(read_id(value));
+    } else if (*field == "materials") {
+        collect_materials(value, references);
+    }
+}
+
+void collect_component_assets(std::type_identity<StaticMeshComponent>, Json const& value, std::vector<assets::AssetId>& references,
+                              std::optional<std::string_view> field) {
+    collect_surface_override_assets(value, references, field);
+}
+
+void collect_component_assets(std::type_identity<TerrainComponent>, Json const& value, std::vector<assets::AssetId>& references,
+                              std::optional<std::string_view> field) {
+    collect_surface_override_assets(value, references, field);
+    if (!field) {
+        if (auto const data = value.find("data"); data != value.end()) {
+            collect_terrain_assets(*data, references);
+        }
+    } else if (*field == "data") {
+        collect_terrain_assets(value, references);
+    }
+}
+
+void inspect_mesh_component(Json const& mesh, Json const& entity, GraphReferences& result, bool local = false) {
     require_object(mesh);
     assets::AssetId mesh_id;
-    if (auto const data = mesh.find("data"); data != mesh.end()) {
-        auto const dependencies = assets::inspect_local_terrain(*data);
-        result.dependencies.insert(result.dependencies.end(), dependencies.begin(), dependencies.end());
+    if (local) {
+        collect_terrain_assets(mesh.at("data"), result.dependencies);
     } else {
         mesh_id = read_id(mesh.at("mesh"));
         result.dependencies.push_back(mesh_id);
@@ -689,15 +832,25 @@ void inspect_mesh_component(Json const& components, std::string_view key, Json c
     if (materials == mesh.end()) {
         return;
     }
-    require_object(*materials);
     auto const entity_id = read_unsigned(entity.at("id"));
-    for (auto const& [slot, material] : materials->items()) {
-        auto const material_id = read_id(material);
-        result.dependencies.push_back(material_id);
+    visit_materials(*materials, [&](std::string const& slot, assets::AssetId material) {
+        result.dependencies.push_back(material);
         if (mesh_id) {
-            result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
+            result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material});
         }
-    }
+    });
+}
+
+template <typename T> void inspect_component(std::type_identity<T> type, Json const& value, Json const&, GraphReferences& result) {
+    collect_component_assets(type, value, result.dependencies);
+}
+
+void inspect_component(std::type_identity<StaticMeshComponent>, Json const& value, Json const& entity, GraphReferences& result) {
+    inspect_mesh_component(value, entity, result);
+}
+
+void inspect_component(std::type_identity<TerrainComponent>, Json const& value, Json const& entity, GraphReferences& result) {
+    inspect_mesh_component(value, entity, result, value.contains("data"));
 }
 
 GraphReferences inspect_graph(Json const& graph) {
@@ -718,16 +871,11 @@ GraphReferences inspect_graph(Json const& graph) {
             continue;
         }
         require_object(*components);
-        inspect_mesh_component(*components, "static_mesh", entity, result);
-        inspect_mesh_component(*components, "terrain", entity, result);
-        if (auto const environment = components->find("environment"); environment != components->end()) {
-            collect_reference(*environment, "texture", result.dependencies);
-        }
-        if (auto const collider = components->find("collider"); collider != components->end()) {
-            collect_reference(*collider, "mesh", result.dependencies);
-        }
-        if (auto const player = components->find("animation_player"); player != components->end()) {
-            collect_reference(*player, "source", result.dependencies);
+        for (auto const& [kind, data] : components->items()) {
+            visit_component(kind, [&](auto descriptor) {
+                using T = typename decltype(descriptor)::type;
+                inspect_component(std::type_identity<T>{}, data, entity, result);
+            });
         }
     }
     std::ranges::sort(result.dependencies);
@@ -772,38 +920,15 @@ std::vector<assets::AssetId> scene_override_references(LinkedSceneInstance const
             if (!property.value) {
                 continue;
             }
-            auto const  value = document_json::parse_json(*property.value);
-            auto const& path = property.property;
-            auto const  add = [&](Json const& id) { references.push_back(document_json::read_id(id)); };
-            if (path == "/components/static_mesh/mesh" || path == "/components/terrain/mesh" || path == "/components/environment/texture" ||
-                path == "/components/collider/mesh" || path == "/components/animation_player/source" ||
-                path.starts_with("/components/static_mesh/materials/") || path.starts_with("/components/terrain/materials/")) {
-                add(value);
-            } else if (path == "/components/static_mesh/materials" || path == "/components/terrain/materials") {
-                document_json::require_object(value);
-                for (auto const& id : value) {
-                    add(id);
-                }
-            } else if (path == "/components/static_mesh" || path == "/components/terrain" || path == "/components/collider") {
-                collect_reference(value, "mesh", references);
-                if (value.contains("materials")) {
-                    document_json::require_object(value.at("materials"));
-                    for (auto const& id : value.at("materials")) {
-                        add(id);
-                    }
-                }
-                if (path == "/components/terrain" && value.contains("data")) {
-                    auto const dependencies = assets::inspect_local_terrain(value.at("data"));
-                    references.insert(references.end(), dependencies.begin(), dependencies.end());
-                }
-            } else if (path == "/components/terrain/data") {
-                auto const dependencies = assets::inspect_local_terrain(value);
-                references.insert(references.end(), dependencies.begin(), dependencies.end());
-            } else if (path == "/components/environment") {
-                collect_reference(value, "texture", references);
-            } else if (path == "/components/animation_player") {
-                collect_reference(value, "source", references);
+            auto const value = parse_json(*property.value);
+            if (!property.property.starts_with(component_path_prefix)) {
+                continue;
             }
+            auto const path = component_path(property.property);
+            visit_component(path.component, [&](auto descriptor) {
+                using T = typename decltype(descriptor)::type;
+                collect_component_assets(std::type_identity<T>{}, value, references, path.field);
+            });
         }
     }
     std::ranges::sort(references);

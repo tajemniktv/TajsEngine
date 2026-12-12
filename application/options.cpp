@@ -336,7 +336,7 @@ void write_usage() {
     std::cout << "TajsEngine --diagnostics {inspect|compare|export|recover} ...\n"
               << "TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n"
               << "TajsEngine --diagnostics-probe --overhead {control|native|tracy} [cpu_scope_pair|cpu_scope_and_frame]\n"
-              << "TajsEngine --benchmark-ecs [ENTITY_COUNT [ITERATIONS]]\n"
+              << "TajsEngine --benchmark-ecs [--scene] [ENTITY_COUNT [ITERATIONS]]\n"
               << "TajsEngine --gltf-runtime-probe PROJECT COMPOSITION_ID REPORT\n"
               << "TajsEngine --gltf-render-probe MANIFEST\n";
 #if defined(TAJS_WITH_NATIVE_TESTS)

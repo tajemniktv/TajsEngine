@@ -169,6 +169,60 @@ The global Environment owns the selected sky source and local procedural
 settings. An HDRI references an environment texture. A procedural sky's
 generated lighting is derived from the authoring parameters.
 
+### Registering an authored component
+
+Identity, name, local transform and parent are mandatory. Linked Scene placement
+is a structural relationship managed by the resolver. Other authored components
+use the typed [Scene registration](../engine/entity_graph/entity_graph.h).
+A detached record captures registered values for an edit. The live values stay
+in TajsECS pools. Unregistered pools are runtime state and have no authoring,
+duplication or persistence contract.
+
+1. Define an equality-comparable value type. Add one row to `TAJS_SCENE_COMPONENTS`
+   with a stable wire name, command key, label and editor policy. Use `Standard`
+   for ordinary Inspector and Add Component operations. Keep wire names stable
+   across UI renames.
+2. Describe scalar, asset and entity fields in `ComponentFields<T>`. The
+   [native codec](../engine/entity_graph/native_graph.cpp) reads and writes
+   these fields and indexes dependencies. Use typed codec overloads for
+   structured payloads such as material slots. Loading rejects unknown
+   component types and fields. Sparse overrides for an absent source component
+   remain stored until that component returns.
+3. Define `validate_value` for the type in
+   [entity_graph.cpp](../engine/entity_graph/entity_graph.cpp). The graph checks
+   nonzero entity references and the project checks asset existence. Add domain
+   checks for asset kinds or cross-component constraints where required.
+   Exercise the contract through editor commands, duplication and save/reopen.
+   The native tests use a test-only link type that stays out of Inspector menus.
+
+Duplication remaps references inside the copied subtree. Linked member
+references stay within their placement. The resolver translates IDs between
+source and destination on expansion, override and source edits, and detach.
+Record replacement prepares pool capacity before publishing and advances
+revisions only for changed values or membership.
+
+### Component responsibilities
+
+Group fields with a shared lifetime and consumers. Give a capability its own
+component when entities need to compose it independently or systems need a
+separate update boundary. Keep asset payloads in Assets or Scene Bulk, Scene
+selectors and navigation settings on the document, and view state in the editor.
+
+| Authored data | Consumers and invariants |
+| --- | --- |
+| Mesh reference and material-slot overrides | Asset resolution and render extraction bind overrides to slots of the referenced geometry. |
+| Terrain surface | Terrain shares placement settings with meshes and owns either a shared asset reference or local heightfield data. A placement has one geometry source. |
+| Hierarchical and local visibility | `VisibilityComponent` hides the entity and its descendants from visual extraction. Geometry visibility and shadow flags affect the placement's rendering, including its foliage. Camera selection and collision have independent rules. |
+| Collision | Physics and navigation use an explicit `ColliderComponent` when present. Otherwise they use the geometry's collision flag and the asset's shared collision policy. |
+| Terrain region and anchor | A region coordinate identifies a heightfield placement in its grid. Cell membership follows hierarchy. An anchored mesh prop uses its terrain parent and stored reference height to adjust its evaluated pose. |
+
+Keep the common mesh and terrain placement settings together while they share
+the same authoring lifetime. Collision gets an independent component for
+explicit shapes, whereas the geometry flag controls only implicit collision.
+Region and anchor fields belong to terrain authoring and residency. Move
+them into independent components if those capabilities acquire consumers
+that operate on entities without geometry.
+
 ### Terrain and residency
 
 A new Terrain component owns its heightfield and paint data in the Scene. The
@@ -208,8 +262,10 @@ the calling thread. Elapsed time feeds a fixed-step accumulator.
   before restarting.
 
 [PhysicsWorld](../engine/physics/physics_world.h) owns a transient Jolt scene.
-The host steps it once per fixed tick. Physics does not write motion back into
-the authored Scene. Rebuild the snapshot when its source geometry changes.
+It reads collision inputs and evaluated transforms from a resolved Scene and
+owns the broadphase, shapes, bodies and cell residency. The host steps it once
+per fixed tick. Its published queries and body state are transient. Rebuild
+the snapshot when its source geometry changes.
 
 Navigation settings author a world-space bake volume and explicit exclusion
 volumes. The editor previews walkable samples from an immutable Scene snapshot.
@@ -222,9 +278,17 @@ transient physics character controller independently of the navigation bake.
 ### Evaluation and planning
 
 [Scene evaluation](../engine/scene/render_world.h) extracts transforms, geometry,
-materials, lights and environment data into a render snapshot. The renderer can
-consume that snapshot while authoring moves on. Keep referenced payloads alive
-for the snapshot's lifetime.
+materials, lights and environment data into a render snapshot. The transform
+system reads hierarchy and local transforms, sharing an immutable matrix
+snapshot until those inputs, structure or document order change. Animation
+reads player and node components and source assets. It owns playback and
+deformation caches, writing animated values into the evaluated graph before
+extraction. The renderer consumes a completed snapshot with retained payloads
+and owns its GPU buffers, BVHs and streamed representation of dense foliage.
+
+Use typed queries for matching components and preserve explicit document order
+for hierarchy, stable render publication and cell traversal. Publish complete
+snapshots after evaluation so each consumer sees a consistent stage.
 
 The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested output,
 settings and available capabilities into effective providers and their inputs.

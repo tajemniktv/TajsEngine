@@ -1,5 +1,7 @@
 #include "application/commands.h"
+#include "engine/assets/primitive_mesh.h"
 #include "engine/ecs/world.h"
+#include "engine/scene/render_world.h"
 
 #include <charconv>
 #include <chrono>
@@ -124,14 +126,98 @@ void benchmark(std::size_t count, std::size_t iterations) {
     }
     row("destroy_third", count, 0, 1, elapsed_ms(start), static_cast<double>(world.size()));
 }
+
+void benchmark_scene(std::size_t count, std::size_t iterations) {
+    using namespace tajs;
+    assets::AssetDatabase database;
+    auto const            material = database.create("Benchmark material", assets::MaterialAsset{});
+    auto const            mesh = database.create(
+        "Benchmark mesh",
+        assets::StaticMeshAsset{.primitives = {{.mesh = assets::primitive_mesh(assets::PrimitiveKind::Box)}},
+                                .slots = {{.name = "Benchmark surface", .material = material, .id = {}, .source_key = {}}}});
+    scene::SceneDocument document;
+    document.reserve(count);
+    constexpr std::size_t        edit_stride = 100U;
+    std::vector<scene::EntityId> edited;
+    scene::EntityId              parent = 0;
+    std::size_t                  mesh_count = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        scene::EntityRecord record{.name = "Benchmark scene entity " + std::to_string(index),
+                                   .position = {static_cast<float>(index % 32U), 0.F, static_cast<float>(index / 32U)},
+                                   .id = static_cast<scene::EntityId>(index + 1U),
+                                   .parent = index % 32U == 0U ? 0 : parent};
+        auto const          id = document.insert(std::move(record));
+        if (index % 32U == 0U) {
+            parent = id;
+        }
+        if (index % 4U == 0U) {
+            document.set(id, scene::StaticMeshComponent{.mesh = mesh});
+            ++mesh_count;
+        }
+        if (index % edit_stride == 0U) {
+            scene::set_material_slot(document, id, "Benchmark surface", material);
+            document.set(id, scene::VisibilityComponent{});
+            document.set(id, scene::ColliderComponent{});
+            edited.push_back(id);
+        }
+    }
+
+    auto const  warmup = scene::extract_render_world(document, database);
+    double      edit_ms = 0;
+    double      extraction_ms = 0;
+    double      checksum = 0;
+    Revision    revisions = 0;
+    std::size_t changed_meshes = 0;
+    std::size_t changed_visibility = 0;
+    std::size_t changed_colliders = 0;
+    auto const  evaluations = document.transform_system().evaluation_count();
+    auto const& registry = document.registry();
+    for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
+        auto const cursor = registry.cursor();
+        auto       start = Clock::now();
+        for (auto const id : edited) {
+            auto record = document.record(id);
+            record.position.x += .125F;
+            document.replace(std::move(record));
+        }
+        edit_ms += elapsed_ms(start);
+        revisions += registry.revision() - cursor.revision;
+
+        start = Clock::now();
+        auto const snapshot = scene::extract_render_world(document, database);
+        extraction_ms += elapsed_ms(start);
+        auto const expected_x = warmup.sections.front().transform._41 + .125F * static_cast<float>(iteration + 1U);
+        if (snapshot.sections.size() != mesh_count || snapshot.sections.front().transform._41 != expected_x) {
+            throw std::runtime_error("Scene extraction did not publish the edited mesh transform.");
+        }
+        for (auto const& section : snapshot.sections) {
+            checksum += section.transform._41;
+        }
+        registry.each_changed<scene::StaticMeshComponent>(cursor, [&](Entity, auto const&) { ++changed_meshes; });
+        registry.each_changed<scene::VisibilityComponent>(cursor, [&](Entity, auto const&) { ++changed_visibility; });
+        registry.each_changed<scene::ColliderComponent>(cursor, [&](Entity, auto const&) { ++changed_colliders; });
+    }
+    auto const frames = static_cast<double>(iterations);
+    std::cout << "entities,edits_per_iteration,iterations,edit_ms_per_iteration,extract_ms_per_iteration,"
+                 "world_revisions,changed_mesh_rows,changed_visibility_rows,changed_collider_rows,transform_evaluations,checksum\n"
+              << count << ',' << edited.size() << ',' << iterations << ',' << std::fixed << std::setprecision(6) << edit_ms / frames << ','
+              << extraction_ms / frames << ',' << revisions << ',' << changed_meshes << ',' << changed_visibility << ','
+              << changed_colliders << ',' << document.transform_system().evaluation_count() - evaluations << ',' << checksum << '\n';
+}
 } // namespace
 
 int tajs::application::run_ecs_benchmark(int argc, wchar_t** argv) {
     try {
-        if (argc > 3) {
-            throw std::invalid_argument("Usage: TajsEngine --benchmark-ecs [entity-count] [iterations]");
+        bool const scene = argc > 1 && std::wstring_view(argv[1]) == L"--scene";
+        int const  first_argument = scene ? 2 : 1;
+        if (argc > first_argument + 2) {
+            throw std::invalid_argument("Usage: TajsEngine --benchmark-ecs [--scene] [entity-count] [iterations]");
         }
-        auto const iterations = argc > 2 ? argument(argv[2]) : 10U;
+        auto const iterations = argc > first_argument + 1 ? argument(argv[first_argument + 1]) : 10U;
+        if (scene) {
+            benchmark_scene(argc > first_argument ? argument(argv[first_argument]) : 10000U, iterations);
+            return 0;
+        }
         std::cout << "operation,entities,changed_percent,iterations,milliseconds,checksum\n";
         if (argc > 1) {
             benchmark(argument(argv[1]), iterations);

@@ -195,6 +195,8 @@ public:
                     }
                     entity = native_graph_json::decode_entity(value);
                 }
+                // Both source values and override targets are expressed in the source Scene's ID space.
+                remap_component_entities(entity.components, remapping, true);
                 result.origins.push_back({entity.id, local.id, path});
                 resolved_order.push_back(entity.id);
                 result.graph.insert(std::move(entity));
@@ -292,6 +294,39 @@ EntityId place_scene_instance(EntityWorld& graph, assets::AssetDatabase const& d
     return id;
 }
 
+namespace {
+// Store references in source space. A nested target has the same deterministic
+// identity it would have when resolving the immediate source on its own.
+using OriginIndex = std::unordered_map<EntityId, SceneEntityOrigin const*>;
+Json override_input(EntityRecord const& record, OriginIndex const& origins, EntityId owner) {
+    auto value = native_graph_json::encode_entity(record);
+    for_each_authored_component([&](auto d) {
+        if constexpr (!d.entity_fields().empty()) {
+            auto const& component = record.components.*d.member;
+            if (!component) {
+                return;
+            }
+            for (auto const& [name, field] : d.entity_fields()) {
+                auto const target = (*component).*field;
+                if (!target) {
+                    continue;
+                }
+                auto const origin = origins.find(target);
+                if (origin == origins.end() || origin->second->instance != owner) {
+                    throw std::invalid_argument("A linked member can only reference entities in the same placement.");
+                }
+                auto const& path = origin->second->path;
+                auto const  first = path.front().entity;
+                value["components"][d.field][name] = path.size() == 1 ? first : member_id(first, Path(path.begin() + 1, path.end()));
+            }
+        }
+    });
+    value.erase("id");
+    value.erase("parent");
+    return value;
+}
+} // namespace
+
 bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, EntityWorld const& edited) {
     auto staged = authored;
     staged.next_entity_id = std::max(authored.next_entity_id, edited.next_entity_id);
@@ -299,7 +334,7 @@ bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, 
     auto const                                        previous_records = before.graph.records();
     auto const                                        edited_records = edited.records();
     std::unordered_map<EntityId, EntityRecord const*> previous_entities, edited_entities;
-    std::unordered_set<EntityId>                      inherited_entities;
+    OriginIndex                                       inherited_entities;
     for (auto const& entity : previous_records) {
         previous_entities.emplace(entity.id, &entity);
     }
@@ -313,7 +348,9 @@ bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, 
         }
     });
     for (auto const& origin : before.origins) {
-        inherited_entities.insert(origin.entity);
+        inherited_entities.emplace(origin.entity, &origin);
+    }
+    for (auto const& origin : before.origins) {
         if (removed_instances.contains(origin.instance)) {
             continue;
         }
@@ -328,12 +365,8 @@ bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, 
         if (!owner || !owner->composition) {
             throw std::invalid_argument("The Scene edit no longer belongs to an authored instance.");
         }
-        auto previous_value = native_graph_json::encode_entity(*previous);
-        auto next_value = native_graph_json::encode_entity(*next);
-        previous_value.erase("id");
-        previous_value.erase("parent");
-        next_value.erase("id");
-        next_value.erase("parent");
+        auto                               previous_value = override_input(*previous, inherited_entities, origin.instance);
+        auto                               next_value = override_input(*next, inherited_entities, origin.instance);
         std::vector<ScenePropertyOverride> changes;
         collect_differences(previous_value, next_value, "", changes);
         if (std::ranges::any_of(changes, [](auto const& change) { return change.property == "/basis"; })) {
@@ -446,6 +479,7 @@ bool detach_instance(EntityWorld& graph, assets::AssetDatabase const& database, 
         }
         auto local = entity;
         local.id = target->second;
+        remap_component_entities(local.components, remapping);
         local.composition.reset();
         if (auto const parent = remapping.find(local.parent); parent != remapping.end()) {
             local.parent = parent->second;
@@ -550,7 +584,11 @@ bool store_source_context_edits(SceneDocument& source, ResolvedSceneGraph const&
         auto                               entity = draft.record(member->second);
         auto                               authored = native_graph_json::encode_entity(entity);
         std::vector<ScenePropertyOverride> changes;
-        collect_differences(before, after, "", changes);
+        auto                               in_source = [&](EntityRecord record) {
+            remap_component_entities(record.components, members, true);
+            return native_graph_json::encode_entity(record);
+        };
+        collect_differences(in_source(previous), in_source(*next), "", changes);
         for (auto const& change : changes) {
             if (change.property == "/parent") {
                 entity.parent = local_parent(next->parent);
@@ -566,6 +604,7 @@ bool store_source_context_edits(SceneDocument& source, ResolvedSceneGraph const&
         if (!context.graph.contains(entity.id)) {
             auto local = entity;
             local.id = members.at(entity.id);
+            remap_component_entities(local.components, members, true);
             local.parent = local_parent(entity.parent);
             draft.insert(std::move(local));
         }
