@@ -50,6 +50,12 @@ document in Content. The overview lists available Scenes and recently opened
 documents from the current session. Select **Engine Content** for read-only
 primitives and defaults. Duplicate an item into the project to customize it.
 
+To try linked editing, use **Add content** in Content to import a model. Choose
+**Place in Scene**, then drag the imported Scene into the viewport for a second
+copy. Select a mesh inside one copy and change its material slot in Details.
+That assignment affects only this copy. **Edit Source in Context** changes the
+shared Scene, while editing a material asset changes every use of that material.
+
 Imported and hand-authored materials use the same inspector. Choose **Hair**
 under **Shading model** for fibers. The mesh tangent should follow the strand.
 Increase **Absorption** to darken individual RGB channels. Adjust longitudinal
@@ -79,6 +85,8 @@ Play starts at the Scene camera, or at the origin if there is no camera.
 Drag with the right mouse button to look around. Fly with **WASD**, move down
 and up with **Q/E**, and hold **Shift** to move faster. Free flight has no
 collision. Play uses project render settings with frame generation disabled.
+To start Play from your current view, select the Scene camera in the Outliner
+and choose **Align camera to viewport** in Details. This edits the Scene camera.
 
 Developers can also [check a saved project outside the editor](docs/DEVELOPMENT.md#check-a-saved-project).
 Exporting a standalone game from the editor is not yet supported.

@@ -1,4 +1,4 @@
-"""Recover a model with missing textures, then explicitly repair its material through the Windows editor."""
+"""Exercise import recovery, asset organization and linked chair authoring in the Windows editor."""
 
 import argparse
 import csv
@@ -414,27 +414,46 @@ def assert_material(name):
 execute("chair-instance-override-and-undo", [
     perform(left_widget), assert_material("CherryWood"), perform(slot), perform(f"asset.choice.{finish['id']}"),
     assert_material("Painted Wood"),
+    "assert\tdetails.composition.override_count\tlabel\t1 local override",
     perform(right_widget), assert_material("CherryWood"),
+    "assert\tdetails.composition.override_count\tlabel\tUsing source properties",
     perform(left_widget), *menu_command(109), assert_material("CherryWood"),
     *menu_command(110), assert_material("Painted Wood"),
-    *menu_command(101), "snapshot\tOne chair with a local material override",
+    perform("title.close"), wait_for("modal.save", "label", "Save"),
+    "assert\tmodal.discard\tlabel\tDiscard", perform("modal.cancel"),
+    assert_material("Painted Wood"), "assert\tstatus.save\tlabel\tUnsaved (1)",
+    "snapshot\tOne chair with a local material override",
+    perform("title.close"), wait_for("modal.save", "label", "Save"), perform("modal.save"),
 ])
 left, right = sorted(chair_instances(), key=lambda item: item["position"][0])
-overrides = left["scene_instance"].get("overrides", [])
-assert finish["id"] in json.dumps(overrides), left
+override, = left["scene_instance"]["overrides"]
+assignment, = override["properties"]
+assert assignment["property"].startswith("/components/static_mesh/materials/") and assignment["value"] == finish["id"], left
 assert not right["scene_instance"].get("overrides"), right
 assert chair_scene_path.read_bytes() == chair_source_bytes, "Saving the instance override rewrote its shared source"
+
+
+def project_files():
+    return {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
+
+
+saved_files = project_files()
 execute("chair-reopen-and-check-overrides", [
     perform(left_widget), assert_material("Painted Wood"),
     perform(right_widget), assert_material("CherryWood"),
+    perform(left_widget), perform("details.composition.edit_source_in_context"),
+    assert_material("CherryWood"), perform("details.visibility.visible"),
+    perform("details.source_edit.exit"), assert_material("Painted Wood"),
+    "assert\tstatus.save\tlabel\tUnsaved (1)",
+    perform("title.close"), wait_for("modal.discard", "label", "Discard"), perform("modal.discard"),
 ])
+assert project_files() == saved_files, "Discarding a shared source edit changed the saved project"
 capture = run / "chair-capture"
 report = run / "chair-capture.json"
-saved_scene = main.read_bytes()
 cli("--open", main, *([] if args.hardware else ["--warp"]), "--capture-dir", capture, "--capture-report", report,
     "--output", "base-color", "--technique", "filtered", "--size", "320x180")
 png, = capture.glob("*.png")
 header = png.read_bytes()[:24]
 assert header.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", header[16:]) == (320, 180), png
-assert read(report)["status"] == "success" and main.read_bytes() == saved_scene
-print("PASS Chair Scene: two linked copies, independent material override, Undo/Redo, save, reopen, and 320×180 base-color capture.", flush=True)
+assert read(report)["status"] == "success" and project_files() == saved_files
+print("PASS Chair Scene: local override, Undo/Redo, Cancel, Save, reopen, Discard source edit and base-color capture.", flush=True)

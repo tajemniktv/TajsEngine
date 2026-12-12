@@ -1023,8 +1023,10 @@ void Workspace::State::build_details(Item& root, Box b) {
                    [this, entity] { send_asset({.action = AssetAction::EditSourceInContext, .entity = entity}); });
             y += row;
         }
-        label(list, "details.composition.override_count", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F},
-              context.overrides ? std::format(L"{} local overrides", context.overrides) : L"Using source properties", muted);
+        auto const override_summary = context.overrides == 0   ? L"Using source properties"
+                                      : context.overrides == 1 ? L"1 local override"
+                                                               : std::format(L"{} local overrides", context.overrides);
+        label(list, "details.composition.override_count", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F}, override_summary, muted);
         y += 25.F;
         auto const half = (w - 10.F) * .5F;
         button(
