@@ -177,4 +177,34 @@ TEST(DiagnosticsPlatform, DeviceRemovalRetainsMatchingSceneSamples) {
     auto const rejected = platform::diagnostics::write_failure_bundle(destination, error.what(), true);
     EXPECT_TRUE(rejected.session_file.empty());
     EXPECT_EQ(rejected.scene_context, bundle.scene_context);
+
+    frame.kind = FrameKind::Scene;
+    frame.id = 46;
+    frame.sample_end = frame.sample_begin;
+    frame.gpu_elapsed_ms = 166.75;
+    frame.status = frame.gpu_status = Status::Valid;
+    auto phase = make_event(EventKind::Counter, Category::Render, "Path.PhasePixelSamples");
+    phase.frame_id = frame.id;
+    phase.payload = {2, 25, 0, 0};
+    phase.value = 28556;
+    ASSERT_TRUE(record(phase));
+    ASSERT_TRUE(record(frame));
+    // A redraw with no ray queries is not the previous path submission.
+    frame.id = 47;
+    frame.gpu_elapsed_ms = 4;
+    ASSERT_TRUE(record(frame));
+    frame.id = 48;
+    frame.status = frame.gpu_status = Status::Error;
+    phase = make_event(EventKind::Counter, Category::Render, "Path.PhasePixelSamples");
+    phase.frame_id = frame.id;
+    phase.status = Status::Error;
+    phase.payload = {3, 25, 0, 0};
+    phase.value = 28556;
+    ASSERT_TRUE(record(phase));
+    ASSERT_TRUE(record(frame));
+    auto const partial = platform::diagnostics::write_failure_bundle(destination.parent_path() / "partial", error.what(), true);
+    EXPECT_EQ(
+        partial.scene_context,
+        "Last scene error: frame 48 | 1180x604 | Scene.optical_media.instrumented | phase 4/25 (28556 pixel samples)\n"
+        "Previous valid scene: frame 46 | 1180x604 | Scene.optical_media.instrumented | phase 3/25 (28556 pixel samples) | GPU 166.75 ms");
 }

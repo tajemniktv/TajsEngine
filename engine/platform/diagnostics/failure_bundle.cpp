@@ -5,13 +5,20 @@
 #include <algorithm>
 #include <format>
 #include <span>
+#include <unordered_map>
 
 namespace tajs::platform::diagnostics {
 namespace {
 using namespace tajs::diagnostics;
 
-std::string describe_scene(FrameSummary const& frame) {
+using PathPhases = std::unordered_map<Id, Event const*>;
+
+std::string describe_scene(FrameSummary const& frame, PathPhases const& phases) {
     auto result = std::format("frame {} | {}x{} | {}", frame.id, frame.width, frame.height, text_view(frame.label));
+    if (auto const it = phases.find(frame.id); it != phases.end()) {
+        auto const& phase = *it->second;
+        result += std::format(" | phase {}/{} ({:.0f} pixel samples)", phase.payload[0] + 1U, phase.payload[1], phase.value);
+    }
     if (frame.sample_end > frame.sample_begin) {
         result += std::format(" | samples [{}, {})", frame.sample_begin, frame.sample_end);
     }
@@ -21,7 +28,17 @@ std::string describe_scene(FrameSummary const& frame) {
     return result;
 }
 
-std::string recent_scene_error(std::span<FrameSummary const> frames) {
+std::string recent_scene_error(std::span<FrameSummary const> frames, std::span<Event const> events) {
+    // A partial phase does real work without advancing the whole-image
+    // sample count. A no-progress redraw has no such event.
+    PathPhases phases;
+    for (auto const& event : events) {
+        if (event.kind == EventKind::Counter && event.frame_id && text_view(event.label) == "Path.PhasePixelSamples" &&
+            event.payload[1] > 1 && event.payload[0] < event.payload[1]) {
+            phases.emplace(event.frame_id, &event);
+        }
+    }
+    auto const traced = [&](FrameSummary const& frame) { return frame.sample_end > frame.sample_begin || phases.contains(frame.id); };
     FrameSummary const* failed = nullptr;
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
         auto const& frame = *it;
@@ -42,12 +59,13 @@ std::string recent_scene_error(std::span<FrameSummary const> frames) {
         if (frame.view_id != failed->view_id || frame.renderer_id != failed->renderer_id ||
             frame.project_generation != failed->project_generation || frame.begin > failed->begin ||
             text_view(frame.label) != text_view(failed->label) || frame.status != Status::Valid || !valid_gpu ||
-            (failed->sample_end > failed->sample_begin && frame.sample_end <= frame.sample_begin)) {
+            (traced(*failed) && !traced(frame))) {
             continue;
         }
-        return std::format("Last scene error: {}\nPrevious valid scene: {}", describe_scene(*failed), describe_scene(frame));
+        return std::format("Last scene error: {}\nPrevious valid scene: {}", describe_scene(*failed, phases),
+                           describe_scene(frame, phases));
     }
-    return failed ? std::format("Last scene error: {}", describe_scene(*failed)) : std::string{};
+    return failed ? std::format("Last scene error: {}", describe_scene(*failed, phases)) : std::string{};
 }
 } // namespace
 
@@ -110,7 +128,7 @@ FailureBundle write_failure_bundle(std::filesystem::path const& directory, std::
         for (auto const& value : data.frames)
             data.begin = std::min(data.begin, value.begin);
         if (include_scene_context) {
-            result.scene_context = recent_scene_error(data.frames);
+            result.scene_context = recent_scene_error(data.frames, data.events);
             if (!result.scene_context.empty()) {
                 data.manifest.metadata["recent_scene_error"] = result.scene_context;
             }
