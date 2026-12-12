@@ -3,89 +3,184 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/diagnostics/options.h"
 
-#include <atomic>
+#include <wrl/implements.h>
+
+#include <algorithm>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <new>
+#include <utility>
 
 namespace tajs::graphics {
 namespace {
-constexpr GUID resource_identity_guid{0x69189d96, 0x6723, 0x41ac, {0x8e, 0x88, 0x23, 0x35, 0xd3, 0xaa, 0x72, 0x82}};
-constexpr GUID resource_lifetime_guid{0x542a416e, 0xe9a4, 0x47ac, {0x9c, 0x25, 0xeb, 0xa2, 0x5b, 0x4e, 0x32, 0x76}};
+constexpr GUID          resource_identity_guid{0x69189d96, 0x6723, 0x41ac, {0x8e, 0x88, 0x23, 0x35, 0xd3, 0xaa, 0x72, 0x82}};
+constexpr GUID          resource_lifetime_guid{0x542a416e, 0xe9a4, 0x47ac, {0x9c, 0x25, 0xeb, 0xa2, 0x5b, 0x4e, 0x32, 0x76}};
+constexpr GUID          device_memory_guid{0x1e02f191, 0x65fe, 0x4467, {0xa8, 0x7d, 0x6e, 0x5c, 0x68, 0x85, 0x73, 0x74}};
+constexpr std::uint64_t unknown_size = std::numeric_limits<std::uint64_t>::max();
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Make;
+using ComObject = Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IUnknown>;
+
+class DeviceMemory final : public ComObject {
+public:
+    void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained) {
+        std::scoped_lock lock(mutex_);
+        for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
+            ++stats->allocation_count;
+            if (!retained || size == unknown_size) {
+                ++stats->unmeasured_allocations;
+            }
+            if (retained) {
+                ++stats->live_allocations;
+                stats->allocated_bytes += size == unknown_size ? 0U : size;
+                stats->peak_allocated_bytes = std::max(stats->peak_allocated_bytes, stats->allocated_bytes);
+            }
+        }
+    }
+
+    void released(MemorySubsystem const group, std::uint64_t const size) {
+        std::scoped_lock lock(mutex_);
+        for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
+            --stats->live_allocations;
+            stats->allocated_bytes -= size == unknown_size ? 0U : size;
+        }
+    }
+
+    GpuMemorySnapshot sample(std::optional<VideoMemoryBudget> const local, std::optional<VideoMemoryBudget> const nonlocal) {
+        std::scoped_lock lock(mutex_);
+        stats_.local = sample_segment(local, local_peak_);
+        stats_.nonlocal = sample_segment(nonlocal, nonlocal_peak_);
+        return stats_;
+    }
+
+private:
+    static std::optional<VideoMemorySample> sample_segment(std::optional<VideoMemoryBudget> const budget, std::uint64_t& peak) {
+        if (!budget) {
+            return std::nullopt;
+        }
+        peak = std::max(peak, budget->usage_bytes);
+        return VideoMemorySample{*budget, peak};
+    }
+
+    std::mutex        mutex_;
+    GpuMemorySnapshot stats_{};
+    std::uint64_t     local_peak_ = 0;
+    std::uint64_t     nonlocal_peak_ = 0;
+};
+
+ComPtr<DeviceMemory> device_memory(ID3D12Device& device) {
+    IUnknown*            pointer = nullptr;
+    UINT                 bytes = sizeof(pointer);
+    ComPtr<DeviceMemory> memory;
+    if (SUCCEEDED(device.GetPrivateData(device_memory_guid, &bytes, &pointer))) {
+        // GetPrivateData returns a reference owned by the caller.
+        memory.Attach(static_cast<DeviceMemory*>(pointer));
+    }
+    return memory;
+}
 
 // SetPrivateDataInterface gives the resource sole ownership of this observer.
 // It deliberately holds no resource/device pointer, avoiding a COM cycle and
 // reporting final native destruction rather than an arbitrary ComPtr release.
-class Lifetime final : public IUnknown {
+class Lifetime final : public ComObject {
 public:
-    explicit Lifetime(diagnostics::Event metadata) : metadata_(metadata) {}
-    void attached() noexcept { attached_ = true; }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** output) override {
-        if (!output)
-            return E_POINTER;
-        *output = nullptr;
-        if (iid != __uuidof(IUnknown))
-            return E_NOINTERFACE;
-        *output = static_cast<IUnknown*>(this);
-        AddRef();
-        return S_OK;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
-    ULONG STDMETHODCALLTYPE Release() override {
-        auto const remaining = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (remaining == 0)
-            delete this;
-        return remaining;
+    Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size)
+        : memory_(std::move(memory)), group_(group), size_(size) {}
+
+    void attached() {
+        if (memory_) {
+            memory_->allocated(group_, size_, true);
+        }
+        attached_ = true;
     }
 
-private:
-    ~Lifetime() {
-        if (!attached_ || !graphics_diagnostics_options().resource_events)
+    void record_creation(ID3D12Resource& resource, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
+                         wchar_t const* name) noexcept {
+        std::unique_ptr<diagnostics::Event> event(new (std::nothrow) diagnostics::Event(
+            diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.Create")));
+        if (!event) {
             return;
+        }
+        event->related_id = diagnostics::next_id();
+        if (name) {
+            auto const copied =
+                WideCharToMultiByte(CP_UTF8, 0, name, -1, event->detail.data(), static_cast<int>(event->detail.size()), nullptr, nullptr);
+            if (!copied) {
+                diagnostics::set_detail(*event, "Resource name unavailable or too long");
+            }
+        }
+        event->status = size_ == unknown_size ? diagnostics::Status::Unsupported : diagnostics::Status::Valid;
+        event->payload = {size_ == unknown_size ? 0U : size_, desc.Width, static_cast<std::uint64_t>(heap),
+                          static_cast<std::uint64_t>(desc.Format)};
+        event->value = static_cast<double>(event->payload[0]);
+        diagnostics::set_unit(*event, "allocated_bytes");
+        if (SUCCEEDED(resource.SetPrivateData(resource_identity_guid, sizeof(event->related_id), &event->related_id))) {
+            static_cast<void>(diagnostics::record(*event));
+            metadata_ = std::move(event);
+        }
+    }
+
+    ~Lifetime() override {
+        if (attached_ && memory_) {
+            memory_->released(group_, size_);
+        }
+        if (!metadata_ || !graphics_diagnostics_options().resource_events) {
+            return;
+        }
         auto event = diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.FinalRelease");
-        event.related_id = metadata_.related_id;
-        event.payload = metadata_.payload;
-        event.detail = metadata_.detail;
-        event.value = metadata_.value;
+        event.related_id = metadata_->related_id;
+        event.payload = metadata_->payload;
+        event.detail = metadata_->detail;
+        event.value = metadata_->value;
+        event.status = metadata_->status;
         diagnostics::set_unit(event, "allocated_bytes");
         static_cast<void>(diagnostics::record(event));
     }
-    std::atomic<ULONG> refs_{1};
-    diagnostics::Event metadata_;
-    bool               attached_ = false;
+
+private:
+    ComPtr<DeviceMemory>                memory_;
+    MemorySubsystem                     group_;
+    std::uint64_t                       size_;
+    std::unique_ptr<diagnostics::Event> metadata_;
+    bool                                attached_ = false;
 };
 }
 
+HRESULT initialize_resource_accounting(ID3D12Device& device) {
+    // D3D12CreateDevice can return the same native device to multiple engine owners.
+    static std::mutex initialization;
+    std::scoped_lock  lock(initialization);
+    if (device_memory(device)) {
+        return S_OK;
+    }
+    auto const memory = Make<DeviceMemory>();
+    return memory ? device.SetPrivateDataInterface(device_memory_guid, memory.Get()) : E_OUTOFMEMORY;
+}
+
+GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMemoryBudget> const local,
+                                    std::optional<VideoMemoryBudget> const nonlocal) {
+    auto const memory = device_memory(device);
+    return memory ? memory->sample(local, nonlocal) : GpuMemorySnapshot{};
+}
+
 void track_resource(ID3D12Device& device, ID3D12Resource& resource, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap,
-                    wchar_t const* name) noexcept {
-    if (!graphics_diagnostics_options().resource_events)
+                    wchar_t const* name, MemorySubsystem const subsystem) noexcept {
+    auto const memory = device_memory(device);
+    bool const record_events = graphics_diagnostics_options().resource_events;
+    if (!memory && !record_events) {
         return;
-    auto event = diagnostics::make_event(diagnostics::EventKind::Resource, diagnostics::Category::Memory, "GPU.Resource.Create");
-    event.related_id = diagnostics::next_id();
-    if (name) {
-        auto const copied =
-            WideCharToMultiByte(CP_UTF8, 0, name, -1, event.detail.data(), static_cast<int>(event.detail.size()), nullptr, nullptr);
-        if (!copied)
-            diagnostics::set_detail(event, "Resource name unavailable or too long");
     }
-    auto const allocation = device.GetResourceAllocationInfo(0, 1, &desc);
-    event.status =
-        allocation.SizeInBytes == std::numeric_limits<std::uint64_t>::max() ? diagnostics::Status::Unsupported : diagnostics::Status::Valid;
-    event.payload = {event.status == diagnostics::Status::Valid ? allocation.SizeInBytes : 0, desc.Width, static_cast<std::uint64_t>(heap),
-                     static_cast<std::uint64_t>(desc.Format)};
-    event.value = static_cast<double>(event.payload[0]);
-    diagnostics::set_unit(event, "allocated_bytes");
-    auto* lifetime = new (std::nothrow) Lifetime(event);
-    if (!lifetime)
-        return;
-    HRESULT const identity = resource.SetPrivateData(resource_identity_guid, sizeof(event.related_id), &event.related_id);
-    HRESULT const attached = SUCCEEDED(identity) ? resource.SetPrivateDataInterface(resource_lifetime_guid, lifetime) : identity;
-    if (SUCCEEDED(attached)) {
+    auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    auto const lifetime = Make<Lifetime>(memory, subsystem, size);
+    if (lifetime && SUCCEEDED(resource.SetPrivateDataInterface(resource_lifetime_guid, lifetime.Get()))) {
         lifetime->attached();
-        static_cast<void>(diagnostics::record(event));
-    } else {
-        static_cast<void>(resource.SetPrivateData(resource_identity_guid, 0, nullptr));
+        if (record_events) {
+            lifetime->record_creation(resource, desc, heap, name);
+        }
+    } else if (memory) {
+        memory->allocated(subsystem, size, false);
     }
-    lifetime->Release();
 }
 
 std::uint64_t resource_diagnostics_id(ID3D12Resource& resource) noexcept {

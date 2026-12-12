@@ -50,8 +50,7 @@ struct DiagnosticsView {
     std::optional<diagnostics::RecorderStorage>                       recorder_storage;
     platform::SystemLoad                                              system;
     graphics::VendorTelemetrySnapshot                                 vendor;
-    std::optional<graphics::VideoMemoryBudget>                        local_memory;
-    std::optional<graphics::VideoMemoryBudget>                        nonlocal_memory;
+    std::optional<graphics::GpuMemorySnapshot>                        gpu_memory;
     graphics::UploadStagingStats                                      upload;
     graphics::DeviceCapabilities                                      caps;
     std::vector<std::pair<std::string, std::string>>                  device;

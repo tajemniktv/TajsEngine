@@ -47,12 +47,12 @@ struct FrameReport {
 };
 
 struct SceneReport {
-    std::filesystem::path                      path;
-    std::size_t                                entities = 0;
-    renderer::SceneUploadStats                 uploads;
-    std::optional<graphics::VideoMemoryBudget> local_memory;
-    graphics::UploadStagingStats               staging;
-    std::vector<FrameReport>                   captures{};
+    std::filesystem::path        path;
+    std::size_t                  entities = 0;
+    renderer::SceneUploadStats   uploads;
+    graphics::GpuMemorySnapshot  gpu_memory;
+    graphics::UploadStagingStats staging;
+    std::vector<FrameReport>     captures{};
 };
 
 struct CaptureReport {

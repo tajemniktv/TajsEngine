@@ -407,14 +407,24 @@ void EditorDiagnostics::sample_telemetry() {
     } else {
         view_->process = {};
     }
-    view_->local_memory = policy.gpu_memory ? device_.video_memory_budget() : std::nullopt;
-    view_->nonlocal_memory = policy.gpu_memory ? device_.video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL) : std::nullopt;
+    view_->gpu_memory = policy.gpu_memory ? std::optional{device_.gpu_memory_snapshot()} : std::nullopt;
     view_->upload = device_.upload_staging_stats();
-    if (view_->local_memory) {
-        diagnostics::counter("DXGI local usage", static_cast<double>(view_->local_memory->usage_bytes), "bytes",
-                             diagnostics::Category::Memory);
-        diagnostics::counter("DXGI local budget", static_cast<double>(view_->local_memory->budget_bytes), "bytes",
-                             diagnostics::Category::Memory);
+    if (auto const& memory = view_->gpu_memory) {
+        auto const memory_counter = [](std::string_view const name, std::uint64_t const bytes) {
+            diagnostics::counter(name, static_cast<double>(bytes), "bytes", diagnostics::Category::Memory);
+        };
+        if (memory->local) {
+            memory_counter("DXGI local usage", memory->local->current.usage_bytes);
+            memory_counter("DXGI local budget", memory->local->current.budget_bytes);
+            memory_counter("DXGI local sampled peak usage", memory->local->peak_usage_bytes);
+        }
+        if (memory->nonlocal) {
+            memory_counter("DXGI nonlocal usage", memory->nonlocal->current.usage_bytes);
+            memory_counter("DXGI nonlocal budget", memory->nonlocal->current.budget_bytes);
+            memory_counter("DXGI nonlocal sampled peak usage", memory->nonlocal->peak_usage_bytes);
+        }
+        memory_counter("GPU committed allocation bytes", memory->total.allocated_bytes);
+        memory_counter("GPU peak committed allocation bytes", memory->total.peak_allocated_bytes);
     }
     if (adlx_) {
         view_->vendor = adlx_->latest();

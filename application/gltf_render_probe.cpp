@@ -168,7 +168,7 @@ int tajs::application::run_gltf_render_probe(int argc, wchar_t** argv) {
                 capture::SceneReport   scene_report{.path = source,
                                                     .entities = opened.document.size(),
                                                     .uploads = uploads,
-                                                    .local_memory = device.video_memory_budget(),
+                                                    .gpu_memory = device.gpu_memory_snapshot(),
                                                     .staging = device.upload_staging_stats(),
                                                     .captures = {std::move(captured)}};
                 capture::CaptureReport report{.width = width, .height = height, .scenes = {std::move(scene_report)}};

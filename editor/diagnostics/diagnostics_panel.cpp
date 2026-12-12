@@ -303,13 +303,35 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
     } else {
         row(rows, L"Recorder storage", L"Not recorded");
     }
-    heading(rows, L"DXGI memory", L"Live process video-memory accounting; not per-resource physical residency");
-    row(rows, L"Local usage / budget",
-        state.local_memory ? bytes(state.local_memory->usage_bytes) + L" / " + bytes(state.local_memory->budget_bytes)
-                           : L"Unsupported or disabled");
-    row(rows, L"Nonlocal usage / budget",
-        state.nonlocal_memory ? bytes(state.nonlocal_memory->usage_bytes) + L" / " + bytes(state.nonlocal_memory->budget_bytes)
-                              : L"Unsupported or disabled");
+    if (auto const& memory = state.gpu_memory) {
+        auto const segment = [&](std::wstring const& label, std::optional<graphics::VideoMemorySample> const& sample) {
+            row(rows, label,
+                sample ? std::format(L"{} / {} · peak {} · available {}", bytes(sample->current.usage_bytes),
+                                     bytes(sample->current.budget_bytes), bytes(sample->peak_usage_bytes), bytes(sample->headroom_bytes()))
+                       : L"Unavailable");
+        };
+        heading(rows, L"DXGI process memory", L"Usage / budget by segment · peak of observed samples");
+        segment(L"Local", memory->local);
+        segment(L"Nonlocal", memory->nonlocal);
+
+        auto const allocation = [](graphics::ResourceMemoryStats const& stats) {
+            return std::format(L"{} live / {} created · {} allocated · {} peak", stats.live_allocations, stats.allocation_count,
+                               bytes(stats.allocated_bytes), bytes(stats.peak_allocated_bytes));
+        };
+        heading(rows, L"Engine GPU allocations", L"Committed resources, including deferred releases");
+        row(rows, L"Total", allocation(memory->total));
+        if (memory->total.unmeasured_allocations != 0U) {
+            row(rows, L"Unmeasured allocations", std::to_wstring(memory->total.unmeasured_allocations));
+        }
+        for (std::size_t index = 0; index < memory->subsystems.size(); ++index) {
+            auto const& stats = memory->subsystems[index];
+            if (stats.allocation_count != 0U) {
+                row(rows, wide(graphics::memory_subsystem_names[index]), allocation(stats));
+            }
+        }
+    } else {
+        row(rows, L"GPU memory", L"Disabled");
+    }
     row(rows, L"Upload reusable capacity", bytes(state.upload.reusable_capacity_bytes));
     row(rows, L"Upload staging bytes", bytes(state.upload.staged_bytes) + L" cumulative");
     row(rows, L"Upload allocations / reuse",

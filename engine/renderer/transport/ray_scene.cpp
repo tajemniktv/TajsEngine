@@ -50,7 +50,10 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
         if (changed[index]) {
             publication.counts[index] = static_cast<unsigned>(bytes[index].size() / strides[index]);
             if (!bytes[index].empty()) {
-                uploads.push_back({.bytes = bytes[index], .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = names[index]});
+                uploads.push_back({.bytes = bytes[index],
+                                   .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                   .name = names[index],
+                                   .subsystem = graphics::MemorySubsystem::RayTracing});
             }
         }
     }

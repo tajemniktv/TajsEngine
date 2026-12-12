@@ -1,7 +1,7 @@
 #include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include "engine/graphics/d3d12/device.h"
-#include "engine/graphics/diagnostics/resource_events.h"
+#include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
 #include <array>
@@ -12,9 +12,7 @@
 namespace tajs::renderer {
 namespace {
 using namespace DirectX;
-using graphics::check;
 using graphics::Device;
-using Microsoft::WRL::ComPtr;
 
 constexpr unsigned point_light = 1U;
 constexpr unsigned spot_light = 2U;
@@ -147,13 +145,8 @@ void LocalShadowMaps::resize(unsigned const layers) {
     if (layers == layers_) {
         return;
     }
-    auto&                           native = device_.native();
-    constexpr D3D12_HEAP_PROPERTIES heap{.Type = D3D12_HEAP_TYPE_DEFAULT,
-                                         .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-                                         .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
-                                         .CreationNodeMask = 1U,
-                                         .VisibleNodeMask = 1U};
-    D3D12_RESOURCE_DESC const       description{
+    auto&                     native = device_.native();
+    D3D12_RESOURCE_DESC const description{
         .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         .Alignment = 0U,
         .Width = extent,
@@ -166,11 +159,9 @@ void LocalShadowMaps::resize(unsigned const layers) {
         .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
     };
     constexpr D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
-    ComPtr<ID3D12Resource>      depth;
-    check(native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),
-          "Create local shadow depth array");
-    check(depth->SetName(L"Local light shadow maps"), "Name local shadow depth array");
-    graphics::track_resource(native, *depth.Get(), description, heap.Type, L"Local light shadow maps");
+    auto                        depth =
+        graphics::create_committed_resource(native, description, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Local light shadow maps",
+                                            graphics::MemorySubsystem::Shadows, "Create local shadow depth array");
     graphics::DescriptorHeap slices(native, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, layers, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                                     L"Local shadow slices");
     for (unsigned slice = 0U; slice < layers; ++slice) {

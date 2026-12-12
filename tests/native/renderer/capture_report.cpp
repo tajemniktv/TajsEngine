@@ -116,7 +116,31 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     auto const serialized = tajs::document_json::Json::parse(std::ifstream(output / "capture.json"));
     EXPECT_EQ(serialized.at("schema_version"), 1);
     EXPECT_EQ(serialized.at("status"), "success");
-    auto const& captured = serialized.at("scenes").at(0).at("captures").at(0);
+    auto const&   scene_report = serialized.at("scenes").at(0);
+    auto const&   memory = scene_report.at("gpu_committed_resources");
+    auto const&   total = memory.at("total");
+    auto const&   subsystems = memory.at("subsystems");
+    std::uint64_t summed_bytes = 0;
+    std::uint64_t summed_live = 0;
+    for (auto const& group : subsystems) {
+        summed_bytes += group.at("allocated_bytes").get<std::uint64_t>();
+        summed_live += group.at("live_allocations").get<std::uint64_t>();
+    }
+    EXPECT_EQ(total.at("allocated_bytes"), summed_bytes);
+    EXPECT_EQ(total.at("live_allocations"), summed_live);
+    EXPECT_GE(total.at("peak_allocated_bytes").get<std::uint64_t>(), summed_bytes);
+    EXPECT_GT(subsystems.at("Geometry").at("allocated_bytes").get<std::uint64_t>(), 0U);
+    EXPECT_GT(subsystems.at("Shadows").at("allocated_bytes").get<std::uint64_t>(), 0U);
+    for (auto const* name : {"local_memory", "nonlocal_memory"}) {
+        auto const& sample = scene_report.at(name);
+        if (!sample.is_null()) {
+            auto const usage = sample.at("usage_bytes").get<std::uint64_t>();
+            auto const budget = sample.at("budget_bytes").get<std::uint64_t>();
+            EXPECT_GE(sample.at("sampled_peak_usage_bytes").get<std::uint64_t>(), usage);
+            EXPECT_EQ(sample.at("headroom_bytes"), budget > usage ? budget - usage : 0U);
+        }
+    }
+    auto const& captured = scene_report.at("captures").at(0);
     auto const& visibility = captured.at("providers").at("visibility");
     EXPECT_TRUE(captured.at("providers").contains("reconstruction"));
     EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);

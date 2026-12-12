@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/image_pixels.h"
+#include "engine/graphics/memory/gpu_memory.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -16,6 +17,7 @@ struct SampledTextureUpload {
     std::span<core::TextureMip const> mips;
     std::span<std::uint8_t const>     bytes;
     wchar_t const*                    name = nullptr;
+    MemorySubsystem                   subsystem = MemorySubsystem::General;
 };
 
 struct SampledTexture {

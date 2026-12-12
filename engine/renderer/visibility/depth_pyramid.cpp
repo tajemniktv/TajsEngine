@@ -3,7 +3,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/d3d12/device.h"
-#include "engine/graphics/diagnostics/resource_events.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
 
@@ -107,30 +107,23 @@ void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
     if (depth_.Get() == &depth && width == width_ && height == height_) {
         return;
     }
-    auto const                  padded_width = std::bit_ceil(width);
-    auto const                  padded_height = std::bit_ceil(height);
-    auto const                  mip_count = static_cast<unsigned>(std::bit_width(std::max(padded_width, padded_height)));
-    D3D12_RESOURCE_DESC const   desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                                     .Alignment = 0U,
-                                     .Width = padded_width,
-                                     .Height = padded_height,
-                                     .DepthOrArraySize = 1U,
-                                     .MipLevels = static_cast<UINT16>(mip_count),
-                                     .Format = DXGI_FORMAT_R32_FLOAT,
-                                     .SampleDesc = {.Count = 1U, .Quality = 0U},
-                                     .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-                                     .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    D3D12_HEAP_PROPERTIES const heap{.Type = D3D12_HEAP_TYPE_DEFAULT,
-                                     .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-                                     .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
-                                     .CreationNodeMask = 1U,
-                                     .VisibleNodeMask = 1U};
-    ComPtr<ID3D12Resource>      next;
-    auto&                       device = graphics_.native();
-    check(device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, sampled, nullptr, IID_PPV_ARGS(&next)),
-          "Create conservative depth pyramid");
-    check(next->SetName(L"Current camera conservative maximum depth"), "Name depth pyramid");
-    graphics::track_resource(device, *next.Get(), desc, heap.Type, L"Current camera conservative maximum depth");
+    auto const                padded_width = std::bit_ceil(width);
+    auto const                padded_height = std::bit_ceil(height);
+    auto const                mip_count = static_cast<unsigned>(std::bit_width(std::max(padded_width, padded_height)));
+    D3D12_RESOURCE_DESC const desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                   .Alignment = 0U,
+                                   .Width = padded_width,
+                                   .Height = padded_height,
+                                   .DepthOrArraySize = 1U,
+                                   .MipLevels = static_cast<UINT16>(mip_count),
+                                   .Format = DXGI_FORMAT_R32_FLOAT,
+                                   .SampleDesc = {.Count = 1U, .Quality = 0U},
+                                   .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                   .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    auto&                     device = graphics_.native();
+    auto next = graphics::create_committed_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, sampled, nullptr,
+                                                    L"Current camera conservative maximum depth", graphics::MemorySubsystem::Visibility,
+                                                    "Create conservative depth pyramid");
     ID3D12Resource* retired[]{pyramid_.Get(), depth_.Get()};
     graphics_.defer_release(retired);
     D3D12_SHADER_RESOURCE_VIEW_DESC view{

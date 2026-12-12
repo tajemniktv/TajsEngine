@@ -36,7 +36,8 @@ graphics::SampledTexture make_sample_texture(graphics::Device& device) {
             std::ranges::copy(colors[(x / 2U + y / 2U) % colors.size()], bytes.data() + (y * size + x) * 4U);
         }
     }
-    graphics::SampledTextureUpload const request{DXGI_FORMAT_R8G8B8A8_UNORM, std::span(&mip, 1), bytes, L"Gallery sample"};
+    graphics::SampledTextureUpload const request{DXGI_FORMAT_R8G8B8A8_UNORM, std::span(&mip, 1), bytes, L"Gallery sample",
+                                                 graphics::MemorySubsystem::UserInterface};
     auto                                 textures = graphics::upload_sampled_textures(device, std::span(&request, 1));
     return std::move(textures.front());
 }

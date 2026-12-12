@@ -30,8 +30,14 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
     if (vertex_bytes.size() > std::numeric_limits<UINT>::max() || index_bytes.size() > std::numeric_limits<UINT>::max()) {
         throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
     }
-    return {{{.bytes = vertex_bytes, .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, .name = L"Mesh vertices"},
-             {.bytes = index_bytes, .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER, .name = L"Mesh indices"}}};
+    return {{{.bytes = vertex_bytes,
+              .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+              .name = L"Mesh vertices",
+              .subsystem = graphics::MemorySubsystem::Geometry},
+             {.bytes = index_bytes,
+              .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER,
+              .name = L"Mesh indices",
+              .subsystem = graphics::MemorySubsystem::Geometry}}};
 }
 
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) { return left.mesh == right.mesh; }
@@ -553,24 +559,33 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (instance_count_changed && !instance_bytes.empty()) {
         uploads.push_back({.bytes = instance_bytes,
                            .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                           .name = L"Scene instances"});
+                           .name = L"Scene instances",
+                           .subsystem = graphics::MemorySubsystem::Scene});
     }
     auto const advanced_buffer_index = uploads.size();
     if (advanced_changed && !advanced_bytes.empty()) {
-        uploads.push_back(
-            {.bytes = advanced_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Advanced material source rows"});
+        uploads.push_back({.bytes = advanced_bytes,
+                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .name = L"Advanced material source rows",
+                           .subsystem = graphics::MemorySubsystem::Materials});
     }
     auto const light_buffer_index = uploads.size();
     auto const local_shadow_bytes = std::as_bytes(std::span(local_shadow_views));
     bool const has_local_views = !local_shadow_views.empty();
     if (lights_changed) {
-        uploads.push_back({.bytes = light_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Scene lights"});
+        uploads.push_back({.bytes = light_bytes,
+                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .name = L"Scene lights",
+                           .subsystem = graphics::MemorySubsystem::Scene});
         uploads.push_back({.bytes = std::as_bytes(std::span(light_tree)),
                            .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                           .name = L"Spatial light tree"});
+                           .name = L"Spatial light tree",
+                           .subsystem = graphics::MemorySubsystem::Scene});
         if (has_local_views) {
-            uploads.push_back(
-                {.bytes = local_shadow_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Local shadow matrices"});
+            uploads.push_back({.bytes = local_shadow_bytes,
+                               .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                               .name = L"Local shadow matrices",
+                               .subsystem = graphics::MemorySubsystem::Shadows});
         }
     }
     auto const                           ray_buffer_start = uploads.size();
@@ -803,7 +818,7 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     if (bytes > slot.capacity) {
         auto const capacity = std::bit_ceil(record_count) * sizeof(GpuSurfaceInstance);
         slot.buffer = graphics::create_buffer(graphics_.native(), capacity, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                              L"View surface instances");
+                                              L"View surface instances", graphics::MemorySubsystem::Scene);
         slot.capacity = capacity;
     }
 

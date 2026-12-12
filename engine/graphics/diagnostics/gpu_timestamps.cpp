@@ -19,7 +19,7 @@ GpuTimestamps::GpuTimestamps(ID3D12Device& device, std::uint64_t frequency, unsi
     D3D12_QUERY_HEAP_DESC const desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0U};
     check(device.CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
     readback_ = create_buffer(device, count_ * sizeof(std::uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                              L"GPU pass timestamps");
+                              L"GPU pass timestamps", graphics::MemorySubsystem::Diagnostics);
 }
 
 void GpuTimestamps::stamp(ID3D12GraphicsCommandList& list, unsigned const slot) const {

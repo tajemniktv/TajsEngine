@@ -11,11 +11,12 @@ constexpr auto bytes = ray_counter_count * sizeof(std::uint32_t);
 RayCounters::RayCounters(graphics::Device& device) {
     TAJS_PROFILE_SCOPE_CATEGORY("Ray.Diagnostics.Create", diagnostics::Category::Memory);
     counters_ = graphics::create_buffer(device.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                        L"Instrumented software ray counters", D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                                        L"Instrumented software ray counters", graphics::MemorySubsystem::Diagnostics,
+                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     zero_ = graphics::create_buffer(device.native(), bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                    L"Instrumented ray counter reset");
+                                    L"Instrumented ray counter reset", graphics::MemorySubsystem::Diagnostics);
     readback_ = graphics::create_buffer(device.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                        L"Instrumented ray counter readback");
+                                        L"Instrumented ray counter readback", graphics::MemorySubsystem::Diagnostics);
     void*                 data = nullptr;
     constexpr D3D12_RANGE no_read{0, 0};
     graphics::check(zero_->Map(0, &no_read, &data), "Map ray counter reset");

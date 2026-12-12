@@ -285,7 +285,7 @@ struct D3D12Compositor::Impl {
             if (!gpu.texture) {
                 gpu.texture = graphics::create_texture_2d(device.native(), GlyphAtlas::side, GlyphAtlas::side, DXGI_FORMAT_R8_UNORM,
                                                           D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                                          L"TajsUI glyph atlas");
+                                                          L"TajsUI glyph atlas", graphics::MemorySubsystem::UserInterface);
             }
             // Include previously used rows because the current row can gain glyphs
             // without changing the occupied height of the page.
@@ -431,8 +431,9 @@ struct D3D12Compositor::Impl {
         auto&      vertex_upload = vertex_uploads[slot];
         if (vertex_upload.capacity < data.size()) {
             auto const capacity = std::bit_ceil(std::max<std::size_t>(64 * 1024, data.size()));
-            vertex_upload.buffer = graphics::create_buffer(device.native(), capacity, D3D12_HEAP_TYPE_UPLOAD,
-                                                           D3D12_RESOURCE_STATE_GENERIC_READ, L"TajsUI vertices");
+            vertex_upload.buffer =
+                graphics::create_buffer(device.native(), capacity, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                        L"TajsUI vertices", graphics::MemorySubsystem::UserInterface);
             vertex_upload.capacity = capacity;
         }
         constexpr D3D12_RANGE read_range{.Begin = 0ULL, .End = 0ULL};

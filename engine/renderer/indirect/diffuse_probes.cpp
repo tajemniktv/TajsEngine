@@ -42,20 +42,22 @@ bool DiffuseProbes::prepare(XMFLOAT3 const camera, float const spacing, float co
     auto& device = graphics_.native();
     if (probe_atlas_ == nullptr) {
         constexpr auto clear = color_clear(lighting_format, empty_background);
-        probe_atlas_ =
-            create_texture_2d(device, probe_atlas_width, probe_atlas_height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Camera diffuse probe cache");
+        probe_atlas_ = create_texture_2d(device, probe_atlas_width, probe_atlas_height, lighting_format,
+                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+                                         L"Camera diffuse probe cache", graphics::MemorySubsystem::IndirectLighting);
         device.CreateRenderTargetView(probe_atlas_.Get(), nullptr, rtvs_.cpu(probe_rtv));
         shader_view(device, *probe_atlas_.Get(), lighting_format, srvs_.cpu(probe_atlas_srv));
     }
     auto& slot = uploads_.at(graphics_.command_slot());
     if (slot.metadata == nullptr) {
-        slot.metadata = create_buffer(device, (probe_cell_count + 1U) * sizeof(ProbeStamp), D3D12_HEAP_TYPE_UPLOAD,
-                                      D3D12_RESOURCE_STATE_GENERIC_READ, L"Diffuse probe cell stamps");
+        slot.metadata =
+            create_buffer(device, (probe_cell_count + 1U) * sizeof(ProbeStamp), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                          L"Diffuse probe cell stamps", graphics::MemorySubsystem::IndirectLighting);
     }
     if (slot.requests == nullptr) {
-        slot.requests = create_buffer(device, probe_cells_per_volume * sizeof(ProbeUpdate), D3D12_HEAP_TYPE_UPLOAD,
-                                      D3D12_RESOURCE_STATE_GENERIC_READ, L"Diffuse probe update batch");
+        slot.requests =
+            create_buffer(device, probe_cells_per_volume * sizeof(ProbeUpdate), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                          L"Diffuse probe update batch", graphics::MemorySubsystem::IndirectLighting);
     }
     auto const metadata = updates_.metadata();
     auto const requests = updates_.requests();

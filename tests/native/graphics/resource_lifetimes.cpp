@@ -1,9 +1,11 @@
 #include "tests/support/graphics.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "tests/support/render_fixture.h"
 
+#include <array>
 #include <chrono>
 #include <exception>
 #include <future>
@@ -281,4 +283,126 @@ TEST(GraphicsResourceLifetimesGpu, Contracts) {
     bool warp = tajs::test::use_warp();
     auto validation = tajs::test::validation();
     run(tajs::test::shader_assets(), warp, validation);
+}
+
+TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
+    using namespace tajs;
+    using graphics::MemorySubsystem;
+    auto options = graphics::graphics_diagnostics_options();
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved;
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore{options};
+    options.resource_events = false;
+    options.gpu_timestamps = false;
+    graphics::configure_graphics_diagnostics(options);
+
+    graphics::Device                                          device(test::use_warp(), test::validation());
+    auto const                                                initial = device.gpu_memory_snapshot();
+    constexpr unsigned                                        count = 16U;
+    constexpr std::uint64_t                                   size = 4U * 1024U * 1024U;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, count> buffers;
+    std::array<ID3D12Resource*, count>                        resources{};
+    std::uint64_t                                             allocated = 0;
+    for (unsigned index = 0U; index < count; ++index) {
+        buffers[index] = graphics::create_buffer(device.native(), size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                                 L"GPU memory pressure test", MemorySubsystem::Geometry);
+        resources[index] = buffers[index].Get();
+        auto const desc = resources[index]->GetDesc();
+        auto const bytes = device.native().GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        ASSERT_GE(bytes, size);
+        ASSERT_NE(bytes, std::numeric_limits<std::uint64_t>::max());
+        allocated += bytes;
+    }
+
+    // A second engine owner of the same native D3D12 device must observe the same ledger.
+    {
+        graphics::Device second(test::use_warp(), test::validation());
+        auto const       sample = second.gpu_memory_snapshot();
+        EXPECT_EQ(sample.total.allocated_bytes, initial.total.allocated_bytes + allocated);
+    }
+
+    auto const peak = device.gpu_memory_snapshot();
+    auto const baseline = initial.subsystem(MemorySubsystem::Geometry);
+    auto const loaded = peak.subsystem(MemorySubsystem::Geometry);
+    EXPECT_EQ(loaded.live_allocations, baseline.live_allocations + count);
+    EXPECT_EQ(loaded.allocation_count, baseline.allocation_count + count);
+    EXPECT_EQ(loaded.allocated_bytes, baseline.allocated_bytes + allocated);
+    EXPECT_EQ(loaded.unmeasured_allocations, baseline.unmeasured_allocations);
+    EXPECT_GE(loaded.peak_allocated_bytes, loaded.allocated_bytes);
+    EXPECT_GE(peak.total.peak_allocated_bytes, peak.total.allocated_bytes);
+    EXPECT_EQ(peak.total.allocated_bytes, initial.total.allocated_bytes + allocated);
+    if (peak.local) {
+        EXPECT_GE(peak.local->peak_usage_bytes, peak.local->current.usage_bytes);
+        std::cout << "DXGI local bytes " << peak.local->current.usage_bytes << " of " << peak.local->current.budget_bytes
+                  << ", sampled peak " << peak.local->peak_usage_bytes << '\n';
+    }
+
+    run_with_gpu_held(device, [&] {
+        device.begin();
+        device.defer_release(resources);
+        device.submit(false);
+        buffers = {};
+        auto const queued = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Geometry);
+        EXPECT_EQ(queued.allocated_bytes, loaded.allocated_bytes);
+        EXPECT_EQ(queued.live_allocations, loaded.live_allocations);
+    });
+    device.wait_idle();
+    auto const retired = device.gpu_memory_snapshot();
+    EXPECT_EQ(retired.total.allocated_bytes, initial.total.allocated_bytes);
+    EXPECT_EQ(retired.total.live_allocations, initial.total.live_allocations);
+    EXPECT_EQ(retired.total.peak_allocated_bytes, peak.total.peak_allocated_bytes);
+    EXPECT_EQ(retired.subsystem(MemorySubsystem::Geometry).allocation_count, loaded.allocation_count);
+    if (peak.local && retired.local) {
+        EXPECT_GE(retired.local->peak_usage_bytes, peak.local->peak_usage_bytes);
+    }
+    std::cout << "Pressure added " << loaded.live_allocations - baseline.live_allocations << " committed allocations / " << allocated
+              << " bytes; retired bytes " << retired.total.allocated_bytes << '\n';
+}
+
+TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
+    using namespace tajs;
+    using graphics::MemorySubsystem;
+    auto const       opened = scene::open_scene(test::lab_level("NativeTextured.tscene"));
+    auto const       world = scene::extract_render_world(opened.document, opened.assets);
+    graphics::Device device(test::use_warp(), test::validation());
+    // Warm the device-owned timestamp readbacks before measuring scene ownership.
+    for (unsigned slot = 0; slot < graphics::CommandQueue::slot_count; ++slot) {
+        device.begin();
+        device.submit();
+    }
+    auto const    initial = device.gpu_memory_snapshot();
+    auto const    resources = std::make_shared<renderer::RenderResources>(device);
+    auto const    assets = test::shader_assets();
+    auto const    frame = renderer::FrameOptions{.ambient_occlusion = false, .gpu_frustum_culling = false};
+    std::uint64_t previous_peak = 0;
+    for (unsigned cycle = 0; cycle < 3U; ++cycle) {
+        {
+            renderer::Renderer viewer(device, assets, resources);
+            viewer.resize(128U + cycle * 64U, 96U + cycle * 48U);
+            auto const uploads = viewer.set_world(world, false);
+            ASSERT_GT(uploads.mesh_uploads, 0U);
+            ASSERT_GT(uploads.texture_uploads, 0U);
+            viewer.draw(world.camera, frame);
+            auto const loaded = device.gpu_memory_snapshot();
+            EXPECT_GT(loaded.subsystem(MemorySubsystem::Geometry).allocated_bytes, 0U);
+            EXPECT_GT(loaded.subsystem(MemorySubsystem::Materials).allocated_bytes, 0U);
+            EXPECT_GT(loaded.subsystem(MemorySubsystem::FrameTargets).allocated_bytes, 0U);
+            EXPECT_GT(loaded.subsystem(MemorySubsystem::Shadows).allocated_bytes, 0U);
+            EXPECT_GE(loaded.total.peak_allocated_bytes, previous_peak);
+            previous_peak = loaded.total.peak_allocated_bytes;
+            static_cast<void>(viewer.set_world({}, false));
+            device.wait_idle();
+        }
+        device.wait_idle();
+        resources->prune();
+        auto const closed = device.gpu_memory_snapshot();
+        EXPECT_EQ(closed.total.unmeasured_allocations, initial.total.unmeasured_allocations);
+        EXPECT_EQ(closed.total.allocated_bytes - closed.subsystem(MemorySubsystem::Upload).allocated_bytes, initial.total.allocated_bytes);
+        EXPECT_EQ(closed.total.live_allocations - closed.subsystem(MemorySubsystem::Upload).live_allocations,
+                  initial.total.live_allocations);
+        EXPECT_GE(closed.total.peak_allocated_bytes, previous_peak);
+        std::cout << "Scene cycle " << cycle + 1U << " closed at " << closed.total.allocated_bytes << " committed bytes, peak "
+                  << closed.total.peak_allocated_bytes << '\n';
+    }
 }

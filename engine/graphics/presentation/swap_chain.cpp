@@ -149,7 +149,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE SwapChain::begin_frame_generation_ui(ID3D12GraphicsC
     if (!frame_generation_ui_) {
         D3D12_CLEAR_VALUE const clear{.Format = format_, .Color = {0, 0, 0, 0}};
         frame_generation_ui_ = create_texture_2d(device_, width_, height_, format_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable,
-                                                 &clear, L"FSR editor UI");
+                                                 &clear, L"FSR editor UI", graphics::MemorySubsystem::Presentation);
         device_.CreateRenderTargetView(frame_generation_ui_.Get(), nullptr, rtv);
     }
     Device::transition(commands, *frame_generation_ui_.Get(), readable, D3D12_RESOURCE_STATE_RENDER_TARGET);

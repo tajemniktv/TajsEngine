@@ -118,9 +118,9 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     auto& device = resources_->device();
     drag_revision_ = 0;
     if (auto* pixels = std::get_if<platform::RgbaImage>(&source)) {
-        auto const      product = assets::build_texture_product(*pixels, {.generate_mips = false});
-        auto const      upload = renderer::texture_product_upload(product, L"Asset document image");
-        auto            textures = graphics::upload_sampled_textures(device, std::span(&upload, 1U));
+        auto const product = assets::build_texture_product(*pixels, {.generate_mips = false});
+        auto const upload = renderer::texture_product_upload(product, L"Asset document image", graphics::MemorySubsystem::UserInterface);
+        auto       textures = graphics::upload_sampled_textures(device, std::span(&upload, 1U));
         ID3D12Resource* previous = image_.resource.Get();
         device.defer_release(std::span(&previous, 1U));
         image_ = std::move(textures.front());

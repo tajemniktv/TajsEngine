@@ -179,16 +179,39 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                        json_string(scaling.unavailable_reason), scaling.jitter_phases, scaling.frames, scaling.resets);
 }
 
+void write_memory_segment(std::ostream& out, std::optional<graphics::VideoMemorySample> const& sample) {
+    if (sample) {
+        out << std::format("{{\"usage_bytes\": {}, \"budget_bytes\": {}, \"sampled_peak_usage_bytes\": {}, \"headroom_bytes\": {}}}",
+                           sample->current.usage_bytes, sample->current.budget_bytes, sample->peak_usage_bytes, sample->headroom_bytes());
+    } else {
+        out << "null";
+    }
+}
+
+void write_allocations(std::ostream& out, graphics::ResourceMemoryStats const& stats) {
+    out << std::format("{{\"live_allocations\": {}, \"allocation_count\": {}, \"allocated_bytes\": {}, \"peak_allocated_bytes\": {}, "
+                       "\"unmeasured_allocations\": {}}}",
+                       stats.live_allocations, stats.allocation_count, stats.allocated_bytes, stats.peak_allocated_bytes,
+                       stats.unmeasured_allocations);
+}
+
 void write_scene(std::ostream& out, const SceneReport& report) {
     const auto& uploads = report.uploads;
     out << std::format("    {{\"path\": {}, \"resident_meshes\": {}, \"entities\": {},\n", json_path(report.path), uploads.meshes_in_use,
                        report.entities);
     out << "     \"local_memory\": ";
-    if (const auto& memory = report.local_memory) {
-        out << std::format("{{\"usage_bytes\": {}, \"budget_bytes\": {}}}", memory->usage_bytes, memory->budget_bytes);
-    } else {
-        out << "null";
+    write_memory_segment(out, report.gpu_memory.local);
+    out << ",\n     \"nonlocal_memory\": ";
+    write_memory_segment(out, report.gpu_memory.nonlocal);
+    out << ",\n     \"gpu_committed_resources\": {\"total\": ";
+    write_allocations(out, report.gpu_memory.total);
+    out << ",\n      \"subsystems\": {\n";
+    for (std::size_t index = 0; index < report.gpu_memory.subsystems.size(); ++index) {
+        out << std::format("       {}: ", json_string(graphics::memory_subsystem_names[index]));
+        write_allocations(out, report.gpu_memory.subsystems[index]);
+        out << (index + 1 == report.gpu_memory.subsystems.size() ? "\n" : ",\n");
     }
+    out << "      }}";
     out << std::format(",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
                        "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {}}},\n",
                        uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,

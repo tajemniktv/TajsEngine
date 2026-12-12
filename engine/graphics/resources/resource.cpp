@@ -7,10 +7,10 @@
 #include <stdexcept>
 
 namespace tajs::graphics {
-namespace {
-Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
-                                                        D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
-                                                        wchar_t const* name, char const* operation) {
+Microsoft::WRL::ComPtr<ID3D12Resource> create_committed_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
+                                                                 D3D12_HEAP_TYPE const heap, D3D12_RESOURCE_STATES const state,
+                                                                 D3D12_CLEAR_VALUE const* clear, wchar_t const* name,
+                                                                 MemorySubsystem const subsystem, char const* operation) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.CreateCommitted", diagnostics::Category::Memory);
     D3D12_HEAP_PROPERTIES const            properties{.Type = heap,
                                                       .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -22,14 +22,12 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device& device, D3
     if (name != nullptr) {
         check(resource->SetName(name), "Name GPU resource");
     }
-    track_resource(device, *resource.Get(), desc, heap, name);
+    track_resource(device, *resource.Get(), desc, heap, name, subsystem);
     return resource;
 }
-} // namespace
-
 Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device& device, std::uint64_t const size, D3D12_HEAP_TYPE const heap,
                                                      D3D12_RESOURCE_STATES const state, wchar_t const* name,
-                                                     D3D12_RESOURCE_FLAGS const flags) {
+                                                     MemorySubsystem const subsystem, D3D12_RESOURCE_FLAGS const flags) {
     if (size == 0U) {
         throw std::invalid_argument("A GPU buffer must contain at least one byte.");
     }
@@ -52,13 +50,13 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device& device, std::
                                    .SampleDesc = {.Count = 1U, .Quality = 0U},
                                    .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                                    .Flags = flags};
-    return create_committed(device, desc, heap, state, nullptr, name, "Create GPU buffer");
+    return create_committed_resource(device, desc, heap, state, nullptr, name, subsystem, "Create GPU buffer");
 }
 
 Microsoft::WRL::ComPtr<ID3D12Resource> create_texture_2d(ID3D12Device& device, unsigned const width, unsigned const height,
                                                          DXGI_FORMAT const format, D3D12_RESOURCE_FLAGS const flags,
                                                          D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
-                                                         wchar_t const* name, unsigned const mip_levels) {
+                                                         wchar_t const* name, MemorySubsystem const subsystem, unsigned const mip_levels) {
     if (width == 0U || height == 0U || mip_levels == 0U || mip_levels > max_texture_mip_levels) {
         throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
     }
@@ -72,6 +70,6 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_texture_2d(ID3D12Device& device, u
                                    .SampleDesc = {.Count = 1U, .Quality = 0U},
                                    .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                                    .Flags = flags};
-    return create_committed(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, "Create 2D texture");
+    return create_committed_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem, "Create 2D texture");
 }
 } // namespace tajs::graphics

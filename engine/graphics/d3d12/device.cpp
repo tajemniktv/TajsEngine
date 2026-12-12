@@ -2,6 +2,7 @@
 #include "engine/core/log.h"
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <d3d12sdklayers.h>
@@ -197,6 +198,7 @@ Device::Device(bool const warp, ValidationMode const validation) {
     }
     check(D3D12CreateDevice(warp_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
           warp ? "Create WARP device" : "Create D3D12 device");
+    check(initialize_resource_accounting(*device_.Get()), "Initialize GPU memory accounting");
     if (warp) {
         warp_runtime_ = identify_warp(packaged_warp);
         core::log_format(core::LogLevel::Info, "d3d12", "WARP runtime: {}", warp_runtime_);
@@ -256,6 +258,10 @@ std::optional<VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT
                              .usage_bytes = info.CurrentUsage,
                              .available_for_reservation_bytes = info.AvailableForReservation,
                              .reserved_bytes = info.CurrentReservation};
+}
+
+GpuMemorySnapshot Device::gpu_memory_snapshot() const {
+    return sample_gpu_memory(native(), video_memory_budget(), video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL));
 }
 
 ID3D12GraphicsCommandList& Device::begin() try { return commands_->begin(); } catch (...) {
@@ -424,7 +430,8 @@ void Device::copy_to_back_buffer(SwapChain& surface, ID3D12Resource& source) {
 }
 
 ComPtr<ID3D12Resource> Device::upload(std::span<std::byte const> bytes) const {
-    auto resource = create_buffer(native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"CPU staging");
+    auto resource = create_buffer(native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"CPU staging",
+                                  graphics::MemorySubsystem::Upload);
     constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
     void*                 mapped = nullptr;
     check(resource->Map(0U, &no_read, &mapped), "Map upload buffer");
@@ -443,13 +450,14 @@ ComPtr<ID3D12Resource> Device::stage_upload(std::uint64_t const bytes) {
     auto&                   pooled = staging_[command_slot()];
     ComPtr<ID3D12Resource>  resource;
     if (bytes > max_pooled_bytes) {
-        resource = create_buffer(native(), bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"Large upload staging");
+        resource = create_buffer(native(), bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"Large upload staging",
+                                 graphics::MemorySubsystem::Upload);
         ++staging_stats_.transient_allocations;
     } else {
         if (auto const old_capacity = pooled != nullptr ? pooled->GetDesc().Width : 0U; bytes > old_capacity) {
             auto const capacity = std::bit_ceil(std::max<std::uint64_t>(bytes, 64U * 1024U));
-            pooled =
-                create_buffer(native(), capacity, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"Reusable upload staging");
+            pooled = create_buffer(native(), capacity, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                   L"Reusable upload staging", graphics::MemorySubsystem::Upload);
             staging_stats_.reusable_capacity_bytes += capacity - old_capacity;
             ++staging_stats_.reusable_allocations;
         } else {
@@ -515,8 +523,8 @@ TextureReadback Device::record_texture_readback(ID3D12Resource& image, D3D12_RES
     if (readback.rows_ != desc.Height || readback.row_bytes_ == 0U || readback.bytes_ == UINT64_MAX) {
         throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
     }
-    readback.buffer_ =
-        create_buffer(native(), readback.bytes_, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Texture readback");
+    readback.buffer_ = create_buffer(native(), readback.bytes_, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     L"Texture readback", graphics::MemorySubsystem::Readback);
     ID3D12Resource* const references[]{&image, readback.buffer_.Get()};
     retain_upload_targets(references);
     bool const transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;

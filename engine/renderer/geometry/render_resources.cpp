@@ -111,11 +111,16 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
 
     auto                               atlas = std::make_shared<PackedRayGeometry const>(meshes);
     constexpr auto                     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    graphics::StaticBufferUpload const uploads[] = {
-        {.bytes = std::as_bytes(atlas->triangles()), .final_state = sampled, .name = L"Shared ray geometry"},
-        {.bytes = std::as_bytes(atlas->nodes()), .final_state = sampled, .name = L"Shared ray mesh BLAS nodes"}};
-    auto buffers = graphics::upload_static_buffers(device_, uploads);
-    auto resident = std::make_shared<RenderRayGeometry const>(
+    graphics::StaticBufferUpload const uploads[] = {{.bytes = std::as_bytes(atlas->triangles()),
+                                                     .final_state = sampled,
+                                                     .name = L"Shared ray geometry",
+                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
+                                                    {.bytes = std::as_bytes(atlas->nodes()),
+                                                     .final_state = sampled,
+                                                     .name = L"Shared ray mesh BLAS nodes",
+                                                     .subsystem = graphics::MemorySubsystem::RayTracing}};
+    auto                               buffers = graphics::upload_static_buffers(device_, uploads);
+    auto                               resident = std::make_shared<RenderRayGeometry const>(
         RenderRayGeometry{.atlas = std::move(atlas), .triangles = std::move(buffers[0]), .nodes = std::move(buffers[1])});
     ray_geometry_.push_back(resident);
     return {.buffers = std::move(resident), .uploaded = true};
@@ -135,7 +140,7 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
     }
     auto atlas = std::make_shared<PackedVisibilityGeometry const>(meshes);
     auto buffer = graphics::create_buffer(device_.native(), atlas->bytes().size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                          L"Shared visibility geometry");
+                                          L"Shared visibility geometry", graphics::MemorySubsystem::Visibility);
     // A dedicated staging allocation is safe even when several views prepare new
     // atlases in one command list. The general staging arena is submission-scoped.
     auto            staging = device_.upload(atlas->bytes());

@@ -20,7 +20,8 @@ ShadowSystem::ShadowSystem(Device& graphics, graphics::DescriptorHeap const& dsv
     auto&                       device = graphics.native();
     constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
     shadow_ = create_texture_2d(device, shadow_size, shadow_size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Shadow depth / Shadow map");
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Shadow depth / Shadow map",
+                                graphics::MemorySubsystem::Shadows);
     constexpr D3D12_DEPTH_STENCIL_VIEW_DESC view{
         .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
     device.CreateDepthStencilView(shadow_.Get(), &view, dsvs_.cpu(0U));

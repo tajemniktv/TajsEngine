@@ -30,8 +30,8 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     std::vector<ID3D12Resource*> keep_alive;
     keep_alive.reserve(requests.size() + 1U);
     for (auto const& request : requests) {
-        buffers.push_back(
-            create_buffer(device.native(), request.bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, request.name));
+        buffers.push_back(create_buffer(device.native(), request.bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                        request.name, request.subsystem));
         keep_alive.push_back(buffers.back().Get());
     }
 

@@ -154,9 +154,9 @@ void check_capture_paths(const CaptureOptions& options, const std::filesystem::p
 void print_scene_report(std::wostream& out, const std::filesystem::path& source, const SceneReport& scene) {
     constexpr double mib = 1024.0 * 1024.0;
     out << source.filename().wstring() << L" | " << scene.uploads.meshes_in_use << L" resident meshes, " << scene.entities << L" entities";
-    if (scene.local_memory) {
-        out << std::format(L", local memory {:.1f}/{:.1f} MiB", static_cast<double>(scene.local_memory->usage_bytes) / mib,
-                           static_cast<double>(scene.local_memory->budget_bytes) / mib);
+    if (auto const& local = scene.gpu_memory.local) {
+        out << std::format(L", local memory {:.1f}/{:.1f} MiB", static_cast<double>(local->current.usage_bytes) / mib,
+                           static_cast<double>(local->current.budget_bytes) / mib);
     }
     out << L'\n';
     const auto& staging = scene.staging;
@@ -272,7 +272,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             .path = std::filesystem::absolute(level.path).lexically_normal(),
             .entities = opened.document.size(),
             .uploads = uploads,
-            .local_memory = graphics->video_memory_budget(),
+            .gpu_memory = graphics->gpu_memory_snapshot(),
             .staging = graphics->upload_staging_stats(),
         };
         if (progress && options.timings) {
@@ -287,6 +287,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
                 print_frame_report(*progress, captured, options.timings);
             }
         }
+        report.gpu_memory = graphics->gpu_memory_snapshot();
         batch.scenes.push_back(std::move(report));
     }
     return batch;

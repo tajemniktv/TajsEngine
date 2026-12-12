@@ -78,8 +78,8 @@ std::array const schema{
     field<&Settings::system_load>("system_load", "System load",
                                   "Samples whole-system CPU and selected-adapter utilization; these are not engine-only counters.",
                                   Group::Telemetry),
-    field<&Settings::gpu_memory>("gpu_memory", "GPU budget and usage",
-                                 "Samples DXGI local and nonlocal memory budget/usage when supported.", Group::Telemetry),
+    field<&Settings::gpu_memory>("gpu_memory", "GPU budget and usage", "Samples DXGI process memory and engine GPU allocation totals.",
+                                 Group::Telemetry),
     field<&Settings::adlx_telemetry>(
         "adlx_telemetry", "AMD ADLX sensors",
         "Starts read-only AMD sensor sampling when ADLX is available. It does not change clock or power policy.", Group::Telemetry),

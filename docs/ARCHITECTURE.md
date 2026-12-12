@@ -411,6 +411,17 @@ After resize the host must query the replacement preview. Retain resources
 referenced by already submitted work until the graphics fence completes,
 even if the view closes or the caller abandons an export.
 
+The graphics device accounts for engine-created committed buffers and textures
+by their owning subsystem. Live counts and D3D12 allocation sizes follow the
+resource's final native release, including references retained for queued
+submissions. The allocation peak is the highest tracked live total during the
+device's lifetime.
+
+DXGI reports process video-memory usage and budget by segment on adapter node 0.
+Its usage includes allocations outside the engine ledger, such as swap-chain
+buffers, GPU-visible descriptor heaps, vendor SDK resources and driver overhead.
+Its peak is the highest observed sample, measured at segment granularity.
+
 ### Capture and units
 
 Interactive views can accumulate continuously. A frozen export uses

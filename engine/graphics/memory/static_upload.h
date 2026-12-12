@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/graphics/memory/gpu_memory.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -14,6 +16,7 @@ struct StaticBufferUpload {
     std::span<std::byte const> bytes;
     D3D12_RESOURCE_STATES      final_state = D3D12_RESOURCE_STATE_COMMON;
     wchar_t const*             name = nullptr;
+    MemorySubsystem            subsystem = MemorySubsystem::General;
 };
 
 // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.

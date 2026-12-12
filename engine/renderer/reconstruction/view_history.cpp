@@ -194,7 +194,8 @@ void ViewHistory::ensure_path_history() {
     std::array<ComPtr<ID3D12Resource>, 2U> histories;
     for (unsigned index = 0U; index < histories.size(); ++index) {
         histories[index] = create_texture_2d(device, width_, height_, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Reference path history");
+                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Reference path history",
+                                             graphics::MemorySubsystem::Reconstruction);
         device.CreateRenderTargetView(histories[index].Get(), nullptr, rtvs_.cpu(path_target_rtv + index));
         shader_view(device, *histories[index].Get(), reference_format, srvs_.cpu(path_color_srv + index));
     }
@@ -229,10 +230,10 @@ void ViewHistory::ensure_temporal_history() {
     std::array<TemporalHistory, 2U> histories;
     for (unsigned index = 0U; index < histories.size(); ++index) {
         auto& history = histories[index];
-        history.color =
-            create_texture_2d(device, width_, height_, lighting_format, render_target, sampled, nullptr, L"Temporal scene-linear history");
+        history.color = create_texture_2d(device, width_, height_, lighting_format, render_target, sampled, nullptr,
+                                          L"Temporal scene-linear history", graphics::MemorySubsystem::Reconstruction);
         history.surface = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32B32A32_UINT, render_target, sampled, nullptr,
-                                            L"Temporal depth and entity history");
+                                            L"Temporal depth and entity history", graphics::MemorySubsystem::Reconstruction);
         device.CreateRenderTargetView(history.color.Get(), nullptr, rtvs_.cpu(temporal_target_rtv + index * 2U));
         device.CreateRenderTargetView(history.surface.Get(), nullptr, rtvs_.cpu(temporal_target_rtv + index * 2U + 1U));
         shader_view(device, *history.color.Get(), lighting_format, srvs_.cpu(temporal_color_srv + index));
@@ -249,7 +250,8 @@ void ViewHistory::prepare_denoise() {
     auto&                                  device = graphics_.native();
     for (unsigned index = 0U; index < targets.size(); ++index) {
         targets[index] = create_texture_2d(device, width_, height_, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, L"Display path denoising");
+                                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, L"Display path denoising",
+                                           graphics::MemorySubsystem::Reconstruction);
     }
     for (unsigned index = 0U; index < targets.size(); ++index) {
         device.CreateRenderTargetView(targets[index].Get(), nullptr, rtvs_.cpu(path_denoise_rtv + index));

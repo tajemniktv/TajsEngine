@@ -102,7 +102,7 @@ SampledTexture upload_hdr_texture(Device& device, LinearImage const& image, wcha
     auto const levels = static_cast<unsigned>(std::bit_width(std::max(image.width, image.height)));
     auto&      native = device.native();
     auto resource = create_texture_2d(native, image.width, image.height, format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
-                                      nullptr, name, levels);
+                                      nullptr, name, MemorySubsystem::Scene, levels);
     auto const                                                             description = resource->GetDesc();
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, max_texture_mip_levels> layouts{};
     UINT64                                                                 bytes = 0U;
@@ -157,7 +157,7 @@ SampledTexture upload_hdr_texture_mips(Device& device, std::span<LinearImage con
     unsigned const levels = static_cast<unsigned>(images.size());
     auto&          native = device.native();
     auto           resource = create_texture_2d(native, images[0].width, images[0].height, format, D3D12_RESOURCE_FLAG_NONE,
-                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, name, levels);
+                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, name, MemorySubsystem::Scene, levels);
     auto const     description = resource->GetDesc();
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, max_texture_mip_levels> layouts{};
     UINT64                                                                 bytes = 0;
@@ -202,7 +202,8 @@ LinearImage read_hdr_texture(Device& device, ID3D12Resource& resource, D3D12_RES
     LinearImage image{.width = layout.Footprint.Width,
                       .height = layout.Footprint.Height,
                       .pixels = std::vector<float>(row_samples * layout.Footprint.Height)};
-    auto const  readback = create_buffer(native, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Linear HDR readback");
+    auto const  readback = create_buffer(native, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Linear HDR readback",
+                                         MemorySubsystem::Readback);
 
     auto&      list = device.begin();
     bool const needs_transition = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;

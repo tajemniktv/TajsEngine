@@ -23,30 +23,40 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     constexpr auto              preview_clear = color_clear(PreviewTexture::format, preview_background);
     constexpr auto              occlusion_clear = color_clear(visibility_format, occlusion_background);
     constexpr auto              surface_clear = color_clear(scene_color_format, empty_background);
-    auto view_depth = create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                                        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Camera depth");
+    auto                        view_depth =
+        create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                          D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Camera depth", graphics::MemorySubsystem::FrameTargets);
     auto visibility = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility");
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility",
+                                        graphics::MemorySubsystem::FrameTargets);
     auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting");
+                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting",
+                                      graphics::MemorySubsystem::FrameTargets);
     auto preview = create_texture_2d(device, display_width, display_height, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                     PreviewTexture::state, &preview_clear, L"Display preview");
+                                     PreviewTexture::state, &preview_clear, L"Display preview", graphics::MemorySubsystem::FrameTargets);
     auto occlusion = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion");
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion",
+                                       graphics::MemorySubsystem::FrameTargets);
     auto normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"World normals and roughness");
+                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"World normals and roughness",
+                                     graphics::MemorySubsystem::FrameTargets);
     auto geometric_normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"Geometric normals");
+                                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"Geometric normals",
+                                               graphics::MemorySubsystem::FrameTargets);
     auto reflections = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Screen reflection hits");
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Screen reflection hits",
+                                         graphics::MemorySubsystem::FrameTargets);
     auto material_preview = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Material diagnostics");
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Material diagnostics",
+                                              graphics::MemorySubsystem::FrameTargets);
     constexpr auto motion_clear = color_clear(motion_format, empty_background);
     constexpr auto id_clear = color_clear(surface_id_format, empty_background);
     auto           motion = create_texture_2d(device, width, height, motion_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &motion_clear, L"Surface motion vectors");
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &motion_clear, L"Surface motion vectors",
+                                              graphics::MemorySubsystem::FrameTargets);
     auto           surface_id = create_texture_2d(device, width, height, surface_id_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &id_clear, L"Raster surface entity IDs");
+                                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &id_clear, L"Raster surface entity IDs",
+                                                  graphics::MemorySubsystem::FrameTargets);
     if (preview_ != nullptr) {
         // CPU-only RTVs/DSVs are copied during recording. Earlier command lists keep their
         // own shader-visible descriptor versions, plus these backing resources until the fence.
@@ -157,12 +167,12 @@ void FrameTargets::prepare_presentation() {
         return;
     constexpr auto clear = color_clear(PreviewTexture::format, empty_background);
     constexpr auto scene_clear = color_clear(PreviewTexture::format, preview_background);
-    auto           scene =
-        create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
-                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &scene_clear, L"Scene-only presentation");
-    auto overlay =
-        create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
-                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &clear, L"Premultiplied viewport overlays");
+    auto scene = create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
+                                   D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &scene_clear, L"Scene-only presentation",
+                                   graphics::MemorySubsystem::FrameTargets);
+    auto overlay = create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
+                                     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &clear,
+                                     L"Premultiplied viewport overlays", graphics::MemorySubsystem::FrameTargets);
     graphics_.native().CreateRenderTargetView(scene.Get(), nullptr, rtvs_.cpu(hudless_preview_rtv));
     graphics_.native().CreateRenderTargetView(overlay.Get(), nullptr, rtvs_.cpu(overlay_preview_rtv));
     hudless_preview_ = std::move(scene);
@@ -175,7 +185,8 @@ void FrameTargets::prepare_visibility() {
     }
     constexpr auto clear = color_clear(DXGI_FORMAT_R32G32_UINT, empty_background);
     auto buffer = create_texture_2d(graphics_.native(), width_, height_, DXGI_FORMAT_R32G32_UINT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Visibility primitive identity");
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Visibility primitive identity",
+                                    graphics::MemorySubsystem::FrameTargets);
     graphics_.native().CreateRenderTargetView(buffer.Get(), nullptr, rtvs_.cpu(visibility_buffer_rtv));
     shader_view(graphics_.native(), *buffer.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(visibility_buffer_srv));
     visibility_buffer_ = std::move(buffer);
@@ -192,15 +203,16 @@ void FrameTargets::prepare_primary() {
     constexpr auto uv_clear = color_clear(DXGI_FORMAT_R32G32B32A32_FLOAT, empty_background);
     constexpr auto coat_clear = color_clear(scene_color_format, empty_background);
     auto           material = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32_UINT, writable, sampled, &material_clear,
-                                                L"Primary material identity");
+                                                L"Primary material identity", graphics::MemorySubsystem::FrameTargets);
     auto           uv = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, sampled, &uv_clear,
-                                          L"Primary material coordinates");
-    auto coat = create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear, L"Primary coat normal");
+                                          L"Primary material coordinates", graphics::MemorySubsystem::FrameTargets);
+    auto coat = create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear, L"Primary coat normal",
+                                  graphics::MemorySubsystem::FrameTargets);
     device.CreateRenderTargetView(material.Get(), nullptr, rtvs_.cpu(primary_material_rtv));
     device.CreateRenderTargetView(uv.Get(), nullptr, rtvs_.cpu(primary_uv_rtv));
     device.CreateRenderTargetView(coat.Get(), nullptr, rtvs_.cpu(primary_coat_rtv));
-    auto vertex_modulation =
-        create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear, L"Primary vertex modulation");
+    auto vertex_modulation = create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear,
+                                               L"Primary vertex modulation", graphics::MemorySubsystem::FrameTargets);
     device.CreateRenderTargetView(vertex_modulation.Get(), nullptr, rtvs_.cpu(primary_vertex_modulation_rtv));
     shader_view(device, *vertex_modulation.Get(), scene_color_format, srvs_.cpu(primary_vertex_modulation_srv));
     shader_view(device, *material.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(primary_material_srv));
@@ -226,20 +238,22 @@ void FrameTargets::prepare_composition(bool const view_layers, bool const refrac
     auto           blended_depth = blended_refraction_depth_;
     if (composed == nullptr) {
         composed = create_texture_2d(device, width_, height_, lighting_format, writable, sampled, nullptr,
-                                     L"Composited radiance and reactive coverage");
+                                     L"Composited radiance and reactive coverage", graphics::MemorySubsystem::FrameTargets);
     }
     if (view_layers && opaque == nullptr) {
-        opaque =
-            create_texture_2d(device, width_, height_, lighting_format, writable, sampled, nullptr, L"Opaque radiance before view layers");
+        opaque = create_texture_2d(device, width_, height_, lighting_format, writable, sampled, nullptr,
+                                   L"Opaque radiance before view layers", graphics::MemorySubsystem::FrameTargets);
     }
     constexpr D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
     if (refractive_layers && layer_depth == nullptr) {
         layer_depth = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                                        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Nearest refractive view-layer depth");
+                                        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Nearest refractive view-layer depth",
+                                        graphics::MemorySubsystem::FrameTargets);
     }
     if (blended_refraction && blended_depth == nullptr) {
         blended_depth = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                                          D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Blended refractive section depth");
+                                          D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Blended refractive section depth",
+                                          graphics::MemorySubsystem::FrameTargets);
     }
     device.CreateRenderTargetView(composed.Get(), nullptr, rtvs_.cpu(composited_radiance_rtv));
     shader_view(device, *composed.Get(), lighting_format, srvs_.cpu(composited_radiance_srv));

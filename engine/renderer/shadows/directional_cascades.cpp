@@ -1,7 +1,6 @@
 #include "engine/renderer/shadows/directional_cascades.h"
 
 #include "engine/graphics/resources/resource.h"
-#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
 
@@ -115,7 +114,7 @@ DirectionalCascades::DirectionalCascades(Device& graphics, graphics::DescriptorH
     auto& device = graphics_.native();
     for (auto& buffer : metadata_) {
         buffer = graphics::create_buffer(device, sizeof(plan_), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                         L"Directional cascade metadata");
+                                         L"Directional cascade metadata", graphics::MemorySubsystem::Shadows);
     }
     write_depth_view();
     structured_view(device, metadata_.front().Get(), directional_cascade_count, sizeof(DirectionalCascade),
@@ -126,28 +125,20 @@ void DirectionalCascades::allocate() {
     if (depth_) {
         return;
     }
-    auto&                                  device = graphics_.native();
-    constexpr D3D12_HEAP_PROPERTIES        heap{.Type = D3D12_HEAP_TYPE_DEFAULT,
-                                                .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-                                                .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
-                                                .CreationNodeMask = 1U,
-                                                .VisibleNodeMask = 1U};
-    constexpr D3D12_RESOURCE_DESC          desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                                                .Alignment = 0,
-                                                .Width = directional_cascade_extent,
-                                                .Height = directional_cascade_extent,
-                                                .DepthOrArraySize = directional_cascade_count,
-                                                .MipLevels = 1,
-                                                .Format = DXGI_FORMAT_R32_TYPELESS,
-                                                .SampleDesc = {.Count = 1, .Quality = 0},
-                                                .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-                                                .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL};
-    constexpr D3D12_CLEAR_VALUE            clear{.Format = depth_format, .DepthStencil = {.Depth = 1, .Stencil = 0}};
-    Microsoft::WRL::ComPtr<ID3D12Resource> depth;
-    check(device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, readable, &clear, IID_PPV_ARGS(&depth)),
-          "Create directional cascade array");
-    check(depth->SetName(L"Directional cascades"), "Name directional cascade array");
-    graphics::track_resource(device, *depth.Get(), desc, heap.Type, L"Directional cascades");
+    auto&                         device = graphics_.native();
+    constexpr D3D12_RESOURCE_DESC desc{.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                       .Alignment = 0,
+                                       .Width = directional_cascade_extent,
+                                       .Height = directional_cascade_extent,
+                                       .DepthOrArraySize = directional_cascade_count,
+                                       .MipLevels = 1,
+                                       .Format = DXGI_FORMAT_R32_TYPELESS,
+                                       .SampleDesc = {.Count = 1, .Quality = 0},
+                                       .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL};
+    constexpr D3D12_CLEAR_VALUE   clear{.Format = depth_format, .DepthStencil = {.Depth = 1, .Stencil = 0}};
+    auto depth = graphics::create_committed_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Directional cascades",
+                                                     graphics::MemorySubsystem::Shadows, "Create directional cascade array");
     graphics::DescriptorHeap views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, directional_cascade_count);
     for (unsigned index = 0; index < directional_cascade_count; ++index) {
         D3D12_DEPTH_STENCIL_VIEW_DESC const view{.Format = depth_format,

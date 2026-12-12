@@ -235,7 +235,8 @@ void FsrUpscaler::create_targets() {
     auto make = [&](DXGI_FORMAT const format, wchar_t const* name, bool const display = false) {
         return graphics::create_texture_2d(device_.native(), display ? status_.display_width : status_.render_width,
                                            display ? status_.display_height : status_.render_height, format,
-                                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, display ? pixel : sampled, nullptr, name);
+                                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, display ? pixel : sampled, nullptr, name,
+                                           graphics::MemorySubsystem::Reconstruction);
     };
     auto            output = make(DXGI_FORMAT_R16G16B16A16_FLOAT, L"FSR reconstructed scene", true);
     auto            motion = make(DXGI_FORMAT_R32G32_FLOAT, L"FSR motion vectors");

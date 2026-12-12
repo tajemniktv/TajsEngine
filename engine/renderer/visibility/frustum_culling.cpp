@@ -200,10 +200,12 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
         if (resized) {
             auto&          native = device_.native();
             constexpr auto allow_compute_write = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            next_instances = graphics::create_buffer(native, stream_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                                     L"Camera visible instances", allow_compute_write);
+            next_instances =
+                graphics::create_buffer(native, stream_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                        L"Camera visible instances", graphics::MemorySubsystem::Visibility, allow_compute_write);
             next_arguments = graphics::create_buffer(native, std::uint64_t{batch_count} * argument_stride, D3D12_HEAP_TYPE_DEFAULT,
-                                                     D3D12_RESOURCE_STATE_COMMON, L"Camera indexed indirect draws", allow_compute_write);
+                                                     D3D12_RESOURCE_STATE_COMMON, L"Camera indexed indirect draws",
+                                                     graphics::MemorySubsystem::Visibility, allow_compute_write);
         }
     }
     return {.bounds = std::move(next_bounds),
@@ -270,7 +272,7 @@ std::vector<unsigned> FrustumCulling::capture_counts() {
     }
     auto const bytes = static_cast<std::uint64_t>(batch_count_) * argument_stride;
     auto       readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                  L"Camera indirect instance count diagnostics");
+                                                  L"Camera indirect instance count diagnostics", graphics::MemorySubsystem::Diagnostics);
     auto&      list = device_.begin();
     Device::transition(list, *draw_arguments_.Get(), indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list.CopyBufferRegion(readback.Get(), 0U, draw_arguments_.Get(), 0U, bytes);

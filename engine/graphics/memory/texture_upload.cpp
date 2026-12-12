@@ -85,7 +85,7 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
         auto const& base = request.mips.front();
         auto const  levels = static_cast<unsigned>(request.mips.size());
         auto        resource = create_texture_2d(device.native(), base.width, base.height, format, D3D12_RESOURCE_FLAG_NONE,
-                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, levels);
+                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, request.subsystem, levels);
         auto&       layout = staged.emplace_back();
         auto const  desc = resource->GetDesc();
         std::array<UINT, max_texture_mip_levels>   rows{};

@@ -119,6 +119,9 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
   Reproduce with the same Scene, camera, size and settings before comparing captures.
+- **GPU memory** — Open the Memory page in Diagnostics or collect a capture report.
+  See [View and device lifetime](ARCHITECTURE.md#view-and-device-lifetime) for
+  coverage and peak semantics.
 
 ## Capture and compare
 

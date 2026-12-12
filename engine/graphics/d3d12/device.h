@@ -3,6 +3,7 @@
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/presentation/swap_chain.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/memory/gpu_memory.h"
 
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -28,13 +29,6 @@ template <std::size_t Value> consteval UINT d3d_uint() {
     static_assert(Value <= std::numeric_limits<UINT>::max());
     return static_cast<UINT>(Value);
 }
-
-struct VideoMemoryBudget {
-    std::uint64_t budget_bytes;
-    std::uint64_t usage_bytes;
-    std::uint64_t available_for_reservation_bytes;
-    std::uint64_t reserved_bytes;
-};
 
 struct UploadStagingStats {
     std::uint64_t staged_bytes = 0;
@@ -102,6 +96,7 @@ public:
     [[nodiscard]] std::string_view warp_runtime() const { return warp_runtime_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
+    [[nodiscard]] GpuMemorySnapshot gpu_memory_snapshot() const;
     ID3D12GraphicsCommandList& begin();
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();

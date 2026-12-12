@@ -432,9 +432,10 @@ Renderer::~Renderer() {
 Renderer::FrameSlot::FrameSlot(Device& device)
     : timestamps(std::make_shared<graphics::GpuTimestamps>(device, static_cast<unsigned>(Stage::Count))),
       constants(graphics::create_buffer(device.native(), frame_buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                        L"Frame constants")),
+                                        L"Frame constants", graphics::MemorySubsystem::FrameTargets)),
       preview_constants(graphics::create_buffer(device.native(), frame_buffer_bytes, D3D12_HEAP_TYPE_UPLOAD,
-                                                D3D12_RESOURCE_STATE_GENERIC_READ, L"Display and overlay constants")) {}
+                                                D3D12_RESOURCE_STATE_GENERIC_READ, L"Display and overlay constants",
+                                                graphics::MemorySubsystem::FrameTargets)) {}
 
 void Renderer::collect_diagnostics() {
     graphics_.collect_diagnostics();

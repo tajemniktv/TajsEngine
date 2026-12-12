@@ -36,7 +36,7 @@ constexpr auto        preview_format = renderer::PreviewTexture::format;
 
 ComPtr<ID3D12Resource> preview_texture_target(graphics::Device& device) {
     return graphics::create_texture_2d(device.native(), extent, extent, preview_format, D3D12_RESOURCE_FLAG_NONE,
-                                       D3D12_RESOURCE_STATE_COPY_DEST, nullptr, L"Asset preview");
+                                       D3D12_RESOURCE_STATE_COPY_DEST, nullptr, L"Asset preview", graphics::MemorySubsystem::UserInterface);
 }
 
 ComPtr<ID3D12Resource> upload(graphics::Device& device, ID3D12GraphicsCommandList& list, platform::RgbaImage const& image) {

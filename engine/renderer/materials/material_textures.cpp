@@ -171,11 +171,13 @@ std::size_t RenderMaterialBindingKeyHash::operator()(RenderMaterialBindingKey co
     return result;
 }
 
-graphics::SampledTextureUpload texture_product_upload(assets::TextureProduct const& product, wchar_t const* name) {
+graphics::SampledTextureUpload texture_product_upload(assets::TextureProduct const& product, wchar_t const* name,
+                                                      graphics::MemorySubsystem const subsystem) {
     return {.format = product.float_pixels ? DXGI_FORMAT_R32G32B32A32_FLOAT : shader_format(product.settings),
             .mips = product.mips,
             .bytes = product.bytes,
-            .name = name};
+            .name = name,
+            .subsystem = subsystem};
 }
 
 std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding const& binding, TextureColorSpace const color_space) const {
@@ -347,7 +349,8 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         graphics::StaticBufferUpload const upload{.bytes = bytes,
                                                   .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
                                                                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                                  .name = L"Material texture bindings and UV transforms"};
+                                                  .name = L"Material texture bindings and UV transforms",
+                                                  .subsystem = graphics::MemorySubsystem::Materials};
         publication.binding_buffer = graphics::upload_static_buffers(device_, std::span(&upload, 1U)).front();
     }
     return publication;
