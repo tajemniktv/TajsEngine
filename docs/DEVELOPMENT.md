@@ -122,9 +122,10 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 ## Capture and compare
 
-Use the checked-in [rendering fixture](../tests/fixtures/rendering/README.md)
-so local Lab edits cannot change the input. The following commands use `$exe` from
-[Choose a build](#choose-a-build).
+Use the checked-in [rendering fixtures](../tests/fixtures/rendering/README.md)
+so local Lab edits cannot change the input. The Cornell, material and penumbra
+reference scenes have a native import and replay command in the fixture README.
+To capture the existing native Lab fixture directly, use `$exe` from [Choose a build](#choose-a-build).
 
 ```powershell
 $level = '.\tests\fixtures\rendering\Content\Levels\Cornell.tscene'
