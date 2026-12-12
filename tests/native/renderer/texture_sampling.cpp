@@ -22,6 +22,8 @@ using namespace tajs;
 using Microsoft::WRL::ComPtr;
 using Color = std::array<double, 4U>;
 using Vec2 = std::array<float, 2U>;
+constexpr unsigned texture_count = renderer::MaterialTextures::tier1_capacity;
+constexpr unsigned alternate_slot = texture_count - 1U;
 
 struct Probe {
     unsigned binding;
@@ -88,6 +90,20 @@ Fixture fixture() {
             }
         }
     }
+    // Rays in one wave can select unrelated textures. Keep some lanes on
+    // the same sampler and filter to isolate divergent resource indexing.
+    for (unsigned filter : {0U, 1U}) {
+        auto const first = static_cast<unsigned>(result.bindings.size());
+        for (auto slot : {0U, alternate_slot}) {
+            renderer::GpuTextureBinding binding{.texture = slot, .filtering = filter};
+            binding.uv_row0 = {1, 0, 0};
+            binding.uv_row1 = {0, 1, 0};
+            result.bindings.push_back(binding);
+        }
+        for (unsigned lane = 0; lane < 128U; ++lane) {
+            result.probes.push_back({first + lane % 2U, lane / 64U, {.19F, .57F}, {.1F, 0}, {0, .1F}});
+        }
+    }
     return result;
 }
 
@@ -122,6 +138,8 @@ Color level_sample(unsigned level, Vec2 uv, unsigned sampler, bool nearest) {
 }
 
 Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
+    if (binding.texture == alternate_slot)
+        return {0, 1, 1, 0};
     auto const transform = [&](Vec2 v, bool position) -> Vec2 {
         return {binding.uv_row0.x * v[0] + binding.uv_row0.y * v[1] + (position ? binding.uv_row0.z : 0.F),
                 binding.uv_row1.x * v[0] + binding.uv_row1.y * v[1] + (position ? binding.uv_row1.z : 0.F)};
@@ -145,16 +163,26 @@ Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
                 level - low);
 }
 
-void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data, bool direct) {
-    constexpr unsigned       texture_count = 93U;
+enum class Binding { Bounded, Extended, Direct };
+
+void verify(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data, Binding mode) {
+    auto const               direct = mode == Binding::Direct;
+    auto const               label = direct ? "Direct" : mode == Binding::Extended ? "Extended" : "Bounded";
+    auto const               shader = direct                      ? "TextureSampling-bindless.dxil"
+                                      : mode == Binding::Extended ? "TextureSampling-extended.dxil"
+                                                                  : "TextureSampling.dxil";
     graphics::DescriptorHeap views(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, texture_count + 1U,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, L"Sampler regression views");
     graphics::DescriptorHeap samplers(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 9U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                                       L"Sampler regression address modes");
-    graphics::SampledTextureUpload request{DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Checker and authored mip colors"};
-    auto                           textures = graphics::upload_sampled_textures(device, std::span(&request, 1U));
+    constexpr std::array     alternate_mips{core::TextureMip{1U, 1U, 4U, 1U, 0U}};
+    constexpr std::array<std::uint8_t, 4U> alternate{0, 255, 255, 0};
+    std::array const                       requests{
+        graphics::SampledTextureUpload{DXGI_FORMAT_R32G32B32A32_FLOAT, data.mips, data.bytes, L"Checker and authored mip colors"},
+        graphics::SampledTextureUpload{DXGI_FORMAT_R8G8B8A8_UNORM, alternate_mips, alternate, L"Alternate material"}};
+    auto textures = graphics::upload_sampled_textures(device, requests);
     for (unsigned index = 0U; index < texture_count; ++index) {
-        textures.front().write_srv(device.native(), views.cpu(index));
+        textures[index == alternate_slot ? 1U : 0U].write_srv(device.native(), views.cpu(index));
     }
     constexpr std::array modes{D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_MIRROR};
     for (unsigned index = 0U; index < 9U; ++index) {
@@ -206,8 +234,7 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
     graphics::check(
         device.native().CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
         "Create texture sampling root");
-    auto const pipeline =
-        tajs::test::compute_pipeline(device, *root.Get(), assets / (direct ? "TextureSampling-bindless.dxil" : "TextureSampling.dxil"));
+    auto const            pipeline = tajs::test::compute_pipeline(device, *root.Get(), assets / shader);
     auto&                 list = device.begin();
     ID3D12DescriptorHeap* heaps[]{views.native(), samplers.native()};
     list.SetDescriptorHeaps(2U, heaps);
@@ -236,26 +263,32 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
             auto const difference = std::abs(actual[c] - wanted[c]);
             maximum_error = std::max(maximum_error, difference);
             if (!std::isfinite(actual[c]) || difference > .004) {
-                throw std::runtime_error(std::format("{} texture sample {} channel {}, wrap {}, filtering {}: got {}, expected {}.",
-                                                     direct ? "Direct" : "Bounded", i, c, binding.sampler, binding.filtering, actual[c],
-                                                     wanted[c]));
+                throw std::runtime_error(std::format("{} texture sample {} channel {}, wrap {}, filtering {}: got {}, expected {}.", label,
+                                                     i, c, binding.sampler, binding.filtering, actual[c], wanted[c]));
             }
         }
     }
-    std::cout << (direct ? "Direct" : "Bounded") << " texture sampling: " << data.probes.size()
-              << " transformed-UV/wrap/min/mag/mip cases, maximum linear error " << maximum_error << '\n';
+    std::cout << label << " texture sampling: " << data.probes.size() << " transformed-UV/wrap/min/mag/mip cases, maximum linear error "
+              << maximum_error << '\n';
 }
 } // namespace
 
 TEST(RendererTextureSamplingGpu, BoundedDescriptors) {
     graphics::Device device(tajs::test::validation());
     auto const       data = fixture();
-    verify(device, tajs::test::shader_assets(), data, false);
+    verify(device, tajs::test::shader_assets(), data, Binding::Bounded);
+}
+
+TEST(RendererTextureSamplingGpu, ExtendedDescriptors) {
+    graphics::Device device(tajs::test::validation());
+    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2)
+        GTEST_SKIP() << "Extended descriptor tables require resource binding tier 2.";
+    verify(device, tajs::test::shader_assets(), fixture(), Binding::Extended);
 }
 
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
     graphics::Device device(tajs::test::validation());
     if (!device.capabilities().direct_heap_indexing)
         GTEST_SKIP() << "This adapter does not expose direct heap indexing.";
-    verify(device, tajs::test::shader_assets(), fixture(), true);
+    verify(device, tajs::test::shader_assets(), fixture(), Binding::Direct);
 }

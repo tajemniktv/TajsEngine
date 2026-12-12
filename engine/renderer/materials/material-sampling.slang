@@ -88,10 +88,13 @@ public float2 texture_uv(uint binding, float4 uv)
 float4 material_sample_level(GpuTextureBinding parameters, float2 uv, uint level, bool nearest)
 {
     Texture2D<float4> texture = material_texture_resource(parameters);
+    // Resolve the texture before branching. A conditional GetDimensions
+    // followed by SampleLevel loses the nonuniform descriptor flag in DXIL
+    // on descriptor tables. Adjacent rays can hit different materials.
+    uint width, height, levels;
+    texture.GetDimensions(level, width, height, levels);
     if (nearest)
     {
-        uint width, height, levels;
-        texture.GetDimensions(level, width, height, levels);
         const float2 size = float2(width, height);
         // A linear sample at a texel center is an exact nearest fetch. Keeping
         // address handling in the original sampler preserves Repeat/Clamp/Mirror.
