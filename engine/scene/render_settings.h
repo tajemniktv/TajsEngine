@@ -13,10 +13,10 @@ namespace tajs::scene {
 enum class PrimaryVisibility { Raster, VisibilityBuffer, SoftwareRay };
 enum class DescriptorBinding { Automatic, Bounded };
 enum class LightingTransport { Composable, Path };
-enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off };
+enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
 enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };
-enum class DiffuseIndirect { Environment, Probes, Off };
+enum class DiffuseIndirect { Environment, Probes, Off, ScreenSpace };
 enum class ReconstructionMethod { None, TemporalAA, Fsr };
 enum class FsrQuality : unsigned { NativeAA = 1, Quality, Balanced, Performance, UltraPerformance };
 enum class FsrFallback { None, TemporalAA };
@@ -28,12 +28,17 @@ struct RenderSettings {
     static constexpr float    max_ao_radius = 10;
     static constexpr float    min_ao_intensity = 0;
     static constexpr float    max_ao_intensity = 6;
+    static constexpr float    min_ssil_radius = 0.001F;
+    static constexpr float    max_ssil_radius = 100;
     static constexpr float    min_reflection_range = 0.001F;
     static constexpr float    max_reflection_range = 100;
     static constexpr float    min_reflection_strength = 0;
     static constexpr float    max_reflection_strength = 1;
     static constexpr float    min_shadow_filter_scale = 0.25F;
     static constexpr float    max_shadow_filter_scale = 4;
+    static constexpr float    min_hybrid_shadow_distance_m = 0.01F;
+    static constexpr float    max_hybrid_shadow_distance_m = 1000;
+    static constexpr float    default_hybrid_shadow_distance_m = 12;
     static constexpr unsigned default_path_samples = 32;
     static constexpr unsigned default_path_bounces = 3;
     static constexpr unsigned max_path_samples = 1U << 20;
@@ -61,11 +66,14 @@ struct RenderSettings {
     LightingTransport      lighting_transport = LightingTransport::Composable;
     ShadowMethod           shadow_method = ShadowMethod::Hard;
     float                  shadow_filter_scale = 1;
+    float                  hybrid_shadow_distance_m = default_hybrid_shadow_distance_m;
     bool                   ao_enabled = true;
     AmbientOcclusionMethod ao_method = AmbientOcclusionMethod::ScreenSpace;
     float                  ao_radius = 1.15F;
     float                  ao_intensity = 2.4F;
     DiffuseIndirect        diffuse_indirect = DiffuseIndirect::Environment;
+    float                  ssil_radius = 3;
+    float                  ssil_strength = 1;
     float                  probe_spacing = 1.25F;
     float                  probe_radius = 12;
     float                  probe_strength = 1;
@@ -85,6 +93,10 @@ struct RenderSettings {
     float                  fsr_sharpness = 0.2F;
     bool                   frame_generation = false;
     float                  exposure_ev = 0;
+    bool                   eye_adaptation = false;
+    float                  light_half_life_s = 0.25F;
+    float                  dark_half_life_s = 1.5F;
+    float                  low_light_desaturation = 0.75F;
     float                  camera_near_m = Camera::near_clip;
     float                  camera_far_m = Camera::far_clip;
 

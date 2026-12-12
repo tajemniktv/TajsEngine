@@ -15,7 +15,7 @@ cbuffer PrimaryLightingOptions : register(b1)
     uint show_probe_diffuse;
 };
 
-float4 ShadePrimary(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+LightingTargets ShadePrimaryScreenDiffuse(float4 position : SV_Position, float2 uv : TEXCOORD0)
 {
     const int2 pixel = int2(position.xy);
     PrimarySurface primary;
@@ -29,6 +29,11 @@ float4 ShadePrimary(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     surface.world = primary.hit.position;
     const float visibility = pass_input.Load(int3(pixel, 0)).r;
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(int3(pixel, 0)) : 1.0;
-    return float4(shade_surface(surface, primary_evaluated_material(primary), primary.material.geometric_normal,
-            visibility, openness, trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false), 1.0);
+    return shade_surface(surface, primary_evaluated_material(primary), primary.material.geometric_normal,
+            visibility, openness, trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);
+}
+
+float4 ShadePrimary(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return ShadePrimaryScreenDiffuse(position, uv).lighting;
 }

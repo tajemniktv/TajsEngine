@@ -31,12 +31,14 @@ struct FrameTargets {
         blended_refraction_depth_;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> visibility_buffer_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> screen_diffuse_response_;
     Microsoft::WRL::ComPtr<ID3D12Resource> hudless_preview_, overlay_preview_;
 
     bool resize(unsigned width, unsigned height, unsigned display_width = 0, unsigned display_height = 0);
     void prepare_presentation();
     void prepare_primary();
     void prepare_visibility();
+    void prepare_screen_diffuse();
     void prepare_composition(bool view_layers, bool refractive_layers, bool blended_refraction);
 };
 } // namespace tajs::renderer

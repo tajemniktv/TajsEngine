@@ -5,13 +5,13 @@ cbuffer Preview : register(b1)
 {
     uint preview_mode;
     float exposure_ev;
-    uint composite_reflections;
+    uint eye_adaptation;
     float camera_near;
     float camera_far;
-    float reflection_strength;
+    float low_light_desaturation;
 };
 
-Texture2D<float4> reflected_light : register(t1);
+StructuredBuffer<uint2> exposure_state : register(t1);
 Texture2D<uint2> surface_ids : register(t124);
 
 struct PreviewVertexOutput
@@ -85,10 +85,14 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
     {
         light *= value.a;
     }
-    else if (composite_reflections != 0)
+    else if (eye_adaptation != 0)
     {
-        const float4 reflection = reflected_light.Load(int3(int2(input.position.xy), 0));
-        light += reflection.rgb *(reflection.a * reflection_strength);
+        const float2 state = asfloat(exposure_state[0]);
+        const float luminance = dot(max(light, 0.0), float3(0.2126, 0.7152, 0.0722));
+        // Bright local sources can still stimulate color vision at night.
+        const float perceived = max(state.y, log2(max(luminance, 1e-6)) - 1.0);
+        const float night = 1.0 - smoothstep(log2(0.003), log2(3.0), perceived);
+        light = lerp(light, luminance.xxx, night * low_light_desaturation) * state.x;
     }
     return float4(display_rgb(light * exp2(exposure_ev)), 1);
 }

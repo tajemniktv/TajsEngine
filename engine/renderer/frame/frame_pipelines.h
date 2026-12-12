@@ -146,6 +146,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> ray_diagnostic_root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> path_counter_pipeline_, path_opaque_counter_pipeline_, path_thin_counter_pipeline_;
+    Pipeline screen_diffuse_lighting_pipeline_, screen_diffuse_primary_pipeline_, screen_diffuse_visibility_pipeline_,
+        screen_diffuse_composition_pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
         outline_pipeline_, overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_,
         material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, path_thin_pipeline_, hybrid_reflections_pipeline_,

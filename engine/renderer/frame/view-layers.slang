@@ -125,7 +125,7 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
     const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale,
             material_vertex_normal(input, front_face));
     float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
-            trace_shadows, filter_shadows, local_shadow_maps, 0u, true);
+            trace_shadows, filter_shadows, local_shadow_maps, 0u, true).lighting.rgb;
     if (material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)
     {
         radiance = apply_surface_atmosphere(radiance, input.position.xy, input.world);

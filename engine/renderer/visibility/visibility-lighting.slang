@@ -16,7 +16,7 @@ cbuffer VisibilityLightingOptions : register(b1)
     uint show_probe_diffuse;
 };
 
-float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target
+LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
 {
     RasterSurface input;
     SurfaceDerivatives derivatives;
@@ -32,6 +32,11 @@ float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target
     const int3 texel = int3(int2(pixel.xy), 0);
     const float visibility = pass_input.Load(texel).r;
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(texel) : 1.0;
-    return float4(shade_surface(input.surface, material, geometric_normal, visibility, openness,
-            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false), 1.0);
+    return shade_surface(input.surface, material, geometric_normal, visibility, openness,
+            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);
+}
+
+float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target
+{
+    return ShadeVisibilityScreenDiffuse(pixel).lighting;
 }

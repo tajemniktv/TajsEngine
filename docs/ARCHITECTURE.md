@@ -382,6 +382,14 @@ place. If pure software reflection rays are unavailable, the lighting view
 keeps its base estimate and the standalone reflection view reports the missing
 provider.
 
+Hybrid shadows use software visibility near the camera and filtered shadow
+maps at a distance. The last fifth of the configured range blends the two by
+view depth. Missing map coverage retains rays, and a view without a ray scene
+reports a filtered-map fallback. Screen-space diffuse lighting gathers the
+current frame's opaque diffuse response to direct lights and visible emission.
+It replaces the environment diffuse estimate in covered directions. Unseen
+surfaces cannot supply a bounce, and the result does not feed its own source.
+
 Path Lighting and Path Reference integrate transport using the authored
 materials, media and per-light shadow flags. The composable controls apply
 only to composable lighting. Path Lighting can use a raster first hit, and
@@ -401,6 +409,15 @@ generation inputs without an upscaler. Path accumulation, raw reference and
 diagnostic outputs bypass both. Integrating a temporal upscaler with paths
 would require matching jitter, motion, depth, exposure and reactive coverage
 to the current sample and resetting history when that mapping changes.
+
+Optional eye adaptation meters resolved Final lighting before overlays.
+Each view trims the darkest 5% and brightest 10% of a center-weighted log
+luminance histogram. A uniform 30 cd/m² field maps to middle gray before
+display compensation. Half-lives govern adaptation to light and shade, with
+a slower response and adjustable loss of color at low luminance. Camera cuts
+start a fresh meter. Motion preserves it. This display pass needs neither
+depth nor motion vectors and leaves scene-linear captures, accumulation,
+diagnostic views and Path Reference independent of the meter.
 
 ### View and device lifetime
 

@@ -110,8 +110,9 @@ Options parse_options(int argc, wchar_t** argv) {
         if (parse_diagnostics_option(flag, index, argc, argv, options)) {
             continue;
         }
-        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-scene" ||
-            flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
+        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--camera-route" ||
+            flag == L"--save-scene" || flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" ||
+            flag == L"--project") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
@@ -121,6 +122,8 @@ Options parse_options(int argc, wchar_t** argv) {
                 capture.capture_directory = argv[index];
             } else if (flag == L"--capture-report") {
                 capture.report_path = argv[index];
+            } else if (flag == L"--camera-route") {
+                capture.camera_route = argv[index];
             } else if (flag == L"--ui-script") {
                 options.ui_script = argv[index];
             } else if (flag == L"--import-asset") {
@@ -297,7 +300,7 @@ Options parse_options(int argc, wchar_t** argv) {
             } else {
                 auto const technique = std::ranges::find_if(techniques, [&](auto const& item) { return value == item.file_stem; });
                 if (technique == techniques.end()) {
-                    throw std::runtime_error("Expected hard, filtered, soft, or ray after --technique.");
+                    throw std::runtime_error("Expected hard, filtered, soft, ray, off or hybrid after --technique.");
                 }
                 capture.technique = static_cast<Technique>(technique - techniques.begin());
             }
@@ -324,9 +327,9 @@ Options parse_options(int argc, wchar_t** argv) {
 }
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
-    return capture.all_scenes || !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
-           capture.path_bounces || capture.technique || capture.output || capture.camera_entity || capture.width != 1280 ||
-           capture.height != 720;
+    return capture.all_scenes || !capture.report_path.empty() || !capture.camera_route.empty() || capture.linear_capture ||
+           capture.path_samples != 0 || capture.path_bounces || capture.technique || capture.output || capture.camera_entity ||
+           capture.width != 1280 || capture.height != 720;
 }
 
 void write_usage() {
@@ -346,6 +349,8 @@ void write_usage() {
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
+    std::cout << "Camera motion: --camera-route FILE.json --capture-report FILE --output lighting --technique NAME "
+                 "(one draw per [x_m,y_m,z_m,yaw_rad,pitch_rad] pose, final image only)\n";
     std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
     std::cout << "TajsEngine --list-properties\n";
     std::cout << "TajsEngine --open FILE.tproject --list-entities\n";

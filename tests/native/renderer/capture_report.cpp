@@ -12,6 +12,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -155,4 +156,46 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
     EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);
     EXPECT_TRUE(captured.at("stages").at("culling").at("milliseconds").is_null());
+}
+
+TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEndpoint) {
+    using namespace tajs;
+    test::TestDirectory temp;
+    auto const          route = temp.path() / "route.json";
+    std::ofstream(route) << "[[0,1.35,-5.9,0,0],[0,1.35,-5.9,0,0],[0.5,1.35,-5.8,-0.1,0]]";
+    auto const         report = capture::capture_batch({.input = test::lab_level("Cornell.tscene"),
+                                                        .capture_directory = temp.path(),
+                                                        .report_path = temp.path() / "capture.json",
+                                                        .warp = test::use_warp(),
+                                                        .linear_capture = true,
+                                                        .width = 64,
+                                                        .height = 36,
+                                                        .output = renderer::Output::Lighting,
+                                                        .technique = renderer::Technique::Hard,
+                                                        .camera_entity = {},
+                                                        .camera_route = route},
+                                                       test::shader_assets());
+    std::ostringstream stream;
+    capture::write_capture_report(stream, report);
+    auto const data = document_json::Json::parse(stream.str());
+    EXPECT_EQ(data.at("timing_scope"), "camera_route");
+    auto const& frames = data.at("scenes").at(0).at("captures");
+    ASSERT_EQ(frames.size(), 3U);
+    std::uint64_t previous = 0;
+    for (auto const& frame : frames) {
+        auto const& sample = frame.at("route_sample");
+        auto const  submission = sample.at("submission_id").get<std::uint64_t>();
+        EXPECT_GT(submission, previous);
+        previous = submission;
+        EXPECT_GE(sample.at("gpu_ms").get<double>(), 0.0);
+        EXPECT_GT(sample.at("draw_wait_ms").get<double>(), 0.0);
+        EXPECT_TRUE(frame.at("stages").at("lighting").at("executed").get<bool>());
+    }
+    EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
+    EXPECT_EQ(frames.at(2).at("camera").at("position_m").at(0), 0.5);
+    for (auto const* key : {"display", "linear"}) {
+        EXPECT_TRUE(frames.at(0).at("artifacts").at(key).is_null());
+        EXPECT_TRUE(frames.at(1).at("artifacts").at(key).is_null());
+        EXPECT_FALSE(frames.at(2).at("artifacts").at(key).is_null());
+    }
 }

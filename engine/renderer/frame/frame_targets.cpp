@@ -80,6 +80,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      view_layer_depth_.Get(),
                                      blended_refraction_depth_.Get(),
                                      visibility_buffer_.Get(),
+                                     screen_diffuse_response_.Get(),
                                      hudless_preview_.Get(),
                                      overlay_preview_.Get()};
         graphics_.defer_release(retired);
@@ -98,6 +99,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     opaque_radiance_.Reset();
     composited_radiance_.Reset();
     visibility_buffer_.Reset();
+    screen_diffuse_response_.Reset();
     hudless_preview_.Reset();
     overlay_preview_.Reset();
     primary_material_.Reset();
@@ -118,6 +120,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     null_primary.Format = scene_color_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_coat_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_vertex_modulation_srv));
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(screen_diffuse_response_srv));
     null_primary.Format = lighting_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
@@ -190,6 +193,20 @@ void FrameTargets::prepare_visibility() {
     graphics_.native().CreateRenderTargetView(buffer.Get(), nullptr, rtvs_.cpu(visibility_buffer_rtv));
     shader_view(graphics_.native(), *buffer.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(visibility_buffer_srv));
     visibility_buffer_ = std::move(buffer);
+}
+
+void FrameTargets::prepare_screen_diffuse() {
+    if (screen_diffuse_response_) {
+        return;
+    }
+    constexpr auto clear = color_clear(scene_color_format, empty_background);
+    auto&          device = graphics_.native();
+    auto response = create_texture_2d(device, width_, height_, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Screen-space diffuse receiver response",
+                                      graphics::MemorySubsystem::FrameTargets);
+    device.CreateRenderTargetView(response.Get(), nullptr, rtvs_.cpu(screen_diffuse_response_rtv));
+    shader_view(device, *response.Get(), scene_color_format, srvs_.cpu(screen_diffuse_response_srv));
+    screen_diffuse_response_ = std::move(response);
 }
 
 void FrameTargets::prepare_primary() {

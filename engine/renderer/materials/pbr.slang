@@ -612,14 +612,22 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
     return lobes;
 }
 
-public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing)
+public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing, out float3 diffuse)
 {
     if (surface.hair)
     {
+        diffuse = 0.0;
         return fiber_evaluate(pbr_fiber_context(surface, view), pbr_surface_local(surface, outgoing)).response;
     }
     const PbrLobes lobes = pbr_evaluate_lobes(surface, view, outgoing);
+    diffuse = lobes.diffuse;
     return lobes.diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
+}
+
+public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing)
+{
+    float3 diffuse;
+    return pbr_evaluate(surface, view, outgoing, diffuse);
 }
 
 // TajsGodot's inherited Lazarov split-sum fit. A finite-width environment

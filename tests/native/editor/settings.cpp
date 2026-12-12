@@ -156,6 +156,8 @@ void check_render() {
                scene::render_setting_is_default(settings, index_of("ao_radius_m")),
            "Reset restores the shipped value and clears the reset affordance.");
 
+    scene::edit_render_setting(settings, "shadow_method", "hybrid");
+    scene::edit_render_setting(settings, "hybrid_shadow_distance_m", "725 cm");
     scene::edit_render_setting(settings, "ao_method", "ray_traced");
     scene::edit_render_setting(settings, "ao_enabled", "false");
     expect(!settings.ao_enabled && settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
@@ -171,6 +173,8 @@ void check_render() {
     auto const reopened = scene::decode_render_settings(scene::encode_render_settings(settings));
     expect(reopened == settings, "Concrete path, retained method and scheduling values must round-trip exactly.");
     auto const frame = renderer::frame_options(reopened);
+    expect(frame.technique == renderer::Technique::Hybrid && frame.hybrid_shadow_distance_m == 7.25F,
+           "Hybrid shadows must preserve view depth in meters across a settings round trip.");
     expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
                frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
                frame.probe_updates_per_frame == 17,
@@ -238,6 +242,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"fsr_quality", "off"},
         std::pair{"fsr_fallback", "fsr"},
         std::pair{"descriptor_binding", "bindless"},
+        std::pair{"hybrid_shadow_distance_m", "0 m"},
+        std::pair{"hybrid_shadow_distance_m", "1001 m"},
         std::pair{"fsr_sharpness", "-0.01"},
         std::pair{"fsr_sharpness", "1.01"},
         std::pair{"fsr_sharpness", "nan"},

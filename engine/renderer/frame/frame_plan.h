@@ -63,6 +63,8 @@ enum class FrameProduct : std::uint32_t {
     OcclusionVisibleInstances = 1U << 26,
     UpscaledRadiance = 1U << 27,
     PresentationGuides = 1U << 28,
+    ScreenDiffuseInputs = 1U << 29,
+    ExposureState = 1U << 30,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -89,6 +91,7 @@ enum class FrameProvider {
     HybridReflections,
     RasterMaterial,
     EnvironmentDiffuse,
+    ScreenSpaceDiffuse,
     DiffuseProbes,
     SoftwarePath,
     SoftwarePrimary,
@@ -98,7 +101,8 @@ enum class FrameProvider {
     VisibilityLighting,
     UnoccludedLights,
     DiffuseIndirectOff,
-    RayTracedReflections
+    RayTracedReflections,
+    HybridShadows
 };
 
 enum class FrameFallback {

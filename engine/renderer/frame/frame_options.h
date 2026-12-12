@@ -11,7 +11,13 @@
 namespace tajs::renderer {
 enum class FrameExecution { Wait, Queued };
 
-enum class Technique { Hard, Filtered, Soft, RayTraced, Off };
+enum class Technique { Hard, Filtered, Soft, RayTraced, Off, Hybrid };
+
+[[nodiscard]] constexpr bool traces_shadows(Technique technique) {
+    return technique == Technique::RayTraced || technique == Technique::Hybrid;
+}
+
+[[nodiscard]] constexpr bool maps_shadows(Technique technique) { return technique != Technique::Off && technique != Technique::RayTraced; }
 
 enum class Output {
     ShadowMap,
@@ -51,6 +57,7 @@ enum class Stage : unsigned {
     Reconstruction,
     Upscaling,
     PresentationInputs,
+    EyeAdaptation,
     Preview,
     Count
 };
@@ -80,6 +87,7 @@ inline constexpr std::array stages{
     StageInfo{"temporal", L"Temporal resolve"},
     StageInfo{"upscaling", L"FSR upscaling"},
     StageInfo{"presentation_inputs", L"Frame generation inputs"},
+    StageInfo{"eye_adaptation", L"Eye adaptation"},
     StageInfo{"preview", L"Display preview"},
 };
 static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
@@ -94,11 +102,16 @@ struct FrameOptions {
     bool                     ray_reflections = false;
     bool                     temporal_antialiasing = false;
     float                    exposure_ev = 0;
+    bool                     eye_adaptation = false;
+    float                    light_half_life_s = 0.25F;
+    float                    dark_half_life_s = 1.5F;
+    float                    low_light_desaturation = 0.75F;
     float                    ao_radius = 1.15F;
     float                    ao_intensity = 2.4F;
     float                    reflection_range = 28;
     float                    reflection_strength = 0.35F;
     float                    shadow_filter_scale = 1;
+    float                    hybrid_shadow_distance_m = scene::RenderSettings::default_hybrid_shadow_distance_m;
     bool                     gpu_frustum_culling = true;
     bool                     gpu_occlusion_culling = false;
     bool                     visibility_buffer = false;
@@ -109,6 +122,9 @@ struct FrameOptions {
     bool                     reference_denoise = false;
     bool                     diffuse_probes = false;
     bool                     diffuse_indirect_off = false;
+    bool                     screen_space_diffuse = false;
+    float                    ssil_radius = 3;
+    float                    ssil_strength = 1;
     float                    probe_spacing = 1.25F;
     float                    probe_radius = 12.0F;
     float                    probe_strength = 1.0F;
@@ -120,6 +136,11 @@ struct FrameOptions {
     bool                     frame_generation = false;
     scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic;
 };
+
+// Hybrid resolves both providers at the same reconstructed primary surface.
+[[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {
+    return options.software_primary || options.technique == Technique::Hybrid;
+}
 
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};
 
@@ -169,7 +190,8 @@ inline constexpr std::array techniques{
     ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
     ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
     ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"},
-    ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr}};
+    ShadowTechnique{.label = L"Shadows off", .file_stem = L"off", .shader_file = nullptr},
+    ShadowTechnique{.label = L"Hybrid shadows", .file_stem = L"hybrid", .shader_file = nullptr}};
 
 struct PassOutput {
     wchar_t const* label;

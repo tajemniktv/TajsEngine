@@ -40,6 +40,8 @@ Provider shadow_provider(Technique const technique) {
             return Provider::ContactHardeningShadows;
         case Technique::RayTraced:
             return Provider::RayTracedShadows;
+        case Technique::Hybrid:
+            return Provider::HybridShadows;
         case Technique::Off:
             return Provider::UnoccludedLights;
     }
@@ -130,11 +132,18 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     }
 
     if (needs.visibility) {
-        if (requested.technique == Technique::RayTraced && !ray_ready) {
-            plan.effective.technique = Technique::Hard;
-            plan.visibility = fallback(Provider::RayTracedShadows, Provider::HardShadows);
+        if (traces_shadows(requested.technique) && !ray_ready) {
+            plan.effective.technique = requested.technique == Technique::Hybrid ? Technique::Filtered : Technique::Hard;
+            plan.visibility = fallback(shadow_provider(requested.technique), shadow_provider(plan.effective.technique));
         } else {
             plan.visibility = unchanged(shadow_provider(requested.technique));
+        }
+        if (plan.effective.technique == Technique::Hybrid) {
+            using Limits = scene::RenderSettings;
+            auto const distance = requested.hybrid_shadow_distance_m;
+            plan.effective.hybrid_shadow_distance_m =
+                std::isfinite(distance) ? std::clamp(distance, Limits::min_hybrid_shadow_distance_m, Limits::max_hybrid_shadow_distance_m)
+                                        : Limits::default_hybrid_shadow_distance_m;
         }
     }
     if (needs.occlusion) {
@@ -163,6 +172,9 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
             plan.diffuse = {
                 .requested = Provider::DiffuseProbes, .effective = fallback_diffuse, .fallback = FrameFallback::InvalidProbeGrid};
         }
+    } else if (needs.lighting && requested.output == Output::Lighting && requested.screen_space_diffuse &&
+               !requested.diffuse_indirect_off) {
+        plan.diffuse = unchanged(Provider::ScreenSpaceDiffuse);
     } else if (needs.lighting) {
         plan.diffuse = unchanged(requested.diffuse_indirect_off ? Provider::DiffuseIndirectOff : Provider::EnvironmentDiffuse);
     }
@@ -172,6 +184,7 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.hybrid_reflections = plan.reflections.effective == Provider::HybridReflections;
     plan.effective.ray_reflections = plan.reflections.effective == Provider::RayTracedReflections;
     plan.effective.diffuse_probes = needs.lighting && plan.uses_probes;
+    plan.effective.screen_space_diffuse = plan.diffuse.effective == Provider::ScreenSpaceDiffuse;
 }
 
 void describe_output(FramePlan& plan, FrameAvailability const& availability) {
@@ -293,16 +306,17 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     if (local_maps) {
         inputs = inputs | Product::LocalShadows;
     }
-    if (plan.effective.technique == Technique::RayTraced) {
+    if (traces_shadows(plan.effective.technique)) {
         inputs = inputs | Product::RayScene;
     }
-    schedule(plan, Stage::Lighting, inputs, Product::Lighting);
+    schedule(plan, Stage::Lighting, inputs,
+             Product::Lighting | (plan.effective.screen_space_diffuse ? Product::ScreenDiffuseInputs : Product::None));
 }
 } // namespace
 
 bool frame_needs_ray_scene(FrameOptions requested) {
     return frame_uses_path_transport(requested) || (requested.software_primary && requested.output != Output::ShadowMap) ||
-           uses_probes(requested) || (uses_visibility(requested) && requested.technique == Technique::RayTraced) ||
+           uses_probes(requested) || (uses_visibility(requested) && traces_shadows(requested.technique)) ||
            (uses_occlusion(requested) && requested.ray_ambient_occlusion) ||
            (uses_reflections(requested) && (requested.hybrid_reflections || requested.ray_reflections));
 }
@@ -361,8 +375,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     };
     choose_providers(plan, needs, availability, ray_ready);
     plan.composite_radiance = !plan.path_transport && output == Output::Lighting &&
-                              (plan.composite_reflections || plan.effective.temporal_antialiasing || plan.effective.fsr_quality != 0U ||
-                               plan.effective.frame_generation || availability.has_view_layers);
+                              (plan.composite_reflections || plan.effective.screen_space_diffuse || plan.effective.temporal_antialiasing ||
+                               plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
     describe_output(plan, availability);
     if (plan.path_transport && availability.has_medium_interfaces && availability.has_nontriangles) {
@@ -378,6 +392,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (needs.visibility && plan.visibility.effective == Provider::Unavailable) {
         plan.output_producer.effective = Provider::Unavailable;
     }
+    plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
     if (!plan.available()) {
         schedule(plan, Stage::Preview, Product::None, Product::DisplayImage);
         return plan;
@@ -390,8 +405,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
-    bool const raster_visibility =
-        needs.visibility && plan.effective.technique != Technique::RayTraced && plan.effective.technique != Technique::Off;
+    bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
+    bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
     bool const directional_map = output == Output::ShadowMap || raster_visibility;
     bool const local_maps = needs.lighting && raster_visibility && availability.has_local_shadow_views;
     schedule_shadows(plan, availability, directional_map, local_maps);
@@ -417,11 +432,12 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                      (plan.shared_surfaces ? Product::SurfaceMaterial : Product::None));
     }
     if (needs.visibility) {
-        auto const source = plan.effective.technique == Technique::Off ? Product::None
-                            : raster_visibility
-                                ? (plan.effective.software_primary ? Product::GeometricNormals | Product::SurfaceNormals : geometry) |
-                                      Product::DirectionalShadow
-                                : Product::RayScene | Product::GeometricNormals;
+        auto source = ray_visibility ? Product::RayScene | Product::GeometricNormals : Product::None;
+        if (raster_visibility) {
+            auto const receivers =
+                uses_primary_visibility_pass(plan.effective) ? Product::GeometricNormals | Product::SurfaceNormals : geometry;
+            source = source | Product::DirectionalShadow | receivers;
+        }
         schedule(plan, Stage::Visibility, source == Product::None ? source : source | Product::CameraDepth, Product::Visibility);
     }
     if (needs.occlusion) {
@@ -462,13 +478,19 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         }
     }
     if (plan.composite_radiance) {
-        auto const inputs = Product::Lighting | (plan.composite_reflections ? Product::Reflections : Product::None);
+        auto inputs = Product::Lighting | (plan.composite_reflections ? Product::Reflections : Product::None);
+        if (plan.effective.screen_space_diffuse) {
+            inputs = inputs | Product::ScreenDiffuseInputs | Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
+        }
         schedule(plan, Stage::Composition, inputs,
                  Product::CompositedRadiance | (availability.has_view_layers ? Product::OpaqueRadiance : Product::None));
         if (availability.has_view_layers) {
             auto layer_inputs = Product::OpaqueRadiance | Product::CameraDepth | Product::RasterScene;
-            if (plan.effective.technique != Technique::Off) {
-                layer_inputs = layer_inputs | (raster_visibility ? Product::DirectionalShadow : Product::RayScene);
+            if (raster_visibility) {
+                layer_inputs = layer_inputs | Product::DirectionalShadow;
+            }
+            if (ray_visibility) {
+                layer_inputs = layer_inputs | Product::RayScene;
             }
             if (local_maps) {
                 layer_inputs = layer_inputs | Product::LocalShadows;
@@ -492,7 +514,12 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         schedule(plan, Stage::PresentationInputs, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
                  Product::PresentationGuides);
     }
-    schedule(plan, Stage::Preview, plan.output_product, Product::DisplayImage);
+    auto preview_inputs = plan.output_product;
+    if (plan.effective.eye_adaptation) {
+        schedule(plan, Stage::EyeAdaptation, plan.output_product, Product::ExposureState);
+        preview_inputs = preview_inputs | Product::ExposureState;
+    }
+    schedule(plan, Stage::Preview, preview_inputs, Product::DisplayImage);
     return plan;
 }
 
@@ -502,8 +529,9 @@ void FramePlan::set_reference_cached(bool const cached) { set_cached(*this, Stag
 
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
-    bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::Soft;
+    bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::Soft || left.technique == Technique::Hybrid;
     return left.technique == right.technique && (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
+           (left.technique != Technique::Hybrid || left.hybrid_shadow_distance_m == right.hybrid_shadow_distance_m) &&
            left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
            left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
@@ -513,6 +541,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
             (left.hybrid_reflections == right.hybrid_reflections && left.ray_reflections == right.ray_reflections &&
              left.reflection_range == right.reflection_range && left.reflection_strength == right.reflection_strength)) &&
            left.diffuse_indirect_off == right.diffuse_indirect_off && left.diffuse_probes == right.diffuse_probes &&
+           left.screen_space_diffuse == right.screen_space_diffuse &&
+           (!left.screen_space_diffuse || (left.ssil_radius == right.ssil_radius && left.ssil_strength == right.ssil_strength)) &&
            (!left.diffuse_probes || (left.probe_spacing == right.probe_spacing && left.probe_radius == right.probe_radius &&
                                      left.probe_strength == right.probe_strength));
 }
@@ -531,6 +561,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Contact-hardening shadows";
         case Provider::RayTracedShadows:
             return L"Ray-traced shadows";
+        case Provider::HybridShadows:
+            return L"Hybrid shadows (near rays, far filtered maps)";
         case Provider::UnoccludedLights:
             return L"Shadows off";
         case Provider::VisibilityBufferSurfaces:
@@ -559,6 +591,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Raster material";
         case Provider::EnvironmentDiffuse:
             return L"Environment diffuse";
+        case Provider::ScreenSpaceDiffuse:
+            return L"Screen-space indirect diffuse";
         case Provider::DiffuseIndirectOff:
             return L"Diffuse indirect off";
         case Provider::DiffuseProbes:

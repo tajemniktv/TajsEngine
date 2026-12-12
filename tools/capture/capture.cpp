@@ -8,10 +8,14 @@
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/render_world.h"
+#include "thirdparty/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <ostream>
 #include <set>
@@ -127,6 +131,9 @@ void check_capture_paths(const CaptureOptions& options, const std::filesystem::p
         }
     };
     check_distinct(options.input);
+    if (!options.camera_route.empty()) {
+        check_distinct(options.camera_route);
+    }
     const auto frames = capture_frames(options, {});
     const auto file_less = [](const std::wstring& left, const std::wstring& right) {
         return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN;
@@ -181,14 +188,81 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
     out << L'\n';
 }
 
+using CameraPose = std::array<float, 5>;
+
+std::vector<CameraPose> read_route(CaptureOptions const& options) {
+    if (options.camera_route.empty()) {
+        return {};
+    }
+    if (options.report_path.empty() || options.all_scenes || !options.technique || options.output != Output::Lighting ||
+        options.path_samples != 0) {
+        throw std::invalid_argument("Camera routes require one Scene, --capture-report, --technique and --output lighting.");
+    }
+    try {
+        std::ifstream input(options.camera_route, std::ios::binary);
+        if (!input) {
+            throw std::invalid_argument("File could not be opened.");
+        }
+        auto const poses = nlohmann::json::parse(input);
+        if (!poses.is_array() || poses.empty() || poses.size() > 4096) {
+            throw std::invalid_argument("Expected an array of 1 to 4096 camera poses.");
+        }
+        std::vector<CameraPose> route;
+        route.reserve(poses.size());
+        for (auto const& pose : poses) {
+            if (!pose.is_array() || pose.size() != 5 ||
+                !std::ranges::all_of(pose, [](nlohmann::json const& v) { return v.is_number() && std::isfinite(v.get<float>()); })) {
+                throw std::invalid_argument(std::format("Expected [x_m,y_m,z_m,yaw_rad,pitch_rad] at pose {}.", route.size()));
+            }
+            route.push_back(pose.get<CameraPose>());
+        }
+        return route;
+    } catch (std::exception const& error) {
+        throw std::invalid_argument(std::format("Cannot read camera route '{}': {}", options.camera_route.string(), error.what()));
+    }
+}
+
+RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, FrameOptions const& frame) {
+    auto const begin = std::chrono::steady_clock::now();
+    renderer.draw(camera, frame, FrameExecution::Wait);
+    auto const elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin);
+    auto const completed = renderer.latest_completed_frame();
+    if (!completed || completed->frame_id != renderer.last_recorded_frame_id() || completed->status != diagnostics::Status::Valid ||
+        !completed->plan.available()) {
+        throw std::runtime_error("Camera route draw did not produce a completed lighting frame.");
+    }
+    auto const&           gpu = completed->gpu;
+    std::optional<double> gpu_ms;
+    // Measure the entire renderer interval, including gaps between executed passes.
+    if (gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U) {
+        gpu_ms = static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) * 1000.0 / static_cast<double>(gpu.frequency);
+    }
+    auto const& terrain = renderer.terrain_lods();
+    return {.frame_id = completed->frame_id,
+            .submission_id = completed->submission_id,
+            .settings_identity = completed->render_settings_identity,
+            .adapter_luid_low = completed->adapter_luid_low,
+            .adapter_luid_high = completed->adapter_luid_high,
+            .draw_wait_ms = elapsed.count(),
+            .cpu_record_ms = static_cast<double>(completed->record_end_ns - completed->record_begin_ns) / 1e6,
+            .gpu_ms = gpu_ms,
+            .terrain_chunks = terrain.chunks,
+            .terrain_triangles = terrain.rendered_triangles};
+}
+
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,
                           const std::filesystem::path& stem, const CaptureOptions& options) {
-    const bool        reference = frame_uses_path_transport(frame);
-    auto const        requested_rate = frame.reference_samples_per_frame;
-    CaptureRefinement refinement(frame);
-    do {
-        renderer.draw(camera, refinement.options());
-    } while (!refinement.complete(renderer));
+    const bool                 reference = frame_uses_path_transport(frame);
+    auto const                 requested_rate = frame.reference_samples_per_frame;
+    std::optional<RouteSample> sample;
+    if (!options.camera_route.empty()) {
+        sample = draw_route_frame(renderer, camera, frame);
+    } else {
+        CaptureRefinement refinement(frame);
+        do {
+            renderer.draw(camera, refinement.options());
+        } while (!refinement.complete(renderer));
+    }
 
     FrameReport report{
         .plan = renderer.frame_plan(),
@@ -199,7 +273,11 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         .camera = camera,
         .upscaling = renderer.upscaling_status(),
         .camera_entity = camera_entity,
+        .route_sample = sample,
     };
+    if (stem.empty()) {
+        return report;
+    }
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());
     if (has_linear_capture(options, frame.output)) {
@@ -241,12 +319,13 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     }
     if (levels.empty())
         throw std::invalid_argument("The project has no levels to capture.");
+    auto const route = read_route(options);
     check_capture_paths(options, destination, levels);
 
     std::optional<graphics::Device> graphics;
     std::optional<Renderer>         renderer;
     std::filesystem::create_directories(destination);
-    CaptureReport batch{.width = options.width, .height = options.height};
+    CaptureReport batch{.width = options.width, .height = options.height, .camera_route = !route.empty()};
     batch.scenes.reserve(levels.size());
     for (const auto& level : levels) {
         const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_scene(level.path);
@@ -262,9 +341,12 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         }
         auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr, nullptr,
                                                  {.entity = options.camera_entity, .clipping = opened.render_settings.camera_clipping()});
-        const auto camera = world.camera;
+        auto camera = world.camera;
         const auto camera_entity = world.camera_entity;
         const auto frames = capture_frames(options, opened.render_settings);
+        if (!route.empty() && (frames.size() != 1 || frame_uses_path_transport(frames.front()))) {
+            throw std::invalid_argument("Camera routes require composable lighting.");
+        }
         const auto uploads =
             renderer->set_world(std::move(world), options.publish_ray_scene && std::ranges::any_of(frames, frame_needs_ray_scene));
         renderer->reset_surface_history();
@@ -281,10 +363,27 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
 
         std::filesystem::create_directories(destination / level.artifact_name.parent_path());
         for (const auto& frame : frames) {
-            const auto& captured = report.captures.emplace_back(
-                capture_frame(*renderer, camera, camera_entity, frame, destination / artifact_stem(level.artifact_name, frame), options));
+            auto const count = route.empty() ? 1U : route.size();
+            report.captures.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!route.empty()) {
+                    if (i != 0 && route[i] != route[i - 1]) {
+                        renderer->camera_moved();
+                    }
+                    auto const [x, y, z, yaw, pitch] = route[i];
+                    camera.position = {x, y, z};
+                    camera.yaw = yaw;
+                    camera.pitch = pitch;
+                }
+                // Read back only after the final draw so captures don't interrupt the route.
+                std::filesystem::path stem;
+                if (i + 1 == count) {
+                    stem = destination / artifact_stem(level.artifact_name, frame);
+                }
+                report.captures.emplace_back(capture_frame(*renderer, camera, camera_entity, frame, stem, options));
+            }
             if (progress) {
-                print_frame_report(*progress, captured, options.timings);
+                print_frame_report(*progress, report.captures.back(), options.timings);
             }
         }
         report.gpu_memory = graphics->gpu_memory_snapshot();

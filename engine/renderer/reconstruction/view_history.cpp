@@ -171,12 +171,12 @@ void ViewHistory::finish_frame(XMFLOAT4X4 const& view_projection, FrameOptions c
     }
 }
 
-unsigned ViewHistory::preview_srv(bool const path, bool const accumulate) const {
+ViewHistory::Image ViewHistory::preview_image(bool const path, bool const accumulate) const {
     if (path) {
         auto const frame = accumulate || path_frames_ == 0U ? path_frames_ : path_frames_ - 1U;
-        return path_color_srv + frame % 2U;
+        return {path_color_srv + frame % 2U, path_history_[frame % 2U].Get()};
     }
-    return temporal_color_srv + temporal_frames_ % 2U;
+    return {temporal_color_srv + temporal_frames_ % 2U, temporal_history_[temporal_frames_ % 2U].color.Get()};
 }
 
 ID3D12Resource* ViewHistory::resolved_path() const { return path_frames_ != 0U ? path_history_[(path_frames_ - 1U) % 2U].Get() : nullptr; }
@@ -260,12 +260,15 @@ void ViewHistory::prepare_denoise() {
     path_denoise_ = std::move(targets);
 }
 
-unsigned ViewHistory::denoised_srv() const { return path_denoise_srv + (path_denoise_iterations - 1U) % 2U; }
+ViewHistory::Image ViewHistory::denoised_image() const {
+    constexpr unsigned index = (path_denoise_iterations - 1U) % 2U;
+    return {path_denoise_srv + index, path_denoise_[index].Get()};
+}
 
 void ViewHistory::record_denoise(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline, bool const accumulated) const {
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    auto           source = preview_srv(true, accumulated);
+    auto           source = preview_image(true, accumulated).srv;
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::Normals)));
     list.SetPipelineState(&pipeline);

@@ -594,7 +594,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     desc.RTVFormats[0] = visibility_format;
     for (unsigned index = 0U; index < techniques.size(); ++index) {
-        if (static_cast<Technique>(index) == Technique::Off) {
+        if (!techniques[index].shader_file) {
             continue;
         }
         auto const shader = material_shader(techniques[index].shader_file);
@@ -616,6 +616,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.pixel = lighting_ps;
     desc.RTVFormats[0] = lighting_format;
     create_geometry(desc, lighting_pipeline_, "Create lighting pipelines");
+    auto screen_diffuse = desc;
+    screen_diffuse.pixel = material_shader("ShadeScreenDiffuse.dxil");
+    screen_diffuse.NumRenderTargets = 3U;
+    screen_diffuse.RTVFormats[1] = lighting_format;
+    screen_diffuse.RTVFormats[2] = scene_color_format;
+    create_geometry(screen_diffuse, screen_diffuse_lighting_pipeline_, "Create screen-space diffuse lighting pipelines");
 
     auto layer_desc = desc;
     layer_desc.vertex = surface_vs;
@@ -660,6 +666,14 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(primary, primary_lighting_pipeline_, "Create primary surface lighting pipeline");
     primary.pixel = visibility_lighting_ps;
     create_pipeline(primary, visibility_lighting_pipeline_, "Create visibility lighting resolve pipeline");
+    screen_diffuse.vertex = preview_vs;
+    screen_diffuse.InputLayout = {};
+    screen_diffuse.DepthStencilState = primary.DepthStencilState;
+    screen_diffuse.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    screen_diffuse.pixel = material_shader("ShadePrimaryScreenDiffuse.dxil");
+    create_pipeline(screen_diffuse, screen_diffuse_primary_pipeline_, "Create primary screen-space diffuse lighting pipeline");
+    screen_diffuse.pixel = material_shader("ShadeVisibilityScreenDiffuse.dxil");
+    create_pipeline(screen_diffuse, screen_diffuse_visibility_pipeline_, "Create visibility screen-space diffuse lighting pipeline");
     primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
     primary.pixel = primary_visibility_ps;
@@ -686,6 +700,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
     desc.pixel = composition_ps;
     create_pipeline(desc, composition_pipeline_, "Create scene-linear composition pipeline");
+    desc.pixel = assets / "ComposeScreenDiffuse.dxil";
+    create_pipeline(desc, screen_diffuse_composition_pipeline_, "Create screen-space diffuse composition pipeline");
     desc.pixel = path_denoise_ps;
     create_pipeline(desc, path_denoise_pipeline_, "Create path display denoising pipeline");
     desc.pixel = path_ps;
@@ -841,22 +857,24 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
-        add(frame.software_primary ? primary_visibility_pipeline_ : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
+        add(uses_primary_visibility_pass(frame) ? primary_visibility_pipeline_
+                                                : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
     if (plan.pass(Stage::Occlusion).required)
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
     if (plan.pass(Stage::Probes).required)
         add(probe_pipeline_);
     if (plan.pass(Stage::Lighting).required) {
+        auto& raster = frame.screen_space_diffuse ? screen_diffuse_lighting_pipeline_ : lighting_pipeline_;
         if (frame.output != Output::ProbeDiffuse)
             add(sky_pipeline_);
         if (frame.software_primary) {
-            add(primary_lighting_pipeline_);
+            add(frame.screen_space_diffuse ? screen_diffuse_primary_pipeline_ : primary_lighting_pipeline_);
         } else if (frame.visibility_buffer) {
-            add(visibility_lighting_pipeline_);
+            add(frame.screen_space_diffuse ? screen_diffuse_visibility_pipeline_ : visibility_lighting_pipeline_);
             if (nontriangles.any())
-                add(lighting_pipeline_);
+                add(raster);
         } else {
-            add(lighting_pipeline_);
+            add(raster);
         }
     }
     if (plan.pass(Stage::Reflections).required)
@@ -871,7 +889,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Denoise).required)
         add(path_denoise_pipeline_);
     if (plan.pass(Stage::Composition).required)
-        add(composition_pipeline_);
+        add(frame.screen_space_diffuse ? screen_diffuse_composition_pipeline_ : composition_pipeline_);
     if (plan.pass(Stage::ViewLayers).required) {
         add(view_layer_pipeline_);
         if (refractive)

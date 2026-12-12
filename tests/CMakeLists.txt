@@ -79,6 +79,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp
+    native/renderer/screen_diffuse.cpp
     native/renderer/terrain_rendering.cpp
     native/renderer/texture_sampling.cpp
     native/renderer/textured_scene.cpp
@@ -139,7 +140,7 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_SOURC
 add_subdirectory(workflows)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
-    foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study)
+    foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study motion_benchmark)
         add_test(NAME python.${tool} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/${tool}.py")
         set_tests_properties(python.${tool} PROPERTIES LABELS "python;diagnostics;cpu;small" TIMEOUT 120)
     endforeach()

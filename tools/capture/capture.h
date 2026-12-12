@@ -32,18 +32,32 @@ struct CaptureOptions {
     std::optional<renderer::Output>    output;
     std::optional<renderer::Technique> technique;
     std::optional<scene::EntityId>     camera_entity;
+    std::filesystem::path              camera_route{};
+};
+
+struct RouteSample {
+    std::uint64_t         frame_id;
+    std::uint64_t         submission_id;
+    std::uint64_t         settings_identity;
+    std::uint32_t         adapter_luid_low, adapter_luid_high;
+    double                draw_wait_ms;
+    double                cpu_record_ms;
+    std::optional<double> gpu_ms;
+    unsigned              terrain_chunks;
+    std::uint64_t         terrain_triangles;
 };
 
 struct FrameReport {
-    renderer::FramePlan       plan;
-    renderer::PassTimings     timings;
-    std::optional<unsigned>   samples_per_pixel;
-    std::optional<float>      requested_path_samples_per_frame{};
-    std::filesystem::path     display;
-    std::filesystem::path     linear{};
-    scene::Camera             camera;
-    renderer::UpscalingStatus upscaling;
-    scene::EntityId           camera_entity = 0;
+    renderer::FramePlan        plan;
+    renderer::PassTimings      timings;
+    std::optional<unsigned>    samples_per_pixel;
+    std::optional<float>       requested_path_samples_per_frame{};
+    std::filesystem::path      display;
+    std::filesystem::path      linear{};
+    scene::Camera              camera;
+    renderer::UpscalingStatus  upscaling;
+    scene::EntityId            camera_entity = 0;
+    std::optional<RouteSample> route_sample{};
 };
 
 struct SceneReport {
@@ -59,6 +73,7 @@ struct CaptureReport {
     unsigned                 width;
     unsigned                 height;
     std::vector<SceneReport> scenes{};
+    bool                     camera_route = false;
 };
 
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress = nullptr);

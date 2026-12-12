@@ -49,6 +49,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "contact_hardening_shadows";
         case FrameProvider::RayTracedShadows:
             return "ray_traced_shadows";
+        case FrameProvider::HybridShadows:
+            return "hybrid_shadows";
         case FrameProvider::UnoccludedLights:
             return "unoccluded_lights";
         case FrameProvider::VisibilityBufferSurfaces:
@@ -79,6 +81,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "environment_diffuse";
         case FrameProvider::DiffuseIndirectOff:
             return "diffuse_indirect_off";
+        case FrameProvider::ScreenSpaceDiffuse:
+            return "screen_space_diffuse";
         case FrameProvider::DiffuseProbes:
             return "diffuse_probes";
         case FrameProvider::SoftwarePath:
@@ -131,10 +135,20 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     const auto  technique = plan.requested.technique;
     const auto  samples = report.samples_per_pixel;
     auto const& camera = report.camera;
+    out << "        {";
+    if (auto const& sample = report.route_sample) {
+        out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
+                           "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
+                           "\"terrain_chunks\": {}, \"terrain_triangles\": {}}},\n         ",
+                           sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
+                           sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
+                           sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+    }
     out << std::format(
-        "        {{\"output\": {}, \"technique\": {},\n"
+        "\"output\": {}, \"technique\": {},\n"
+        "         \"hybrid_shadow_distance_m\": {},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
-        "         \"exposure_ev\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
+        "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
         "         \"path_denoising\": {}, \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
@@ -147,8 +161,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"stages\": {{\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
+        plan.visibility.effective == FrameProvider::HybridShadows ? std::format("{}", plan.effective.hybrid_shadow_distance_m) : "null",
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
-        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
+        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise),
         plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
@@ -233,8 +248,8 @@ void write_scene(std::ostream& out, const SceneReport& report) {
 
 void write_capture_report(std::ostream& out, const CaptureReport& report) {
     out << std::format("{{\n  \"schema_version\": 1,\n  \"status\": \"success\",\n  \"resolution\": [{}, {}],\n"
-                       "  \"timing_scope\": \"final_frame\",\n  \"scenes\": [\n",
-                       report.width, report.height);
+                       "  \"timing_scope\": \"{}\",\n  \"scenes\": [\n",
+                       report.width, report.height, report.camera_route ? "camera_route" : "final_frame");
     for (std::size_t index = 0; index < report.scenes.size(); ++index) {
         write_scene(out, report.scenes[index]);
         out << (index + 1 == report.scenes.size() ? "\n" : ",\n");

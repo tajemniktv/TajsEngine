@@ -12,10 +12,21 @@ import shadows.local_shadow_maps;
 import transport.ray_query;
 import indirect.probe_grid;
 
-public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 geometric_normal,
+// Only screen-space diffuse variants export the two extra targets. The
+// ordinary entry points consume lighting alone, including ordered layers.
+public struct LightingTargets
+{
+    public float4 lighting : SV_Target0;
+    public float4 diffuse_source : SV_Target1;
+    public float4 diffuse_response : SV_Target2;
+};
+
+public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, float3 geometric_normal,
         float visibility, float openness, uint trace_local_shadows, uint filter_local_shadows,
         uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission)
 {
+    LightingTargets output = {};
+    output.lighting.a = 1.0;
     const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
@@ -24,10 +35,12 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     {
         if (show_probe_diffuse != 0u)
         {
-            return 0.0;
+            return output;
         }
         const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
-        return screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+        output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+        output.diffuse_source.rgb = radiance;
+        return output;
     }
     const bool diffuse_indirect = composable_diffuse_indirect_enabled();
     float3 ambient = material_environment(material.pbr, view, diffuse_indirect);
@@ -41,7 +54,8 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probes.value;
         if (show_probe_diffuse != 0u)
         {
-            return probe_diffuse;
+            output.lighting.rgb = probe_diffuse;
+            return output;
         }
         if (probes.coverage > 0.0)
         {
@@ -53,6 +67,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     LightIterator iterator = light_iterator(input.world);
     const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
+    const float ray_weight = shadow_ray_weight(input.world, trace_local_shadows);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
     const bool can_transmit = material.pbr.hair || material.pbr.diffuse_transmission > 0.0 ||
             any(pbr_scatter_albedo(material.pbr, true) > 0.0);
@@ -60,8 +75,10 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
     material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
-    float3 direct = pbr_evaluate(material.pbr, view,
-            direction_to_light.xyz) * primary_radiance * directional_visibility * primary_filter;
+    float3 primary_diffuse;
+    float3 direct = pbr_evaluate(material.pbr, view, direction_to_light.xyz,
+            primary_diffuse) * primary_radiance * directional_visibility * primary_filter;
+    float3 direct_diffuse = primary_diffuse * primary_radiance * directional_visibility * primary_filter;
     uint index;
     [loop] while (next_light(iterator, index))
     {
@@ -80,27 +97,46 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
             {
                 continue;
             }
-            const float3 response = pbr_evaluate(material.pbr, view, direction);
+            float3 diffuse;
+            const float3 response = pbr_evaluate(material.pbr, view, direction, diffuse);
             if (!any(response > 0.0))
             {
                 continue;
             }
-            const bool occluded = trace_local_shadows != 0u && light.shadows != 0u &&
-            ray_shadowed(input.world +(side * geometric_normal + direction) * bias,
-                    direction, 0.0, max(0.0, distance - 2.0 * bias));
-            if (!occluded)
+            float local_visibility = 1.0;
+            if (light.shadows != 0u)
             {
-                const float local_visibility = raster_local_shadows != 0u ?
-                raster_local_visibility(light, input.world, side * geometric_normal,
-                        filter_local_shadows) : 1.0;
+                bool covered = false;
+                if (raster_local_shadows != 0u && ray_weight < 1.0)
+                {
+                    local_visibility = raster_local_visibility(light, input.world, side * geometric_normal,
+                            filter_local_shadows, covered);
+                }
+                // A light without atlas space still needs full visibility coverage.
+                if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
+                {
+                    const bool occluded = ray_shadowed(input.world + (side * geometric_normal + direction) * bias,
+                            direction, 0.0, max(0.0, distance - 2.0 * bias));
+                    local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, covered ? ray_weight : 1.0);
+                }
+            }
+            if (local_visibility > 0.0)
+            {
                 const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr,
                         direction) : float3(1.0);
                 direct += response * incident * local_visibility * slab_filter;
+                direct_diffuse += diffuse * incident * local_visibility * slab_filter;
             }
         }
     }
     const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(
                     material.pbr.coat_normal, view));
     const float3 radiance = ambient * (material.ao * openness) + direct + material.emission * emission_weight;
-    return screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+    output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+    // Exclude view-dependent highlights, the environment, haze and previous
+    // bounces. The receiver's response also excludes specular and transmission.
+    output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
+    output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * (material.ao * openness);
+    output.diffuse_response.a = environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0;
+    return output;
 }

@@ -165,3 +165,71 @@ TEST(RendererMetricRenderingGpu, Contracts) {
     verify_metric_camera(renderer);
     verify_probes(renderer);
 }
+
+TEST(RendererMetricRenderingGpu, EyeAdaptation) {
+    graphics::Device   device(test::use_warp(), test::validation() == graphics::ValidationMode::Gpu);
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.environment.strength = 0;
+    world.lights.front().properties.intensity = 0;
+    auto panel = test::section(1);
+    test::set_scale(panel, {40, 40, 0.1F});
+    panel.material.emission = {30, 30, 30};
+    world.sections.push_back(panel);
+    test::publish(viewer, world, false);
+
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.technique = renderer::Technique::Off;
+    auto const display = [&] {
+        viewer.draw(world.camera, frame);
+        return viewer.capture();
+    };
+    auto const fixed = display();
+    auto const linear = viewer.capture_linear();
+    frame.eye_adaptation = true;
+    frame.dark_half_life_s = 60.F;
+    auto const adapted = display();
+    // At 30 cd/m², middle gray maps to sRGB(0.18 / 1.18), or 109 in UNORM8.
+    // Allow two levels for the fractional histogram and display quantization.
+    EXPECT_NEAR(adapted[center_rgba_offset], 109, 2);
+    EXPECT_GT(fixed[center_rgba_offset], 245);
+    EXPECT_EQ(viewer.capture_linear().pixels, linear.pixels);
+    frame.exposure_ev = 1;
+    EXPECT_NEAR(display()[center_rgba_offset], 141, 2);
+    frame.exposure_ev = 0;
+
+    // Camera motion and ordinary scene publication preserve the live meter.
+    world.sections.front().material.emission = {0.003F, 0, 0};
+    test::publish(viewer, world, true);
+    viewer.camera_moved();
+    EXPECT_LT(display()[center_rgba_offset], 2);
+    viewer.reset_surface_history();
+    frame.low_light_desaturation = 1.F;
+    auto const dim = display();
+    EXPECT_GT(dim[center_rgba_offset], 5);
+    EXPECT_EQ(dim[center_rgba_offset], dim[center_rgba_offset + 1]);
+    frame.low_light_desaturation = 0.F;
+    auto const colored = display();
+    EXPECT_GT(colored[center_rgba_offset], dim[center_rgba_offset]);
+    EXPECT_EQ(colored[center_rgba_offset + 1], 0);
+
+    // Temporal, denoised and cached path lighting must all meter the exact
+    // resolved image. The raw reference keeps its fixed exposure.
+    frame.temporal_antialiasing = true;
+    EXPECT_NEAR(display()[center_rgba_offset], colored[center_rgba_offset], 2);
+    frame.temporal_antialiasing = false;
+    frame.path_transport = true;
+    frame.reference_samples = 1;
+    frame.reference_bounces = 1;
+    frame.reference_denoise = true;
+    EXPECT_NEAR(display()[center_rgba_offset], colored[center_rgba_offset], 2);
+    frame.reference_denoise = false;
+    EXPECT_NEAR(display()[center_rgba_offset], colored[center_rgba_offset], 2);
+    EXPECT_FALSE(viewer.frame_plan().executes(renderer::Stage::Reference));
+    frame.output = renderer::Output::PathReference;
+    EXPECT_LT(display()[center_rgba_offset], colored[center_rgba_offset]);
+    EXPECT_FALSE(viewer.frame_plan().executes(renderer::Stage::EyeAdaptation));
+}

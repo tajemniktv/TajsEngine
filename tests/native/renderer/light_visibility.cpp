@@ -727,6 +727,75 @@ TEST(RendererLightVisibilityHardware, HeightfieldAndGlobalControls) {
     verify_clear_slope(renderer);
 }
 
+TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
+    using namespace renderer;
+    graphics::Device device(false, test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -4.5F};
+    world.camera.far_distance_m = 15.F;
+    auto receiver = test::section(1, assets::PrimitiveKind::Plane);
+    DirectX::XMStoreFloat4x4(&receiver.transform, DirectX::XMMatrixScaling(6, 1, 6) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
+    receiver.casts_shadows = false;
+    receiver.material.base_color = {.7F, .7F, .7F};
+    world.sections.push_back(receiver);
+    // At the center of the receiver a single shadow ray either hits or misses
+    // the translucent caster. Filtered maps instead average many coverage tests.
+    auto blocker = test::section(2, assets::PrimitiveKind::Plane);
+    DirectX::XMStoreFloat4x4(&blocker.transform, DirectX::XMMatrixScaling(1.5F, 1, 1.5F) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
+    test::set_translation(blocker, {1.5F, 0, -1});
+    blocker.material.double_sided = true;
+    blocker.material.alpha_blend = true;
+    blocker.material.opacity = .5F;
+    world.sections.push_back(blocker);
+
+    for (auto primary :
+         {scene::PrimaryVisibility::SoftwareRay, scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer}) {
+        SCOPED_TRACE(static_cast<int>(primary));
+        auto&      light = world.lights.front();
+        bool const sun = primary == scene::PrimaryVisibility::SoftwareRay;
+        light.kind = sun ? scene::LightKind::Directional : scene::LightKind::Point;
+        light.position = light.properties.direction = {3, 0, -2};
+        light.properties.intensity = sun ? 12.F : 150.F;
+        light.properties.range = 15.F;
+        light.properties.shadows = true;
+        test::publish(viewer, world, true);
+        FrameOptions frame{.ambient_occlusion = false};
+        frame.software_primary = primary == scene::PrimaryVisibility::SoftwareRay;
+        frame.visibility_buffer = primary == scene::PrimaryVisibility::VisibilityBuffer;
+        auto const capture = [&](Technique technique, float distance) {
+            frame.technique = technique;
+            frame.hybrid_shadow_distance_m = distance;
+            viewer.draw(world.camera, frame);
+            return viewer.capture_linear();
+        };
+        auto const ray = capture(Technique::RayTraced, 5.F);
+        auto const map = capture(Technique::Filtered, 5.F);
+        auto const near_field = capture(Technique::Hybrid, 6.F);
+        auto const midpoint = capture(Technique::Hybrid, 5.F);
+        auto const far_field = capture(Technique::Hybrid, 4.F);
+        ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::HybridShadows);
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Shadow));
+        unsigned distinct = 0;
+        for (unsigned y = height / 2 - 3; y <= height / 2 + 3; ++y) {
+            for (unsigned x = width / 2 - 3; x <= width / 2 + 3; ++x) {
+                auto const offset = (y * width + x) * 4U;
+                auto const a = ray.pixels[offset], b = map.pixels[offset];
+                distinct += std::abs(a - b) > .05F ? 1U : 0U;
+                // The receiver is at 90% of 5 m throughout this patch. Allow
+                // one visibility-mask quantization step for the directional blend.
+                auto const tolerance = (sun ? .004F : .0001F) * std::max({1.F, a, b});
+                EXPECT_NEAR(near_field.pixels[offset], a, tolerance);
+                EXPECT_NEAR(midpoint.pixels[offset], .5F * (a + b), tolerance);
+                EXPECT_NEAR(far_field.pixels[offset], b, tolerance);
+            }
+        }
+        EXPECT_GT(distinct, 8U);
+    }
+}
+
 TEST(RendererLightVisibilityGpu, DirectionalLightsPathReference) {
     renderer::FrameOptions frame;
     frame.output = renderer::Output::PathReference;

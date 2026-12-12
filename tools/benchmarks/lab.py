@@ -23,11 +23,13 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def capture(exe, scene, directory, size, common_flags, extra_flags, timeout):
+def capture(exe, scene, directory, size, common_flags, extra_flags, timeout, *, route=None):
     directory.mkdir()
     report_path = directory / "capture.json"
     command = [str(exe), "--open", str(scene), "--capture-dir", str(directory),
                "--capture-report", str(report_path), "--size", size, *common_flags, *extra_flags]
+    if route is not None:
+        command.extend(["--camera-route", str(route)])
     log = directory / "capture.log"
     started = time.perf_counter()
     try:
@@ -49,7 +51,12 @@ def capture(exe, scene, directory, size, common_flags, extra_flags, timeout):
         scene_report, = report["scenes"]
         if Path(scene_report["path"]).resolve() != scene.resolve():
             raise ValueError(f"Expected a report for {scene}.")
-        captured, = scene_report["captures"]
+        if route is None:
+            captured, = scene_report["captures"]
+        else:
+            if report["timing_scope"] != "camera_route" or not scene_report["captures"]:
+                raise ValueError("Expected per-pose timings for a camera route.")
+            captured = scene_report["captures"][-1]
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"Invalid capture report {report_path}: {error}") from error
     record = {

@@ -33,8 +33,12 @@ public:
     void record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     void prepare_denoise();
     void record_denoise(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline, bool accumulated) const;
-    [[nodiscard]] unsigned denoised_srv() const;
-    [[nodiscard]] unsigned preview_srv(bool path, bool accumulate) const;
+    struct Image {
+        unsigned        srv;
+        ID3D12Resource* resource;
+    };
+    [[nodiscard]] Image denoised_image() const;
+    [[nodiscard]] Image preview_image(bool path, bool accumulate) const;
     [[nodiscard]] ID3D12Resource* resolved_path() const;
     [[nodiscard]] ID3D12Resource* resolved_temporal() const;
 

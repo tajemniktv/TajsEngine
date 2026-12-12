@@ -116,6 +116,7 @@ add_library(tajs_engine STATIC
         renderer/geometry/render_scene.cpp
         renderer/geometry/terrain_lod.cpp
         renderer/materials/material_textures.cpp
+        renderer/postprocess/eye_adaptation.cpp
         renderer/reconstruction/view_history.cpp
         renderer/reconstruction/fsr_upscaler.cpp
         renderer/shadows/local_shadow_maps.cpp

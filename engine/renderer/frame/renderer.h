@@ -13,6 +13,7 @@
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
+#include "engine/renderer/postprocess/eye_adaptation.h"
 #include "engine/renderer/reconstruction/view_history.h"
 #include "engine/renderer/reconstruction/fsr_upscaler.h"
 #include "engine/renderer/shadows/shadow_system.h"
@@ -55,6 +56,7 @@ public:
     void retry_pipelines() {
         pipelines_.retry();
         depth_pyramid_.retry_pipelines();
+        eye_adaptation_.retry_pipelines();
         scene_.retry_culling_pipeline();
     }
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
@@ -169,6 +171,7 @@ private:
     DiffuseProbes                  probes_;
     ViewHistory                    history_;
     FsrUpscaler                    fsr_;
+    EyeAdaptation                  eye_adaptation_;
     DirectX::XMFLOAT4X4            previous_surface_view_{};
     bool                           previous_surface_valid_ = false;
     bool                           camera_culling_ = false;

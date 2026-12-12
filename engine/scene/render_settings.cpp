@@ -38,8 +38,9 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
-        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv};
-        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv, "Off"sv};
+        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv, "hybrid"sv};
+        static constexpr std::array labels{"Hard maps"sv,     "Filtered maps"sv, "Contact-hardening maps"sv,
+                                           "Software rays"sv, "Off"sv,           "Hybrid rays and maps"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
@@ -50,8 +51,8 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
-        static constexpr std::array names{"environment"sv, "probes"sv, "off"sv};
-        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv};
+        static constexpr std::array names{"environment"sv, "probes"sv, "off"sv, "screen_space"sv};
+        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv, "Screen space"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
         static constexpr std::array names{"none"sv, "taa"sv, "fsr"sv};
@@ -115,12 +116,21 @@ std::array const schema{
                                             "Rejects occluded camera draws against conservative current-frame depth.", Group::Geometry),
     field<&Settings::shadow_method>("shadow_method", "Shadow method",
                                     "Controls shadows for composable lighting. Off leaves all lights unoccluded.", Group::Shadows),
-    field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale", "Scales filtered and contact-hardening shadows.",
-                                          Group::Shadows, {},
+    field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale",
+                                          "Scales filtered, contact-hardening and hybrid directional maps.", Group::Shadows, {},
                                           core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
+    field<&Settings::hybrid_shadow_distance_m>(
+        "hybrid_shadow_distance_m", "Hybrid shadow distance",
+        "Blends near software rays into filtered maps over the last 20% of this view depth.", Group::Shadows, "m",
+        core::SettingRange{Settings::min_hybrid_shadow_distance_m, Settings::max_hybrid_shadow_distance_m}),
     field<&Settings::diffuse_indirect>("diffuse_indirect", "Diffuse indirect lighting",
-                                       "Controls diffuse light from the environment and probes in composable lighting.",
+                                       "Screen space bounces light from visible surfaces. Missing samples retain environment light.",
                                        Group::GlobalIllumination),
+    field<&Settings::ssil_radius>("ssil_radius_m", "Screen-space radius", "Maximum distance between a receiver and a visible source.",
+                                  Group::GlobalIllumination, "m", core::SettingRange{Settings::min_ssil_radius, Settings::max_ssil_radius}),
+    field<&Settings::ssil_strength>("ssil_strength", "Screen-space strength",
+                                    "Fraction of environment diffuse replaced by confident screen-space samples.",
+                                    Group::GlobalIllumination, {}, core::SettingRange{0, 1}),
     field<&Settings::probe_spacing>("probe_spacing_m", "Probe spacing", "Distance between adjacent diffuse probes.",
                                     Group::GlobalIllumination, "m",
                                     core::SettingRange{Settings::min_probe_spacing, Settings::max_probe_spacing}),
@@ -181,8 +191,20 @@ std::array const schema{
     field<&Settings::frame_generation>("frame_generation", "Frame generation",
                                        "Requires composable lighting, a perspective camera and supported presentation inputs.",
                                        Group::Presentation),
-    field<&Settings::exposure_ev>("exposure_ev", "Exposure", "Applies an exposure offset after scene-linear accumulation.", Group::Display,
-                                  "EV", core::SettingRange{Settings::min_exposure_ev, Settings::max_exposure_ev}),
+    field<&Settings::exposure_ev>("exposure_ev", "Exposure", "Adjusts display exposure in stops, including after eye adaptation.",
+                                  Group::Display, "EV", core::SettingRange{Settings::min_exposure_ev, Settings::max_exposure_ev}),
+    field<&Settings::eye_adaptation>("eye_adaptation", "Eye adaptation",
+                                     "Adjusts final lighting to the brightness of each view. Reference and diagnostic views stay fixed.",
+                                     Group::Display),
+    field<&Settings::light_half_life_s>("light_half_life_s", "Light adaptation half-life",
+                                        "Time to close half the exposure gap when entering brighter light.", Group::Display, "s",
+                                        core::SettingRange{0.01F, 60.F}),
+    field<&Settings::dark_half_life_s>("dark_half_life_s", "Dark adaptation half-life",
+                                       "Time to close half the gap in shade. Adaptation slows further in very dim light.", Group::Display,
+                                       "s", core::SettingRange{0.01F, 60.F}),
+    field<&Settings::low_light_desaturation>("low_light_desaturation", "Low-light desaturation",
+                                             "Color lost in dark areas after adaptation. Bright lights retain their color.", Group::Display,
+                                             {}, core::SettingRange{0, 1}),
     field<&Settings::descriptor_binding>(
         "descriptor_binding", "Descriptor binding",
         "Automatic uses supported direct heap indexing; bounded forces the bounded shader and binding path.", Group::Implementation),

@@ -57,8 +57,9 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
 }
 
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
-        uint filtered)
+        uint filtered, out bool covered)
 {
+    covered = false;
     if (light.shadow_slice == 0xffffffffu || light.kind > 2u)
     {
         return 1.0;
@@ -99,6 +100,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     {
         return 1.0;
     }
+    covered = true;
     const float3 ndc = biased_clip.xyz / biased_clip.w;
     const float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
     const int2 size = int2(width, height);

@@ -19,7 +19,7 @@ Surface ViewVertex(Vertex input)
     return instance_surface(input);
 }
 
-float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
+LightingTargets ShadeScreenDiffuse(Surface input, bool front_face : SV_IsFrontFace)
 {
     require_coverage(input, front_face);
     const int3 pixel = int3(int2(input.position.xy), 0);
@@ -27,6 +27,11 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
     const float3 geometric_normal = material_geometric_normal(input, front_face);
     const float visibility = pass_input.Load(pixel).r;
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(pixel).r : 1.0;
-    return float4(shade_surface(input, material, geometric_normal, visibility, openness,
-            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false), 1.0);
+    return shade_surface(input, material, geometric_normal, visibility, openness,
+            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);
+}
+
+float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
+{
+    return ShadeScreenDiffuse(input, front_face).lighting;
 }

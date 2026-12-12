@@ -76,6 +76,10 @@ std::uint64_t camera_identity(Camera const& camera) {
     return hash == 0 ? 1 : hash;
 }
 
+constexpr unsigned shadow_filter_mode(Technique technique) {
+    return technique == Technique::Soft ? 2U : technique == Technique::Filtered || technique == Technique::Hybrid ? 1U : 0U;
+}
+
 std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
     std::uint64_t hash = 14695981039346656037ULL;
     auto          mix = [&](auto value) {
@@ -100,11 +104,16 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_reflections);
         mix(o.temporal_antialiasing);
         mix(o.exposure_ev);
+        mix(o.eye_adaptation);
+        mix(o.light_half_life_s);
+        mix(o.dark_half_life_s);
+        mix(o.low_light_desaturation);
         mix(o.ao_radius);
         mix(o.ao_intensity);
         mix(o.reflection_range);
         mix(o.reflection_strength);
         mix(o.shadow_filter_scale);
+        mix(o.hybrid_shadow_distance_m);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.visibility_buffer);
@@ -115,6 +124,9 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.reference_denoise);
         mix(o.diffuse_probes);
         mix(o.diffuse_indirect_off);
+        mix(o.screen_space_diffuse);
+        mix(o.ssil_radius);
+        mix(o.ssil_strength);
         mix(o.probe_spacing);
         mix(o.probe_radius);
         mix(o.probe_strength);
@@ -174,6 +186,7 @@ struct FrameConstants {
     XMFLOAT4                      sky_night_controls;
     XMFLOAT4                      aerial_controls;
     XMFLOAT4                      height_fog_controls;
+    XMFLOAT4                      hybrid_shadow_controls;
 };
 
 static_assert(offsetof(FrameConstants, composable_controls) == 172U);
@@ -201,7 +214,8 @@ static_assert(offsetof(FrameConstants, sky_cloud_controls) == 768U);
 static_assert(offsetof(FrameConstants, sky_night_controls) == 784U);
 static_assert(offsetof(FrameConstants, aerial_controls) == 800U);
 static_assert(offsetof(FrameConstants, height_fog_controls) == 816U);
-static_assert(sizeof(FrameConstants) == 832U);
+static_assert(offsetof(FrameConstants, hybrid_shadow_controls) == 832U);
+static_assert(sizeof(FrameConstants) == 848U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
@@ -210,10 +224,10 @@ constexpr auto frame_buffer_bytes = (sizeof(FrameConstants) + frame_alignment_ma
 struct PreviewConstants {
     std::uint32_t                  mode = 0U;
     float                          exposure_ev = 0.0F;
-    std::uint32_t                  reflections = 0U;
+    std::uint32_t                  eye_adaptation = 0U;
     float                          camera_near = 0.0F;
     float                          camera_far = 0.0F;
-    float                          reflection_strength = 0.0F;
+    float                          low_light_desaturation = 0.0F;
     std::array<std::uint32_t, 10U> padding{};
 };
 
@@ -384,7 +398,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       scene_(*resources_, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
       pipelines_(*resources_, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
       depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
-      fsr_(graphics, assets, srvs_, fsr_output_srv) {
+      fsr_(graphics, assets, srvs_, fsr_output_srv), eye_adaptation_(graphics, assets, srvs_) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Initialize", diagnostics::Category::Startup);
     auto& device = graphics.native();
     frame_slots_.reserve(graphics::CommandQueue::slot_count);
@@ -466,11 +480,16 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
                                      (settings.reconstruction_method == scene::ReconstructionMethod::Fsr &&
                                       settings.fsr_fallback == scene::FsrFallback::TemporalAA),
             .exposure_ev = settings.exposure_ev,
+            .eye_adaptation = settings.eye_adaptation,
+            .light_half_life_s = settings.light_half_life_s,
+            .dark_half_life_s = settings.dark_half_life_s,
+            .low_light_desaturation = settings.low_light_desaturation,
             .ao_radius = settings.ao_radius,
             .ao_intensity = settings.ao_intensity,
             .reflection_range = settings.reflection_range,
             .reflection_strength = settings.reflection_strength,
             .shadow_filter_scale = settings.shadow_filter_scale,
+            .hybrid_shadow_distance_m = settings.hybrid_shadow_distance_m,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
             .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
@@ -481,6 +500,9 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .reference_denoise = settings.path_denoise,
             .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes,
             .diffuse_indirect_off = settings.diffuse_indirect == scene::DiffuseIndirect::Off,
+            .screen_space_diffuse = settings.diffuse_indirect == scene::DiffuseIndirect::ScreenSpace,
+            .ssil_radius = settings.ssil_radius,
+            .ssil_strength = settings.ssil_strength,
             .probe_spacing = settings.probe_spacing,
             .probe_radius = settings.probe_radius,
             .probe_strength = settings.probe_strength,
@@ -600,12 +622,13 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
         pipelines_.prepare(plan, scene_.nontriangle_topologies(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
                            graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
+    auto const exposure = eye_adaptation_.poll_pipelines(worker, plan.pass(Stage::EyeAdaptation).required, wait);
     auto const culling =
         scene_.poll_culling_pipeline(worker, plan.pass(Stage::Culling).required || plan.pass(Stage::OcclusionCulling).required, wait);
-    for (auto const preparation : {graphics, depth, culling})
+    for (auto const preparation : {graphics, depth, culling, exposure})
         if (preparation.state == PipelinePreparation::State::Failed)
             return preparation;
-    for (auto const preparation : {graphics, depth, culling})
+    for (auto const preparation : {graphics, depth, culling, exposure})
         if (preparation.state == PipelinePreparation::State::Pending)
             return preparation;
     return {};
@@ -734,6 +757,10 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     auto const centered_inverse_projection = XMMatrixInverse(nullptr, centered_view * projection);
     frame.light_view_projection = shadows_.light_view_projection();
     frame.direction_to_light = shadows_.direction_to_light();
+    if (plan.visibility.effective == FrameProvider::HybridShadows) {
+        frame.hybrid_shadow_controls = {XMVectorGetZ(camera_view.r[0]), XMVectorGetZ(camera_view.r[1]), XMVectorGetZ(camera_view.r[2]),
+                                        options.hybrid_shadow_distance_m};
+    }
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1.0F};
     frame.camera_medium_absorption = {camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z,
                                       camera.medium_anisotropy};
@@ -806,6 +833,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
 
     if (plan.shared_surfaces) {
         targets_.prepare_primary();
+    }
+    if (options.screen_space_diffuse) {
+        targets_.prepare_screen_diffuse();
     }
     if (plan.executes(Stage::Composition)) {
         bool const layers = plan.executes(Stage::ViewLayers);
@@ -967,14 +997,29 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                     *targets_.motion_.Get(), camera, options, recorded->frame_id);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
+    stamp_stage(Stage::EyeAdaptation);
+    auto const source = [&]() -> ViewHistory::Image {
+        if (plan.executes(Stage::Upscaling)) {
+            return {fsr_output_srv, fsr_.output()};
+        }
+        if (plan.executes(Stage::Denoise)) {
+            return history_.denoised_image();
+        }
+        if (temporal || plan.path_transport) {
+            return history_.preview_image(plan.path_transport, accumulate);
+        }
+        if (plan.executes(Stage::Composition)) {
+            return {composited_radiance_srv, targets_.composited_radiance_.Get()};
+        }
+        return {static_cast<unsigned>(options.output), options.output == Output::Lighting ? targets_.lighting_.Get() : nullptr};
+    }();
+    if (plan.executes(Stage::EyeAdaptation)) {
+        eye_adaptation_.record(list, *source.resource, source.srv, options);
+    } else {
+        eye_adaptation_.reset();
+    }
     stamp_stage(Stage::Preview);
     viewport(list, targets_.display_width_, targets_.display_height_);
-    auto const reference = plan.path_transport;
-    auto const source = plan.executes(Stage::Upscaling)     ? fsr_output_srv
-                        : plan.executes(Stage::Denoise)     ? history_.denoised_srv()
-                        : temporal || reference             ? history_.preview_srv(reference, accumulate)
-                        : plan.executes(Stage::Composition) ? composited_radiance_srv
-                                                            : static_cast<unsigned>(options.output);
     XMFLOAT4X4 stable_view_projection{};
     XMStoreFloat4x4(&stable_view_projection, camera_view * camera.projection(static_cast<float>(targets_.display_width_) /
                                                                              static_cast<float>(targets_.display_height_)));
@@ -982,7 +1027,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                                 .near_distance_m = camera.near_distance_m,
                                 .far_distance_m = camera.far_distance_m,
                                 .orthographic = frame.camera_clip_distances.z,
-                                .source = source};
+                                .source = source.srv};
     FrameConstants      display{};
     display.view_projection = preview.view_projection;
     display.camera_clip_distances = frame.camera_clip_distances;
@@ -1131,6 +1176,7 @@ std::optional<graphics::FrameGenerationInput> Renderer::frame_generation_inputs(
 }
 
 void Renderer::reset_surface_history() {
+    eye_adaptation_.reset();
     scene_.reset_surface_history();
     previous_surface_valid_ = false;
     history_.invalidate_scene();
@@ -1262,16 +1308,15 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         return;
     }
-    bool const ray_traced = technique == Technique::RayTraced;
-    list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || options.software_primary ? nullptr : &depth);
+    bool const ray_traced = traces_shadows(technique);
+    bool const primary = uses_primary_visibility_pass(options);
+    list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary ? nullptr : &depth);
     list.ClearRenderTargetView(target, visibility_background.data(), 0U, nullptr);
-    if (!options.software_primary)
+    if (!primary) {
         list.SetPipelineState(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get());
-    if (options.software_primary) {
-        std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U,
-                                                                        technique == Technique::Soft       ? 2U
-                                                                        : technique == Technique::Filtered ? 1U
-                                                                                                           : 0U,
+    }
+    if (primary) {
+        std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U, shadow_filter_mode(technique),
                                                                         std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
@@ -1319,52 +1364,66 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
 }
 
 void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& centered_inverse_projection) {
-    bool const show_probes = frame.output == Output::ProbeDiffuse;
-    bool const fullscreen = frame.software_primary || frame.visibility_buffer;
-    auto&      color = show_probes ? *targets_.material_preview_.Get() : *targets_.lighting_.Get();
-    Device::transition(list, color, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    auto const target = rtvs_.cpu(show_probes ? 6U : 1U);
-    auto const depth = dsvs_.cpu(2U);
-    list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
-    auto const& background = frame.output == Output::ProbeDiffuse ? empty_background : light_background;
+    bool const     show_probes = frame.output == Output::ProbeDiffuse;
+    bool const     fullscreen = frame.software_primary || frame.visibility_buffer;
+    bool const     ssil = frame.screen_space_diffuse;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    auto&          color = show_probes ? *targets_.material_preview_.Get() : *targets_.lighting_.Get();
+    Device::transition(list, color, sampled, writable);
+    auto const  target = rtvs_.cpu(show_probes ? 6U : 1U);
+    auto const  depth = dsvs_.cpu(2U);
+    auto const& background = show_probes ? empty_background : light_background;
     list.ClearRenderTargetView(target, background.data(), 0U, nullptr);
-    if (frame.output != Output::ProbeDiffuse) {
+    if (!show_probes) {
         list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
         draw_sky(list, centered_inverse_projection);
-        list.OMSetRenderTargets(1U, &target, FALSE, fullscreen ? nullptr : &depth);
     }
+    // Material diagnostics and SSIL are mutually exclusive. Reuse that HDR
+    // allocation for the current frame's direct diffuse and emitted radiance.
+    std::array const colors{target, rtvs_.cpu(6U), rtvs_.cpu(screen_diffuse_response_rtv)};
+    auto const       count = ssil ? graphics::d3d_uint<colors.size()>() : 1U;
+    if (ssil) {
+        Device::transition(list, *targets_.material_preview_.Get(), sampled, writable);
+        Device::transition(list, *targets_.screen_diffuse_response_.Get(), sampled, writable);
+        list.ClearRenderTargetView(colors[1], empty_background.data(), 0U, nullptr);
+        list.ClearRenderTargetView(colors[2], empty_background.data(), 0U, nullptr);
+    }
+    list.OMSetRenderTargets(count, colors.data(), FALSE, fullscreen ? nullptr : &depth);
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Visibility)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Occlusion)));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     std::array<std::uint32_t, pass_constant_count> const options{
-        frame.ambient_occlusion ? 1U : 0U, frame.technique == Technique::RayTraced && scene_.has_ray_geometry() ? 1U : 0U,
-        frame.technique == Technique::Hard ? 0U : 1U,
-        frame.technique == Technique::RayTraced || frame.technique == Technique::Off ? 0U : 1U,
+        frame.ambient_occlusion ? 1U : 0U, traces_shadows(frame.technique) && scene_.has_ray_geometry() ? 1U : 0U,
+        frame.technique == Technique::Hard ? 0U : 1U, maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
         frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
+    auto* const raster = ssil ? pipelines_.screen_diffuse_lighting_pipeline_.Get() : pipelines_.lighting_pipeline_.Get();
     if (frame.software_primary) {
-        list.SetPipelineState(pipelines_.primary_lighting_pipeline_.Get());
+        list.SetPipelineState(ssil ? pipelines_.screen_diffuse_primary_pipeline_.Get() : pipelines_.primary_lighting_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer) {
-        list.SetPipelineState(pipelines_.visibility_lighting_pipeline_.Get());
+        list.SetPipelineState(ssil ? pipelines_.screen_diffuse_visibility_pipeline_.Get() : pipelines_.visibility_lighting_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
         if (scene_.has_nontriangles()) {
             // Point and line products already own their nearest camera depth.
             // Their exact native raster coverage overwrites the triangle resolve
             // only where that primitive won, without replaying triangle draws.
-            list.OMSetRenderTargets(1U, &target, FALSE, &depth);
-            scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.lighting_pipeline_.Get()), false, true,
-                        &lighting_draws_.geometry);
+            list.OMSetRenderTargets(count, colors.data(), FALSE, &depth);
+            scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, true, &lighting_draws_.geometry);
         }
     } else {
-        list.SetPipelineState(pipelines_.lighting_pipeline_.Get());
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.lighting_pipeline_.Get()), false, false,
-                    &lighting_draws_.geometry);
+        list.SetPipelineState(raster);
+        scene_.draw(list, camera_culling_, pipelines_.geometry(raster), false, false, &lighting_draws_.geometry);
     }
-    Device::transition(list, color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Device::transition(list, color, writable, sampled);
+    if (ssil) {
+        Device::transition(list, *targets_.material_preview_.Get(), writable, sampled);
+        Device::transition(list, *targets_.screen_diffuse_response_.Get(), writable, sampled);
+    }
 }
 
 void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centered_inverse_projection) const {
@@ -1428,11 +1487,17 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     Device::transition(list, opaque, sampled, writable);
     auto const target = rtvs_.cpu(layers ? opaque_radiance_rtv : composited_radiance_rtv);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
-    list.SetPipelineState(pipelines_.composition_pipeline_.Get());
+    bool const ssil = plan.effective.screen_space_diffuse;
+    list.SetPipelineState(ssil ? pipelines_.screen_diffuse_composition_pipeline_.Get() : pipelines_.composition_pipeline_.Get());
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
-    std::array<std::uint32_t, pass_constant_count> const options{plan.composite_reflections ? 1U : 0U,
-                                                                 std::bit_cast<std::uint32_t>(plan.effective.reflection_strength)};
+    if (ssil) {
+        list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::BaseColor)));
+        list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(screen_diffuse_response_srv));
+    }
+    std::array<std::uint32_t, pass_constant_count> const options{
+        plan.composite_reflections ? 1U : 0U, std::bit_cast<std::uint32_t>(plan.effective.reflection_strength),
+        std::bit_cast<std::uint32_t>(plan.effective.ssil_radius), std::bit_cast<std::uint32_t>(plan.effective.ssil_strength)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     list.DrawInstanced(3U, 1U, 0U, 0U);
     if (!layers) {
@@ -1474,14 +1539,9 @@ void Renderer::draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions co
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-    bool const                                           trace = options.technique == Technique::RayTraced;
     std::array<std::uint32_t, pass_constant_count> const parameters{
-        trace ? 1U : 0U,
-        options.technique == Technique::Soft       ? 2U
-        : options.technique == Technique::Filtered ? 1U
-                                                   : 0U,
-        !trace && options.technique != Technique::Off && shadows_.has_local_views() ? 1U : 0U,
-        std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
+        traces_shadows(options.technique) ? 1U : 0U, shadow_filter_mode(options.technique),
+        maps_shadows(options.technique) && shadows_.has_local_views() ? 1U : 0U, std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
     for (auto const layer : layers) {
         auto* layer_pipeline =
@@ -1537,13 +1597,13 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
         auto const index = static_cast<unsigned>(output);
         list.SetPipelineState(pipelines_.preview_pipeline_.Get());
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(inputs.source));
-        list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
+        list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(eye_adaptation_srv));
         PreviewConstants const constants{.mode = outputs[index].preview_mode,
                                          .exposure_ev = options.exposure_ev,
-                                         .reflections = 0U,
+                                         .eye_adaptation = options.eye_adaptation ? 1U : 0U,
                                          .camera_near = inputs.near_distance_m,
                                          .camera_far = inputs.far_distance_m,
-                                         .reflection_strength = options.reflection_strength};
+                                         .low_light_desaturation = options.low_light_desaturation};
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &constants, 0U);
         list.DrawInstanced(3U, 1U, 0U, 0U);
     }

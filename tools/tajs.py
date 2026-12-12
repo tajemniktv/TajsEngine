@@ -251,8 +251,8 @@ def main() -> int:
     coverage.add_argument("--keep-build", action="store_true")
     coverage.add_argument("--keep-raw-profiles", action="store_true")
     add_clean_options(commands.add_parser("clean", help="Preview or remove generated build and coverage artifacts."))
-    bench = commands.add_parser("benchmark", help="Run the native ECS benchmark or the external Lab orchestrator.", add_help=False)
-    bench.add_argument("suite", choices=("ecs", "lab"))
+    bench = commands.add_parser("benchmark", help="Run ECS, Lab accuracy or moving-camera benchmarks.", add_help=False)
+    bench.add_argument("suite", choices=("ecs", "lab", "motion"))
     bench.add_argument("--preset", choices=PRESETS, default="development")
 
     args, remainder = parser.parse_known_args()
@@ -264,8 +264,10 @@ def main() -> int:
             if args.suite == "ecs":
                 command = [str(build_directory(args.preset) / "TajsEngine.exe"), "--benchmark-ecs", *remainder]
                 return run_managed(ROOT, args.preset, lambda: subprocess.call(command, cwd=ROOT))
-            else:
-                command = [sys.executable, str(ROOT / "tools/benchmarks/lab.py"), *remainder]
+            command = [sys.executable, str(ROOT / "tools" / "benchmarks" / f"{args.suite}.py")]
+            if args.suite == "motion":
+                command.extend(["--exe", str(build_directory(args.preset) / "TajsEngine.exe")])
+            command.extend(remainder)
             return subprocess.call(command, cwd=ROOT)
         except (OSError, ValueError) as error:
             print(error, file=sys.stderr)

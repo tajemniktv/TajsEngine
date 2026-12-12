@@ -152,6 +152,8 @@ void verify_temporal_inputs() {
     current.ambient_occlusion = false;
     const auto previous = current;
     current.exposure_ev = 2;
+    current.eye_adaptation = true;
+    current.light_half_life_s = 0.8F;
     current.reflection_strength = 1;
     current.hybrid_reflections = true;
     current.ao_radius = 2;
@@ -514,7 +516,131 @@ TEST(RendererFramePlan, MinimalViews) { verify_minimal_views(); }
 
 TEST(RendererFramePlan, RayAvailability) { verify_ray_availability(); }
 
+TEST(RendererFramePlan, HybridShadows) {
+    FrameOptions      frame{.technique = Technique::Hybrid, .ambient_occlusion = false};
+    FrameAvailability world{
+        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true, .has_view_layers = true};
+    EXPECT_TRUE(frame_needs_ray_scene(frame));
+    auto plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.visibility.effective, Provider::HybridShadows);
+    EXPECT_TRUE(plan.update_directional_shadow && plan.update_local_shadows);
+    EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::RayScene | Product::DirectionalShadow | Product::CameraDepth |
+                                                                 Product::GeometricNormals | Product::SurfaceNormals));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene | Product::LocalShadows | Product::Visibility));
+    EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::RayScene | Product::DirectionalShadow | Product::LocalShadows));
+
+    frame.hybrid_shadow_distance_m = 4.F;
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
+    world.directional_shadow_cached = world.local_shadows_cached = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.executes(Stage::Shadow));
+    EXPECT_TRUE(includes(plan.published, Product::DirectionalShadow | Product::LocalShadows));
+    frame.shadow_filter_scale = 1.5F;
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
+
+    world.ray_scene = RaySceneStatus::Unavailable;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.visibility, (ProviderChoice{Provider::HybridShadows, Provider::FilteredShadows, FrameFallback::RaySceneUnavailable}));
+    EXPECT_EQ(plan.effective.technique, Technique::Filtered);
+    auto filtered = plan.effective;
+    filtered.hybrid_shadow_distance_m = 20.F;
+    EXPECT_TRUE(same_temporal_lighting_inputs(plan.effective, filtered));
+
+    world.ray_scene = RaySceneStatus::Populated;
+    frame.output = Output::Visibility;
+    frame.hybrid_shadow_distance_m = std::numeric_limits<float>::quiet_NaN();
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.output_producer.effective, Provider::HybridShadows);
+    EXPECT_EQ(plan.effective.hybrid_shadow_distance_m, tajs::scene::RenderSettings::default_hybrid_shadow_distance_m);
+    EXPECT_FALSE(includes(plan.published, Product::LocalShadows));
+    frame.output = Output::ShadowMap;
+    EXPECT_FALSE(frame_needs_ray_scene(frame));
+    frame.output = Output::PathReference;
+    plan = make_frame_plan(frame, world);
+    EXPECT_FALSE(plan.pass(Stage::Shadow).required || plan.pass(Stage::Visibility).required);
+}
+
 TEST(RendererFramePlan, TemporalInputs) { verify_temporal_inputs(); }
+
+TEST(RendererFramePlan, ScreenSpaceDiffuse) {
+    using namespace tajs;
+    scene::RenderSettings settings;
+    EXPECT_TRUE(scene::edit_render_setting(settings, "diffuse_indirect", "screen_space"));
+    EXPECT_TRUE(scene::edit_render_setting(settings, "ssil_radius_m", "150 cm"));
+    EXPECT_TRUE(scene::edit_render_setting(settings, "ssil_strength", "0.75"));
+    EXPECT_THROW(scene::edit_render_setting(settings, "ssil_radius_m", "0"), std::invalid_argument);
+    EXPECT_THROW(scene::edit_render_setting(settings, "ssil_strength", "1.1"), std::invalid_argument);
+    auto const restored = scene::decode_render_settings(scene::encode_render_settings(settings));
+    EXPECT_EQ(restored, settings);
+    auto frame = frame_options(restored);
+    EXPECT_EQ(frame.ssil_radius, 1.5F);
+    EXPECT_EQ(frame.ssil_strength, 0.75F);
+    EXPECT_FALSE(frame_needs_ray_scene(frame));
+
+    FrameAvailability world{.has_instances = true};
+    auto              plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.diffuse, (ProviderChoice{Provider::ScreenSpaceDiffuse, Provider::ScreenSpaceDiffuse}));
+    EXPECT_TRUE(plan.effective.screen_space_diffuse);
+    EXPECT_FALSE(plan.uses_probes || plan.pass(Stage::Probes).required);
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).writes, Product::Lighting | Product::ScreenDiffuseInputs));
+    EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::Lighting | Product::ScreenDiffuseInputs | Product::CameraDepth |
+                                                                  Product::SurfaceNormals | Product::GeometricNormals));
+    EXPECT_EQ(plan.output_product, Product::CompositedRadiance);
+    frame.ssil_radius = 2.F;
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
+    frame.ssil_radius = plan.effective.ssil_radius;
+    frame.ssil_strength = 0.25F;
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));
+
+    frame.screen_reflections = true;
+    frame.temporal_antialiasing = true;
+    world.has_view_layers = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::ScreenDiffuseInputs | Product::Reflections));
+    EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::OpaqueRadiance));
+    EXPECT_TRUE(includes(plan.pass(Stage::Reconstruction).reads, Product::CompositedRadiance));
+    world.ray_scene = RaySceneStatus::Populated;
+    frame.path_transport = true;
+    for (auto output : viewport_outputs) {
+        frame.output = output;
+        plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.requested.screen_space_diffuse);
+        EXPECT_FALSE(plan.effective.screen_space_diffuse);
+        EXPECT_FALSE(includes(plan.pass(Stage::Lighting).writes, Product::ScreenDiffuseInputs));
+        EXPECT_FALSE(includes(plan.pass(Stage::Composition).reads, Product::ScreenDiffuseInputs));
+    }
+}
+
+TEST(RendererFramePlan, EyeAdaptation) {
+    using namespace tajs;
+    auto const settings = scene::decode_render_settings(
+        R"({"eye_adaptation":true,"light_half_life_s":0.5,"dark_half_life_s":2,"low_light_desaturation":0.8})");
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
+    auto frame = frame_options(settings);
+    EXPECT_TRUE(frame.eye_adaptation);
+    EXPECT_EQ(frame.light_half_life_s, 0.5F);
+    EXPECT_EQ(frame.dark_half_life_s, 2.F);
+    EXPECT_EQ(frame.low_light_desaturation, 0.8F);
+    FrameAvailability const world{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true};
+    frame.fsr_quality = 2;
+    for (auto const output : viewport_outputs) {
+        frame.output = output;
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_EQ(plan.executes(Stage::EyeAdaptation), output == Output::Lighting);
+        EXPECT_EQ(includes(plan.pass(Stage::Preview).reads, Product::ExposureState), output == Output::Lighting);
+        if (output == Output::Lighting) {
+            EXPECT_EQ(plan.pass(Stage::EyeAdaptation).reads, Product::UpscaledRadiance);
+        }
+    }
+}
 
 TEST(RendererFramePlan, ReferenceOverride) { verify_reference_override(); }
 

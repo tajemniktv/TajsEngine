@@ -148,3 +148,28 @@ Pass `--scale-scene` for the optional culling comparison. Use
 `python tools/tajs.py benchmark lab --help` for sampling and trial controls.
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
+
+### Moving cameras
+
+Run the terrain trail in Hillside and a camera move toward the Cornell room
+with one renderer per route. Each process draws 12 stationary warmup frames
+and then 120 moving frames at 640×360 by default.
+
+```powershell
+python tools/tajs.py benchmark motion --preset development
+python tools/tajs.py benchmark motion --preset development --technique hybrid --setting diffuse_indirect screen_space
+```
+
+Use `--setting KEY VALUE` repeatedly to change private fixture copies.
+Use `--technique` for shadows (default `hard`). Add `--compare PATH_TO_MOTION_JSON`
+to compare final linear RGB against a previous run with identical assets, poses
+and size. Keep its PFM files in place. This measures endpoint differences only.
+
+`motion.json` reports median, nearest-rank p95 and p99 separately for GPU time
+from the first to last stage timestamp, CPU command recording and the synchronous
+draw including preparation and GPU wait. Pass summaries include executed draws
+only. These offscreen measurements exclude presentation and image readback.
+Check provider fallbacks, render size and memory alongside timings. Each
+`capture.json` retains every pose and sample, including the discarded warmups.
+Replay a `route.json` with `--camera-route` on a lighting capture with an explicit
+technique and report. Each row is `[x_m, y_m, z_m, yaw_rad, pitch_rad]`.
