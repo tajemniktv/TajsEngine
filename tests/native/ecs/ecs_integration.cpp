@@ -1,6 +1,7 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/assets/engine_content.h"
 #include "engine/scene/render_world.h"
 
@@ -38,7 +39,7 @@ std::vector<EntityId> lights(RenderWorldSnapshot const& world) {
 
 struct Fixture {
     assets::AssetDatabase   database;
-    LevelDocument           document = create_default_level();
+    SceneDocument           document = create_default_scene();
     std::array<EntityId, 3> meshes{};
     std::array<EntityId, 3> lights{};
 
@@ -79,8 +80,8 @@ void publication_order_survives_pool_relocation() {
     require(sections(relocated) == sections(original) && lights(relocated) == lights(original),
             "GPU publication order must not depend on sparse-pool swap/pop or reattachment history.");
 
-    auto const source = encode_native_level({assets::new_asset_id(), "ECS publication", 1, document});
-    auto       reopened = decode_native_level(source).document;
+    auto const source = tajs::test::scene_bytes(assets::new_asset_id(), "ECS publication", document);
+    auto       reopened = tajs::test::scene_from_bytes(source);
     auto const restored = extract_render_world(reopened, fixture.database);
     require(std::ranges::equal(reopened.entities(), document.entities()) && sections(restored) == sections(relocated) &&
                 lights(restored) == lights(relocated),

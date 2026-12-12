@@ -1,7 +1,6 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/assets/engine_content.h"
 
-#include "engine/entity_graph/native_graph.h"
 #include "engine/platform/native_file_transaction.h"
 
 #include <windows.h>
@@ -21,9 +20,41 @@ std::size_t opened_manifest_fingerprint(std::size_t const contents, fs::path con
     return contents ^ (std::hash<std::wstring_view>{}(path.native()) << 1);
 }
 
+template <typename Visitor> void visit_asset_files(fs::path const& project_root, std::span<fs::path const> roots, Visitor const& visit) {
+    for (auto const& root : roots) {
+        static_cast<void>(project_path(project_root, root, true));
+        if (!present(root)) {
+            continue;
+        }
+        for (auto walk = fs::recursive_directory_iterator(root); walk != fs::recursive_directory_iterator{}; ++walk) {
+            auto const& path = walk->path();
+            auto const  attributes = file_attributes(path);
+            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U ||
+                same_path(path, project_root / native_bulk_directory_name) || same_path(path, project_root / transaction_directory)) {
+                walk.disable_recursion_pending();
+                continue;
+            }
+            auto const extension = path.extension();
+            bool const scene_file = same_path(extension, L".tscene");
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || (!scene_file && !same_path(extension, L".tasset"))) {
+                continue;
+            }
+            try {
+                visit(path, scene_file);
+            } catch (std::exception const& error) {
+                throw std::runtime_error("Invalid native asset " + path_text(path) + ": " + error.what());
+            }
+        }
+    }
+}
 } // namespace
 
-NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots) {
+NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots)
+    : NativeAssetStore(project_root, content_roots, ValidateRootsOnly{}) {
+    rebuild();
+}
+
+NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots, ValidateRootsOnly) {
     if (project_root.empty()) {
         throw std::invalid_argument("A native asset store needs a project directory.");
     }
@@ -40,7 +71,30 @@ NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs:
         }
         content_roots_.push_back(std::move(root));
     }
-    rebuild();
+}
+
+std::vector<std::pair<fs::path, AssetRecord>> NativeAssetStore::load_scene_upgrade_catalog(fs::path const&              project_root,
+                                                                                           std::vector<fs::path> const& content_roots) {
+    NativeAssetStore                              store(project_root, content_roots, ValidateRootsOnly{});
+    std::vector<std::pair<fs::path, AssetRecord>> records;
+    store.with_read_lock([&] {
+        visit_asset_files(store.root_, store.content_roots_, [&](fs::path const& path, bool scene_file) {
+            auto manifest = read_text(path);
+            auto result = read_native_asset_for_scene_upgrade(manifest, store.root_, scene_file);
+            if (auto* record = std::get_if<AssetRecord>(&result)) {
+                record->folder = store.folder_for(path);
+                records.emplace_back(path, std::move(*record));
+                return;
+            }
+            auto metadata = std::get<NativeAssetMetadata>(std::move(result));
+            if (!metadata.source.empty() && metadata.source.is_relative()) {
+                metadata.source = (store.root_ / metadata.source).lexically_normal();
+            }
+            records.emplace_back(path, store.defer_manifest({.metadata = std::move(metadata), .path = path}, std::move(manifest)));
+        });
+    });
+    std::ranges::sort(records, PathLess{}, &std::pair<fs::path, AssetRecord>::first);
+    return records;
 }
 
 void NativeAssetStore::rebuild() {
@@ -58,39 +112,18 @@ void NativeAssetStore::with_read_lock(std::function<void()> const& read) const {
 void NativeAssetStore::scan() {
     std::vector<NativeAssetEntry>                         entries;
     std::unordered_map<AssetId, std::size_t, AssetIdHash> fingerprints;
-    for (auto const& root : content_roots_) {
-        static_cast<void>(project_path(root_, root, true));
-        if (!present(root)) {
-            continue;
+    visit_asset_files(root_, content_roots_, [&](fs::path const& path, bool scene_file) {
+        auto const manifest = read_text(path);
+        auto       metadata = inspect_native_asset(manifest);
+        if (scene_file != (metadata.kind == AssetKind::Scene)) {
+            throw std::invalid_argument("Scenes use .tscene files and other assets use .tasset files.");
         }
-        for (auto walk = fs::recursive_directory_iterator(root); walk != fs::recursive_directory_iterator{}; ++walk) {
-            auto const& path = walk->path();
-            auto const  attributes = file_attributes(path);
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U ||
-                same_path(path, root_ / native_bulk_directory_name) || same_path(path, root_ / transaction_directory)) {
-                walk.disable_recursion_pending();
-                continue;
-            }
-            bool const scene_file = same_path(path.extension(), L".tscene");
-            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || (!scene_file && !same_path(path.extension(), L".tasset"))) {
-                continue;
-            }
-            try {
-                auto const manifest = read_text(path);
-                auto       metadata = inspect_native_asset(manifest);
-                if (metadata.scene_document != scene_file) {
-                    throw std::invalid_argument("Scene documents use .tscene files.");
-                }
-                static_cast<void>(fingerprints.emplace(metadata.id, std::hash<std::string_view>{}(manifest)));
-                if (!metadata.source.empty() && metadata.source.is_relative()) {
-                    metadata.source = (root_ / metadata.source).lexically_normal();
-                }
-                entries.push_back({.metadata = std::move(metadata), .path = path});
-            } catch (std::exception const& error) {
-                throw std::runtime_error("Invalid native asset " + path_text(path) + ": " + error.what());
-            }
+        static_cast<void>(fingerprints.emplace(metadata.id, std::hash<std::string_view>{}(manifest)));
+        if (!metadata.source.empty() && metadata.source.is_relative()) {
+            metadata.source = (root_ / metadata.source).lexically_normal();
         }
-    }
+        entries.push_back({.metadata = std::move(metadata), .path = path});
+    });
     std::ranges::sort(entries, PathLess{}, &NativeAssetEntry::path);
     std::unordered_map<AssetId, std::size_t, AssetIdHash>          indices;
     std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming;
@@ -188,9 +221,13 @@ AssetRecord NativeAssetStore::load(AssetId const id) const {
 }
 
 AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
+    return defer_manifest(entry, read_current_manifest(entry));
+}
+
+AssetRecord NativeAssetStore::defer_manifest(NativeAssetEntry const& entry, std::string manifest) const {
     auto const& metadata = entry.metadata;
     // Capture the descriptor revision so undo snapshots survive later saves and moves.
-    auto load_payload = [manifest = read_current_manifest(entry), root = root_, path = entry.path] {
+    auto load_payload = [manifest = std::move(manifest), root = root_, path = entry.path] {
         try {
             return decode_native_asset(manifest, root).payload;
         } catch (std::exception const& error) {
@@ -208,7 +245,6 @@ AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
         .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload),
                                                                    metadata.texture_compression),
         .import_provenance = metadata.import_provenance,
-        .scene_document = metadata.scene_document,
     };
 }
 
@@ -328,9 +364,8 @@ fs::path NativeAssetStore::asset_folder(fs::path const& absolute_folder) const {
 
 fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
     auto const& entry = require(id);
-    auto        filename = name == entry.metadata.name ? entry.path.filename() : native_asset_filename(name);
-    filename.replace_extension(entry.path.extension());
-    auto const destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
+    auto const  filename = name == entry.metadata.name ? entry.path.filename() : native_asset_filename(name, entry.metadata.kind);
+    auto const  destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
     return asset_path(destination / filename);
 }
 
@@ -346,9 +381,8 @@ void NativeAssetStore::refresh_for_write(std::span<NativeAssetWrite const> asset
     scan();
 }
 
-NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrite const>         assets,
-                                                       std::span<NativeAssetDelete const>        deletions,
-                                                       std::span<StagedDocumentReferences const> documents) const {
+NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrite const>  assets,
+                                                       std::span<NativeAssetDelete const> deletions) const {
     std::unordered_set<AssetId, AssetIdHash> removed;
     for (auto const& edit : deletions) {
         if (!removed.insert(edit.id).second) {
@@ -364,7 +398,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     for (auto const& edit : assets) {
         auto record = edit.record;
         if (!record.id || reserved_engine_id(record.id) || record.revision == 0U || !record.has_payload()) {
-            throw std::invalid_argument("A .tasset write requires a reusable asset, identity, and revision.");
+            throw std::invalid_argument("An asset write requires a payload, identity, and revision.");
         }
         if (removed.contains(record.id)) {
             throw std::invalid_argument("An asset cannot be updated and deleted in the same transaction.");
@@ -383,17 +417,12 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             if (original != nullptr) {
                 destination = original->path;
             } else {
-                destination = asset_folder_path(record.folder) / native_asset_filename(record.name);
-                if (record.scene_document) {
-                    destination.replace_extension(L".tscene");
-                }
+                destination = asset_folder_path(record.folder) / native_asset_filename(record.name, record.kind());
             }
         }
         destination = asset_path(destination);
-        bool const scene_file = same_path(destination.extension(), L".tscene");
-        if ((scene_file && record.kind() != AssetKind::Composition) || record.scene_document != scene_file ||
-            (original && original->metadata.scene_document != scene_file)) {
-            throw std::invalid_argument("A Scene write must preserve its document format.");
+        if (!same_path(destination.extension(), native_asset_extension(record.kind()))) {
+            throw std::invalid_argument("Scenes use .tscene files and other assets use .tasset files.");
         }
         record.folder = folder_for(destination);
         if (record.is_deferred()) {
@@ -453,7 +482,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     };
     for (std::size_t i = 0U; i < staged.size(); ++i) {
         auto const& record = staged[i];
-        if (auto const* composition = record.get<CompositionAsset>()) {
+        if (auto const* composition = record.get<SceneAsset>()) {
             auto const graph = scene::graph_references(composition->graph);
             check_slots(graph.mesh_slots, files[i].destination);
         }
@@ -476,20 +505,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
                     }
                 }
             }
-            result.removed_slots.emplace_back(record.id, slot);
         }
-    }
-
-    for (auto const& document : documents) {
-        for (auto const dependency : document.references.dependencies) {
-            if (removed.contains(dependency)) {
-                throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(document.path));
-            }
-            if (!engine_asset(dependency) && !pending.contains(dependency)) {
-                static_cast<void>(require(dependency));
-            }
-        }
-        check_slots(document.references.mesh_slots, document.path);
     }
 
     for (auto const& edit : deletions) {
@@ -533,7 +549,7 @@ void NativeAssetStore::encode(StagedAssets& staged) const {
     // The codec writes immutable, content-addressed bulk before its referring descriptor.
     for (std::size_t index = 0; index < staged.records.size(); ++index) {
         auto& file = staged.files[index];
-        file.contents = encode_native_asset(staged.records[index], root_, same_path(file.destination.extension(), L".tscene"));
+        file.contents = encode_native_asset(staged.records[index], root_);
     }
 }
 

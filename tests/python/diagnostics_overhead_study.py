@@ -29,7 +29,7 @@ def fixture(root, repetitions=1):
         if override:
             policy[override[0]] = override[1]
         (project / "test.tproject").write_text(json.dumps({"render_settings": {"bounces": 3}, "diagnostics_settings": policy}))
-        (project / "scene.tlevel").write_bytes(b"identical scene")
+        (project / "scene.tscene").write_bytes(b"identical scene")
         native_hash, _ = project_identities(project)
         for repetition in range(repetitions):
             destination = root / f"{repetition}-{condition}"
@@ -124,7 +124,7 @@ class OverheadStudyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PFM differs"):
                 summarize(report, 1, 3)
             image.write_bytes(b"identical exact linear image fixture")
-            (Path(directory) / "projects" / "markers_off" / "scene.tlevel").write_bytes(b"changed material")
+            (Path(directory) / "projects" / "markers_off" / "scene.tscene").write_bytes(b"changed material")
             with self.assertRaisesRegex(ValueError, "Project content changed"):
                 summarize(report, 1, 3)
 
@@ -167,7 +167,7 @@ class OverheadStudyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "A").mkdir()
-            names = ["A/scene.tlevel", "A.tasset", "a.tbulk", "z.tproject"]
+            names = ["A/scene.tscene", "A.tasset", "a.tbulk", "z.tproject"]
             for name in names:
                 (root / name).write_bytes(b"{}")
             expected = hashlib.sha256()

@@ -52,14 +52,14 @@ def fixture(case):
             "payload": {"shading_model": "pbr", "parameters": {"roughness": 0.5}},
         }), encoding="utf-8")
         paths.append(path)
-    return project, content / "Levels" / "Main.tlevel", *paths
+    return project, content / "Scenes" / "Main.tscene", *paths
 
 for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     case = run / variant
     project, level_path, material_path, sibling_path = fixture(case)
     sibling_bytes = sibling_path.read_bytes()
     material = read(material_path)
-    entity = read(level_path)["graph"]["entities"][0]["id"]
+    entity = read(level_path)["payload"]["graph"]["entities"][0]["id"]
     tile = "content.asset." + material["id"]
     browse = [perform("command.126"), perform("content.asset_search", "set-value", material["name"])]
     open_material = [*browse, perform(tile)]
@@ -83,7 +83,7 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     after = read(material_path)
     assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
     assert math.isclose(after["payload"]["parameters"]["roughness"], float(expected), abs_tol=1e-6), after
-    assert read(level_path)["graph"]["entities"][0]["name"] == "Unrelated dirty Level"
+    assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == "Unrelated dirty Level"
     saved_level_bytes = level_path.read_bytes()
     assert sibling_path.read_bytes() == sibling_bytes, "Save touched an unchanged Material"
     execute(case, project, "reopen", [
@@ -124,7 +124,7 @@ case = run / "cross-window"
 project, level_path, material_path, _ = fixture(case)
 material_bytes = material_path.read_bytes()
 material = read(material_path)
-entity = read(level_path)["graph"]["entities"][0]["id"]
+entity = read(level_path)["payload"]["graph"]["entities"][0]["id"]
 tile = "content.asset." + material["id"]
 browse = [perform("command.126"), perform("content.asset_search", "set-value", material["name"])]
 name = "Cross-window Undo leaves this edit intact"
@@ -153,7 +153,7 @@ execute(case, project, "undo-and-save", [
     perform("command.101.menu"),
 ])
 assert material_path.read_bytes() == material_bytes, "Undo did not consume the pending Material edit before Save All"
-assert read(level_path)["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
+assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
 saved_level = level_path.read_bytes()
 execute(case, project, "cancel-exit", [
     *browse,
@@ -170,7 +170,7 @@ execute(case, project, "save-all", [
     perform(tile),
     "drag\tdocument.tab.2\tworkspace.status",
     perform("status.save"),
-    edit_other_host("0.57", "command.101.menu"),
+    edit_other_host("0.57", "command.659.menu"),
 ])
 after = read(material_path)
 assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
@@ -196,4 +196,4 @@ execute(case, project, "render-residency", [
     "assert-state\tresident_render_views\teq\t2",
     f"assert\t{FIELD}\tvalue\t0.57",
 ])
-print("PASS render residency: inactive Level and Material renderers release resources and recreate them on activation.", flush=True)
+print("PASS render residency: inactive Scene and Material renderers release resources and recreate them on activation.", flush=True)

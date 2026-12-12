@@ -167,7 +167,7 @@ std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool sha
         auto parent = entry.path().parent_path().filename().wstring();
         std::transform(parent.begin(), parent.end(), parent.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
         bool include = shaders ? extension == L".dxil"
-                               : extension == L".tproject" || extension == L".tlevel" || extension == L".tasset" ||
+                               : extension == L".tproject" || extension == L".tscene" || extension == L".tasset" ||
                                      extension == L".tbulk" || (extension == L".bin" && parent == L"bulk");
         if (include) {
             files.push_back({entry.path(), entry.file_size(), entry.last_write_time()});

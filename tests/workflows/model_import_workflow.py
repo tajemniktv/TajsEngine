@@ -42,7 +42,7 @@ def drop_import(source):
 
 
 def records():
-    return {record["id"]: record for path in project.parent.rglob("*.tasset") if (record := read(path))}
+    return {record["id"]: record for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")) if (record := read(path))}
 
 
 def source_member(catalog, key):
@@ -213,7 +213,7 @@ assert retry[2] >= 180 and retry[0] + retry[2] <= cancel[0], (retry, cancel)
 recovered = records()
 members = {key: value for key, value in recovered.items() if value.get("source", {}).get("importer") == "obj"}
 assert members, recovered
-composition = next(value for value in members.values() if value["kind"] == "composition")
+composition = next(value for value in members.values() if value["kind"] == "scene")
 found = source_member(members, "material:name:Found")
 missing = source_member(members, "material:name:Missing")
 present = source_member(members, "texture:path:textures/Present.tga")
@@ -224,7 +224,7 @@ assert all(value["source"]["options"]["allow_missing_textures"] for value in mem
 assert all(value["source"]["options"]["source_mode"] == "standalone" for value in members.values()), members
 assert all(value["source"]["group"] == composition["source"]["group"] for value in members.values()), members
 assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values()), members
-assert {read(path)["id"] for path in destination.glob("*.tasset")} == set(members), "Import escaped the chosen folder"
+assert {read(path)["id"] for path in (*destination.glob("*.tasset"), *destination.glob("*.tscene"))} == set(members), "Import escaped the chosen folder"
 assert any(value.get("components", {}).get("static_mesh", {}).get("mesh") == mesh["id"]
            for value in composition["payload"]["graph"]["entities"]), composition
 assert all(not (value["kind"] == "texture_2d" and value["name"] == "Restored") for value in members.values()), members
@@ -233,7 +233,7 @@ print("PASS recovery: geometry, both materials, available texture, persistent po
 write_tga(source.parent / "textures" / "Restored.tga", (25, 160, 225))
 execute("reimport-and-place", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
-    f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
+    f"click\tcontent.level.{composition['id']}\tright", perform("browser.scene_reimport"),
     wait_for("modal.title", "label", "Reimport assets"),
     "assert\timport.allow_missing_textures\tvalue\tOn", perform("import.place"), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj and placed linked instance"),
@@ -246,13 +246,13 @@ refreshed = records()
 assert set(recovered).issubset(refreshed), "Reimport lost an existing native asset identity"
 restored = source_member(refreshed, "texture:path:textures/Restored.tga")
 assert set(refreshed) - set(recovered) == {restored["id"]}, (set(refreshed) - set(recovered), restored)
-assert any(read(path)["id"] == restored["id"] for path in destination.glob("*.tasset")), restored
+assert any(read(path)["id"] == restored["id"] for path in (*destination.glob("*.tasset"), *destination.glob("*.tscene"))), restored
 assert texture_binding(refreshed[found["id"]]) == texture_binding(found), "Reimport replaced an authored texture binding"
 assert texture_binding(refreshed[missing["id"]]) is None, "Reimport silently filled an authored empty material slot"
 assert refreshed[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"], "Reimport changed an unchanged hierarchy"
-level = read(project.parent / "Content" / "Levels" / "Main.tlevel")
-assert any(entity.get("composition", {}).get("source") == composition["id"] for entity in level["graph"]["entities"]), level
-print("PASS reimport: restored image becomes a texture asset, IDs and material bindings stay intact, linked Level placement saves.", flush=True)
+level = read(project.parent / "Content" / "Scenes" / "Main.tscene")
+assert any(entity.get("scene_instance", {}).get("source") == composition["id"] for entity in level["payload"]["graph"]["entities"]), level
+print("PASS reimport: restored image becomes a texture asset, IDs and material bindings stay intact, linked Scene placement saves.", flush=True)
 
 execute("assign-material-texture", [
     perform("command.126"), perform("content.asset_search", "set-value", missing["name"]),
@@ -272,7 +272,7 @@ assert set(assigned) == set(refreshed), "Assigning an existing texture created d
 
 execute("reopen-and-preserve-repair", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
-    f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
+    f"click\tcontent.level.{composition['id']}\tright", perform("browser.scene_reimport"),
     wait_for("modal.title", "label", "Reimport assets"), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
     perform("content.asset_search", "set-value", missing["name"]), perform(f"content.asset.{missing['id']}"),
@@ -329,20 +329,20 @@ execute("create-and-move-in-content", [
     perform("command.126"), perform(f"content.path.{characters.as_posix()}"),
     perform("content.add"), perform("content.asset_new.material"),
     perform("modal.asset_value", "set-value", "Knight Armor"), perform("modal.apply"),
-    perform("content.add"), perform("content.new_level"),
-    *menu_command(101),
+    perform("content.add"), perform("content.new_scene"),
+    *menu_command(659), wait_for("status.save", "label", "Saved"),
     perform(f"content.crumb.{(project.parent / 'Content').as_posix()}"),
     perform("content.asset_search", "set-value", mesh["name"]),
     f"click\tcontent.asset.{mesh['id']}\tright", perform("asset.move"),
     perform("modal.asset_value", "set-value", "Characters"), perform("modal.apply"),
-    *menu_command(101),
-    "snapshot\tCreated a Level and material and moved a referenced mesh to Characters",
+    *menu_command(659), wait_for("status.save", "label", "Saved"),
+    "snapshot\tCreated a Scene and material and moved a referenced mesh to Characters",
 ])
-assert read(characters / "Untitled.tlevel")["name"] == "Untitled"
+assert read(characters / "Untitled.tscene")["name"] == "Untitled"
 assert {record["name"] for path in characters.glob("*.tasset") if (record := read(path))} == {"Knight Armor", mesh["name"]}
 assert records()[mesh["id"]]["id"] == mesh["id"]
 assert records()[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"]
-print("PASS author folders: created a Level and material, and moved a mesh without changing its linked Composition.", flush=True)
+print("PASS author folders: created a Scene and material, and moved a mesh without changing its linked Scene.", flush=True)
 
 project = run / "ChairProject" / "Chairs.tproject"
 
@@ -356,8 +356,7 @@ def cli(*arguments):
 
 
 cli("--project", project, "--init-project", "Chair authoring")
-cli("--project", project, "--upgrade-scenes")
-main = project.parent / "Content" / "Levels" / "Main.tscene"
+main = project.parent / "Content" / "Scenes" / "Main.tscene"
 furniture = project.parent / "Content" / "Furniture"
 furniture.mkdir()
 chair = run / "Chair.obj"
@@ -368,7 +367,7 @@ execute("chair-import-and-first-placement", [
     *open_import(chair), perform("import.destination", "set-value", str(furniture)),
     perform("modal.save"),
     wait_for("status.message", "label-prefix", "Imported Chair.obj"),
-    "assert\tstatus.place\tlabel\tPlace in Level",
+    "assert\tstatus.place\tlabel\tPlace in Scene",
     perform("status.place"),
     perform("details.field.1", "set-value", "-0.8"), perform("details.field.2", "set-value", "-0.5"),
     perform("details.field.3", "set-value", "3"),
@@ -382,7 +381,7 @@ chair_id = chair_scene["id"]
 
 def chair_instances():
     return [entity for entity in read(main)["payload"]["graph"]["entities"]
-            if entity.get("composition", {}).get("source") == chair_id]
+            if entity.get("scene_instance", {}).get("source") == chair_id]
 
 
 first_placement, = chair_instances()
@@ -419,9 +418,9 @@ execute("chair-instance-override-and-undo", [
     *menu_command(101), "snapshot\tOne chair with a local material override",
 ])
 left, right = sorted(chair_instances(), key=lambda item: item["position"][0])
-overrides = left["composition"].get("overrides", [])
+overrides = left["scene_instance"].get("overrides", [])
 assert finish["id"] in json.dumps(overrides), left
-assert not right["composition"].get("overrides"), right
+assert not right["scene_instance"].get("overrides"), right
 assert chair_scene_path.read_bytes() == chair_source_bytes, "Saving the instance override rewrote its shared source"
 execute("chair-reopen-and-check-overrides", [
     perform(left_widget), assert_material("Painted Wood"),

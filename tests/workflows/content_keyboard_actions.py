@@ -37,12 +37,12 @@ def main():
         return output
 
     execute("init", "--project", project, "--init-project", "Content keyboard workflow")
-    level_file = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level_file = project.parent / "Content" / "Scenes" / "Main.tscene"
     before = json.loads(level_file.read_bytes())
     level_tile = f"content.level.{before['id']}"
     execute("import", "--project", project, "--import-asset", source)
-    record, = (record for file in project.parent.rglob("*.tasset") if (record := json.loads(file.read_bytes()))["kind"] == "composition")
-    asset_tile = f"content.asset.{record['id']}"
+    record, = (record for file in project.parent.rglob("*.tscene") if (record := json.loads(file.read_bytes())).get("source"))
+    asset_tile = f"content.level.{record['id']}"
     script = run / "keyboard.tsv"
     steps = [
         perform("command.126"),
@@ -90,15 +90,15 @@ def main():
         perform("content.asset_search", "set-value", record["name"]),
         perform(asset_tile, "focus"),
         "key\tMenu",
-        focused("asset.open_document"),
+        focused("browser.open"),
         "key\tEscape",
-        "assert-missing\tmenu.asset.actions",
+        "assert-missing\tmenu.browser",
         focused(asset_tile),
         "key\tMenu",
         "key\tDown",
-        focused("asset.place"),
+        *["key\tDown"]*3,focused("browser.place_scene"),
         "key\tEnter",
-        "assert-missing\tmenu.asset.actions",
+        "assert-missing\tmenu.browser",
         "key\tS\tctrl",
         "assert\tstatus.save\tlabel\tSaved",
     ]
@@ -107,10 +107,10 @@ def main():
     events = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.startswith('{"op":')]
     assert any(event["op"] == "complete" for event in events), output
     assert not level_file.exists(), "Rename did not relocate the old Level file"
-    after = json.loads(level_file.with_name("Mai.tlevel").read_bytes())
+    after = json.loads(level_file.with_name("Mai.tscene").read_bytes())
     assert after["id"] == before["id"], "Rename changed the Level ID"
-    instances = [entity for entity in after["graph"]["entities"]
-                 if entity.get("composition", {}).get("source") == record["id"]]
+    instances = [entity for entity in after["payload"]["graph"]["entities"]
+                 if entity.get("scene_instance", {}).get("source") == record["id"]]
     assert len(instances) == 1, "Place did not save exactly one linked instance of the focused asset"
     print("PASS: Actions, Shift+F10, Menu, Escape focus restore, Rename and Place", flush=True)
 

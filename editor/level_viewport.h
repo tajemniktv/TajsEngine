@@ -23,29 +23,29 @@ scene::Camera frame_level_bounds(scene::Bounds const& bounds);
 // remain in the document view. Accepted authoring data is an input to publication.
 class LevelViewport {
 public:
-    void refresh(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+    void refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                  renderer::FrameOptions frame, std::filesystem::path const& shaders,
                  std::shared_ptr<renderer::RenderResources> const& resources);
-    void stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
+    void stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                bool ray_queries);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
-    void set_edit_preview(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+    void set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                           std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision);
     void clear_edit_preview(std::uint64_t revision);
-    void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+    void set_visibility(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                         std::unordered_set<scene::EntityId> hidden);
-    void set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut = true);
-    void set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+    void set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut = true);
+    void set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                     renderer::Output output);
-    void tick_animation(graphics::Device const& device, scene::LevelDocument const& document, assets::AssetDatabase const& database,
-                        LevelDocumentViewState const& view, float elapsed);
+    void tick_animation(graphics::Device const& device, scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                        SceneDocumentViewState const& view, float elapsed);
     void animation_play(scene::EntityId player, bool playing);
     void animation_seek(scene::EntityId player, float seconds);
     void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     [[nodiscard]] scene::CelestialSky const* displayed_sky_clock(scene::EntityId entity) const;
     [[nodiscard]] bool sky_clock_finished() const;
-    [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::LevelDocument const& document) const;
+    [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::SceneDocument const& document) const;
     scene::SkyBakeQueue& sky_preview_queue() { return *sky_preview_bake_; }
     void begin_sky_preview();
     void end_sky_preview() { sky_preview_bake_->reset(); }
@@ -57,7 +57,7 @@ public:
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return frame_; }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
-    [[nodiscard]] scene::Camera const& display_camera(LevelDocumentViewState const& view) const {
+    [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
         return world_.camera_entity ? world_.camera : view.camera;
     }
     [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
@@ -103,10 +103,10 @@ public:
 private:
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
                  std::unique_ptr<renderer::Renderer> replacement = {});
-    void sync_sky_clock(scene::LevelDocument const& document, assets::AssetDatabase const& database);
+    void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);
     [[nodiscard]] bool sky_clock_playing() const;
-    scene::RenderWorldSnapshot extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database,
-                                                  LevelDocumentViewState const& view);
+    scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                                  SceneDocumentViewState const& view);
 
     std::unique_ptr<renderer::Renderer>  renderer_;
     ViewportScene                        visibility_;

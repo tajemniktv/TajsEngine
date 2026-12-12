@@ -105,20 +105,20 @@ inline constexpr std::array entity_template_descriptors{
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
-EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
+EntityId create_entity(SceneDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
 // Duplicate an authored subtree in one transaction, retaining shared asset and Composition references.
 // The new root keeps its parent and affine placement. Only persistent EntityRecord components are
 // duplicated; transient extension components on existing entities survive the staged world replacement.
 // Resolved projections and inherited members must be edited at their source or detached first.
 EntityId duplicate_entity(EntityWorld& document, EntityId root);
 EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
-EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
+EntityId place_asset(SceneDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
 bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
 bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity,
                                        assets::AssetId texture);
-void set_level_environment(LevelDocument& document, assets::AssetDatabase const& database, Environment environment);
+void set_scene_environment(SceneDocument& document, assets::AssetDatabase const& database, Environment environment);
 
-void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityWorld graph);
+void replace_scene_graph(assets::AssetDatabase& database, assets::AssetId id, EntityWorld graph);
 
 enum class AssetOperation {
     Create,
@@ -126,7 +126,7 @@ enum class AssetOperation {
     Rename,
     Move,
     Delete,
-    UpdateComposition,
+    UpdateSceneFromSelection,
     SetMaterialParent,
     SetMaterialParameter,
     SetMaterialTexture,

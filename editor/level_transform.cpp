@@ -11,12 +11,12 @@ namespace tajs::editor {
 namespace {
 using namespace DirectX;
 using scene::Camera;
-using scene::LevelDocument;
+using scene::SceneDocument;
 
 bool distinct_drag_delta(XMFLOAT3 a, XMFLOAT3 b) { return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z) > 0.0001F; }
 } // namespace
 
-LevelTransformGesture::LevelTransformGesture(LevelDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
+LevelTransformGesture::LevelTransformGesture(SceneDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
                                              TransformGizmo const& gizmo, DragConstraint constraint, TransformTool tool)
     : move_(Move{.before = document,
                  .entity = entity,
@@ -40,11 +40,11 @@ std::optional<unsigned> LevelTransformGesture::active_axis() const {
 
 XMFLOAT4X4 const* LevelTransformGesture::initial_world() const { return move_ ? &move_->world_start : nullptr; }
 
-LevelDocument const* LevelTransformGesture::preview() const { return preview_ ? &preview_->document : nullptr; }
+SceneDocument const* LevelTransformGesture::preview() const { return preview_ ? &preview_->document : nullptr; }
 
 bool LevelTransformGesture::changed() const { return preview_ && distinct_drag_delta(preview_->delta, {}); }
 
-LevelTransformGesture LevelTransformGesture::begin_plane(LevelDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
+LevelTransformGesture LevelTransformGesture::begin_plane(SceneDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
                                                          TransformGizmo const& gizmo, Camera const& camera, XMFLOAT2 pixel,
                                                          XMFLOAT2 viewport) {
     auto const& normal = gizmo.axes[1ULL].direction;
@@ -57,7 +57,7 @@ LevelTransformGesture LevelTransformGesture::begin_plane(LevelDocument const& do
     return {};
 }
 
-LevelTransformGesture LevelTransformGesture::begin(LevelDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
+LevelTransformGesture LevelTransformGesture::begin(SceneDocument const& document, scene::EntityId entity, XMFLOAT4X4 const& world,
                                                    TransformGizmo const& gizmo, Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
                                                    TransformTool tool) {
     auto const start_drag = [&](DragConstraint constraint, TransformTool drag_tool) {
@@ -180,8 +180,8 @@ std::optional<LevelTransformGesture::Preview> LevelTransformGesture::update(Came
 
 void LevelTransformGesture::accept(Preview preview) { preview_ = std::move(preview); }
 
-std::optional<LevelDocument> LevelTransformGesture::finish(bool cancel) {
-    std::optional<LevelDocument> document;
+std::optional<SceneDocument> LevelTransformGesture::finish(bool cancel) {
+    std::optional<SceneDocument> document;
     if (!cancel && changed()) {
         document = std::move(preview_->document);
     }

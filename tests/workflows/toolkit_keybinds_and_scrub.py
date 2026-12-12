@@ -25,11 +25,11 @@ def main():
     env = dict(os.environ, LOCALAPPDATA=str(run / "profile"))
     project = run / "Project" / "Toolkit.tproject"
     subprocess.run([args.exe, "--project", project, "--init-project", "Toolkit workflow"], env=env, check=True, timeout=30)
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     descriptor = project.read_bytes()
     before_bytes = level.read_bytes()
     before = json.loads(before_bytes)
-    entity = before["graph"]["entities"][0]
+    entity = before["payload"]["graph"]["entities"][0]
     number = "details.field.1"
     rotation = "details.field.11"
     scale = "details.field.16"

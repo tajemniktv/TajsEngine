@@ -48,7 +48,7 @@ TEST(DiagnosticsPlatform, Contracts) {
     CloseHandle(writable);
     require(writable_rejected, "An open writer must prevent a false stable-handle artifact identity");
     write(root / "shaders" / "stage.dxil", "fixture identity only; not executable shader code");
-    write(root / "project" / "scene.tlevel", "{}");
+    write(root / "project" / "scene.tscene", "{}");
     write(root / "project" / "Bulk" / "payload.bin", "first payload");
     diagnostics::CaptureManifest manifest;
     manifest.metadata["executable_path"] = path_text(root / "engine.bin");

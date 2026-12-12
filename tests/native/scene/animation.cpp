@@ -7,7 +7,7 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/scene/animation.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/render_world.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "thirdparty/nlohmann/json.hpp"
@@ -464,7 +464,7 @@ void optical_and_material_tracks() {
     duplicate.clips[0].tracks.back().interpolation = AnimationInterpolation::Step;
     rejects([&] { validate_animation_set(duplicate); }, "Duplicate material animation targets cannot disagree on interpolation.");
     auto const    animation_id = database.create("Optical animation", source);
-    LevelDocument authored;
+    SceneDocument authored;
     auto root = authored.insert({.name = "Player", .components = {.animation_player = AnimationPlayerComponent{.source = animation_id}}});
     auto mesh = authored.insert(
         {.name = "Mesh",
@@ -563,8 +563,8 @@ void importer(std::filesystem::path const& directory) {
     require(imported.animation && imported.animation->clips.size() == 1 && imported.meshes[0]->skin_vertices[0].count == 8,
             "The glTF importer must preserve clips, skinning and influences beyond JOINTS_0.");
     AssetDatabase   database;
-    auto            id = import_model_composition(database, path, imported);
-    auto const&     graph = database.find(id)->get<CompositionAsset>()->graph;
+    auto            id = import_model_scene(database, path, imported);
+    auto const&     graph = database.find(id)->get<SceneAsset>()->graph;
     AnimationSystem system;
     auto            first = extract_render_world(graph, database, &system);
     system.advance(1);
@@ -587,8 +587,8 @@ void importer(std::filesystem::path const& directory) {
         stream.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }
     auto refreshed = load_gltf(path);
-    require(import_model_composition(database, path, refreshed, true) == id, "Animation reimport must preserve its Composition ID.");
-    auto const& updated_graph = database.find(id)->get<CompositionAsset>()->graph;
+    require(import_model_scene(database, path, refreshed, true) == id, "Animation reimport must preserve its Composition ID.");
+    auto const& updated_graph = database.find(id)->get<SceneAsset>()->graph;
     auto        updated = extract_render_world(updated_graph, database, &system);
     auto const  playback = system.playback().front();
     require(playback.source == animation_id && !playback.playing && playback.time_seconds == 1.F,

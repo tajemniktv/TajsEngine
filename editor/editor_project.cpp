@@ -19,16 +19,6 @@ std::optional<fs::path> project_for(fs::path const& source) {
 
 bool EditorProject::owns(fs::path const& source) const { return session_.project() && project_for(source) == session_.project()->path(); }
 
-std::vector<scene::ProjectLevelDraft> EditorProject::reference_drafts() const {
-    std::vector<scene::ProjectLevelDraft> drafts;
-    for (auto const& [id, level] : session_.levels()) {
-        if (level.document) {
-            drafts.push_back({.id = id, .name = level.name, .path = level.path, .document = level.document.get()});
-        }
-    }
-    return drafts;
-}
-
 void EditorProject::replace(scene::ProjectAuthoringSession next) {
     session_ = std::move(next);
     ++generation_;
@@ -38,66 +28,60 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
     TAJS_PROFILE_SCOPE_CATEGORY("Project open", diagnostics::Category::Startup);
     auto const descriptor = project_for(source);
     if (!descriptor) {
-        throw std::runtime_error("The Level must be inside its native project.");
+        throw std::runtime_error("The Scene must be inside its native project.");
     }
     bool const project_file = scene::is_native_project(source);
     auto const level_path = [&](scene::NativeProject const& project) {
-        return project_file ? project.find_startup_level() : std::optional(source);
+        return project_file ? project.find_startup_scene() : std::optional(source);
     };
     if (session_.project() && session_.project()->path() == *descriptor) {
         auto const path = level_path(*session_.project());
-        return {path ? session_.open_level(*path) : assets::AssetId{}, false, project_file,
-                !path && static_cast<bool>(session_.project()->descriptor().startup_level)};
+        return {path ? session_.open_scene(*path) : assets::AssetId{}, false, project_file,
+                !path && static_cast<bool>(session_.project()->descriptor().startup_scene)};
     }
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
     auto const                     path = level_path(*project);
     scene::ProjectAuthoringSession next;
     next.reset(std::move(project));
-    auto const level = path ? next.open_level(*path) : assets::AssetId{};
+    auto const level = path ? next.open_scene(*path) : assets::AssetId{};
     replace(std::move(next));
-    return {level, true, project_file, !path && static_cast<bool>(session_.project()->descriptor().startup_level)};
+    return {level, true, project_file, !path && static_cast<bool>(session_.project()->descriptor().startup_scene)};
 }
 
-assets::AssetId EditorProject::load_level(assets::AssetId id) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Level open", diagnostics::Category::Startup);
-    if (auto const* opened = session_.find_level(id); opened && opened->document) {
+assets::AssetId EditorProject::load_scene(assets::AssetId id) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene open", diagnostics::Category::Startup);
+    if (auto const* opened = session_.find_scene(id); opened && opened->document) {
         return id;
     }
-    auto const entry = std::ranges::find(levels_, id, [](auto const& level) { return level.metadata.id; });
-    if (entry == levels_.end()) {
-        throw std::invalid_argument("The Level is no longer in the project.");
-    }
-    auto snapshot = session_.project()->read_level(entry->path);
-    if (snapshot.level.id != id) {
-        throw std::invalid_argument("The Level's identity changed on disk. Refresh the project catalog.");
-    }
-    return session_.open_level(std::move(snapshot));
+    throw std::invalid_argument("The Scene is no longer in the project.");
 }
 
-assets::AssetId EditorProject::create_level(fs::path const& folder) {
+assets::AssetId EditorProject::create_scene(fs::path const& folder) {
     std::wstring name = L"Untitled";
     fs::path     destination;
     if (auto const* project = session_.project()) {
-        auto const directory = !folder.empty() ? project->checked_content_path(folder)
-                               : project->descriptor().scene_format
-                                   ? project->path().parent_path() / project->descriptor().layout.content_roots.front() / L"Scenes"
-                                   : project->levels_directory();
+        auto const directory = !folder.empty()
+                                   ? project->checked_content_path(folder)
+                                   : project->path().parent_path() / project->descriptor().layout.content_roots.front() / L"Scenes";
         if (!folder.empty() && !fs::is_directory(directory)) {
-            throw std::invalid_argument("Choose an existing Content folder for the new Level.");
+            throw std::invalid_argument("Choose an existing Content folder for the new Scene.");
         }
-        auto const extension = project->descriptor().scene_format ? L".tscene" : L".tlevel";
+        auto const extension = L".tscene";
         destination = directory / (name + extension);
-        for (unsigned suffix = 2U; fs::exists(destination) || std::ranges::contains(levels_, destination, &scene::NativeLevelEntry::path);
+        for (unsigned suffix = 2U; fs::exists(destination) || std::ranges::contains(scenes_, destination, &assets::NativeAssetEntry::path);
              ++suffix) {
             name = std::format(L"Untitled {}", suffix);
             destination = directory / (name + extension);
         }
-        return session_.add_level({}, utf8(name), std::move(destination));
+        return session_.add_scene({}, utf8(name), std::move(destination));
     }
-    scene::ProjectAuthoringSession next;
-    auto const                     id = next.add_level({}, utf8(name));
-    replace(std::move(next));
-    return id;
+    auto const records = session_.database()->records();
+    for (unsigned suffix = 2U; std::ranges::any_of(
+             records, [&](auto const& record) { return record.kind() == assets::AssetKind::Scene && record.name == utf8(name); });
+         ++suffix) {
+        name = std::format(L"Untitled {}", suffix);
+    }
+    return session_.add_scene({}, utf8(name));
 }
 
 assets::AssetId EditorProject::save_as_project(fs::path const& destination, assets::AssetId startup) {
@@ -107,27 +91,22 @@ assets::AssetId EditorProject::save_as_project(fs::path const& destination, asse
     return saved;
 }
 
-void EditorProject::refresh_levels() {
-    auto next = session_.project() ? session_.project()->levels() : std::vector<scene::NativeLevelEntry>{};
-    std::erase_if(next, [&](auto const& entry) {
-        auto const* level = session_.find_level(entry.metadata.id);
-        return (level && !level->document) || (scene::is_native_scene(entry.path) && !session_.database()->find(entry.metadata.id));
-    });
-    for (auto const& [id, level] : session_.levels()) {
-        if (level.document && !level.saved && !level.path.empty()) {
-            next.push_back({.metadata = {.id = id, .name = level.name, .revision = 0}, .path = level.path});
-        }
+void EditorProject::refresh_scenes() {
+    std::vector<assets::NativeAssetEntry> next;
+    for (auto const& record : session_.database()->records()) {
+        if (record.kind() != assets::AssetKind::Scene)
+            continue;
+        auto const*              saved = session_.project() ? session_.project()->asset_store().find(record.id) : nullptr;
+        assets::NativeAssetEntry entry{};
+        entry.metadata.id = record.id;
+        entry.metadata.kind = record.kind();
+        entry.metadata.name = record.name;
+        entry.metadata.revision = saved ? saved->metadata.revision : 0;
+        entry.path = saved ? saved->path : session_.find_scene(record.id)->path;
+        next.push_back(std::move(entry));
     }
-    if (auto const* project = session_.project()) {
-        for (auto const& record : session_.database()->records()) {
-            if (record.scene_document && !project->asset_store().find(record.id)) {
-                next.push_back(
-                    {.metadata = {.id = record.id, .name = record.name, .revision = 0}, .path = session_.find_level(record.id)->path});
-            }
-        }
-    }
-    std::ranges::sort(next, {}, &scene::NativeLevelEntry::path);
-    levels_ = std::move(next);
+    std::ranges::sort(next, {}, &assets::NativeAssetEntry::path);
+    scenes_ = std::move(next);
 }
 
 scene::SessionChange EditorProject::refresh() {

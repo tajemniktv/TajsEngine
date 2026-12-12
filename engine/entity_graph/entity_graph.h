@@ -29,36 +29,39 @@ namespace tajs::scene {
 using EntityId = std::uint64_t;
 
 // Authored IDs use the lower half; resolved Composition members use the upper half.
-inline constexpr EntityId first_composition_entity_id = EntityId{1} << 63U;
+inline constexpr EntityId first_inherited_entity_id = EntityId{1} << 63U;
 
-struct CompositionEntityKey {
+struct SceneEntityKey {
     assets::AssetId composition{};
     EntityId        entity = 0;
 
-    bool operator==(CompositionEntityKey const&) const = default;
+    bool operator==(SceneEntityKey const&) const = default;
 };
 
-struct CompositionPropertyOverride {
+struct ScenePropertyOverride {
     // JSON pointer into the native entity record. A missing value removes an optional field.
     std::string                property;
     std::optional<std::string> value{};
 
-    bool operator==(CompositionPropertyOverride const&) const = default;
+    bool operator==(ScenePropertyOverride const&) const = default;
 };
 
-struct CompositionEntityOverride {
-    std::vector<CompositionEntityKey>        path{};
-    std::vector<CompositionPropertyOverride> properties{};
+struct SceneEntityOverride {
+    std::vector<SceneEntityKey>        path{};
+    std::vector<ScenePropertyOverride> properties{};
 
-    bool operator==(CompositionEntityOverride const&) const = default;
+    bool operator==(SceneEntityOverride const&) const = default;
 };
 
-struct CompositionInstance {
-    assets::AssetId                        source{};
-    std::vector<CompositionEntityOverride> overrides{};
-    bool                                   preserve_source_pose = false;
+struct LinkedSceneInstance {
+    assets::AssetId                  source{};
+    std::vector<SceneEntityOverride> overrides{};
+    // Preserved placement behavior from the Scene upgrade, applied before editable overrides.
+    std::vector<SceneEntityOverride> placement_baseline{};
+    // Set only while upgrading old project data that merged a sole source root.
+    bool merge_legacy_root = false;
 
-    bool operator==(CompositionInstance const&) const = default;
+    bool operator==(LinkedSceneInstance const&) const = default;
 };
 
 enum class CameraProjection { Perspective, Orthographic };
@@ -279,7 +282,7 @@ struct EntityRecord {
     std::optional<DirectX::XMFLOAT3>   authored_rotation_degrees{};
     std::optional<DirectX::XMFLOAT3>   authored_scale{};
     EntityComponents                   components{};
-    std::optional<CompositionInstance> composition{};
+    std::optional<LinkedSceneInstance> composition{};
 };
 
 inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73F, 2.36F, 1.82F};
@@ -397,7 +400,7 @@ public:
 
     EntityId next_entity_id = 1;
     // Expanded Composition members are live entities; projection metadata controls saving.
-    bool composition_projection = false;
+    bool scene_projection = false;
 
 private:
     friend void remove_entity(EntityWorld& document, EntityId entity);
@@ -483,8 +486,8 @@ struct GraphReferences {
 
 void validate_components(EntityWorld const& graph);
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity);
-std::vector<assets::AssetId> composition_override_references(CompositionInstance const& instance);
-void validate_composition_instance(CompositionInstance const& instance);
+std::vector<assets::AssetId> scene_override_references(LinkedSceneInstance const& instance);
+void validate_scene_instance(LinkedSceneInstance const& instance);
 std::vector<assets::AssetId> graph_asset_references(EntityWorld const& graph);
 GraphReferences graph_references(EntityWorld const& graph);
 EntityWorld capture_subgraph(EntityWorld const& graph, EntityId root);

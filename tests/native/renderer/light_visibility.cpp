@@ -534,7 +534,7 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(width, height);
     assets::AssetDatabase assets;
-    auto                  document = scene::create_default_level(cascade_world().camera);
+    auto                  document = scene::create_default_scene(cascade_world().camera);
     auto const            red = document.active_sun;
     auto const            blue = scene::create_entity(document, assets, scene::EntityTemplate::DirectionalLight, {});
     auto const            floor = scene::create_entity(document, assets, scene::EntityTemplate::Plane, {0, 0, 1});
@@ -564,7 +564,7 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp
     // ordering used by raster cascades and the shadow atlas.
     document.active_sun = blue;
 
-    auto const capture = [&](scene::LevelDocument const& level) {
+    auto const capture = [&](scene::SceneDocument const& level) {
         auto world = scene::extract_render_world(level, assets);
         test::publish(viewer, world, true);
         viewer.draw(world.camera, frame);
@@ -573,9 +573,10 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp
     auto const                authored = capture(document);
     test::TestDirectory const directory;
     auto const                path = directory.path() / "Lighting.tproject";
-    scene::create_native_project(path, "Lighting", {.id = assets::new_asset_id(), .name = "Two directional lights", .document = document},
-                                 assets);
-    auto reopened = scene::open_level(path);
+    auto                      catalog = assets;
+    auto                      startup = catalog.create("Two directional lights", assets::SceneAsset{document});
+    scene::create_native_project(path, "Lighting", catalog, startup);
+    auto reopened = scene::open_scene(path);
     document = std::move(reopened.document);
     assets = std::move(reopened.assets);
     require(document.active_sun == blue, "Reopening must preserve the atmosphere selection.");

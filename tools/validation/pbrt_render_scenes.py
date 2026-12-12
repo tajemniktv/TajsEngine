@@ -49,13 +49,13 @@ def author_capture_level(level, rows, composition, archive):
     environments = [row for row in imported if "environment" in row["components"].split(",")]
     if len(cameras) != 1 or len(environments) > 1:
         raise ValueError("Select a PBRT scene with exactly one imported camera and at most one environment")
-    settings, graph = document["settings"], document["graph"]
+    settings, graph = document["payload"]["settings"], document["payload"]["graph"]
     sun = settings.get("active_sun")
     sun_rows = [row for row in rows if row["id"] == str(sun)]
     sun_records = [entity for entity in graph["entities"] if entity["id"] == sun]
     if (len(sun_rows) != 1 or sun_rows[0]["origin"] != "local" or len(sun_records) != 1
             or sun_records[0].get("components", {}).get("light", {}).get("kind") != "directional"
-            or sun_records[0].get("parent", 0) != 0 or "composition" in sun_records[0]
+            or sun_records[0].get("parent", 0) != 0 or "scene_instance" in sun_records[0]
             or any(entity.get("parent", 0) == sun for entity in graph["entities"])):
         raise ValueError("The isolated placement's synthetic default sun could not be identified safely")
     graph["entities"] = [entity for entity in graph["entities"] if entity["id"] != sun]
@@ -129,7 +129,7 @@ def run_scene(source, index, args):
     folder = args.output / "samples" / f"{index:02d}-{source.parent.name}"
     folder.mkdir(parents=True)
     project = folder / "Project" / "Sample.tproject"
-    level = project.parent / "Content" / "Levels" / "Imported.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Imported.tscene"
     environment = dict(os.environ, LOCALAPPDATA=str(folder / "Profile"))
     record = {"source": str(source), "source_sha256": digest(source), "status": "failed", "steps": {}}
 
@@ -147,11 +147,11 @@ def run_scene(source, index, args):
         log = run("import", "--project", project, "--import-asset", source)
         ids = re.findall(r"^imported\t([0-9a-f-]+)\r?$", log.read_text(encoding="utf-8"), re.MULTILINE)
         if len(ids) != 1:
-            raise ValueError("Expected exactly one imported composition ID")
+            raise ValueError("Expected exactly one imported Scene ID")
         assets_before = catalog(project)
-        if assets_before[ids[0]]["kind"] != "composition":
+        if assets_before[ids[0]]["kind"] != "scene":
             raise ValueError("PBRT import did not produce a composition")
-        run("placement", "--project", project, "--place-asset", ids[0], "--save-level", level)
+        run("placement", "--project", project, "--place-asset", ids[0], "--save-scene", level)
         rows = entities(run("entities", "--open", level, "--list-entities"))
         record["native_authoring"] = author_capture_level(level, rows, ids[0], folder / "placement-original.json")
         reopened = entities(run("reopen", "--open", level, "--list-entities"))

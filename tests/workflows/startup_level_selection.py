@@ -53,12 +53,12 @@ print(f"Artifacts: {run}", flush=True)
 
 project = run / "Project" / "Startup.tproject"
 subprocess.run(
-    [args.exe, "--project", project, "--init-project", "Startup Level workflow"],
+    [args.exe, "--project", project, "--init-project", "Startup Scene workflow"],
     env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")),
     stdout=subprocess.DEVNULL, check=True, timeout=40,
 )
-first_path = project.parent / "Content" / "Levels" / "Main.tlevel"
-second_path = first_path.with_name("Second.tlevel")
+first_path = project.parent / "Content" / "Scenes" / "Main.tscene"
+second_path = first_path.with_name("Second.tscene")
 first = read(first_path)
 second = {**first, "id": str(uuid.uuid4()), "name": "Second"}
 second_path.write_text(json.dumps(second), encoding="utf-8")
@@ -77,38 +77,38 @@ execute("choose-startup", [
     "assert\tdocument.tab.1\tlabel\tMain",
     browse,
     search("Main"),
-    f"assert\t{first_tile}\tvalue\tStartup Level",
+    f"assert\t{first_tile}\tvalue\tStartup Scene",
     search("Second"),
-    f"assert\t{second_tile}\tvalue\tLevel",
+    f"assert\t{second_tile}\tvalue\tScene",
     f"click\t{second_tile}\tright",
-    "assert\tbrowser.set_startup\tlabel\tSet as Startup Level",
+    "assert\tbrowser.set_startup\tlabel\tSet as Startup Scene",
     "key\tEscape",
     f"perform\t{second_tile}\tfocus",
     "key\tSpace",
     "assert-missing\tmenu.browser",
     "key\tF10\tshift",
-    "assert\tbrowser.set_startup\tlabel\tSet as Startup Level",
+    "assert\tbrowser.set_startup\tlabel\tSet as Startup Scene",
     "perform\tbrowser.set_startup\tactivate",
-    f"assert\t{second_tile}\tvalue\tStartup Level",
+    f"assert\t{second_tile}\tvalue\tStartup Scene",
     "assert\tdocument.tab.1\tlabel\tMain",
     search("Main"),
-    f"assert\t{first_tile}\tvalue\tLevel",
+    f"assert\t{first_tile}\tvalue\tScene",
     "snapshot\tStartup designation changed without opening a different Level",
 ])
-assert read(project) == {**initial_descriptor, "startup_level": second["id"]}
+assert read(project) == {**initial_descriptor, "startup_scene": second["id"]}
 assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
 
 execute("reopen", [
     "assert\tdocument.tab.1\tlabel\tSecond",
     browse,
     search("Second"),
-    f"assert\t{second_tile}\tvalue\tStartup Level",
+    f"assert\t{second_tile}\tvalue\tStartup Scene",
     "snapshot\tReopened project opens Second by default",
 ])
 assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
 print("PASS: Startup selection changed only the descriptor; the real editor reopened the selected Level.", flush=True)
 
-warning = "assert\tstatus.message\tlabel\tStartup Level missing. Choose a saved Level in Content."
+warning = "assert\tstatus.message\tlabel\tStartup Scene missing. Choose a saved Scene in Content."
 
 missing_descriptor = project.read_bytes()
 
@@ -140,12 +140,12 @@ execute("reopen-same-project-after-external-delete", [
     "assert-missing\tdocument.tab.1",
     browse,
     search("Main"),
-    f"assert\t{first_tile}\tvalue\tLevel",
+    f"assert\t{first_tile}\tvalue\tScene",
 ], remove_startup_during_open_project)
 assert project.read_bytes() == missing_descriptor
 
 second_path.write_bytes(saved_contents[1])
-camera = second["graph"]["entities"][0]["id"]
+camera = second["payload"]["graph"]["entities"][0]["id"]
 execute("reopen-same-project-with-draft", [
     f"perform\toutliner.entity.{camera}\tactivate",
     "perform\tdetails.field.0\tset-value\tUnsaved camera",
@@ -171,7 +171,7 @@ execute("missing-with-survivor", [
     "assert-missing\tdocument.tab.1",
     browse,
     search("Main"),
-    f"assert\t{first_tile}\tvalue\tLevel",
+    f"assert\t{first_tile}\tvalue\tScene",
     f"perform\t{first_tile}\tactivate",
     "assert\tdocument.tab.1\tlabel\tMain",
 ])
@@ -185,7 +185,7 @@ for case, options in [
 ]:
     result = subprocess.run([args.exe, *options], env=environment, capture_output=True, timeout=30)
     (run / (case + ".log")).write_bytes(result.stdout + result.stderr)
-    assert result.returncode != 0 and b"Second.tlevel" in result.stdout + result.stderr, (case, result)
+    assert result.returncode != 0 and b"Second.tscene" in result.stdout + result.stderr, (case, result)
 
 first_path.unlink()
 execute("missing-without-levels", [
@@ -207,7 +207,7 @@ execute("missing-without-levels", [
     "perform\tcommand.101.menu\tactivate",
     "assert\tstatus.save\tlabel\tSaved",
 ])
-untitled = first_path.with_name("Untitled.tlevel")
+untitled = first_path.with_name("Untitled.tscene")
 replacement = read(untitled)
 assert project.read_bytes() == missing_descriptor
 replacement_tile = f"content.level.{replacement['id']}"
@@ -218,18 +218,18 @@ execute("recover-with-replacement", [
     search("Untitled"),
     f"click\t{replacement_tile}\tright",
     "perform\tbrowser.set_startup\tactivate",
-    f"assert\t{replacement_tile}\tvalue\tStartup Level",
+    f"assert\t{replacement_tile}\tvalue\tStartup Scene",
 ])
-assert read(project) == {**initial_descriptor, "startup_level": replacement["id"]}
+assert read(project) == {**initial_descriptor, "startup_scene": replacement["id"]}
 execute("reopen-recovered", ["assert\tdocument.tab.1\tlabel\tUntitled"])
 print("PASS: Missing startup recovery opens both projects; a saved replacement takes effect only after selection.", flush=True)
 
 execute("choose-overview", [
     browse, search("Untitled"), f"click\t{replacement_tile}\tright",
     "perform\tbrowser.clear_startup\tactivate",
-    f"assert\t{replacement_tile}\tvalue\tLevel",
+    f"assert\t{replacement_tile}\tvalue\tScene",
 ])
-assert read(project)["startup_level"] is None
+assert read(project)["startup_scene"] is None
 execute("overview-by-choice", [
     "assert-missing\tdocument.tab.1",
     "assert\tworkspace.overview\tlabel\tProject overview",
@@ -238,4 +238,4 @@ execute("overview-by-choice", [
     f"perform\toverview.recent.{replacement['id']}\tactivate",
     "assert\tdocument.tab.2\tlabel\tUntitled",
 ])
-assert read(project)["startup_level"] is None
+assert read(project)["startup_scene"] is None

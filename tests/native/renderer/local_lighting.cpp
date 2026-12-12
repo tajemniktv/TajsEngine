@@ -271,7 +271,7 @@ void check_placement_shadows(renderer::Renderer& viewer, const scene::RenderWorl
 }
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto  level = scene::open_scene(test::lab_level("Cornell.tscene"));
     const auto  doc = scene::extract_render_world(level.document, level.assets);
     const auto& settings = level.render_settings;
     require(doc.lights.size() == 2 && scene::is_local_light(doc.lights.front().kind) && scene::is_local_light(doc.lights.back().kind),

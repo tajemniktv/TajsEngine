@@ -507,8 +507,8 @@ def main():
         if args.adlx:
             run("configure-adlx", "--project", project, "--set-diagnostics-setting", "adlx_telemetry", "true",
                 "--set-diagnostics-setting", "telemetry_interval_ms", "500")
-        level = project.parent / "Content" / "Levels" / "Main.tlevel"
-        second = level.with_name("Second.tlevel")
+        level = project.parent / "Content" / "Scenes" / "Main.tscene"
+        second = level.with_name("Second.tscene")
         fixture = json.loads(level.read_bytes())
         fixture["id"], fixture["name"] = str(uuid.uuid4()), "Second"
         second.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")

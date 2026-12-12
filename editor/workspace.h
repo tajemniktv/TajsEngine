@@ -21,7 +21,7 @@ class Window;
 }
 
 namespace tajs::scene {
-struct ResolvedCompositionGraph;
+struct ResolvedSceneGraph;
 }
 namespace tajs::renderer {
 struct CompletedRenderFrame;
@@ -110,11 +110,11 @@ public:
     void focus_document_tab(ViewId view);
     void focus_panel_tab(DockPanel panel);
     void set_graph(scene::EntityWorld const& graph, std::span<std::uint8_t const> hidden);
-    void set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved,
-                                 scene::EntityId source_placement = 0);
-    void clear_composition_context();
+    void set_scene_instance_context(scene::EntityWorld const& authored, scene::ResolvedSceneGraph const& resolved,
+                                    scene::EntityId source_placement = 0);
+    void clear_scene_instance_context();
     void set_source_edit_name(std::wstring name);
-    void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
+    void set_scene(scene::SceneDocument const& document, std::span<std::uint8_t const> hidden);
     void set_inspector(scene::EntityWorld const& document, int selection);
     void reveal_selection();
     void rename_selection();
@@ -156,7 +156,7 @@ public:
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
     [[nodiscard]] WorkspacePreferences const& layout_preferences() const;
-    void set_project_levels(std::span<scene::NativeLevelEntry const> levels);
+    void set_project_scenes(std::span<assets::NativeAssetEntry const> levels);
     void set_project_content(std::vector<std::filesystem::path> mounts, std::vector<ContentAssetPath> paths, assets::AssetId startup);
     void remap_content_paths(std::filesystem::path const& source, std::filesystem::path const& destination);
     [[nodiscard]] std::filesystem::path import_destination() const;
@@ -190,8 +190,6 @@ public:
     static constexpr ui::TextureId asset_document_texture = 2;
     void set_live_asset_preview(LiveAssetPreview preview);
     void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
-    void set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input);
-    void set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick);
     void set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
     void set_navigation(scene::NavigationSettings const* settings, std::wstring status, bool preview, bool busy);
     ui::Rect asset_document_preview_rect();

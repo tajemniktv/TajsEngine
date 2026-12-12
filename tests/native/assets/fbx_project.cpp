@@ -4,7 +4,7 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/platform/image.h"
 #include "engine/project/project_authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/animation.h"
 #include "engine/scene/render_world.h"
 
@@ -49,7 +49,7 @@ assets::MaterialSlot const& slot(assets::StaticMeshAsset const& mesh, std::strin
     return *found;
 }
 
-void check_render(LevelDocument const& level, assets::AssetDatabase const& database, float width) {
+void check_render(SceneDocument const& level, assets::AssetDatabase const& database, float width) {
     auto const rendered = extract_render_world(level, database);
     require(rendered.sections.size() == 8, "Two placed FBX assemblies must render both instances and both material sections.");
     unsigned shared = 0, overridden = 0, clay = 0;
@@ -94,14 +94,14 @@ void workflow(Path const& directory, Path const& fixtures) {
     require(assets::is_model_source(source) && assets::is_model_source("MODEL.FBX"),
             "Generic model dispatch must recognize FBX case-insensitively.");
     auto const imported =
-        assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
     auto const composition = imported.asset;
     auto const snapshot = database.find(composition)->source;
     auto const group = database.find(composition)->import_provenance->group;
     auto const material_id = database.find(snapshot, "material:name:Painted")->id;
     auto const mesh_id = database.find(snapshot, "mesh:name:Panel")->id;
-    auto const original_graph = encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph);
+    auto const original_graph = encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph);
     auto const painted_slot = slot(*database.find(mesh_id)->get<assets::StaticMeshAsset>(), "name:Painted").id;
     auto const clay_slot = slot(*database.find(mesh_id)->get<assets::StaticMeshAsset>(), "name:Clay").id;
     require(database.find(composition)->import_provenance->importer == "fbx" && group && !imported.diagnostics.empty() &&
@@ -138,10 +138,10 @@ void workflow(Path const& directory, Path const& fixtures) {
     local.overridden.set(static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture));
     database.replace(local_id, local);
 
-    LevelDocument level;
-    place_composition_instance(level, database, composition, {-2, 0, 0});
-    auto const second = place_composition_instance(level, database, composition, {2, 0, 0});
-    auto const resolved = resolve_compositions(level, database);
+    SceneDocument level;
+    place_scene_instance(level, database, composition, {-2, 0, 0});
+    auto const second = place_scene_instance(level, database, composition, {2, 0, 0});
+    auto const resolved = resolve_scene_instances(level, database);
     auto       edited = resolved.graph;
     unsigned   assigned = 0;
     for (auto const& origin : resolved.origins) {
@@ -150,26 +150,27 @@ void workflow(Path const& directory, Path const& fixtures) {
             ++assigned;
         }
     }
-    require(assigned == 2 && store_composition_edits(level, resolved, edited),
+    require(assigned == 2 && store_scene_edits(level, resolved, edited),
             "A linked FBX placement must store sparse native material-slot overrides for both source mesh instances.");
     check_render(level, database, 1);
-    auto const level_path = project.levels_directory() / "Workshop.tlevel";
-    auto       saved = save_project_level(project, level_path, level, nullptr, baseline, database, revisions);
+    auto const containing_scene = database.create("Workshop placement", assets::SceneAsset{.graph = std::move(level)}, "Scenes");
+    write_project_changes(project, baseline, database, revisions);
+    auto const level_path = project.asset_store().find(containing_scene)->path;
     std::filesystem::rename(original, root / "Original offline");
 
     NativeProject reopened(project_file);
     database = reopened.asset_store().load_catalog();
     auto const saved_baseline = database;
-    auto const opened = open_level(level_path);
+    auto const opened = open_scene(level_path);
     check_render(opened.document, opened.assets, 1);
     require(database.find(material_id)->get<assets::MaterialAsset>()->textures[0].texture == texture_id &&
                 database.find(local_id)->get<assets::MaterialInstanceAsset>()->overridden.test(
                     static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture)),
             "Native material IDs and explicit clear intent must survive project reopening.");
-    auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+    auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
                                               {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy &&
-                encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph) == original_graph,
+                encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == original_graph,
             "Reimporting an owned FBX snapshot must preserve the linked hierarchy and entity identities.");
     database.rename(mesh_id, "Authored panel");
     require(database.find(mesh_id)->source == snapshot, "Renaming a native mesh must not silently change or relink its source locator.");
@@ -182,9 +183,9 @@ void workflow(Path const& directory, Path const& fixtures) {
     replace(changed, "a: 0,1,2,0,2,3", "a: 0,2,3,0,1,2");
     replace(changed, "                a: 0,1\n", "                a: 1,0\n");
     write(replacement / "Workshop.fbx", changed);
-    auto refreshed = assets::apply_native_import(
-        database, assets::read_native_import(replacement / "Workshop.fbx", assets::AssetKind::Composition, true),
-        {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
+    auto refreshed =
+        assets::apply_native_import(database, assets::read_native_import(replacement / "Workshop.fbx", assets::AssetKind::Scene, true),
+                                    {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
     auto const& mesh = *database.find(mesh_id)->get<assets::StaticMeshAsset>();
     require(
         refreshed.asset == composition && !refreshed.replace_hierarchy && database.find(mesh_id)->name == "Authored panel" &&
@@ -196,16 +197,16 @@ void workflow(Path const& directory, Path const& fixtures) {
         "Source relink and section reorder must follow durable material identities, preserve native renames, and refresh shared geometry.");
     check_render(opened.document, database, 1.5F);
     revisions = project_asset_revisions(reopened);
-    saved = save_project_level(reopened, level_path, opened.document, &saved, saved_baseline, database, revisions);
+    write_project_changes(reopened, saved_baseline, database, revisions);
     std::filesystem::rename(replacement, root / "Replacement offline");
-    auto const final = open_level(level_path);
+    auto const final = open_scene(level_path);
     check_render(final.document, final.assets, 1.5F);
 
     auto const before_failure = database;
     auto const drift = root / "Drift";
     std::filesystem::copy(root / "Replacement offline", drift, std::filesystem::copy_options::recursive);
     write(drift / "Workshop.fbx", test::read_text_fixture(drift / "Workshop.fbx") + "\n; fresh managed snapshot\n");
-    auto pending = assets::read_native_import(drift / "Workshop.fbx", assets::AssetKind::Composition, true);
+    auto pending = assets::read_native_import(drift / "Workshop.fbx", assets::AssetKind::Scene, true);
     write(drift / "Textures/Colors.tga", "changed after source preparation");
     bool failed = false;
     try {
@@ -225,9 +226,8 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
     auto const source_directory = root / "Original";
     std::filesystem::copy(fixtures, source_directory, std::filesystem::copy_options::recursive);
     auto const source = source_directory / "Workshop.fbx";
-    auto const strict_complete = assets::read_native_import(source, assets::AssetKind::Composition, true);
-    auto const recovery_complete =
-        assets::read_native_import(source, assets::AssetKind::Composition, true, {.allow_missing_textures = true});
+    auto const strict_complete = assets::read_native_import(source, assets::AssetKind::Scene, true);
+    auto const recovery_complete = assets::read_native_import(source, assets::AssetKind::Scene, true, {.allow_missing_textures = true});
     require(strict_complete.fingerprint != recovery_complete.fingerprint,
             "The selected recovery policy must participate in a managed source snapshot's fingerprint.");
     std::filesystem::remove(source_directory / "Textures/Colors.tga");
@@ -239,7 +239,7 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
     bool          failed = false;
     try {
         static_cast<void>(
-            assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Composition, true),
+            assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Scene, true),
                                         {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed}));
     } catch (assets::MissingTextureDependency const&) {
         failed = true;
@@ -247,23 +247,24 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
     require(failed && same_database(database, baseline), "Default strict FBX failure must leave the native catalog unchanged.");
     assets::NativeImportOptions options{
         .project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed, .allow_missing_textures = true};
-    auto const prepared = assets::read_native_import(source, assets::AssetKind::Composition, true,
-                                                     assets::native_import_model_options(database, source, options));
+    auto const prepared =
+        assets::read_native_import(source, assets::AssetKind::Scene, true, assets::native_import_model_options(database, source, options));
     require(prepared.files.size() == 1, "The recovered managed closure must contain only readable source dependencies.");
     auto const imported = assets::apply_native_import(database, prepared, options);
     auto const composition = imported.asset;
     require(database.find(composition)->import_provenance->allow_missing_textures && !imported.diagnostics.empty(),
             "Explicit recovery must publish its policy and visible missing-image diagnostics with the import group.");
-    LevelDocument level;
-    place_composition_instance(level, database, composition);
+    SceneDocument level;
+    place_scene_instance(level, database, composition);
     auto       revisions = project_asset_revisions(project);
-    auto const level_path = project.levels_directory() / "Recovered.tlevel";
-    static_cast<void>(save_project_level(project, level_path, level, nullptr, baseline, database, revisions));
+    auto const containing_scene = database.create("Recovered", assets::SceneAsset{.graph = std::move(level)}, "Scenes");
+    write_project_changes(project, baseline, database, revisions);
+    auto const level_path = project.asset_store().find(containing_scene)->path;
     std::filesystem::rename(source_directory, root / "Original offline");
     NativeProject reopened(project_file);
     database = reopened.asset_store().load_catalog();
     auto const snapshot = database.find(composition)->source;
-    auto const reopened_level = open_level(level_path);
+    auto const reopened_level = open_scene(level_path);
     auto const rendered = extract_render_world(reopened_level.document, reopened_level.assets);
     require(rendered.sections.size() == 4 &&
                 std::ranges::all_of(rendered.sections, [](auto const& section) { return !section.material.base_color_texture.image; }) &&
@@ -275,12 +276,12 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
     auto const inherited_policy = assets::native_import_model_options(database, snapshot, options);
     require(inherited_policy.allow_missing_textures, "Reimport must inherit the persisted recovery policy without another opt-in.");
     auto const repeat = assets::apply_native_import(
-        database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true, inherited_policy), options);
+        database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true, inherited_policy), options);
     require(repeat.asset == composition && !repeat.replace_hierarchy &&
                 database.find(composition)->import_provenance->allow_missing_textures,
             "Reimporting a recovered managed snapshot must preserve hierarchy identities and its explicit policy.");
     auto const before = database;
-    auto       prepared_again = assets::read_native_import(snapshot, assets::AssetKind::Composition, true, inherited_policy);
+    auto       prepared_again = assets::read_native_import(snapshot, assets::AssetKind::Scene, true, inherited_policy);
     options.allow_missing_textures = false;
     require(!assets::native_import_model_options(database, snapshot, options).allow_missing_textures,
             "An explicit strict policy must override the inherited recovery choice.");
@@ -305,17 +306,17 @@ void animation_workflow(Path const& directory, Path const& fixtures) {
     auto          database = project.asset_store().load_catalog();
     auto const    baseline = database;
     auto const    imported =
-        assets::apply_native_import(database, assets::read_native_import(root / "Original/Rig.fbx", assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(root / "Original/Rig.fbx", assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
     auto const composition = imported.asset;
     auto const snapshot = database.find(composition)->source;
-    auto const graph = encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph);
+    auto const graph = encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph);
     auto const animation = std::ranges::find_if(
         database.records(), [](auto const& record) { return record.template get<assets::AnimationSetAsset>() != nullptr; });
     require(animation != database.records().end() && animation->get<assets::AnimationSetAsset>()->clips.size() == 2,
             "Managed FBX import must create a durable AnimationSet with every source clip.");
     auto const animation_id = animation->id;
-    auto       evaluate = [](LevelDocument const& level, assets::AssetDatabase const& assets) {
+    auto       evaluate = [](SceneDocument const& level, assets::AssetDatabase const& assets) {
         AnimationSystem system;
         auto const      initial = extract_render_world(level, assets, &system);
         require(initial.sections.size() == 1 && system.playback().size() == 1,
@@ -333,23 +334,24 @@ void animation_workflow(Path const& directory, Path const& fixtures) {
         }
         return positions;
     };
-    LevelDocument level;
-    place_composition_instance(level, database, composition);
+    SceneDocument level;
+    place_scene_instance(level, database, composition);
     auto const expected = evaluate(level, database);
-    auto const level_path = project.levels_directory() / "Rig.tlevel";
     auto       revisions = project_asset_revisions(project);
-    static_cast<void>(save_project_level(project, level_path, level, nullptr, baseline, database, revisions));
+    auto const containing_scene = database.create("Rig placement", assets::SceneAsset{.graph = std::move(level)}, "Scenes");
+    write_project_changes(project, baseline, database, revisions);
+    auto const level_path = project.asset_store().find(containing_scene)->path;
     std::filesystem::rename(root / "Original", root / "Original offline");
-    auto const reopened = open_level(level_path);
+    auto const reopened = open_scene(level_path);
     auto const actual = evaluate(reopened.document, reopened.assets);
     require(actual.size() == expected.size() &&
                 std::equal(actual.begin(), actual.end(), expected.begin(),
                            [](auto const& a, auto const& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }),
             "FBX clips, skin weights, inverse binds and progressive morphs must play identically with source files offline.");
-    auto const repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+    auto const repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
                                                     {.project_root = project_file.parent_path(), .existing = composition});
     require(repeat.asset == composition && !repeat.replace_hierarchy && database.find(animation_id) &&
-                encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph) == graph,
+                encode_native_graph(database.find(composition)->get<assets::SceneAsset>()->graph) == graph,
             "Managed FBX rig reimport must preserve AnimationSet, player and node identities.");
 }
 } // namespace

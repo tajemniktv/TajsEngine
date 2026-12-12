@@ -111,7 +111,7 @@ def main():
     sky_path, sky = next((path, item) for path, item in records if "sky" in item["payload"])
     assert terrain["payload"]["terrain"]["version"] == 2 and sky["payload"]["sky"]["version"] == 2
     assert sky["payload"]["sky"]["ozone_density"] == 1 and sky["payload"]["sky"]["multiple_scattering"] is True
-    level_path = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level_path = project.parent / "Content" / "Scenes" / "Main.tscene"
     level_before = level_path.read_bytes()
     unrelated = {path: path.read_bytes() for path, item in records if path not in (terrain_path, sky_path)}
 
@@ -343,7 +343,7 @@ def main():
         perform("command.110"), label("document.tab.1", "Main *"), "key\tS\tctrl", label("document.tab.1", "Main"),
     ])
     foliage_bytes = level_path.read_bytes()
-    foliage = read(level_path)["settings"]["foliage"]
+    foliage = read(level_path)["payload"]["settings"]["foliage"]
     assert len(foliage) > 5 and len({placement["id"] for placement in foliage}) == len(foliage)
     assert all(placement["mesh"] == plant["id"] for placement in foliage)
     execute("reopen-level-foliage", [

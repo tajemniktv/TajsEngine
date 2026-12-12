@@ -152,7 +152,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, graphics::Validatio
             "Oversized uploads must retire transient staging without increasing persistent capacity.");
     require(completed.deferred_resources == 0, "Completed scene resources must be reaped after the fence.");
 
-    const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto level = scene::open_scene(test::lab_level("Cornell.tscene"));
     const auto cornell = scene::extract_render_world(level.document, level.assets);
     frame = renderer::frame_options(level.render_settings);
     frame.output = renderer::Output::PathReference;
@@ -219,7 +219,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, graphics::Validatio
         require(viewer.capture() == expected_preview, "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
     }
 
-    const auto                   textured = scene::open_level(test::lab_level("NativeTextured.tlevel"));
+    const auto                   textured = scene::open_scene(test::lab_level("NativeTextured.tscene"));
     const auto                   textured_world = scene::extract_render_world(textured.document, textured.assets);
     const renderer::FrameOptions preview_frame{.ambient_occlusion = false, .gpu_frustum_culling = false};
     viewer.resize(96, 64);

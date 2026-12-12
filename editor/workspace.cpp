@@ -248,8 +248,8 @@ bool Workspace::State::structure_editable(scene::EntityId const entity) const {
     if (!source_edit_name.empty()) {
         return local_source_entities.contains(entity);
     }
-    auto const linked = composition_context.find(entity);
-    return linked == composition_context.end() || linked->second.instance == entity;
+    auto const linked = scene_instance_context.find(entity);
+    return linked == scene_instance_context.end() || linked->second.instance == entity;
 }
 
 bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::EntityId const parent) const {
@@ -272,7 +272,7 @@ bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::Entit
 
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
     auto const* tab = active_tab();
-    bool const  level = tab && tab->document.kind == scene::DocumentKind::Level;
+    bool const  level = tab && tab->document.kind == scene::DocumentKind::Scene;
     bool const  graph = tab && tab->level_state;
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
@@ -290,7 +290,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::CancelCapture:
             return capture_pending;
         case Action::SaveAs:
-        case Action::NewLevelViewport:
+        case Action::NewSceneViewport:
         case Action::ViewModeMenu:
         case Action::SetOutput:
         case Action::Capture:
@@ -328,11 +328,11 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::ShowAllObjects:
             return graph;
         case Action::ProjectSettings:
-        case Action::ProjectLevels:
+        case Action::ProjectScenes:
             return project_open;
         case Action::Save:
         case Action::SaveAll:
-            return project_open || active_document(scene::DocumentKind::Level) || unsaved_actions > 0;
+            return project_open || active_document(scene::DocumentKind::Scene) || unsaved_actions > 0;
         case Action::Undo:
             return can_undo;
         case Action::Redo:
@@ -354,9 +354,9 @@ void Workspace::State::send(Event event) {
         case Action::SaveAll:
         case Action::DetachDocument:
         case Action::RedockDocument:
-        case Action::NewLevelViewport:
+        case Action::NewSceneViewport:
         case Action::Close:
-        case Action::NewLevel:
+        case Action::NewScene:
         case Action::OpenFile:
         case Action::ImportAssets:
         case Action::Undo:
@@ -410,7 +410,7 @@ assets::AssetId Workspace::State::active_document(scene::DocumentKind kind) cons
     return tab && tab->document.kind == kind ? tab->document.id : assets::AssetId{};
 }
 
-LevelDocumentViewState& Workspace::State::level_view() {
+SceneDocumentViewState& Workspace::State::level_view() {
     auto const* tab = active_tab();
     return tab && tab->level_state ? *tab->level_state : empty_level_view;
 }
@@ -444,7 +444,7 @@ std::wstring Workspace::State::save_label() const {
         return L"Save Source Scene";
     }
     auto const* record = native_assets().find(active_document(scene::DocumentKind::Scene));
-    return record && record->scene_document ? L"Save Scene" : L"Save All";
+    return record && record->kind() == assets::AssetKind::Scene ? L"Save Scene" : L"Save All";
 }
 
 void Workspace::State::build_header(Item& root) {
@@ -536,7 +536,7 @@ void Workspace::State::build_document_tabs(Item& root) {
     ui::bind_tabs(tabs, tree, index ? key("document.tab", active_view) : std::string{});
 }
 
-void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area) {
+void Workspace::State::build_terrain_toolbar(Item& root, SceneDocumentViewState& level, Box area) {
     constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten", L"Cut", L"Fill", L"Slope", L"Paint", L"Foliage"};
     float const          width = area.width - 12.F;
     bool const           flatten = level.terrain_brush.mode == assets::TerrainBrushMode::Flatten;
@@ -634,7 +634,7 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
             tooltips[mode_button.id] = L"Paint the chosen material, tint, or roughness. Control-drag restores the selected channel.";
         }
         if (mode == assets::TerrainBrushMode::Foliage) {
-            tooltips[mode_button.id] = L"Drag to place foliage in this Level. Control-drag removes it.";
+            tooltips[mode_button.id] = L"Drag to place foliage in this Scene. Control-drag removes it.";
         }
     }
     auto const field = [&](std::string const& id, wchar_t const* name, float assets::TerrainBrush::* member, Box bounds) {
@@ -772,7 +772,7 @@ void Workspace::State::build_overview(Item& root, Box area) {
         y += 34.F;
     };
     heading("workspace.no_document", L"Project overview");
-    style_button(button(list, "overview.new", {0.F, y, cell, 30.F}, L"New Scene", [this] { send({.action = Action::NewLevel}); }),
+    style_button(button(list, "overview.new", {0.F, y, cell, 30.F}, L"New Scene", [this] { send({.action = Action::NewScene}); }),
                  Icon::Plus);
     if (stacked) {
         y += 36.F;
@@ -783,15 +783,15 @@ void Workspace::State::build_overview(Item& root, Box area) {
     y += 48.F;
     auto entry = [&](std::string id, scene::DocumentKey key, std::wstring name) {
         style_button(button(list, std::move(id), {0.F, y, w, 28.F}, std::move(name), [this, key] { open_document(key.kind, key.id); }),
-                     key.kind == scene::DocumentKind::Level ? Icon::Globe : Icon::Box, false, false, true);
+                     key.kind == scene::DocumentKind::Scene ? Icon::Globe : Icon::Box, false, false, true);
         y += 31.F;
     };
     bool first = true;
     for (auto const key : recent_documents) {
         std::wstring name;
-        if (key.kind == scene::DocumentKind::Level) {
-            auto const found = std::ranges::find_if(content.levels(), [&](auto const& item) { return item.metadata.id == key.id; });
-            if (found == content.levels().end()) {
+        if (key.kind == scene::DocumentKind::Scene) {
+            auto const found = std::ranges::find_if(content.scenes(), [&](auto const& item) { return item.metadata.id == key.id; });
+            if (found == content.scenes().end()) {
                 continue;
             }
             name = wide(found->metadata.name);
@@ -810,12 +810,12 @@ void Workspace::State::build_overview(Item& root, Box area) {
         y += 12.F;
     }
     heading("overview.levels", L"Project Scenes");
-    for (auto const& item : content.levels()) {
+    for (auto const& item : content.scenes()) {
         auto const id = item.metadata.id;
-        entry("overview.level." + assets::asset_id_string(id), {scene::DocumentKind::Level, id},
+        entry("overview.level." + assets::asset_id_string(id), {scene::DocumentKind::Scene, id},
               wide(item.metadata.name) + (id == content.startup() ? L"  ·  Startup" : L""));
     }
-    if (content.levels().empty()) {
+    if (content.scenes().empty()) {
         label(list, "overview.empty", {0.F, y, w, 26.F}, L"No Scenes yet", muted);
         y += 30.F;
     }
@@ -1451,11 +1451,11 @@ void Workspace::State::build_status(Item& root) {
         out.rectangle({.x = 0.0F, .y = self.bounds.y, .width = self.bounds.width, .height = 1.0F}, border);
     };
     bool const offer =
-        !capture_pending && imported_asset && active_document(scene::DocumentKind::Level) && native_assets().find(imported_asset);
+        !capture_pending && imported_asset && active_document(scene::DocumentKind::Scene) && native_assets().find(imported_asset);
     float const message_width = std::max(0.0F, width - (capture_pending ? 421.0F : offer ? 434.F : 310.0F));
     if (offer) {
         button(
-            footer, "status.place", {14.F + message_width, 2.F, 118.F, 23.F}, L"Place in Level",
+            footer, "status.place", {14.F + message_width, 2.F, 118.F, 23.F}, L"Place in Scene",
             [this, id = imported_asset] { send_asset({.action = AssetAction::Place, .asset = id}); }, command_available(Action::AddMenu));
     }
     label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
@@ -1607,7 +1607,7 @@ void Workspace::State::arrange_workspace() {
         } else if (preferences_view) {
             build_preferences(root, bounds);
         }
-    } else if (detached_document && !active_document(scene::DocumentKind::Level)) {
+    } else if (detached_document && !active_document(scene::DocumentKind::Scene)) {
         if (tab) {
             build_detached_header(root);
             constexpr float top = detached_dock_top;
@@ -1626,7 +1626,7 @@ void Workspace::State::arrange_workspace() {
             } else if (preferences_view) {
                 build_preferences(root, bounds);
             }
-        } else if (tab && tab->document.kind == scene::DocumentKind::Level) {
+        } else if (tab && tab->document.kind == scene::DocumentKind::Scene) {
             build_viewport(root);
         } else if (tab) {
             build_asset_document(root, box(regions_.viewport_frame), *tab);
@@ -1694,7 +1694,7 @@ void Workspace::resize(float const w, float const h) {
 
 Rect Workspace::viewport_rect() {
     state_->arrange_workspace();
-    return state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport) : Rect{};
+    return state_->active_document(scene::DocumentKind::Scene) ? State::box(state_->regions_.viewport) : Rect{};
 }
 
 bool Workspace::viewport_interactive(Point point) {
@@ -2292,14 +2292,14 @@ void Workspace::show_open_menu() {
                                .enabled = s.command_available(action)};
     };
     auto const                   save = s.save_label();
-    std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::ImportAssets), entry(Action::NewLevel),
+    std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::ImportAssets), entry(Action::NewScene),
                                        entry(Action::Save, save)};
     if (save != L"Save All") {
         items.push_back(entry(Action::SaveAll));
     }
     items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                               entry(Action::ProjectSettings), entry(Action::NewLevelViewport), entry(Action::UiGallery)});
-    if (!s.detached_document || s.active_document(scene::DocumentKind::Level)) {
+                               entry(Action::ProjectSettings), entry(Action::NewSceneViewport), entry(Action::UiGallery)});
+    if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {
             panels.push_back({.id = State::key("panels.show", index), .label = pane_names[index], .choose = [&s, index] {
@@ -2374,9 +2374,9 @@ void Workspace::show_view_picker() {
 void Workspace::show_project_levels(bool const from_tabs) {
     auto&                        s = *state_;
     std::vector<State::MenuItem> items;
-    for (auto const& entry : s.content.levels()) {
+    for (auto const& entry : s.content.scenes()) {
         auto const id = entry.metadata.id;
-        auto const document = scene::DocumentKey{.kind = scene::DocumentKind::Level, .id = id};
+        auto const document = scene::DocumentKey{.kind = scene::DocumentKind::Scene, .id = id};
         auto const tab = std::ranges::find(s.document_tabs, document, &DocumentTab::document);
         auto       title = wide(entry.metadata.name);
         if (tab != s.document_tabs.end() && tab->dirty) {
@@ -2389,11 +2389,11 @@ void Workspace::show_project_levels(bool const from_tabs) {
             title += L" \u2713";
         }
         items.push_back({.id = "menu.level." + assets::asset_id_string(id), .label = std::move(title), .choose = [&s, id] {
-                             s.open_document(scene::DocumentKind::Level, id);
+                             s.open_document(scene::DocumentKind::Scene, id);
                          }});
     }
     if (items.empty()) {
-        items.push_back({.id = "menu.levels.empty", .label = L"No Levels in this project", .choose = {}, .enabled = false});
+        items.push_back({.id = "menu.levels.empty", .label = L"No Scenes in this project", .choose = {}, .enabled = false});
     }
     auto const* browse = from_tabs ? s.tree.find("document.browse_levels") : nullptr;
     s.open_menu("menu.levels", browse ? browse->bounds : State::Box{.x = 171.F, .y = 8.F, .width = 72.F, .height = 28.F}, std::move(items),
@@ -2415,9 +2415,8 @@ void Workspace::show_parent_menu(scene::EntityWorld const& document, int const s
         return;
     }
     auto const subtree_end = std::find_if(row + 1, hierarchy.end(), [&](auto const& entry) { return entry.depth <= row->depth; });
-    std::vector<State::MenuItem> menu{{.id = "parent.root",
-                                       .label = s.active_document(scene::DocumentKind::Level) ? L"Level root" : L"Composition root",
-                                       .choose = [&s, entity] { s.send({.action = Action::SetParent, .entity = entity}); }}};
+    std::vector<State::MenuItem> menu{
+        {.id = "parent.root", .label = L"Scene root", .choose = [&s, entity] { s.send({.action = Action::SetParent, .entity = entity}); }}};
     for (auto it = hierarchy.begin(); it != hierarchy.end(); ++it) {
         if (it >= row && it < subtree_end) {
             continue;

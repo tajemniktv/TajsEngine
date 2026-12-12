@@ -130,7 +130,7 @@ void verify_reflections(renderer::Renderer& renderer) {
 }
 
 void verify_temporal(renderer::Renderer& renderer) {
-    const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
+    const auto level = scene::open_scene(test::lab_directory / "Lab.tproject");
     auto       document = scene::extract_render_world(level.document, level.assets);
     require(document.sections.size() == 7 && document.lights.size() == 2,
             "Opening the Lab project must resolve the Cornell startup Level.");

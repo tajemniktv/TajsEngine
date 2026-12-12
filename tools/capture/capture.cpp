@@ -1,3 +1,4 @@
+#include "engine/scene/scene_instances.h"
 #include "tools/capture/capture.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "tools/capture/source_model.h"
@@ -18,13 +19,12 @@
 #include <utility>
 
 namespace tajs::capture {
-scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
+scene::OpenedScene open_source_model(std::filesystem::path const& source) {
     using namespace scene;
     using namespace DirectX;
-    OpenedLevel opened{.document = create_default_level(), .assets = {}};
-    auto const  composition_asset = assets::import_model_composition(opened.assets, source, assets::load_model_source(source));
-    auto const& composition = *opened.assets.find(composition_asset)->get<assets::CompositionAsset>();
-    static_cast<void>(instantiate_composition(opened.document, composition, opened.assets));
+    OpenedScene opened{.document = create_default_scene(), .assets = {}};
+    auto const  composition_asset = assets::import_model_scene(opened.assets, source, assets::load_model_source(source));
+    static_cast<void>(place_scene_instance(opened.document, opened.assets, composition_asset));
     auto const world = extract_render_world(opened.document, opened.assets);
     if (world.sections.empty()) {
         throw std::runtime_error("The selected model has no mesh placements.");
@@ -63,7 +63,7 @@ scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
 namespace {
 using namespace renderer;
 
-struct CaptureLevel {
+struct CaptureScene {
     std::filesystem::path path;
     std::filesystem::path artifact_name;
 };
@@ -113,7 +113,7 @@ bool has_linear_capture(const CaptureOptions& options, Output output) {
     return output == Output::PathReference || (options.linear_capture && output == Output::Lighting);
 }
 
-void check_capture_paths(const CaptureOptions& options, const std::filesystem::path& destination, const std::vector<CaptureLevel>& levels) {
+void check_capture_paths(const CaptureOptions& options, const std::filesystem::path& destination, const std::vector<CaptureScene>& levels) {
     const auto report = options.report_path.empty() ? std::filesystem::path{}
                                                     : std::filesystem::weakly_canonical(std::filesystem::absolute(options.report_path));
     const auto check_distinct = [&](const std::filesystem::path& path) {
@@ -137,7 +137,7 @@ void check_capture_paths(const CaptureOptions& options, const std::filesystem::p
         for (const auto& frame : frames) {
             const auto stem = artifact_stem(level.artifact_name, frame);
             if (!names.insert(stem.native()).second) {
-                throw std::invalid_argument("Two levels in this capture would write the same image file.");
+                throw std::invalid_argument("Two Scenes in this capture would write the same image file.");
             }
             auto display = destination / stem;
             display += L".png";
@@ -224,19 +224,19 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     }
     const auto                destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
     const auto&               input = options.input;
-    std::vector<CaptureLevel> levels;
+    std::vector<CaptureScene> levels;
     if (scene::is_native_project(input)) {
         const scene::NativeProject project(input);
-        if (options.all_levels) {
-            for (const auto& level : project.levels()) {
-                levels.push_back({level.path, level.path.lexically_relative(project.levels_directory())});
+        if (options.all_scenes) {
+            for (const auto& level : project.scenes()) {
+                levels.push_back({level.path, level.path.lexically_relative(project.path().parent_path())});
             }
         } else {
-            levels.push_back({project.startup_level(), input.filename()});
+            levels.push_back({project.startup_scene(), input.filename()});
         }
     } else {
-        if (options.all_levels)
-            throw std::invalid_argument("Capturing all levels requires a .tproject input.");
+        if (options.all_scenes)
+            throw std::invalid_argument("Capturing all Scenes requires a .tproject input.");
         levels.push_back({input, input.filename()});
     }
     if (levels.empty())
@@ -249,7 +249,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     CaptureReport batch{.width = options.width, .height = options.height};
     batch.scenes.reserve(levels.size());
     for (const auto& level : levels) {
-        const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
+        const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_scene(level.path);
         // Keep GPU validation state local to each level, as in a standalone validation run.
         if (!graphics || options.validation) {
             renderer.reset();

@@ -1,6 +1,7 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/scene/sky_bake_queue.h"
 
 #include <algorithm>
@@ -146,7 +147,7 @@ TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {
     assets::ProceduralSkyParameters const recipe{.width = 32U, .height = 16U, .multiple_scattering = false};
     auto const sky = assets.create("Clock test sky",
                                    assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
-    auto       level = scene::create_default_level({});
+    auto       level = scene::create_default_scene({});
     auto const environment = scene::create_entity(level, assets, scene::EntityTemplate::Environment, {});
     auto const lamp = scene::create_entity(level, assets, scene::EntityTemplate::DirectionalLight, {});
     scene::assign_entity_environment_texture(level, assets, environment, sky);
@@ -161,8 +162,8 @@ TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {
     scene::apply_property_edit(level, {environment, "environment.clock.enabled", "true"});
     scene::apply_property_edit(level, {environment, "environment.clock.date", "2026-04-02"});
     scene::apply_property_edit(level, {environment, "environment.clock.hours", "12"});
-    auto const  encoded = scene::encode_native_level({assets::new_asset_id(), "Clock test", 1U, level});
-    auto        reopened = scene::decode_native_level(encoded).document;
+    auto const  encoded = tajs::test::scene_bytes(assets::new_asset_id(), "Clock test", level);
+    auto        reopened = tajs::test::scene_from_bytes(encoded);
     auto const  expected = scene::extract_render_world(level, assets);
     auto const  restored = scene::extract_render_world(reopened, assets);
     auto const& sun = lamp_light(restored, level.active_sun);

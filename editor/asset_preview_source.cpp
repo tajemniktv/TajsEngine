@@ -1,10 +1,9 @@
 #include "editor/asset_preview_source.h"
-#include "editor/scene_tools.h"
 
 #include "engine/assets/texture_product.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 
 #include <algorithm>
 #include <array>
@@ -162,21 +161,9 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
     }
 }
 
-} // namespace
-
-scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& authored, assets::AssetDatabase const& database,
-                                                     std::unordered_set<scene::EntityId> const& hidden, scene::AnimationSystem* animation) {
-    auto graph = scene::resolve_compositions(authored, database).graph;
-    if (!hidden.empty()) {
-        auto const mask = hidden_graph_entities(graph, hidden);
-        // Erase backwards to keep the remaining document indices aligned with the mask.
-        for (std::size_t index = graph.size(); index != 0; --index) {
-            if (mask[index - 1]) {
-                static_cast<void>(graph.erase(graph.entities()[index - 1]));
-            }
-        }
-    }
-    auto world = scene::extract_render_world(graph, database, animation);
+scene::RenderWorldSnapshot build_scene_preview(scene::SceneDocument const& authored, assets::AssetDatabase const& database) {
+    auto graph = scene::resolve_scene_instances(authored, database).graph;
+    auto world = scene::extract_render_world(graph, database);
     if (world.sections.empty()) {
         world.bounds = {{-1.F, -1.F, -1.F}, {1.F, 1.F, 1.F}};
         scene::EntityTransforms const transforms(graph);
@@ -191,9 +178,9 @@ scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& a
     stage_preview_view(world, true);
     return world;
 }
+} // namespace
 
-AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square,
-                                       std::unordered_set<scene::EntityId> const& hidden) {
+AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square) {
     auto const* record = database.find(id);
     if (record == nullptr) {
         throw std::invalid_argument("The asset is no longer available.");
@@ -217,8 +204,8 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
                                   .id = 1U,
                                   .authored_outward_normals = true,
                                   .casts_shadows = false});
-    } else if (auto const* composition = record->get<assets::CompositionAsset>()) {
-        return build_composition_preview(composition->graph, database, hidden);
+    } else if (auto const* source = record->get<assets::SceneAsset>()) {
+        return build_scene_preview(source->graph, database);
     } else {
         scene::EntityWorld graph;
         static_cast<void>(scene::place_mesh(graph, id, record->name, {}));

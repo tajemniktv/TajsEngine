@@ -14,13 +14,13 @@ namespace tajs::runtime {
 namespace {
 using namespace std::chrono_literals;
 
-scene::EntityId add_environment(scene::LevelDocument& level, scene::SkyClock clock, assets::AssetId texture = {}) {
+scene::EntityId add_environment(scene::SceneDocument& level, scene::SkyClock clock, assets::AssetId texture = {}) {
     scene::EntityRecord entity{.name = "Sky", .id = scene::allocate_entity_id(level)};
     entity.components.environment = scene::Environment{.texture = texture, .sky_clock = clock};
     return level.insert(std::move(entity));
 }
 
-scene::SkyClock const& active_clock(scene::LevelDocument const& level) {
+scene::SkyClock const& active_clock(scene::SceneDocument const& level) {
     return level.get<scene::Environment>(level.active_environment).sky_clock.value();
 }
 
@@ -30,13 +30,13 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
     auto const sky = assets.create("Runtime sky",
                                    assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
     scene::SkyClock const authored_clock{.date = 20240229, .hours = 23.9375F, .minutes_per_second = 187.5F, .playing = true};
-    auto                  authored = scene::create_default_level();
+    auto                  authored = scene::create_default_scene();
     authored.active_environment = add_environment(authored, authored_clock, sky);
 
     std::vector<scene::CelestialSky> regular_samples;
     std::vector<scene::CelestialSky> uneven_samples;
     auto const                       record_sky = [](auto& samples) {
-        return [&samples](scene::LevelDocument const& level, FixedTick const&) {
+        return [&samples](scene::SceneDocument const& level, FixedTick const&) {
             samples.push_back(scene::evaluate_sky_clock(active_clock(level)));
         };
     };
@@ -69,27 +69,27 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
 }
 
 TEST(RuntimeLevelSimulation, OrdersSystemsAndCarriesFixedTimeForward) {
-    auto                      level = scene::create_default_level();
+    auto                      level = scene::create_default_scene();
     auto const                camera = level.active_camera;
     std::string               order;
     std::vector<VariableTick> frames;
-    auto const                move_camera = [&](scene::LevelDocument& live, FixedTick const& tick) {
+    auto const                move_camera = [&](scene::SceneDocument& live, FixedTick const& tick) {
         order += 'A';
         EXPECT_EQ(tick.step, 10ms);
         live.patch<scene::TransformComponent>(camera, [&](auto& transform) { transform.position.x = static_cast<float>(tick.index); });
     };
-    auto const observe_move = [&](scene::LevelDocument const& live, FixedTick const& tick) {
+    auto const observe_move = [&](scene::SceneDocument const& live, FixedTick const& tick) {
         order += 'B';
         EXPECT_EQ(live.get<scene::TransformComponent>(camera).position.x, static_cast<float>(tick.index));
     };
-    auto const observe_frame = [&](scene::LevelDocument const& live, VariableTick const& tick) {
+    auto const observe_frame = [&](scene::SceneDocument const& live, VariableTick const& tick) {
         order += 'V';
         frames.push_back(tick);
         if (tick.completed_fixed_ticks != 0) {
             EXPECT_EQ(live.get<scene::TransformComponent>(camera).position.x, static_cast<float>(tick.completed_fixed_ticks));
         }
     };
-    auto const      end_frame = [&](scene::LevelDocument const&, VariableTick const&) { order += 'W'; };
+    auto const      end_frame = [&](scene::SceneDocument const&, VariableTick const&) { order += 'W'; };
     LevelSimulation simulation(std::move(level), {.fixed_step = 10ms, .max_fixed_ticks_per_frame = 2},
                                {.fixed = {move_camera, observe_move}, .variable = {observe_frame, end_frame}});
 
@@ -110,14 +110,14 @@ TEST(RuntimeLevelSimulation, OrdersSystemsAndCarriesFixedTimeForward) {
 }
 
 TEST(RuntimeLevelSimulation, AccumulatesSmallStepsAndRebasesWhenLiveClockChanges) {
-    scene::LevelDocument  level;
+    scene::SceneDocument  level;
     scene::SkyClock const initial{.hours = 23.F, .minutes_per_second = 0.001F, .playing = true};
     auto const            first = add_environment(level, initial);
     auto const            second = add_environment(level, {.hours = 6.F, .minutes_per_second = 60.F, .playing = false});
     level.active_environment = first;
     LevelSimulation simulation(
         std::move(level), {},
-        {.fixed = {[=](scene::LevelDocument& live, FixedTick const& tick) {
+        {.fixed = {[=](scene::SceneDocument& live, FixedTick const& tick) {
              if (tick.index == 9) {
                  live.active_environment = second;
              } else if (tick.index == 10) {
@@ -142,21 +142,21 @@ TEST(RuntimeLevelSimulation, AccumulatesSmallStepsAndRebasesWhenLiveClockChanges
 }
 
 TEST(RuntimeLevelSimulation, RejectsEmptySystemsBeforeAdvancing) {
-    EXPECT_THROW(LevelSimulation(scene::LevelDocument{}, {}, {.fixed = {TickSystems::Fixed{}}}), std::invalid_argument);
-    EXPECT_THROW(LevelSimulation(scene::LevelDocument{}, {}, {.variable = {TickSystems::Variable{}}}), std::invalid_argument);
+    EXPECT_THROW(LevelSimulation(scene::SceneDocument{}, {}, {.fixed = {TickSystems::Fixed{}}}), std::invalid_argument);
+    EXPECT_THROW(LevelSimulation(scene::SceneDocument{}, {}, {.variable = {TickSystems::Variable{}}}), std::invalid_argument);
 }
 
 TEST(RuntimeLevelSimulation, FaultedSystemCannotReplayPartialWrites) {
-    scene::LevelDocument level;
+    scene::SceneDocument level;
     level.active_environment = add_environment(level, {.minutes_per_second = 60.F, .playing = true});
     bool       presented = false;
-    auto const fail_after_write = [](scene::LevelDocument& live, FixedTick const&) {
+    auto const fail_after_write = [](scene::SceneDocument& live, FixedTick const&) {
         live.patch<scene::NameComponent>(live.active_environment, [](auto& name) { name.value = "Changed before failure"; });
         throw std::runtime_error("Failed tick");
     };
     LevelSimulation simulation(
         std::move(level), {},
-        {.fixed = {fail_after_write}, .variable = {[&](scene::LevelDocument const&, VariableTick const&) { presented = true; }}});
+        {.fixed = {fail_after_write}, .variable = {[&](scene::SceneDocument const&, VariableTick const&) { presented = true; }}});
     EXPECT_THROW(simulation.advance(-1ms), std::invalid_argument);
     EXPECT_THROW(simulation.advance(20ms), std::runtime_error);
     EXPECT_THROW(simulation.advance(0ms), std::logic_error);

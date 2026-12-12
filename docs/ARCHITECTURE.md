@@ -1,7 +1,7 @@
 # Architecture
 
-Taj's Engine has one authoring model and several ways to use it. A Level opened
-in the editor and the same Level rendered from the command line go through the
+Taj's Engine has one authoring model and several ways to use it. A Scene opened
+in the editor and the same Scene rendered from the command line go through the
 same scene evaluation and rendering code. A host decides what to open, when to
 advance time and where to send the result.
 
@@ -41,6 +41,24 @@ reference also opens the overview with a recovery warning. Neither case picks a
 replacement or changes the descriptor. Headless rendering requires a resolvable
 startup or an explicit Scene.
 
+A Scene is an ordinary catalog record with a persistent UUID, kind
+`AssetKind::Scene` and a `SceneAsset` payload. Its
+[SceneDocument](../engine/entity_graph/scene_document.h) contains the authored
+ECS graph, the next entity ID, active camera, environment and sun selectors,
+foliage and navigation settings. The native store uses the same revision,
+source provenance and dependency checks as other assets. A `.tscene` may live
+anywhere under a mounted content root. Its folder and root count have no
+bearing on whether it can be opened, linked or chosen for startup.
+
+The project format is schema 4. Opening an older project requires an
+[explicit upgrade](DEVELOPMENT.md#upgrading-an-older-project). The upgrader
+resolves old mounts in isolation and converts all affected manifests and
+the project descriptor in one native file transaction. A formerly merged
+root becomes a placement and an inherited member. A placement baseline
+preserves the original local pose and component precedence even after
+Revert. The upgrader maps active selectors by occurrence path and preserves
+the startup UUID. Ordinary loading accepts only the current representation.
+
 [Assets](../engine/assets/) owns typed content identities, dependencies, codecs
 and payload lifetimes. Import records the source identity and management policy.
 Reimport uses that identity to reconcile changes with authored edits. The chosen
@@ -67,6 +85,11 @@ The [authoring session](../engine/project/project_authoring_session.h) owns draf
 saved baselines and transaction history on the authoring thread. A
 [document key](../engine/project/document_key.h) pairs kind with persistent ID.
 Use that key to locate a draft across tabs, renames and window changes.
+The draft catalog includes newly created and imported Scenes before the
+first save. Open views share the catalog payload, including through first
+publication. The editor keeps its selection by entity ID. Undo, Redo and
+branching preserve the allocator high-water mark, so a deleted member's
+dormant overrides cannot attach to a new entity.
 
 | Lifetime | State |
 | --- | --- |
@@ -75,7 +98,7 @@ Use that key to locate a draft across tabs, renames and window changes.
 | Render view | Image targets and temporal history |
 | Native window | Host surface, input routing and presentation |
 
-Two views of one Level share edits and undo. Each can frame a different object.
+Two views of one Scene share edits and undo. Each can frame a different object.
 Docking moves the view to another host and preserves its state. Closing the
 last tab releases the view while the session retains its draft. Save All
 includes closed documents. Project replacement and exit protect unsaved work.
@@ -93,9 +116,14 @@ specific to the editor.
    containing document or the source currently being edited in context.
 2. The session records a transaction. An action spanning documents stays atomic
    even when undo is scoped to one source and skips unrelated actions.
-3. Saving a document includes dependencies needed for a valid saved snapshot.
-   Save All publishes the dirty set. Publication checks revisions and references
-   before accepting the new baseline.
+3. Targeted save starts with saved records, overlays the requested edits and
+   includes required new dependencies. A linked source with a saved version
+   retains its saved content. A live override that needs an unsaved new
+   member requires an explicit source save or a joint save. Allocator
+   reservations can advance independently of source content. The project
+   checks the prospective dependency closure, including affected saved
+   Scenes, before publishing. Dependent views refresh without becoming dirty.
+   Save All publishes the session's dirty set.
 4. The first project save publishes the existing session. Reopening the files
    as a fresh session here would discard undo history and break view identity.
 
@@ -104,7 +132,7 @@ snapshot. A dirty session reports a conflict and retains its drafts. See the
 [authoring tests](../tests/native/scene/project_authoring_session.cpp) for
 failure cases, first-save history and scoped edits.
 
-## From authored data to a live Level
+## From authored data to a live World
 
 ### Identity and placement
 
@@ -118,24 +146,29 @@ transforms. Evaluation resolves parents before children. When preserving world
 placement during reparenting, validate the proposed hierarchy and local
 transform before committing either.
 
-A Level and a reusable Scene share the [document model](../engine/scene/document.h).
-A linked Composition places reusable content in a containing graph.
+Each link is an authored placement entity with its own local transform,
+a source Scene UUID and sparse property overrides. This works for empty,
+single-root and multi-root Scenes. The
+[linked-instance resolver](../engine/scene/scene_instances.h) expands all
+nested roots under their placements in the destination ECS World. Source
+selectors and navigation settings remain local to the source. The root
+Scene can explicitly select an inherited component. All other nested
+components participate in the World without changing its active selections.
 
-- The source owns its structure and entity IDs. The placement owns its local
-  identity, pose, source reference and sparse property overrides.
-- [Resolution](../engine/scene/composition.h) combines these into an evaluated
-  graph. A source entity can appear more than once, so identifying a resolved
-  member also requires its placement path. Missing sources, cycles and identity
-  collisions are errors.
-- Editing a placed property records local intent. Editing the source changes
-  what dependent placements inherit. Saving preserves links and overrides.
-  Flattening the evaluated graph would lose that distinction.
+A member is identified by its containing placement and ordered path of
+source Scene UUIDs and authored entity IDs. The resolver derives runtime
+IDs from these values, so unchanged paths retain their IDs across reloads
+and unrelated edits. It rejects cycles, missing sources and identity
+collisions. Editing a member writes sparse overrides to the containing
+Scene. Edit Source routes the transaction to the source UUID. Detach
+materializes the inherited hierarchy locally. An evaluated World cannot
+be saved as a draft.
 
 The editor camera belongs to a document view. Preview evaluates a selected
 camera entity without writing through to the editor camera or changing capture
 selection. Capture can request an entity explicitly with `--capture-camera`.
 Otherwise an authored camera designation wins, followed by the camera with the
-lowest persistent entity ID. New cameras inherit project clipping settings
+lowest local persistent entity ID. New cameras inherit project clipping settings
 unless overridden. Previously authored clip distances remain explicit.
 
 The global Environment owns the selected sky source and local procedural
@@ -169,20 +202,20 @@ selects cells, Assets supplies payloads, and Renderer chooses visible detail.
 
 ### Simulation and physics
 
-The host resolves links before handing a live Level to
+The host resolves links before handing a live World to
 [LevelSimulation](../engine/runtime/level_simulation.h). The simulation runs on
 the calling thread. Elapsed time feeds a fixed-step accumulator.
 
 - Each fixed step advances the sky clock and runs mutable systems in order.
   Excess time carries forward when the frame reaches its tick budget.
-- Variable systems see the resulting Level read-only once per frame. Presentation
+- Variable systems see the resulting World read-only once per frame. Presentation
   can observe completed ticks and remaining time without changing simulation state.
 - A throwing system can leave partial writes. Discard a faulted simulation
   before restarting.
 
 [PhysicsWorld](../engine/physics/physics_world.h) owns a transient Jolt scene.
 The host steps it once per fixed tick. Physics does not write motion back into
-the authored Level. Rebuild the snapshot when its source geometry changes.
+the authored Scene. Rebuild the snapshot when its source geometry changes.
 
 Navigation settings author a world-space bake volume and explicit exclusion
 volumes. The editor previews walkable samples from an immutable Scene snapshot.
@@ -190,7 +223,7 @@ An explicit Bake stores its samples in the Scene, with a source key for checking
 whether the current settings and collision inputs match. Collision Walk uses a
 transient physics character controller independently of the navigation bake.
 
-## From a Level to an image
+## From a Scene to an image
 
 ### Evaluation and planning
 

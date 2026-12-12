@@ -97,7 +97,7 @@ struct CameraViewSelection {
 // Republish only when moving to a different resident set. The viewport and picking share this snapshot.
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, std::size_t budget_bytes);
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
-RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {},
+RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
                                          SkyClock const* playback_clock = nullptr, CameraViewSelection view = {});
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,

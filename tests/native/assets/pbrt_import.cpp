@@ -9,7 +9,6 @@
 #include "engine/platform/pfm_image.h"
 #include "engine/project/project_authoring.h"
 #include "engine/scene/components.h"
-#include "engine/scene/native_level.h"
 
 #include <algorithm>
 #include <array>
@@ -206,17 +205,16 @@ void camera_frames(Path const& root) {
                     "PBRT source center/right/up rays must follow the authored camera basis, including reflection.");
         }
         auto const result =
-            assets::apply_native_import(database, assets::read_native_import(path, assets::AssetKind::Composition, true),
+            assets::apply_native_import(database, assets::read_native_import(path, assets::AssetKind::Scene, true),
                                         {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
         imported.push_back({result.asset, database.find(result.asset)->source});
     }
     auto const verify = [&] {
         for (std::size_t i = 0; i < fixtures.size(); ++i) {
             auto const* record = database.find(imported[i].id);
-            auto const* composition = record ? record->get<assets::CompositionAsset>() : nullptr;
-            require(composition, "Each PBRT camera needs its managed native Composition.");
-            tajs::scene::LevelDocument level;
-            static_cast<void>(tajs::scene::instantiate_composition(level, *composition, database));
+            auto const* imported_scene = record ? record->get<assets::SceneAsset>() : nullptr;
+            require(imported_scene, "Each PBRT camera needs its managed native Scene.");
+            auto level = imported_scene->graph;
             for (std::size_t entity = 0; entity < level.size(); ++entity) {
                 auto const value = level.record_at(entity);
                 if (value.components.camera) {
@@ -224,11 +222,12 @@ void camera_frames(Path const& root) {
                     level.active_camera = value.id;
                 }
             }
-            require(level.active_camera != 0, "The imported camera must be selectable after native instantiation.");
-            auto const restored =
-                tajs::scene::decode_native_level(tajs::scene::encode_native_level({assets::new_asset_id(), "Camera frame", 1, level}))
-                    .document;
-            for (auto const* document : std::array<tajs::scene::LevelDocument const*, 2>{&level, &restored}) {
+            require(level.active_camera != 0, "The imported camera must be selectable in the authored Scene.");
+            assets::AssetDatabase authored;
+            auto const            camera_scene = authored.create("Camera frame", assets::SceneAsset{level});
+            auto const            decoded = assets::decode_native_asset(assets::encode_native_asset(*authored.find(camera_scene), {}), {});
+            auto const&           restored = decoded.get<assets::SceneAsset>()->graph;
+            for (auto const* document : std::array<tajs::scene::SceneDocument const*, 2>{&level, &restored}) {
                 auto const camera = tajs::scene::evaluate_scene_camera(*document);
                 require(XMVector3NearEqual(XMLoadFloat3(&camera.position), XMLoadFloat3(&fixtures[i].position), XMVectorReplicate(.00005F)),
                         "Native camera evaluation must retain the PBRT source origin after save/reopen.");
@@ -262,7 +261,7 @@ void camera_frames(Path const& root) {
     verify();
     for (auto const& value : imported) {
         auto const result =
-            assets::apply_native_import(database, assets::read_native_import(value.snapshot, assets::AssetKind::Composition, true),
+            assets::apply_native_import(database, assets::read_native_import(value.snapshot, assets::AssetKind::Scene, true),
                                         {.project_root = project_file.parent_path(), .existing = value.id, .allow_index_matches = true});
         require(result.asset == value.id && !result.replace_hierarchy,
                 "Unchanged managed camera reimport must retain the native identity and reflected transform.");
@@ -530,7 +529,7 @@ Shape "sphere" "texture alpha" "mask"
     auto                       database = project.asset_store().load_catalog();
     auto const                 baseline = database;
     auto const                 imported =
-        assets::apply_native_import(database, assets::read_native_import(original / "alpha.pbrt", assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(original / "alpha.pbrt", assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
     auto const                   snapshot = database.find(imported.asset)->source;
     std::vector<assets::AssetId> ids;
@@ -558,7 +557,7 @@ Shape "sphere" "texture alpha" "mask"
     };
     check_native();
     auto const reimported =
-        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "An unchanged managed alpha import must preserve its native composition identity and hierarchy.");
@@ -765,7 +764,7 @@ Shape "sphere"
     auto                       database = project.asset_store().load_catalog();
     auto const                 baseline = database;
     auto const                 imported =
-        assets::apply_native_import(database, assets::read_native_import(original / "media.pbrt", assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(original / "media.pbrt", assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
     auto const                   snapshot = database.find(imported.asset)->source;
     std::vector<assets::AssetId> ids;
@@ -798,7 +797,7 @@ Shape "sphere"
     };
     verify();
     auto const reimported =
-        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
                                     {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
     require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
             "Unchanged managed medium reimport must preserve the composition identity and hierarchy.");

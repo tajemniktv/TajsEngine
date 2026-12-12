@@ -1,8 +1,10 @@
+#include "engine/scene/scene_instances.h"
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/component_edit.h"
 #include "engine/scene/render_world.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/scene/components.h"
 #include "engine/project/project_authoring_session.h"
 #include "thirdparty/nlohmann/json.hpp"
@@ -47,7 +49,7 @@ void native_scene() {
     const auto frame = triangle(2);
     const auto mesh_id = database.create("Chair", assets::StaticMeshAsset{{{seat, 0}, {frame, 1}}, {{"Seat", oak_id}, {"Frame", oak_id}}});
 
-    scene::LevelDocument scene_doc;
+    scene::SceneDocument scene_doc;
     const auto           first = scene::place_mesh(scene_doc, mesh_id, "Chair 1");
     const auto           second = scene::place_mesh(scene_doc, mesh_id, "Chair 2", {5, 0, 0});
     const auto           child = scene::place_mesh(scene_doc, mesh_id, "Child", {0, 1, 0}, first);
@@ -103,8 +105,8 @@ void native_scene() {
                close(updated.sections[2].material.roughness, .8f) && close(updated.sections[5].material.roughness, .68f),
            "the material edit reaches inherited users and preserves explicit overrides on material instances");
 
-    const auto saved = scene::encode_native_level({assets::new_asset_id(), "Chairs", 1, scene_doc});
-    auto       restored = scene::decode_native_level(saved).document;
+    const auto saved = tajs::test::scene_bytes(assets::new_asset_id(), "Chairs", scene_doc);
+    auto       restored = tajs::test::scene_from_bytes(saved);
     expect(restored.active_camera == first && restored.active_environment == first && restored.record_at(2).parent == first &&
                restored.record_at(2).id == child && restored.record_at(0).components.collider->mesh == mesh_id &&
                restored.record_at(0).components.script.has_value() && close(scene::scene_environment(restored).strength, .8f),
@@ -112,7 +114,7 @@ void native_scene() {
     expect(close(scene::extract_render_world(restored, database).sections[0].material.roughness, .24f),
            "restored material slots are resolved from the same native assets");
 
-    const auto captured = scene::capture_composition(restored, first);
+    const auto captured = scene::capture_scene(restored, first);
     const auto composition_id = database.create("Chair assembly", captured);
     auto       graph = captured.graph;
     expect(scene::apply_property_edit(graph, {first, "name", "Reusable chair"}) &&
@@ -120,18 +122,25 @@ void native_scene() {
            "the same property operations edit reusable entities");
     scene::edit_entity_component(graph, first, scene::ComponentOperation::Remove, "camera");
     scene::reparent(graph, child, 0);
-    scene::replace_composition_graph(database, composition_id, std::move(graph));
-    auto const& edited = database.find(composition_id)->get<assets::CompositionAsset>()->graph;
+    scene::replace_scene_graph(database, composition_id, std::move(graph));
+    auto const& edited = database.find(composition_id)->get<assets::SceneAsset>()->graph;
     expect(edited.record_at(0).name == "Reusable chair" && !edited.record_at(0).components.camera && edited.record_at(1).id == child &&
                edited.record_at(1).parent == 0 && restored.active_camera == first && restored.record_at(0).components.camera,
            "composition edits preserve graph identity and do not alter the source Level");
-    const auto& composition = captured;
-    const auto  roots = scene::instantiate_composition(restored, composition, database, second, {8, 0, 0});
-    expect(roots.size() == 1 && roots.front() != first && restored.size() == 5 && restored.record_at(3).id == roots.front() &&
-               restored.record_at(3).parent == second && restored.record_at(4).parent == roots.front() && restored.record_at(4).id != child,
-           "composition placements remap every ID and internal parent, then attach by stable ID");
-    expect(restored.record_at(3).components.static_mesh->mesh == mesh_id && close(restored.record_at(3).position.x, 8),
-           "composition placements share the same authored mesh and apply the requested root offset");
+    auto const  captured_id = database.create("Captured chair", captured);
+    auto const  placement = scene::place_scene_instance(restored, database, captured_id, {8, 0, 0}, second);
+    auto const  resolved = scene::resolve_scene_instances(restored, database);
+    auto const& world = resolved.graph;
+    auto const  member = std::ranges::find_if(
+        resolved.origins, [&](auto const& origin) { return origin.instance == placement && origin.path.back().entity == first; });
+    ASSERT_NE(member, resolved.origins.end());
+    expect(restored.size() == 4 && world.size() == 6 && world.record(placement).parent == second &&
+               world.record(member->entity).parent == placement && world.record(member->entity).components.static_mesh->mesh == mesh_id &&
+               close(restored.record(placement).position.x, 8),
+           "A placement keeps its pose and parents the inherited hierarchy.");
+    EXPECT_TRUE(std::ranges::any_of(resolved.origins, [&](auto const& origin) {
+        return origin.instance == placement && origin.path.back().entity == child && world.record(origin.entity).parent == member->entity;
+    }));
 
     scene::edit_entity_component(restored, first, scene::ComponentOperation::Remove, "camera");
     expect(restored.active_camera == 0 && !restored.record_at(0).components.camera &&
@@ -140,7 +149,7 @@ void native_scene() {
     scene::remove_entity(restored, first);
     expect(restored.active_environment == 0, "deleting the active Environment's owner restores the world default");
 
-    scene::LevelDocument bulk;
+    scene::SceneDocument bulk;
     bulk.reserve(10000);
     for (unsigned i = 0; i < 10000; ++i)
         scene::place_mesh(bulk, mesh_id, "Chair");
@@ -161,12 +170,12 @@ void native_scene() {
 void shared_authoring() {
     using namespace scene;
     ProjectAuthoringSession session;
-    auto                    level = create_default_level();
+    auto                    level = create_default_scene();
     const auto              camera = level.active_camera;
     const auto              original_name = level.record_at(0).name;
-    const auto              id = session.add_level(std::move(level), "Test", {}, {}, true);
-    const DocumentKey       key{DocumentKind::Level, id};
-    const auto              document = [&]() -> LevelDocument const& { return *session.find_level(id)->document; };
+    const auto              id = session.add_scene(std::move(level), "Test", {}, {}, true);
+    const DocumentKey       key{DocumentKind::Scene, id};
+    const auto              document = [&]() -> SceneDocument const& { return *session.find_scene(id)->document; };
 
     const std::array invalid{PropertyEdit{camera, "name", "Temporary"}, PropertyEdit{camera, "transform.position.x", "invalid"}};
     bool             rejected = false;
@@ -186,13 +195,13 @@ void shared_authoring() {
     const auto next_entity = staged.next_entity_id;
     rejected = false;
     try {
-        session.commit({.level = id, .document = staged});
+        session.commit({.scene = id, .document = staged});
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
     expect(rejected && !session.can_undo() && !session.dirty(key) && session.database()->find(asset) == nullptr,
            "An invalid dependency must leave the project drafts and history unchanged.");
-    auto result = session.commit({.level = id, .document = std::move(staged), .database = assets});
+    auto result = session.commit({.scene = id, .document = std::move(staged), .database = assets});
     expect(std::ranges::contains(result.documents, key) &&
                std::ranges::contains(result.documents, DocumentKey{DocumentKind::Asset, asset}) &&
                extract_render_world(document(), *session.database()).sections.size() == 1 && session.dirty(key),
@@ -206,14 +215,14 @@ void shared_authoring() {
 
     staged = document();
     set_world_position(staged, entity, {2, 0, 0});
-    session.commit({.level = id, .document = std::move(staged)});
+    session.commit({.scene = id, .document = std::move(staged)});
     session.restore(HistoryDirection::Undo);
     expect(close(document().record(document().entities().back()).position.x, 0), "Undo must recover the placement before its move.");
 
     staged = document();
     expect(apply_property_edits(staged, std::array{PropertyEdit{entity, "name", "Fixture"}}),
            "Valid shared property values must update a draft.");
-    session.commit({.level = id, .document = std::move(staged)});
+    session.commit({.scene = id, .document = std::move(staged)});
     expect(!session.can_redo() && document().record(document().entities().back()).name == "Fixture",
            "A new edit after undo replaces the redo branch.");
 }
@@ -224,7 +233,7 @@ void camera_medium() {
     camera.medium_absorption = {0.1F, 0.25F, 0.5F};
     camera.medium_scattering = {0.01F, 0.02F, 0.03F};
     camera.medium_anisotropy = -0.35F;
-    auto       level = scene::create_default_level(camera);
+    auto       level = scene::create_default_scene(camera);
     auto const id = level.active_camera;
     auto const original = level.get<scene::CameraComponent>(id);
     expect(close(original.medium_absorption.x, camera.medium_absorption.x) &&
@@ -243,8 +252,8 @@ void camera_medium() {
                close(authored.medium_scattering.y, 0.02F) && close(authored.medium_scattering.z, 0.01F) &&
                close(authored.medium_anisotropy, 0.45F),
            "Camera component equality and property edits must retain independent RGB coefficients and phase anisotropy.");
-    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Camera medium", 1U, level});
-    auto const restored = scene::decode_native_level(encoded).document;
+    auto const encoded = tajs::test::scene_bytes(assets::new_asset_id(), "Camera medium", level);
+    auto const restored = tajs::test::scene_from_bytes(encoded);
     expect(restored.get<scene::CameraComponent>(id) == authored, "Native Level camera media must round-trip without losing coefficients.");
     auto const evaluated = scene::evaluate_scene_camera(restored);
     expect(close(evaluated.medium_absorption.x, 0.2F) && close(evaluated.medium_absorption.y, 0.4F) &&
@@ -278,23 +287,23 @@ void camera_medium() {
     expect(level.get<scene::CameraComponent>(id) == authored, "A rejected medium batch must roll back its earlier valid coefficients.");
 
     auto  encoded_json = nlohmann::json::parse(encoded);
-    auto& optics = encoded_json["graph"]["entities"][0]["components"]["camera"];
-    expect(encoded_json["graph"]["entities"][0]["id"] == id, "The fixture must address its active camera record.");
+    auto& optics = encoded_json["payload"]["graph"]["entities"][0]["components"]["camera"];
+    expect(encoded_json["payload"]["graph"]["entities"][0]["id"] == id, "The fixture must address its active camera record.");
     for (auto const* field : {"medium_absorption", "medium_scattering", "medium_anisotropy"}) {
         optics.erase(field);
     }
-    auto const legacy = scene::decode_native_level(encoded_json.dump()).document;
+    auto const legacy = tajs::test::scene_from_bytes(encoded_json.dump());
     auto const vacuum = scene::evaluate_scene_camera(legacy);
     expect(vacuum.medium_absorption.x == 0.0F && vacuum.medium_absorption.y == 0.0F && vacuum.medium_absorption.z == 0.0F &&
                vacuum.medium_scattering.x == 0.0F && vacuum.medium_scattering.y == 0.0F && vacuum.medium_scattering.z == 0.0F &&
                vacuum.medium_anisotropy == 0.0F,
            "Older native cameras without medium fields must remain vacuum cameras.");
     optics["medium_absorption"] = {-0.1F, 0.0F, 0.0F};
-    expect_rejected([&] { static_cast<void>(scene::decode_native_level(encoded_json.dump())); },
+    expect_rejected([&] { static_cast<void>(tajs::assets::decode_native_asset(encoded_json.dump(), {})); },
                     "Native decoding must reject negative camera extinction.");
     optics["medium_absorption"] = {std::numeric_limits<float>::max(), 0.0F, 0.0F};
     optics["medium_scattering"] = {std::numeric_limits<float>::max(), 0.0F, 0.0F};
-    expect_rejected([&] { static_cast<void>(scene::decode_native_level(encoded_json.dump())); },
+    expect_rejected([&] { static_cast<void>(tajs::assets::decode_native_asset(encoded_json.dump(), {})); },
                     "Finite coefficients whose total extinction overflows must be rejected before GPU publication.");
     auto invalid = evaluated;
     invalid.medium_scattering.z = std::numeric_limits<float>::infinity();

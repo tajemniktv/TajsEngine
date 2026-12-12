@@ -5,7 +5,7 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/material_variants.h"
 #include "engine/scene/render_world.h"
 #include "thirdparty/nlohmann/json.hpp"
@@ -101,8 +101,8 @@ void run(std::filesystem::path const& root) {
     require(source.mesh_sources[1].variants.size() == 2 && source.mesh_sources[1].variants[0].bindings.empty(),
             "Unmapped source meshes must retain the variant definitions so selection can restore defaults.");
     AssetDatabase database;
-    auto const    composition = import_model_composition(database, source_path, source);
-    auto          graph = database.find(composition)->get<CompositionAsset>()->graph;
+    auto const    composition = import_model_scene(database, source_path, source);
+    auto          graph = database.find(composition)->get<SceneAsset>()->graph;
     auto const    assembly = named(graph, "Assembly"), object = named(graph, "Case"), unmapped = named(graph, "Unmapped"),
                   outside = named(graph, "Outside");
     auto const    mesh_id = graph.get<StaticMeshComponent>(object).mesh;
@@ -138,7 +138,7 @@ void run(std::filesystem::path const& root) {
     require(apply_material_variant(graph, database, assembly, ""), "Default must restore ordinary imported slot materials.");
     require(material_variant_options(graph, database, assembly).selected_key == "", "Default selection must be visible in the inspector.");
 
-    require(import_model_composition(database, source_path, load_gltf(source_path), true) == composition,
+    require(import_model_scene(database, source_path, load_gltf(source_path), true) == composition,
             "Variant reimport must retain the Composition identity.");
     auto const& reimported = *database.find(mesh_id)->get<StaticMeshAsset>();
     require(reimported.slots[original_mesh.primitives[0].slot].identifier() ==
@@ -146,33 +146,32 @@ void run(std::filesystem::path const& root) {
                 reimported.variants[0].materials[1].material == blue,
             "Reimport must preserve durable slot and variant-material identities.");
 
-    auto       level = create_default_level();
-    auto const instance = place_composition_instance(level, database, composition);
+    auto       level = create_default_scene();
+    auto const instance = place_scene_instance(level, database, composition);
     auto const project_path = directory / "Variants.tproject";
-    auto const level_id = new_asset_id();
-    create_native_project(project_path, "Variants", {.id = level_id, .name = "Main", .document = level}, database);
+    auto const level_id = database.create("Main", SceneAsset{std::move(level)});
+    create_native_project(project_path, "Variants", database, level_id);
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(project_path));
-    auto const opened = session.open_level(session.project()->startup_level());
-    auto       draft = *session.find_level(opened)->document;
-    auto const projection = resolve_compositions(draft, *session.database());
+    auto const opened = session.open_scene(session.project()->startup_scene());
+    auto       draft = *session.find_scene(opened)->document;
+    auto const projection = resolve_scene_instances(draft, *session.database());
     auto       edited = projection.graph;
     auto const inherited_assembly = named(edited, "Assembly");
     apply_material_variant(edited, *session.database(), inherited_assembly, "name:Warm");
-    require(store_composition_edits(draft, projection, edited),
-            "Variant edits on inherited entities must become local Composition overrides.");
-    session.commit({.level = opened, .document = std::move(draft)});
+    require(store_scene_edits(draft, projection, edited), "Variant edits on inherited entities must become local Composition overrides.");
+    session.commit({.scene = opened, .document = std::move(draft)});
     session.restore(HistoryDirection::Undo);
-    auto undone = resolve_compositions(*session.find_level(opened)->document, *session.database());
+    auto undone = resolve_scene_instances(*session.find_scene(opened)->document, *session.database());
     require(material_variant_options(undone.graph, *session.database(), named(undone.graph, "Assembly")).selected_key == "",
             "One undo must restore all variant slot assignments in the selected subtree.");
     session.restore(HistoryDirection::Redo);
-    session.save({DocumentKind::Level, opened});
+    session.save({DocumentKind::Scene, opened});
     NativeProject reopened(project_path);
     auto          reopened_database = reopened.asset_store().load_catalog();
-    auto          reopened_level = reopened.read_level(reopened.startup_level()).level.document;
-    auto          reopened_graph = resolve_compositions(reopened_level, reopened_database).graph;
-    require(reopened_level.get<CompositionInstance>(instance).source == composition &&
+    auto          reopened_level = reopened.read_scene(reopened.startup_scene()).get<SceneAsset>()->graph;
+    auto          reopened_graph = resolve_scene_instances(reopened_level, reopened_database).graph;
+    require(reopened_level.get<LinkedSceneInstance>(instance).source == composition &&
                 material_variant_options(reopened_graph, reopened_database, named(reopened_graph, "Assembly")).selected_key == "name:Warm",
             "Redo, save and native reopen must retain the selected variant as ordinary local overrides.");
     std::filesystem::remove_all(directory);

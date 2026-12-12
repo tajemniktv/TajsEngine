@@ -50,7 +50,7 @@ def ticks():
 
 def workflow(args, root):
     project = root / "Project" / "Dual.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     env = dict(os.environ, LOCALAPPDATA=str(root / "profile"))
     capture = root / "session"
     samples = "2"
@@ -64,13 +64,13 @@ def workflow(args, root):
     with (root / "setup.log").open("wb") as setup:
         cli("--project", project, "--init-project", "Two viewports")
         cli("--project", project, "--import-asset", source)
-        manifest = next(project.parent.rglob("Slide.tasset"))
+        manifest = next(project.parent.rglob("Slide.tscene"))
         composition = json.loads(manifest.read_bytes())
         player = next(entity for entity in composition["payload"]["graph"]["entities"]
                       if "animation_player" in entity["components"])
         player["components"]["animation_player"].update(playing=False, loop=True)
         manifest.write_text(json.dumps(composition), encoding="utf-8")
-        cli("--project", project, "--place-asset", composition["id"], "--open", level, "--save-level", level)
+        cli("--project", project, "--place-asset", composition["id"], "--open", level, "--save-scene", level)
         cli("--project", project,
             "--set-render-setting", "lighting_transport", "path", "--set-render-setting", "path_sample_limit", samples,
             "--set-render-setting", "path_continuous", "false", "--set-render-setting", "path_max_bounces", "1",
@@ -81,8 +81,8 @@ def workflow(args, root):
 
     material = next(json.loads(path.read_bytes()) for path in project.parent.rglob("*.tasset") if "Slide surface" in path.stem)
     saved = level.read_bytes()
-    entities = json.loads(saved)["graph"]["entities"]
-    instance = next(entity for entity in entities if entity.get("composition", {}).get("source") == composition["id"])
+    entities = json.loads(saved)["payload"]["graph"]["entities"]
+    instance = next(entity for entity in entities if entity.get("scene_instance", {}).get("source") == composition["id"])
     regular_entity = next(entity for entity in entities if "light" in entity.get("components", {}))
     selected = f"outliner.entity.{regular_entity['id']}"
     player_name = player["name"]
@@ -113,7 +113,7 @@ def workflow(args, root):
 
             def playback_button(host, action):
                 players = rows(host, "^outliner[.]entity[.]")
-                item = next(row["id"] for row in players.values() if row["name"] == player_name)
+                item = next(row["id"] for row in players.values() if row["name"] == player_name and row["id"] != f"outliner.entity.{instance['id']}")
                 click(host, item)
                 click(host, f"details.animation.{action}")
 

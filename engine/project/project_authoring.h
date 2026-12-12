@@ -7,7 +7,7 @@
 #include <unordered_map>
 
 namespace tajs::scene {
-enum class ProjectReferenceKind { Asset, Level };
+enum class ProjectReferenceKind { Asset, Scene };
 
 struct ProjectReference {
     ProjectReferenceKind  kind;
@@ -19,18 +19,8 @@ struct ProjectReference {
     std::string           property{};
 };
 
-struct ProjectLevelDraft {
-    assets::AssetId       id;
-    std::string           name;
-    std::filesystem::path path;
-    LevelDocument const*  document;
-};
-
-// An open draft replaces its saved Level. Level results identify each authored field and entity.
-// A supplied catalog is the current asset draft. Asset owners come from indexed metadata.
 std::vector<ProjectReference> find_project_references(NativeProject const* project, assets::AssetId target,
-                                                      assets::AssetDatabase const*       draft_assets = nullptr,
-                                                      std::span<ProjectLevelDraft const> drafts = {});
+                                                      assets::AssetDatabase const* draft_assets = nullptr);
 
 using ProjectAssetRevisions = std::unordered_map<assets::AssetId, std::uint64_t, assets::AssetIdHash>;
 
@@ -39,31 +29,9 @@ using ProjectAssetRevisions = std::unordered_map<assets::AssetId, std::uint64_t,
 // Capture revisions from the same project snapshot that supplied the saved draft.
 ProjectAssetRevisions project_asset_revisions(NativeProject const& project);
 
-struct PreparedLevelSave {
-    NativeLevel                  level;
-    project::NativeDocumentWrite write;
+using AssetDestinations = std::unordered_map<assets::AssetId, std::filesystem::path, assets::AssetIdHash>;
 
-    NativeLevelSnapshot take_snapshot();
-};
-
-PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
-                                     NativeLevelSnapshot const* opened, assets::AssetId new_id = {});
-
-// Relocation preserves the Level identity and advances its revision. A path-only move keeps the name.
-PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeLevelSnapshot const& source,
-                                           std::filesystem::path const& destination, std::optional<std::string> name = {});
-PreparedLevelSave prepare_level_duplicate(NativeProject const& project, NativeLevelSnapshot const& source,
-                                          std::filesystem::path const& destination, std::optional<std::string> name = {});
-
-// An in-place save advances the revision and retains identity. A new path creates a new Level.
-NativeLevelSnapshot save_project_level(NativeProject& project, std::filesystem::path const& destination, LevelDocument document,
-                                       NativeLevelSnapshot const* opened, assets::AssetDatabase const& before,
-                                       assets::AssetDatabase const& draft, ProjectAssetRevisions& revisions,
-                                       std::span<project::NativeDocumentWrite const> extra_documents = {});
-
-// The databases may be full catalogs or a matching saved/draft subset. Omitted saved assets are removed.
-// Prepare level documents with NativeProject::level_write so their paths and dependencies are validated.
-// Keep revisions across saves, including deletions, while the authoring host retains undo snapshots.
 void write_project_changes(NativeProject& project, assets::AssetDatabase const& before, assets::AssetDatabase const& draft,
-                           ProjectAssetRevisions& revisions, std::span<project::NativeDocumentWrite const> documents = {});
+                           ProjectAssetRevisions& revisions, std::span<project::NativeDocumentWrite const> documents = {},
+                           AssetDestinations const& destinations = {});
 } // namespace tajs::scene

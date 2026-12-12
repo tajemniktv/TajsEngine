@@ -1,6 +1,6 @@
 {
   "id": "ecffeac4-7fb8-47b3-bc05-a73529920e83",
-  "kind": "composition",
+  "kind": "scene",
   "name": "Cornell",
   "payload": {
     "graph": {
@@ -55,8 +55,9 @@
         }
       ],
       "next_entity_id": 19,
-      "schema_version": 3
-    }
+      "schema_version": 4
+    },
+    "settings": {}
   },
   "revision": 2,
   "schema_version": 2

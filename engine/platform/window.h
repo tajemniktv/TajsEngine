@@ -80,7 +80,7 @@ public:
     [[nodiscard]] std::filesystem::path select_heightmap() const;
     [[nodiscard]] std::filesystem::path select_exr_destination(std::wstring const& filename) const;
     static void wait_for_events(DWORD timeout = INFINITE);
-    [[nodiscard]] std::filesystem::path select_level_destination(std::wstring const& filename) const;
+    [[nodiscard]] std::filesystem::path select_scene_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_capture(std::wstring const& filename) const;
     void open_document(std::filesystem::path const& path) const;

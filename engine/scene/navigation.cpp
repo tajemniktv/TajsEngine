@@ -1,7 +1,7 @@
 #include "engine/scene/navigation.h"
 
 #include "engine/assets/asset_database.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/world_cells.h"
 #include "engine/entity_graph/native_graph_json.h"
 
@@ -74,7 +74,7 @@ Grid make_grid(NavigationSettings const& settings) {
         !(settings.agent_radius_m >= 0.F && settings.agent_radius_m <= 4.F) ||
         !(settings.step_m >= 0.F && settings.step_m <= settings.agent_height_m) ||
         !(settings.slope_degrees >= 0.F && settings.slope_degrees < 85.F)) {
-        throw std::invalid_argument("Navigation requires finite Level bounds and valid agent dimensions, step and slope.");
+        throw std::invalid_argument("Navigation requires finite Scene bounds and valid agent dimensions, step and slope.");
     }
     double const columns = std::ceil((static_cast<double>(high.x) - low.x) / settings.cell_m);
     double const rows = std::ceil((static_cast<double>(high.z) - low.z) / settings.cell_m);
@@ -329,11 +329,11 @@ template <typename Add> void append_floors(Column& column, NavigationSettings co
 }
 } // namespace
 
-NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings,
+NavigationSurface bake_navigation(SceneDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings,
                                   std::stop_token stop) {
     check_cancelled(stop);
     auto const grid = make_grid(settings);
-    auto       resolved = resolve_compositions(level, database);
+    auto       resolved = resolve_scene_instances(level, database);
     evaluate_terrain_anchors(resolved.graph, database);
     auto const&     graph = resolved.graph;
     auto const      transforms = validate_graph(graph);
@@ -385,8 +385,8 @@ private:
     std::uint64_t value_ = 14695981039346656037ULL;
 };
 
-std::uint64_t navigation_source_key(LevelDocument const& level, assets::AssetDatabase const& database) {
-    auto resolved = resolve_compositions(level, database);
+std::uint64_t navigation_source_key(SceneDocument const& level, assets::AssetDatabase const& database) {
+    auto resolved = resolve_scene_instances(level, database);
     evaluate_terrain_anchors(resolved.graph, database);
     SourceHash hash;
     // Bump this when raster semantics change so persisted samples cannot be
@@ -431,7 +431,7 @@ std::uint64_t navigation_source_key(LevelDocument const& level, assets::AssetDat
 
 void validate_navigation_settings(NavigationSettings const& settings) { static_cast<void>(make_grid(settings)); }
 
-std::optional<NavigationSurface> current_navigation(LevelDocument const& level, assets::AssetDatabase const& database) {
+std::optional<NavigationSurface> current_navigation(SceneDocument const& level, assets::AssetDatabase const& database) {
     if (!level.navigation || !level.navigation->bake) {
         return std::nullopt;
     }
@@ -457,10 +457,10 @@ std::optional<NavigationSurface> current_navigation(LevelDocument const& level, 
     return std::nullopt;
 }
 
-NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database, std::stop_token stop) {
+NavigationSurface ensure_navigation(SceneDocument& level, assets::AssetDatabase const& database, std::stop_token stop) {
     check_cancelled(stop);
     if (!level.navigation) {
-        throw std::invalid_argument("The Level has no authored navigation settings.");
+        throw std::invalid_argument("The Scene has no authored navigation settings.");
     }
     if (auto current = current_navigation(level, database)) {
         return std::move(*current);

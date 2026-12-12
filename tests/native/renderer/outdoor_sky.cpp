@@ -17,7 +17,7 @@ double milliseconds(Clock::time_point start) { return std::chrono::duration<doub
 
 struct OutdoorFixture {
     assets::AssetDatabase           assets;
-    scene::LevelDocument            level = scene::create_default_level({.position = {0, 3, 0}, .pitch = -.045F, .far_distance_m = 5000});
+    scene::SceneDocument            level = scene::create_default_scene({.position = {0, 3, 0}, .pitch = -.045F, .far_distance_m = 5000});
     assets::AssetId                 sky;
     scene::EntityId                 near_object = 0, far_object = 0, ground = 0;
     assets::ProceduralSkyParameters recipe;
@@ -312,8 +312,10 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
         verify_clock_shadows(renderer, fixture, path);
     }
     auto const path = evidence.path() / L"Outdoor.tproject";
-    scene::create_native_project(path, "Outdoor Sky", {assets::new_asset_id(), "Outdoor Sky", 1, fixture.level}, fixture.assets);
-    auto const reopened = scene::open_level(path);
+    auto       catalog = fixture.assets;
+    auto       startup = catalog.create("Outdoor Sky", assets::SceneAsset{fixture.level}, L"Scenes");
+    scene::create_native_project(path, "Outdoor Sky", catalog, startup);
+    auto const reopened = scene::open_scene(path);
     auto const before = scene::extract_render_world(fixture.level, fixture.assets);
     auto const after = scene::extract_render_world(reopened.document, reopened.assets);
     require(before.environment.celestial == after.environment.celestial && *before.environment.encoded == *after.environment.encoded,

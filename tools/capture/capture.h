@@ -22,7 +22,7 @@ struct CaptureOptions {
     bool                  gpu_frustum_culling = true;
     bool                  timings = false;
     bool                  linear_capture = false;
-    bool                  all_levels = false;
+    bool                  all_scenes = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
     unsigned                           path_samples = 0;

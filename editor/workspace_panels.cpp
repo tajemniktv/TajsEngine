@@ -8,7 +8,7 @@
 #include "editor/scene_tools.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/component_edit.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/assets/material_properties.h"
 #include "engine/core/units.h"
 
@@ -139,7 +139,7 @@ void Workspace::State::refresh_outliner() {
     request();
 }
 
-void Workspace::set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden) {
+void Workspace::set_scene(scene::SceneDocument const& document, std::span<std::uint8_t const> hidden) {
     state_->active_camera_entity = document.active_camera;
     state_->active_environment_entity = document.active_environment;
     state_->active_sun_entity = document.active_sun;
@@ -164,18 +164,18 @@ void Workspace::set_navigation(scene::NavigationSettings const* settings, std::w
     state_->request();
 }
 
-void Workspace::set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved,
-                                        scene::EntityId source_placement) {
-    auto& contexts = state_->composition_context;
+void Workspace::set_scene_instance_context(scene::EntityWorld const& authored, scene::ResolvedSceneGraph const& resolved,
+                                           scene::EntityId source_placement) {
+    auto& contexts = state_->scene_instance_context;
     contexts.clear();
     state_->local_source_entities.clear();
-    authored.each<scene::CompositionInstance, scene::NameComponent>(
-        [&](scene::EntityId id, scene::CompositionInstance const& link, scene::NameComponent const& name) {
+    authored.each<scene::LinkedSceneInstance, scene::NameComponent>(
+        [&](scene::EntityId id, scene::LinkedSceneInstance const& link, scene::NameComponent const& name) {
             std::size_t overrides = 0;
             for (auto const& entry : link.overrides) {
                 overrides += entry.properties.size();
             }
-            contexts.emplace(id, State::CompositionContext{
+            contexts.emplace(id, State::SceneInstanceContext{
                                      .source = link.source, .instance = id, .overrides = overrides, .instance_name = wide(name.value)});
         });
     for (auto const& origin : resolved.origins) {
@@ -185,7 +185,7 @@ void Workspace::set_composition_context(scene::EntityWorld const& authored, scen
         if (origin.entity == origin.instance) {
             continue;
         }
-        auto const* instance = authored.try_get<scene::CompositionInstance>(origin.instance);
+        auto const* instance = authored.try_get<scene::LinkedSceneInstance>(origin.instance);
         if (!instance) {
             continue;
         }
@@ -197,15 +197,15 @@ void Workspace::set_composition_context(scene::EntityWorld const& authored, scen
             }
         }
         contexts.emplace(origin.entity,
-                         State::CompositionContext{.source = origin.path.empty() ? link.source : origin.path.back().composition,
-                                                   .instance = origin.instance,
-                                                   .overrides = overrides,
-                                                   .instance_name = wide(authored.get<scene::NameComponent>(origin.instance).value)});
+                         State::SceneInstanceContext{.source = origin.path.empty() ? link.source : origin.path.back().composition,
+                                                     .instance = origin.instance,
+                                                     .overrides = overrides,
+                                                     .instance_name = wide(authored.get<scene::NameComponent>(origin.instance).value)});
     }
 }
 
-void Workspace::clear_composition_context() {
-    state_->composition_context.clear();
+void Workspace::clear_scene_instance_context() {
+    state_->scene_instance_context.clear();
     state_->local_source_entities.clear();
 }
 
@@ -248,8 +248,8 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
         } else if (object.components.environment) {
             glyph = State::Icon::Globe;
         }
-        if (auto const linked = s.composition_context.find(object.id);
-            linked != s.composition_context.end() && linked->second.instance == object.id) {
+        if (auto const linked = s.scene_instance_context.find(object.id);
+            linked != s.scene_instance_context.end() && linked->second.instance == object.id) {
             glyph = State::Icon::Link;
         }
         bool const hidden_in_viewport = entry.object < hidden.size() && hidden[entry.object] != 0U;
@@ -304,10 +304,9 @@ void Workspace::State::build_camera_toolbar(Item& root, Box bounds) {
 }
 
 void Workspace::State::build_outliner(Item& root, Box b) {
-    auto&      dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
-    bool const level = static_cast<bool>(active_document(scene::DocumentKind::Level));
-    auto&      heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
-                               active_tab() && active_tab()->level_state ? active_tab()->title : L"Hierarchy", text, true);
+    auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
+    auto& heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
+                          active_tab() && active_tab()->level_state ? active_tab()->title : L"Hierarchy", text, true);
     heading.on_paint = [](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::Hierarchy, muted);
@@ -363,7 +362,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     tooltips[filter.id] = filter.label;
 
     auto& scene_root = button(
-        dock, "outliner.root", {.x = 8.0F, .y = 72.0F, .width = b.width - 16.0F, .height = 27.0F}, level ? L"Level" : L"Composition",
+        dock, "outliner.root", {.x = 8.0F, .y = 72.0F, .width = b.width - 16.0F, .height = 27.0F}, L"Scene",
         [this] {
             level_view().expand_objects = !level_view().expand_objects;
             level_view().outliner_y = 0.0F;
@@ -542,10 +541,10 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             [this, row, select](Rect anchor) {
                 graph_input_focus = GraphInputFocus::Outliner;
                 std::vector<MenuItem> items;
-                auto const            linked = composition_context.find(row.entity);
-                if (linked != composition_context.end() && source_edit_name.empty()) {
+                auto const            linked = scene_instance_context.find(row.entity);
+                if (linked != scene_instance_context.end() && source_edit_name.empty()) {
                     auto const context = linked->second;
-                    if (source_edit_name.empty() && active_document(scene::DocumentKind::Level)) {
+                    if (source_edit_name.empty() && active_document(scene::DocumentKind::Scene)) {
                         items.push_back({.id = "outliner.context.edit_source_in_context",
                                          .label = L"Edit Source in Context",
                                          .choose = [this, entity = row.entity] {
@@ -558,13 +557,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     items.push_back(
                         {.id = "outliner.context.revert",
                          .label = L"Revert overrides",
-                         .choose = [this,
-                                    id = row.entity] { send_asset({.action = AssetAction::RevertCompositionOverrides, .entity = id}); },
+                         .choose = [this, id = row.entity] { send_asset({.action = AssetAction::RevertSceneOverrides, .entity = id}); },
                          .enabled = context.overrides != 0});
                     items.push_back({.id = "outliner.context.detach",
                                      .label = row.entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
                                      .choose = [this, context] {
-                                         send_asset({.action = AssetAction::DetachComposition, .entity = context.instance});
+                                         send_asset({.action = AssetAction::DetachSceneInstance, .entity = context.instance});
                                      }});
                 }
                 if (row.object >= 0) {
@@ -603,7 +601,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                  }});
                 if (row.object >= 0) {
                     bool const editable = structure_editable(row.entity);
-                    bool const instance = linked != composition_context.end() && linked->second.instance == row.entity;
+                    bool const instance = linked != scene_instance_context.end() && linked->second.instance == row.entity;
                     bool const children =
                         std::ranges::any_of(entity_parents, [&](auto const& relation) { return relation.second == row.entity; });
                     items.push_back({.id = "outliner.context.parent",
@@ -871,16 +869,16 @@ void Workspace::State::build_details(Item& root, Box b) {
         auto const  selected = content.single_selection();
         auto const* key = selected ? std::get_if<scene::DocumentKey>(&*selected) : nullptr;
         auto const* record = key ? native_assets().find(key->id) : nullptr;
-        auto const  level = std::ranges::find_if(content.levels(), [&](auto const& entry) {
-            return key && key->kind == scene::DocumentKind::Level && entry.metadata.id == key->id;
+        auto const  level = std::ranges::find_if(content.scenes(), [&](auto const& entry) {
+            return key && key->kind == scene::DocumentKind::Scene && entry.metadata.id == key->id;
         });
-        if (record || level != content.levels().end()) {
+        if (record || level != content.scenes().end()) {
             label(dock, "details.asset.name", {12.F, 46.F, b.width - 24.F, 26.F}, wide(record ? record->name : level->metadata.name), text,
                   true);
             label(dock, "details.asset.type", {12.F, 73.F, b.width - 24.F, 26.F},
-                  !record                  ? L"Level"
-                  : record->scene_document ? L"Scene"
-                                           : wide(assets::asset_kind_name(record->kind())),
+                  !record                                      ? L"Scene"
+                  : record->kind() == assets::AssetKind::Scene ? L"Scene"
+                                                               : wide(assets::asset_kind_name(record->kind())),
                   muted);
             button(dock, "details.asset.open", {12.F, 110.F, b.width - 24.F, 28.F}, L"Open document",
                    [this, doc = *key] { open_document(doc.kind, doc.id); });
@@ -917,7 +915,7 @@ void Workspace::State::build_details(Item& root, Box b) {
     constexpr float transform_header = 18.0F;
     constexpr float add_component_height = 32.0F;
     auto const&     parts = object->components;
-    bool const      level = static_cast<bool>(active_document(scene::DocumentKind::Level));
+    bool const      level = static_cast<bool>(active_document(scene::DocumentKind::Scene));
     Box const       view{.x = 10.0F, .y = properties_y, .width = b.width - 22.0F, .height = std::max(0.0F, b.height - properties_y - 6.F)};
     auto&           list = dock.add(node("details.properties", Role::Panel, view, L"Properties"));
     float const     w = view.width - 8.0F;
@@ -1008,10 +1006,10 @@ void Workspace::State::build_details(Item& root, Box b) {
     y += row;
     build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
     y += add_component_height + 4.F;
-    if (auto const linked = composition_context.find(entity); linked != composition_context.end() && source_edit_name.empty()) {
+    if (auto const linked = scene_instance_context.find(entity); linked != scene_instance_context.end() && source_edit_name.empty()) {
         auto const  context = linked->second;
         auto const* source = native_assets().find(context.source);
-        auto const  name = source ? wide(source->name) : L"Missing Composition";
+        auto const  name = source ? wide(source->name) : L"Missing Scene";
         label(list, "details.composition.source", {.x = 3.F, .y = y, .width = w - 6.F, .height = 24.F}, L"Source: " + name, accent);
         y += row;
         auto& open = button(
@@ -1031,10 +1029,10 @@ void Workspace::State::build_details(Item& root, Box b) {
         auto const half = (w - 10.F) * .5F;
         button(
             list, "details.composition.revert", {.x = 3.F, .y = y, .width = half, .height = 25.F}, L"Revert overrides",
-            [this, entity] { send_asset({.action = AssetAction::RevertCompositionOverrides, .entity = entity}); }, context.overrides != 0);
+            [this, entity] { send_asset({.action = AssetAction::RevertSceneOverrides, .entity = entity}); }, context.overrides != 0);
         button(list, "details.composition.detach", {.x = half + 7.F, .y = y, .width = half, .height = 25.F},
                entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
-               [this, context] { send_asset({.action = AssetAction::DetachComposition, .entity = context.instance}); });
+               [this, context] { send_asset({.action = AssetAction::DetachSceneInstance, .entity = context.instance}); });
         tooltips["details.composition.detach"] = L"Detach " + context.instance_name + L" and all of its inherited entities.";
         tooltips["details.composition.revert"] = entity == context.instance ? L"Revert all overrides in " + context.instance_name + L"."
                                                                             : L"Revert overrides on " + wide(object->name) + L".";
@@ -2482,7 +2480,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     bool const  editing_source = !form.existing || form.relink;
     bool const  editing_destination = project_open && !form.existing;
     auto const  source_kind = assets::native_import_source_kind(form.source);
-    bool const  model = source_kind == assets::AssetKind::StaticMesh;
+    bool const  model = source_kind == assets::AssetKind::Scene;
     bool const  hdr = source_kind == assets::AssetKind::EnvironmentTexture;
     auto        format = form.source.extension().wstring();
     if (source_kind) {
@@ -2588,7 +2586,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
             true, allow_missing, Role::Toggle, allow_missing ? L"On" : L"Off");
         if (form.placement) {
             button(
-                dialog, "import.place", {17.F, 230.F, w - 34.F, 27.F}, L"Place linked instance in Level",
+                dialog, "import.place", {17.F, 230.F, w - 34.F, 27.F}, L"Place linked instance in Scene",
                 [this] {
                     modal->import_request->place = !modal->import_request->place;
                     request();

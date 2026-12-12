@@ -107,13 +107,10 @@ Options parse_options(int argc, wchar_t** argv) {
         if (option == L"--scene") {
             flag = L"--open";
         }
-        if (option == L"--save-scene") {
-            flag = L"--save-level";
-        }
         if (parse_diagnostics_option(flag, index, argc, argv, options)) {
             continue;
         }
-        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-level" ||
+        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-scene" ||
             flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
@@ -136,7 +133,7 @@ Options parse_options(int argc, wchar_t** argv) {
             } else if (flag == L"--project") {
                 options.native_project = argv[index];
             } else {
-                options.save_level = argv[index];
+                options.save_scene = argv[index];
             }
         } else if (flag == L"--capture-camera") {
             if (++index == argc || capture.camera_entity) {
@@ -153,17 +150,11 @@ Options parse_options(int argc, wchar_t** argv) {
                 throw std::runtime_error("--init-project requires a project name.");
             }
             options.initialize_project = tajs::editor::utf8(argv[index]);
-        } else if (flag == L"--content-root" || flag == L"--levels-root") {
+        } else if (flag == L"--content-root") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a relative directory after the project layout option.");
             }
-            if (flag == L"--content-root") {
-                options.content_roots.emplace_back(argv[index]);
-            } else if (options.levels_root.empty()) {
-                options.levels_root = argv[index];
-            } else {
-                throw std::invalid_argument("Specify one Levels root.");
-            }
+            options.content_roots.emplace_back(argv[index]);
         } else if (flag == L"--reimport-asset" || flag == L"--relink-source") {
             bool const relink = flag == L"--relink-source";
             if (argc - index <= (relink ? 2 : 1) || options.import_target) {
@@ -197,13 +188,12 @@ Options parse_options(int argc, wchar_t** argv) {
             auto       value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
             options.edits.push_back(
                 tajs::scene::PropertyEdit{.entity = entity, .property = std::move(property), .value = std::move(value)});
-        } else if (flag == L"--revert-composition" || flag == L"--detach-composition") {
+        } else if (flag == L"--revert-instance" || flag == L"--detach-instance") {
             if (++index == argc) {
-                throw std::runtime_error("Composition operations expect an entity ID.");
+                throw std::runtime_error("Scene operations expect an entity ID.");
             }
-            auto const operation =
-                flag == L"--revert-composition" ? Options::CompositionEdit::Kind::Revert : Options::CompositionEdit::Kind::Detach;
-            options.edits.push_back(Options::CompositionEdit{operation, entity_id(argv[index])});
+            auto const operation = flag == L"--revert-instance" ? Options::InstanceEdit::Kind::Revert : Options::InstanceEdit::Kind::Detach;
+            options.edits.push_back(Options::InstanceEdit{operation, entity_id(argv[index])});
         } else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property") {
             bool const set = flag == L"--set-asset-property";
             if (argc - index <= (set ? 3 : 2)) {
@@ -271,8 +261,8 @@ Options parse_options(int argc, wchar_t** argv) {
             options.list_setting_schema = true;
         } else if (flag == L"--graphics-info") {
             options.graphics_info = true;
-        } else if (flag == L"--all-levels") {
-            capture.all_levels = true;
+        } else if (flag == L"--all-scenes") {
+            capture.all_scenes = true;
         } else if (flag == L"--warp") {
             capture.warp = true;
         } else if (flag == L"--validate") {
@@ -332,7 +322,7 @@ Options parse_options(int argc, wchar_t** argv) {
 }
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
-    return capture.all_levels || !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
+    return capture.all_scenes || !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
            capture.path_bounces || capture.technique || capture.output || capture.camera_entity || capture.width != 1280 ||
            capture.height != 720;
 }
@@ -352,14 +342,14 @@ void write_usage() {
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout
-        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
-    std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
+    std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
     std::cout << "TajsEngine --list-properties\n";
     std::cout << "TajsEngine --open FILE.tproject --list-entities\n";
     std::cout << "TajsEngine --validate-project --project FILE.tproject\n";
-    std::cout << "TajsEngine --open FILE.tlevel --revert-composition ENTITY --save-level FILE.tlevel\n";
-    std::cout << "TajsEngine --open FILE.tlevel --detach-composition ENTITY --save-level FILE.tlevel\n";
+    std::cout << "TajsEngine --open FILE.tscene --revert-instance ENTITY --save-scene FILE.tscene\n";
+    std::cout << "TajsEngine --open FILE.tscene --detach-instance ENTITY --save-scene FILE.tscene\n";
     std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
     std::cout << "TajsEngine --list-setting-schema\n";
     std::cout << "TajsEngine --graphics-info [--warp] [--validate]\n";
@@ -369,7 +359,7 @@ void write_usage() {
         << "TajsEngine --open FILE --diagnostics-session NEW_DIRECTORY [--diagnostics-duration-ms MS] [--diagnostics-context cache_state=warm]\n";
     std::cout << "TajsEngine --open FILE.tproject --list-diagnostics-settings\n";
     std::cout << "TajsEngine --project FILE.tproject --set-diagnostics-setting KEY VALUE [--reset-diagnostics-setting KEY]\n";
-    std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
+    std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]...\n";
     std::cout << "TajsEngine --project FILE.tproject --preview-scene-upgrade | --upgrade-scenes\n";
     std::cout << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
     std::cout
@@ -383,9 +373,9 @@ void write_usage() {
     std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";
     std::cout << "TajsEngine --project FILE.tproject --find-references ASSET_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --set-render-setting KEY VALUE [--reset-render-setting KEY]\n";
-    std::cout << "TajsEngine --project FILE.tproject --place-asset ID [--open FILE.tlevel] --save-level FILE.tlevel\n";
+    std::cout << "TajsEngine --project FILE.tproject --place-asset ID [--open FILE.tscene] --save-scene FILE.tscene\n";
     std::cout << "TajsEngine --ui-script FILE [--open FILE] [--warp] [--validate]\n";
-    std::cout << "Open a .tproject or .tlevel. Import glTF, GLB, OBJ, or FBX as project assets. Save levels inside Content/Levels.\n";
+    std::cout << "Open a .tproject or .tscene. Import glTF, GLB, OBJ, or FBX as project assets. Save Scenes in a project content root.\n";
 }
 
 } // namespace tajs::application

@@ -52,9 +52,9 @@ def main():
     imported = run("import", "--project", project, "--import-asset", args.source, "--managed-source")
     identities = re.findall(r"^imported\t([0-9a-f-]+)\r?$", imported, re.MULTILINE)
     if len(identities) != 1:
-        raise ValueError("Expected one imported Composition")
-    level = project.parent / "Content" / "Levels" / "Animated.tlevel"
-    run("placement", "--project", project, "--place-asset", identities[0], "--save-level", level)
+        raise ValueError("Expected one imported Scene")
+    level = project.parent / "Content" / "Scenes" / "Animated.tscene"
+    run("placement", "--project", project, "--place-asset", identities[0], "--save-scene", level)
     run("configure", "--project", project, "--set-render-setting", "lighting_transport", "composable",
         "--set-render-setting", "diffuse_indirect", "environment", "--set-render-setting", "reconstruction_method", "none",
         "--set-render-setting", "frame_generation", "false")
@@ -70,7 +70,7 @@ def main():
         raise ValueError("Expected one native animation set with a clip")
     duration = sets[0]["clips"][0]["duration_seconds"]
     seek_ms = max(1, min(500, int(duration * 250)))
-    authored = {path: digest(path) for path in project.parent.rglob("*") if path.suffix in (".tasset", ".tlevel", ".tproject")}
+    authored = {path: digest(path) for path in project.parent.rglob("*") if path.suffix in (".tasset", ".tscene", ".tproject")}
 
     commands = []
     def add(*fields):

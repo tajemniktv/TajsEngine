@@ -371,7 +371,7 @@ void verify_indirect(renderer::Renderer& viewer, const std::filesystem::path& en
 }
 
 void verify_lab_material_check(renderer::Renderer& viewer) {
-    const auto fixture = scene::open_level(test::lab_level("MaterialChecks.tlevel"));
+    const auto fixture = scene::open_scene(test::lab_level("MaterialChecks.tscene"));
     const auto document = scene::extract_render_world(fixture.document, fixture.assets);
     auto       frame = renderer::frame_options(fixture.render_settings);
     frame.output = renderer::Output::PathReference;

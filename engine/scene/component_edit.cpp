@@ -185,7 +185,7 @@ void set_component_values(EntityWorld& graph, EntityId entity, std::string_view 
 }
 
 namespace {
-void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId const entity, ComponentOperation operation,
+void edit_graph_component(EntityWorld& document, SceneDocument* level, EntityId const entity, ComponentOperation operation,
                           std::string_view const kind, assets::AssetId const reference, std::filesystem::path const& source) {
     if (!document.contains(entity)) {
         throw std::invalid_argument("Select an entity.");
@@ -207,7 +207,7 @@ void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId 
         return;
     }
     if (operation == ComponentOperation::Activate && (!descriptor->can_activate || level == nullptr)) {
-        throw std::invalid_argument("This component has no active Level slot.");
+        throw std::invalid_argument("This component has no active Scene slot.");
     }
     switch (descriptor->family) {
         case ComponentFamily::StaticMesh:
@@ -216,7 +216,7 @@ void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId 
         case ComponentFamily::Light:
             if (auto const* light = document.try_get<LightComponent>(entity);
                 operation == ComponentOperation::Activate && (!light || light->kind != LightKind::Directional)) {
-                throw std::invalid_argument("Only an attached directional light can be the Level sun.");
+                throw std::invalid_argument("Only an attached directional light can be the Scene sun.");
             }
             edit_slot<LightComponent>(document, level ? &level->active_sun : nullptr, entity, operation);
             break;
@@ -250,7 +250,7 @@ void edit_entity_component(EntityWorld& graph, EntityId entity, ComponentOperati
     edit_graph_component(graph, nullptr, entity, operation, kind, reference, source);
 }
 
-void edit_entity_component(LevelDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(SceneDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference, std::filesystem::path const& source) {
     edit_graph_component(document, &document, entity, operation, kind, reference, source);
 }

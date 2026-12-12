@@ -15,12 +15,12 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
 
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
-    auto              level = std::make_shared<editor::LevelDocumentViewState>();
+    auto              level = std::make_shared<editor::SceneDocumentViewState>();
     level->terrain_sculpt = true;
     workspace.set_document_tabs(
         {
             {.view = 1,
-             .document = {scene::DocumentKind::Level, assets::new_asset_id()},
+             .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
              .title = L"Terrain",
              .dirty = false,
              .level_state = level},
@@ -56,10 +56,10 @@ TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
     using namespace tajs;
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
-    auto              level = std::make_shared<editor::LevelDocumentViewState>();
+    auto              level = std::make_shared<editor::SceneDocumentViewState>();
     level->terrain_sculpt = true;
     workspace.set_document_tabs({{.view = 1,
-                                  .document = {scene::DocumentKind::Level, assets::new_asset_id()},
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Terrain",
                                   .dirty = false,
                                   .level_state = level}},
@@ -95,9 +95,9 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
-    auto const level = std::make_shared<editor::LevelDocumentViewState>();
+    auto const level = std::make_shared<editor::SceneDocumentViewState>();
     workspace.set_document_tabs({{.view = 1,
-                                  .document = {scene::DocumentKind::Level, assets::new_asset_id()},
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Scene",
                                   .dirty = false,
                                   .level_state = level}},

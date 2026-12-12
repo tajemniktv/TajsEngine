@@ -1,3 +1,4 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/assets/primitive_mesh.h"
 #include "engine/scene/authoring.h"
@@ -147,8 +148,8 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
     create_native_project(path, "Primitive authoring");
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(path));
-    auto const                                      level = session.open_level(session.project()->startup_level());
-    auto                                            document = *session.find_level(level)->document;
+    auto const                                      level = session.open_scene(session.project()->startup_scene());
+    auto                                            document = *session.find_scene(level)->document;
     auto                                            catalog = std::make_shared<AssetDatabase>(*session.database());
     auto const                                      initial_entities = document.size(), initial_assets = catalog->records().size();
     std::vector<std::pair<PrimitiveKind, EntityId>> entities;
@@ -159,15 +160,15 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
             entities.emplace_back(*descriptor.primitive, entity);
         }
     }
-    session.commit({.level = level, .document = std::move(document), .database = std::move(catalog)});
+    session.commit({.scene = level, .document = std::move(document), .database = std::move(catalog)});
     session.restore(HistoryDirection::Undo);
-    require(session.find_level(level)->document->size() == initial_entities && session.database()->records().size() == initial_assets,
+    require(session.find_scene(level)->document->size() == initial_entities && session.database()->records().size() == initial_assets,
             "Undo must remove primitive entities and newly created dependencies in the same transaction.");
     session.restore(HistoryDirection::Redo);
-    require(session.find_level(level)->document->size() == initial_entities + entities.size(),
+    require(session.find_scene(level)->document->size() == initial_entities + entities.size(),
             "Redo must restore all primitive entities with their stable identities.");
 
-    document = *session.find_level(level)->document;
+    document = *session.find_scene(level)->document;
     catalog = std::make_shared<AssetDatabase>(*session.database());
     auto const sphere = std::ranges::find(entities, PrimitiveKind::Sphere, &std::pair<PrimitiveKind, EntityId>::first)->second;
     auto const accent = catalog->create("Accent", MaterialInstanceAsset{.parent = engine_material_id}, "Materials");
@@ -176,20 +177,20 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
     set_material_slot(document, sphere, "surface", accent);
     auto const project_mesh = catalog->duplicate(engine_primitive_id(PrimitiveKind::Box), "Project box");
     catalog->move(project_mesh, "Workshop/Geometry");
-    session.commit({.level = level, .document = std::move(document), .database = std::move(catalog)});
-    auto const published = extract_render_world(*session.find_level(level)->document, *session.database());
+    session.commit({.scene = level, .document = std::move(document), .database = std::move(catalog)});
+    auto const published = extract_render_world(*session.find_scene(level)->document, *session.database());
     auto const section = std::ranges::find(published.sections, sphere, &EvaluatedStaticMeshSection::id);
     require(section != published.sections.end() && section->material.roughness == .14F && section->material.metallic == .8F,
             "A primitive's assigned Material Instance must reach render-world publication.");
-    session.save({DocumentKind::Level, level});
+    session.save({DocumentKind::Scene, level});
     require(!session.project()->asset_store().find(project_mesh) && session.dirty({DocumentKind::Asset, project_mesh}),
             "Saving one Level must not publish the unrelated explicit mesh copy.");
     session.save({DocumentKind::Asset, project_mesh});
 
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(path));
-    auto const    loaded = reopened.open_level(reopened.project()->startup_level());
-    auto const&   world = *reopened.find_level(loaded)->document;
+    auto const    loaded = reopened.open_scene(reopened.project()->startup_scene());
+    auto const&   world = *reopened.find_scene(loaded)->document;
     AssetDatabase reused = *reopened.database();
     auto const    saved_count = reused.records().size();
     for (auto const& [kind, entity] : entities) {
@@ -209,11 +210,11 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
 TEST(ScenePrimitiveAuthoring, StandaloneLevelResolvesEngineDependencies) {
     test::TestDirectory temp;
     AssetDatabase       assets;
-    auto                level = create_default_level();
+    auto                level = create_default_scene();
     auto const          box = create_entity(level, assets, EntityTemplate::Box, {});
-    auto const          file = temp.path() / "Standalone.tlevel";
-    std::ofstream(file, std::ios::binary) << encode_native_level({new_asset_id(), "Standalone", 1, level});
-    auto const opened = open_level(file);
+    auto const          file = temp.path() / "Standalone.tscene";
+    std::ofstream(file, std::ios::binary) << tajs::test::scene_bytes(new_asset_id(), "Standalone", level);
+    auto const opened = open_scene(file);
     auto const id = opened.document.get<StaticMeshComponent>(box).mesh;
     EXPECT_EQ(id, engine_primitive_id(PrimitiveKind::Box));
     EXPECT_EQ(opened.assets.find(id), engine_asset(id));

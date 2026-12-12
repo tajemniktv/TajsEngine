@@ -1,0 +1,44 @@
+#pragma once
+
+#include "engine/assets/asset_database.h"
+#include "engine/scene/document.h"
+
+#include <optional>
+#include <vector>
+
+namespace tajs::scene {
+struct SceneEntityOrigin {
+    EntityId                    entity = 0;
+    EntityId                    instance = 0;
+    std::vector<SceneEntityKey> path{};
+};
+
+struct ResolvedSceneGraph {
+    EntityWorld                         graph;
+    std::vector<SceneEntityOrigin>      origins{};
+    std::vector<TerrainFoliageInstance> foliage{};
+};
+
+// Resolves source definitions and sparse overrides without modifying any authored document.
+// Source cycles, missing references and identity collisions are explicit errors.
+ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::AssetDatabase const& database);
+// Reconstructs occurrence IDs and merged roots from a pre-upgrade catalog.
+ResolvedSceneGraph resolve_scene_upgrade_legacy(EntityWorld const& graph, assets::AssetDatabase const& database);
+SceneEntityOrigin const* scene_origin(ResolvedSceneGraph const& graph, EntityId entity);
+EntityId scene_instance(EntityWorld const& authored, ResolvedSceneGraph const& resolved, EntityId entity);
+
+EntityId place_scene_instance(EntityWorld& graph, assets::AssetDatabase const& database, assets::AssetId source,
+                              DirectX::XMFLOAT3 position = {}, EntityId parent = 0);
+
+// Apply ordinary edits to a copy of before.graph, then store only local data and explicit
+// per-property override intent here. Inherited structural edits require Edit Source or Detach.
+bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, EntityWorld const& edited);
+bool store_scene_edits(SceneDocument& authored, ResolvedSceneGraph const& before, SceneDocument const& edited);
+bool revert_scene_overrides(EntityWorld& graph, assets::AssetDatabase const& database, EntityId entity);
+bool detach_scene_instance(EntityWorld& graph, assets::AssetDatabase const& database, EntityId instance);
+bool detach_scene_instance(SceneDocument& level, assets::AssetDatabase const& database, EntityId instance);
+
+// Translate changes to a mounted source projection back to its authored Scene.
+bool store_source_context_edits(SceneDocument& source, ResolvedSceneGraph const& context, SceneDocument const& displayed,
+                                SceneDocument const& edited, EntityId placement, assets::AssetDatabase const& database);
+} // namespace tajs::scene

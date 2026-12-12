@@ -10,11 +10,11 @@ using enum Action;
 constexpr std::array commands{
     EditorCommand{.action = OpenFile, .id = "open-file", .label = L"Open...", .shortcut = KeyChord{.key = 'O', .control = true}},
     EditorCommand{.action = ImportAssets, .id = "import-assets", .label = L"Import…"},
-    EditorCommand{.action = NewLevel, .id = "new-level", .label = L"New Scene"},
+    EditorCommand{.action = NewScene, .id = "new-level", .label = L"New Scene"},
     EditorCommand{.action = Save, .id = "save", .label = L"Save", .icon = 0xe74e, .shortcut = KeyChord{.key = 'S', .control = true}},
     EditorCommand{.action = SaveAll, .id = "save-all", .label = L"Save All"},
     EditorCommand{
-        .action = SaveAs, .id = "save-as", .label = L"Save Level As...", .shortcut = KeyChord{.key = 'S', .control = true, .shift = true}},
+        .action = SaveAs, .id = "save-as", .label = L"Save Scene As...", .shortcut = KeyChord{.key = 'S', .control = true, .shift = true}},
     EditorCommand{.action = Undo, .id = "undo", .label = L"Undo", .icon = 0xe7a7, .shortcut = KeyChord{.key = 'Z', .control = true}},
     EditorCommand{.action = Redo, .id = "redo", .label = L"Redo", .icon = 0xe7a6, .shortcut = KeyChord{.key = 'Y', .control = true}},
     EditorCommand{.action = Preferences,
@@ -111,7 +111,7 @@ constexpr std::array commands{
                   .scope = ShortcutScope::Content,
                   .shortcut = KeyChord{.key = 'A', .control = true, .shift = true}},
     EditorCommand{.action = DetachDocument, .id = "detach-document", .label = L"Detach active document"},
-    EditorCommand{.action = NewLevelViewport, .id = "new-level-viewport", .label = L"Open another viewport"},
+    EditorCommand{.action = NewSceneViewport, .id = "new-level-viewport", .label = L"Open another viewport"},
     EditorCommand{.action = RedockDocument,
                   .id = "redock-document",
                   .label = L"Dock document in main window",

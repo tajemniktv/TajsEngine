@@ -454,7 +454,7 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
                 }
             }
             if (!camera_step || !camera_step(values[0], values[1], values[2], values[3], values[4])) {
-                fail(command.line, "A live Level viewport is required for a camera step.");
+                fail(command.line, "A live Scene viewport is required for a camera step.");
             }
             report("camera-step", command, state);
             break;

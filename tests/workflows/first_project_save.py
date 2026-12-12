@@ -35,7 +35,7 @@ def workflow(exe, run, warp):
     source.write_text("o FirstSaveTriangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
     project = run / "Project" / "FirstSave.tproject"
     project.parent.mkdir()
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Untitled.tscene"
     trace = run / "first-save.log"
     script = run / "first-save.tsv"
     initial_ack = run / "first-save-verified"
@@ -58,7 +58,7 @@ def workflow(exe, run, warp):
         "key\tS\tctrl",
         "wait-for\tstatus.message\tlabel\tSaved FirstSave.tproject",
         "assert-state\tactive_view\teq\t$startup_view",
-        "assert\tdocument.tab.1\tlabel\tMain",
+        "assert\tdocument.tab.1\tlabel\tUntitled",
         "assert\tstatus.save\tlabel\tSaved",
         "assert\t" + selection,
         "snapshot\tFirst project save kept the selected placement",
@@ -82,10 +82,10 @@ def workflow(exe, run, warp):
     ]) + "\n", encoding="utf-8")
 
     def assets():
-        return {file: file.read_bytes() for file in project.parent.rglob("*.tasset")}
+        return {file: file.read_bytes() for file in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")) if file != level}
 
     def saved_placements(asset):
-        return [entity for entity in read(level)["graph"]["entities"] if entity.get("composition", {}).get("source") == asset]
+        return [entity for entity in read(level)["payload"]["graph"]["entities"] if entity.get("scene_instance", {}).get("source") == asset]
 
     with trace.open("wb") as stream:
         process = subprocess.Popen([exe, *(["--warp"] if warp else []), "--ui-script", script], env=profile, stdout=stream,
@@ -104,9 +104,9 @@ def workflow(exe, run, warp):
             observed("First project save kept the selected placement")
             first_descriptor = project.read_bytes()
             level_id = read(level)["id"]
-            assert read(project)["startup_level"] == level_id
+            assert read(project)["startup_scene"] == level_id
             first_assets = assets()
-            composition, = [asset for manifest in first_assets.values() if (asset := json.loads(manifest))["kind"] == "composition"]
+            composition, = [asset for manifest in first_assets.values() if (asset := json.loads(manifest))["kind"] == "scene"]
             placed, = saved_placements(composition["id"])
             initial_ack.touch()
 
@@ -131,7 +131,7 @@ def workflow(exe, run, warp):
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=15)
-    print("PASS: First save kept the Level and selection. Undo removed only the placement, and Redo restored its identity.", flush=True)
+    print("PASS: First save kept the Scene and selection. Undo removed only the placement, and Redo restored its identity.", flush=True)
 
 
 def main():

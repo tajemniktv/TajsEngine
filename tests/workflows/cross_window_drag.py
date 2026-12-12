@@ -51,18 +51,18 @@ def wait_preview(process, action, point, foreground):
 def workflow(args, run):
     profile = dict(os.environ, LOCALAPPDATA=str(run / "profile"))
     project = run / "Project" / "Drag.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     source = run / "DragTriangle.obj"
     source.write_text("o DragTriangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
     with (run / "setup.log").open("wb") as log:
         for operation in (("--init-project", "Cross-window drag workflow"), ("--import-asset", source)):
             subprocess.run([args.exe, "--project", project, *operation], env=profile, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=50)
-    manifest = project.parent / "Content" / "Compositions" / "DragTriangle.tasset"
+    manifest = project.parent / "Content" / "Scenes" / "DragTriangle.tscene"
     record = json.loads(manifest.read_bytes())
-    assert record["kind"] == "composition"
+    assert record["kind"] == "scene"
     manifest.rename(project.parent / "Content" / manifest.name)
-    tile = "content.asset." + record["id"]
+    tile = "content.level." + record["id"]
 
     cursor = cursor_position()
     width = user32.GetSystemMetrics(0)
@@ -153,8 +153,8 @@ def workflow(args, run):
             key(0x11, False)
 
             def saved_instances():
-                entities = json.loads(level.read_bytes())["graph"]["entities"]
-                return [entity for entity in entities if entity.get("composition", {}).get("source") == record["id"]]
+                entities = json.loads(level.read_bytes())["payload"]["graph"]["entities"]
+                return [entity for entity in entities if entity.get("scene_instance", {}).get("source") == record["id"]]
 
             assert len(wait_for(saved_instances, "saved cross-window asset placement")) == 1
             print("PASS: The asset stays identifiable across windows, rejects an invalid target, clears on Escape and capture loss,"

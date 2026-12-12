@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 
 std::string item_id(ContentEntry const& entry) {
     if (entry.id) {
-        return (entry.kind == ContentEntryKind::Level ? "content.level." : "content.asset.") + assets::asset_id_string(entry.id);
+        return (entry.kind == ContentEntryKind::Scene ? "content.level." : "content.asset.") + assets::asset_id_string(entry.id);
     }
     return "content.path." + utf8(entry.path.generic_wstring());
 }
@@ -227,7 +227,7 @@ void Workspace::show_content_actions() {
 
 void Workspace::State::open_content_options(Box anchor, bool grid) {
     auto const checked = [](bool active, std::wstring_view title) { return active ? L"✓ " + std::wstring(title) : std::wstring(title); };
-    constexpr std::array  categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels", L"Terrain"};
+    constexpr std::array  categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Scenes", L"Terrain"};
     std::vector<MenuItem> filters;
     for (unsigned i = 0; i < categories.size(); ++i) {
         auto const filter = static_cast<ContentFilter>(i);
@@ -387,8 +387,8 @@ void Workspace::State::build_content_navigation(Item& dock, Box view, fs::path c
 void Workspace::State::open_content_entry(ContentEntry const& entry) {
     if (entry.kind == ContentEntryKind::Folder) {
         navigate_content(entry.path);
-    } else if (entry.kind == ContentEntryKind::Level) {
-        open_document(scene::DocumentKind::Level, entry.id);
+    } else if (entry.kind == ContentEntryKind::Scene) {
+        open_document(scene::DocumentKind::Scene, entry.id);
     } else if (entry.kind == ContentEntryKind::Asset) {
         open_document(scene::DocumentKind::Asset, entry.id);
     } else if (assets::native_import_source_kind(entry.path)) {
@@ -401,7 +401,7 @@ void Workspace::State::open_content_entry(ContentEntry const& entry) {
 }
 
 void Workspace::State::open_content_item_actions(ContentEntry const& entry, Box anchor) {
-    if (entry.kind != ContentEntryKind::Asset) {
+    if (entry.kind != ContentEntryKind::Asset && !(entry.kind == ContentEntryKind::Scene && !content.mount_for(content.folder()))) {
         open_menu("menu.browser", anchor, content_file_actions(entry));
         return;
     }
@@ -415,7 +415,7 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
     if (!content.mount_for(content.folder())) {
         return {{.id = "browser.open", .label = L"Open", .choose = open}};
     }
-    bool const level = entry.kind == ContentEntryKind::Level;
+    bool const level = entry.kind == ContentEntryKind::Scene;
     auto const prompt = [this, entry](std::wstring title, std::wstring initial, AssetAction action, std::string property = {}) {
         ask_asset_text(std::move(title), std::move(initial), [this, entry, action, property](std::wstring value) {
             send_asset({.action = action, .asset = entry.id, .property = property, .value = std::move(value), .path = entry.path});
@@ -427,19 +427,19 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                    .choose =
                                        [prompt, entry, level] {
                                            prompt(L"Rename", level ? entry.path.stem().wstring() : entry.path.filename().wstring(),
-                                                  level ? AssetAction::RelocateLevel : AssetAction::BrowseRename);
+                                                  level ? AssetAction::RelocateScene : AssetAction::BrowseRename);
                                        }},
                                   {.id = "browser.move",
                                    .label = L"Move to folder…",
                                    .choose =
                                        [prompt, entry, level] {
                                            prompt(L"Move to folder", entry.path.parent_path().wstring(),
-                                                  level ? AssetAction::RelocateLevel : AssetAction::BrowseMove, "folder");
+                                                  level ? AssetAction::RelocateScene : AssetAction::BrowseMove, "folder");
                                        }},
                                   {.id = "browser.duplicate", .label = L"Duplicate…", .choose = [prompt, entry, level] {
                                        prompt(L"Duplicate",
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
-                                              level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
+                                              level ? AssetAction::DuplicateScene : AssetAction::BrowseDuplicate);
                                    }}};
     if (entry.kind == ContentEntryKind::File && assets::native_import_source_kind(entry.path)) {
         actions.front().label = L"Import…";
@@ -468,16 +468,16 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                .enabled = !assets_busy});
         }
     }
-    if (level && entry.id != content.startup() && std::ranges::any_of(content.levels(), [&](auto const& candidate) {
+    if (level && entry.id != content.startup() && std::ranges::any_of(content.scenes(), [&](auto const& candidate) {
             return candidate.metadata.id == entry.id && candidate.metadata.revision != 0ULL;
         })) {
-        actions.push_back({.id = "browser.set_startup",
-                           .label = scene::is_native_scene(entry.path) ? L"Set as Startup Scene" : L"Set as Startup Level",
-                           .choose = [this, id = entry.id] { send_asset({.action = AssetAction::SetStartupLevel, .asset = id}); }});
+        actions.push_back({.id = "browser.set_startup", .label = L"Set as Startup Scene", .choose = [this, id = entry.id] {
+                               send_asset({.action = AssetAction::SetStartupScene, .asset = id});
+                           }});
     }
     if (level && entry.id == content.startup()) {
         actions.push_back({.id = "browser.clear_startup", .label = L"Start in project overview", .choose = [this, id = entry.id] {
-                               send_asset({.action = AssetAction::SetStartupLevel, .asset = id, .property = "clear"});
+                               send_asset({.action = AssetAction::SetStartupScene, .asset = id, .property = "clear"});
                            }});
     }
     append_content_removal_actions(actions, entry);
@@ -485,11 +485,11 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
 }
 
 void Workspace::State::append_content_removal_actions(std::vector<ui::MenuItem>& actions, ContentEntry const& entry) {
-    if (entry.kind != ContentEntryKind::Level || entry.id != content.startup()) {
+    if (entry.kind != ContentEntryKind::Scene || entry.id != content.startup()) {
         actions.push_back({.id = "browser.delete", .label = L"Delete…", .choose = [this, entry] { confirm_content_removal(entry); }});
         return;
     }
-    for (auto const& other : content.levels()) {
+    for (auto const& other : content.scenes()) {
         if (other.metadata.id == entry.id || other.metadata.revision == 0ULL) {
             continue;
         }
@@ -506,7 +506,7 @@ void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets
     prompt.confirm_button = L"Delete";
     prompt.respond = [this, entry, replacement](unsigned choice) {
         if (choice == 0U) {
-            send_asset({.action = entry.kind == ContentEntryKind::Level ? AssetAction::DeleteLevel : AssetAction::BrowseDelete,
+            send_asset({.action = entry.kind == ContentEntryKind::Scene ? AssetAction::DeleteScene : AssetAction::BrowseDelete,
                         .asset = entry.id,
                         .reference = replacement,
                         .path = entry.path});
@@ -587,7 +587,7 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
     model.update(std::move(items), columns, row, view.height, assets_y);
     float const       height = model.extent();
     std::string const list_id = mounted                                     ? "content.entries"
-                                : content.filter() == ContentFilter::Levels ? "content.levels"
+                                : content.filter() == ContentFilter::Scenes ? "content.levels"
                                                                             : "content.native_assets";
     auto&             list =
         scroll(dock, list_id, view, content.browsing_engine() ? L"Engine Content (read-only)" : L"Project content", assets_y, height);
@@ -687,7 +687,7 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         bind_drag(
             tile, content_drag,
             [this, entry](std::optional<Point> point) {
-                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Level && native_assets().find(entry.id))) &&
+                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
                     asset_drag_router) {
                     asset_drag_router(entry, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
                     return;
@@ -702,25 +702,25 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                 }
             },
             [this, entry](Point point) {
-                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Level && native_assets().find(entry.id))) &&
+                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
                     asset_drag_router) {
                     asset_drag_router(entry, point, AssetDragPhase::Drop);
                     return;
                 }
                 if (auto target = content_folder_target(point); !target.empty() && target != entry.path) {
                     auto const action = entry.kind == ContentEntryKind::Asset   ? AssetAction::Move
-                                        : entry.kind == ContentEntryKind::Level ? AssetAction::RelocateLevel
+                                        : entry.kind == ContentEntryKind::Scene ? AssetAction::RelocateScene
                                                                                 : AssetAction::BrowseMove;
                     send_asset({.action = action, .asset = entry.id, .path = entry.path, .destination = std::move(target)});
-                } else if (entry.kind == ContentEntryKind::Level) {
+                } else if (entry.kind == ContentEntryKind::Scene) {
                     auto const* tabs = tree.find("workspace.documents");
                     if (tabs && tabs->bounds.contains(point)) {
-                        open_document(scene::DocumentKind::Level, entry.id);
+                        open_document(scene::DocumentKind::Scene, entry.id);
                     }
                 }
             });
         auto const icon = entry.kind == ContentEntryKind::Folder  ? Icon::Folder
-                          : entry.kind == ContentEntryKind::Level ? Icon::Log
+                          : entry.kind == ContentEntryKind::Scene ? Icon::Log
                           : entry.kind == ContentEntryKind::Asset ? Icon::Box
                                                                   : Icon::Image;
         auto const path = entry.path;

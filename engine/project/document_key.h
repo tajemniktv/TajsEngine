@@ -3,7 +3,7 @@
 #include "engine/core/asset_id.h"
 
 namespace tajs::scene {
-enum class DocumentKind { Scene, Asset, ProjectSettings, Level = Scene };
+enum class DocumentKind { Scene, Asset, ProjectSettings };
 
 struct DocumentKey {
     DocumentKind    kind;

@@ -42,7 +42,7 @@ tajs::scene::ProjectRenderSettings startup_diagnostics_policy(Options const& opt
     std::optional<std::filesystem::path> project;
     if (tajs::scene::is_native_project(source))
         project = source;
-    else if (tajs::scene::is_native_level(source))
+    else if (tajs::scene::is_native_scene(source))
         project = tajs::scene::find_native_project(source);
     auto settings = project ? tajs::scene::NativeProject(*project).descriptor().render_settings : tajs::scene::ProjectRenderSettings{};
     tajs::editor::apply_diagnostics_policy(settings.diagnostics);
@@ -74,7 +74,7 @@ tajs::diagnostics::CaptureManifest diagnostics_session_manifest(Options const& o
         manifest.metadata["executable_path"] = editor::utf8(executable);
     }
     auto const project = scene::is_native_project(source) ? std::optional(source)
-                         : scene::is_native_level(source) ? scene::find_native_project(source)
+                         : scene::is_native_scene(source) ? scene::find_native_project(source)
                                                           : std::nullopt;
     if (project)
         manifest.metadata["project_directory"] = text(project->parent_path());
@@ -192,7 +192,7 @@ std::optional<int> run_diagnostics_command(Options const& options, int argc) {
     }
     if (options.list_diagnostics_settings) {
         if (argc != 4 || options.capture.input.empty())
-            throw std::runtime_error("--list-diagnostics-settings requires only --open FILE.tproject or FILE.tlevel.");
+            throw std::runtime_error("--list-diagnostics-settings requires only --open FILE.tproject or FILE.tscene.");
         write_diagnostics_settings_list(options.capture.input);
         return 0;
     }

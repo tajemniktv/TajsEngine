@@ -9,7 +9,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
-#include <unordered_set>
 
 namespace tajs::scene {
 namespace {
@@ -35,14 +34,14 @@ bool is_gltf(std::filesystem::path const& path) {
     return extension == L".gltf" || extension == L".glb";
 }
 
-LevelDocument create_default_level() {
-    auto document = create_default_level(Camera{});
+SceneDocument create_default_scene() {
+    auto document = create_default_scene(Camera{});
     document.patch<CameraComponent>(document.active_camera, [](CameraComponent& camera) { camera.inherit_clipping = true; });
     return document;
 }
 
-LevelDocument create_default_level(Camera camera) {
-    LevelDocument document;
+SceneDocument create_default_scene(Camera camera) {
+    SceneDocument document;
     EntityRecord  camera_entity;
     camera_entity.id = allocate_entity_id(document);
     camera_entity.name = "Camera";
@@ -79,7 +78,7 @@ LevelDocument create_default_level(Camera camera) {
     return document;
 }
 
-void remove_entity(LevelDocument& document, EntityId const entity) {
+void remove_entity(SceneDocument& document, EntityId const entity) {
     remove_entity(static_cast<EntityWorld&>(document), entity);
     std::erase_if(document.foliage, [&](auto const& placement) { return !document.contains(placement.terrain); });
     if (document.active_camera == entity) {
@@ -93,33 +92,7 @@ void remove_entity(LevelDocument& document, EntityId const entity) {
     }
 }
 
-void validate_level_foliage(LevelDocument const& document) {
-    if (document.foliage.size() > maximum_level_foliage) {
-        throw std::invalid_argument("The Level has too many terrain foliage instances.");
-    }
-    std::unordered_set<EntityId> identities;
-    for (auto const& instance : document.foliage) {
-        if (!instance.id || instance.id >= document.next_entity_id || document.contains(instance.id) ||
-            !identities.insert(instance.id).second || !document.contains(instance.terrain) ||
-            !geometry_component(document, instance.terrain) || !instance.mesh || !std::isfinite(instance.x_m) ||
-            !std::isfinite(instance.z_m) || !std::isfinite(instance.yaw) || !(instance.scale >= .1F && instance.scale <= 10.F)) {
-            throw std::invalid_argument("A foliage instance needs a reserved identity, placed terrain, mesh, and finite pose.");
-        }
-    }
-}
-
-std::vector<assets::AssetId> graph_asset_references(LevelDocument const& document) {
-    auto ids = graph_asset_references(static_cast<EntityWorld const&>(document));
-    for (auto const& instance : document.foliage) {
-        ids.push_back(instance.mesh);
-    }
-    std::ranges::sort(ids);
-    auto const duplicates = std::ranges::unique(ids);
-    ids.erase(duplicates.begin(), duplicates.end());
-    return ids;
-}
-
-EntityTransforms validate_level(LevelDocument const& document, TransformValidation const validation) {
+EntityTransforms validate_scene(SceneDocument const& document, TransformValidation const validation) {
     auto transforms = validate_graph(document, validation);
     validate_active_components(document);
     return transforms;

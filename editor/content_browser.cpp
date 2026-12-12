@@ -34,7 +34,7 @@ void append_mounted_assets(std::span<ContentAssetPath const> paths, assets::Asse
                            Append const& append) {
     for (auto const& entry : paths) {
         native_paths.insert(entry.path);
-        if (auto const* record = database.find(entry.id); record && !record->scene_document) {
+        if (auto const* record = database.find(entry.id); record && record->kind() != assets::AssetKind::Scene) {
             append(*record, entry.path);
         }
     }
@@ -43,29 +43,28 @@ void append_mounted_assets(std::span<ContentAssetPath const> paths, assets::Asse
 template <typename Append>
 void append_catalog_assets(std::span<assets::AssetRecord const> records, bool include_scenes, Append const& append) {
     for (auto const& record : records) {
-        if (include_scenes || !record.scene_document) {
+        if (include_scenes || record.kind() != assets::AssetKind::Scene) {
             append(record, record.folder);
         }
     }
 }
 
 template <typename Include>
-void append_levels(std::span<scene::NativeLevelEntry const> levels, assets::AssetId startup, ContentFilter filter,
+void append_scenes(std::span<assets::NativeAssetEntry const> levels, assets::AssetId startup, ContentFilter filter,
                    ContentPaths& native_paths, std::vector<ContentEntry>& result, Include const& include) {
-    bool const show_levels = filter == ContentFilter::All || filter == ContentFilter::Levels;
+    bool const show_levels = filter == ContentFilter::All || filter == ContentFilter::Scenes;
     for (auto const& level : levels) {
         native_paths.insert(level.path);
         // Inclusion also discovers parent folders, regardless of the category filter.
         if (!include(level.path) || !show_levels) {
             continue;
         }
-        bool const canonical = scene::is_native_scene(level.path);
+
         result.push_back({.path = level.path,
-                          .kind = ContentEntryKind::Level,
+                          .kind = ContentEntryKind::Scene,
                           .id = level.metadata.id,
                           .name = wide(level.metadata.name),
-                          .subtitle = canonical ? (level.metadata.id == startup ? L"Startup Scene" : L"Scene")
-                                                : (level.metadata.id == startup ? L"Startup Level" : L"Level")});
+                          .subtitle = level.metadata.id == startup ? L"Startup Scene" : L"Scene"});
     }
 }
 
@@ -90,7 +89,7 @@ void append_disk_entries(Entries const& entries, ContentPaths const& native_path
 
 ContentSelection ContentEntry::selection() const {
     if (id) {
-        auto const document = kind == ContentEntryKind::Level ? scene::DocumentKind::Level : scene::DocumentKind::Asset;
+        auto const document = kind == ContentEntryKind::Scene ? scene::DocumentKind::Scene : scene::DocumentKind::Asset;
         return scene::DocumentKey{document, id};
     }
     return path;
@@ -121,12 +120,12 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     child_folders_.clear();
 }
 
-void ContentBrowser::set_levels(std::span<scene::NativeLevelEntry const> levels) {
-    levels_.assign(levels.begin(), levels.end());
+void ContentBrowser::set_scenes(std::span<assets::NativeAssetEntry const> levels) {
+    scenes_.assign(levels.begin(), levels.end());
     selection_.reconcile([this](ContentSelection const& entry) {
         auto const* doc = std::get_if<scene::DocumentKey>(&entry);
-        return !doc || doc->kind != scene::DocumentKind::Level ||
-               std::ranges::any_of(levels_, [&](auto const& level) { return level.metadata.id == doc->id; });
+        return !doc || doc->kind != scene::DocumentKind::Scene ||
+               std::ranges::any_of(scenes_, [&](auto const& level) { return level.metadata.id == doc->id; });
     });
 }
 
@@ -303,9 +302,7 @@ bool ContentBrowser::allows(assets::AssetKind kind) const {
             return kind == Material || kind == MaterialInstance;
         case ContentFilter::Textures:
             return kind == Texture2D || kind == EnvironmentTexture;
-        case ContentFilter::Compositions:
-            return kind == Composition;
-        case ContentFilter::Levels:
+        case ContentFilter::Scenes:
             return false;
         case ContentFilter::Terrain:
             return kind == Terrain;
@@ -381,7 +378,7 @@ std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& d
         append_catalog_assets(database.records(), false, add_asset);
     }
     if (!engine_) {
-        append_levels(levels_, startup_, filter_, native_paths, result, include);
+        append_scenes(scenes_, startup_, filter_, native_paths, result, include);
     }
     if (mounted) {
         scan(recursive);

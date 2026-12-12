@@ -242,7 +242,7 @@ void history(graphics::Device& device) {
     camera.yaw = .3F;
     camera.pitch = .2F;
     camera.roll = .4F;
-    auto const restored = scene::evaluate_scene_camera(scene::create_default_level(camera));
+    auto const restored = scene::evaluate_scene_camera(scene::create_default_scene(camera));
     require(restored.reflected_y, "Creating a Level from an evaluated camera must preserve the reflected authored basis.");
     auto const before = camera.view() * camera.projection(1.F);
     auto const after = restored.view() * restored.projection(1.F);

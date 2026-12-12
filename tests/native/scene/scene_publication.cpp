@@ -1,3 +1,4 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/scene/authoring.h"
@@ -25,7 +26,7 @@ bool half_changed(const std::vector<std::uint8_t>& before, const std::vector<std
 }
 
 void check_roundtrip() {
-    auto  level = scene::open_level(test::lab_level("Courtyard.tlevel"));
+    auto  level = scene::open_scene(test::lab_level("Courtyard.tscene"));
     auto& document = level.document;
     require(!document.empty() && document.record_at(0).id != 0, "Authored entities need nonzero IDs.");
 
@@ -37,7 +38,7 @@ void check_roundtrip() {
     require(geometry != document.entities().end(), "The fixture needs drawable geometry.");
     scene::remove_entity(document, *geometry);
     const auto unused = scene::allocate_entity_id(document);
-    auto restored = scene::decode_native_level(scene::encode_native_level({assets::new_asset_id(), "Roundtrip", 1, document})).document;
+    auto       restored = tajs::test::scene_from_bytes(tajs::test::scene_bytes(assets::new_asset_id(), "Roundtrip", document));
     require(std::ranges::equal(document.entities(), restored.entities()),
             "Remaining entity IDs should survive reordering, deletion, and reopening.");
     require(scene::allocate_entity_id(restored) > unused, "Reopening should retain the next available entity ID.");
@@ -48,7 +49,7 @@ void run(const std::filesystem::path& assets, bool validate) {
     constexpr unsigned height = 180;
     scene::Camera      camera;
     camera.position = {0, 0, -6};
-    auto                         document = scene::create_default_level(camera);
+    auto                         document = scene::create_default_scene(camera);
     const renderer::FrameOptions frame{.technique = renderer::Technique::RayTraced, .ambient_occlusion = false};
 
     assets::AssetDatabase library;

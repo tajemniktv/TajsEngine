@@ -223,8 +223,8 @@ void verify_codec_and_projections() {
     require(schema2.contains(5), "Existing schema 2 scenes remain readable.");
 
     EntityWorld projected;
-    projected.composition_projection = true;
-    auto const derived = first_composition_entity_id + 123;
+    projected.scene_projection = true;
+    auto const derived = first_inherited_entity_id + 123;
     projected.insert({.name = "Inherited", .id = derived});
     require(projected.next_entity_id == 1 && projected.persistent_id(projected.handle(derived)) == derived,
             "Composition IDs must map to compact runtime slots without consuming the authored ID allocator.");

@@ -25,7 +25,7 @@ def main():
     if args.artifacts:
         run.mkdir(parents=True)
     project = run / "Project" / "Authoring.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     print(f"Artifacts: {run}", flush=True)
 
     def invoke(phase, *arguments):
@@ -51,8 +51,8 @@ def main():
     invoke("defaults", "--project", project, "--set-render-setting", "camera_near_m", "0.35",
            "--set-render-setting", "camera_far_m", "520")
     initial = load_json(level)
-    runtime = initial["settings"]["active_camera"]
-    environment = initial["graph"]["next_entity_id"]
+    runtime = initial["payload"]["settings"]["active_camera"]
+    environment = initial["payload"]["graph"]["next_entity_id"]
     camera = environment + 1
     before_assets = set(project.parent.rglob("*.tasset"))
     save = [perform("status.save"), perform("command.101.menu")]
@@ -90,9 +90,9 @@ def main():
         *save,
     ])
     authored = load_json(level)
-    assert authored["settings"]["active_camera"] == runtime
-    assert authored["settings"]["active_environment"] == environment
-    records = {record["id"]: record["components"] for record in authored["graph"]["entities"]}
+    assert authored["payload"]["settings"]["active_camera"] == runtime
+    assert authored["payload"]["settings"]["active_environment"] == environment
+    records = {record["id"]: record["components"] for record in authored["payload"]["graph"]["entities"]}
     assert records[environment]["environment"]["source"] == "procedural_atmosphere"
     assert records[environment]["environment"]["sky_clock"]["hours"] == 15
     assert "texture" not in records[environment]["environment"]

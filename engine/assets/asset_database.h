@@ -27,7 +27,7 @@
 #include <variant>
 
 namespace tajs::assets {
-enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition, AnimationSet, Terrain };
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Scene, AnimationSet, Terrain };
 
 constexpr bool has_mesh_geometry(AssetKind kind) { return kind == AssetKind::StaticMesh || kind == AssetKind::Terrain; }
 
@@ -148,12 +148,12 @@ struct EnvironmentTextureAsset {
     std::shared_ptr<ImageBasedEnvironment const> image_based{};
 };
 
-struct CompositionAsset {
+struct SceneAsset {
     scene::SceneDocument graph;
 };
 
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset, EnvironmentTextureAsset,
-                                  CompositionAsset, AnimationSetAsset>;
+                                  SceneAsset, AnimationSetAsset>;
 
 enum class ImportSourceMode { Standalone, Managed };
 
@@ -200,7 +200,6 @@ struct AssetRecord {
     std::shared_ptr<AssetPayload const>         payload;
     std::shared_ptr<DeferredAssetPayload const> deferred_payload{};
     std::optional<ImportProvenance>             import_provenance;
-    bool                                        scene_document = false;
 
     [[nodiscard]] bool is_deferred() const { return !payload && deferred_payload; }
     [[nodiscard]] bool has_payload() const { return payload || deferred_payload; }

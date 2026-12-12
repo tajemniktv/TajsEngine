@@ -8,16 +8,16 @@
 
 namespace tajs::application {
 struct Options {
-    struct CompositionEdit {
+    struct InstanceEdit {
         enum class Kind { Revert, Detach };
         Kind                  operation;
         tajs::scene::EntityId entity;
     };
-    using EntityEdit = std::variant<tajs::scene::PropertyEdit, CompositionEdit>;
+    using EntityEdit = std::variant<tajs::scene::PropertyEdit, InstanceEdit>;
 
     tajs::capture::CaptureOptions                                          capture;
     std::vector<EntityEdit>                                                edits;
-    std::filesystem::path                                                  save_level;
+    std::filesystem::path                                                  save_scene;
     std::filesystem::path                                                  ui_script;
     bool                                                                   help = false;
     bool                                                                   editor = false;
@@ -46,7 +46,6 @@ struct Options {
     std::optional<std::string>                                             initialize_project;
     std::optional<bool>                                                    upgrade_scenes;
     std::vector<std::filesystem::path>                                     content_roots;
-    std::filesystem::path                                                  levels_root;
     std::optional<assets::AssetId>                                         place_asset;
     std::optional<assets::AssetId>                                         find_references;
 

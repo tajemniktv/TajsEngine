@@ -53,9 +53,9 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
                              capture_output=True, text=True, encoding="utf-8", timeout=50)
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
-level = project.parent / "Content" / "Levels" / "Main.tlevel"
+level = project.parent / "Content" / "Scenes" / "Main.tscene"
 initial = read(level)
-parent = initial["graph"]["next_entity_id"]
+parent = initial["payload"]["graph"]["next_entity_id"]
 child = parent + 1
 assets_before = set(project.parent.rglob("*.tasset"))
 
@@ -85,17 +85,17 @@ execute("create-and-history", [
     "snapshot\tNative parent and child restored by redo",
 ])
 authored = read(level)
-entities = {item["id"]: item for item in authored["graph"]["entities"]}
-assert len(entities) == len(initial["graph"]["entities"]) + 2, authored
+entities = {item["id"]: item for item in authored["payload"]["graph"]["entities"]}
+assert len(entities) == len(initial["payload"]["graph"]["entities"]) + 2, authored
 assert entities[parent]["name"] == "Fixture parent" and not entities[parent].get("parent"), entities[parent]
 assert entities[parent]["position"] == [2, 3, 4], entities[parent]
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
 assert entities[child]["components"]["light"]["kind"] == "point", entities[child]
-assert not entities[parent].get("composition") and not entities[child].get("composition"), entities
+assert not entities[parent].get("scene_instance") and not entities[child].get("scene_instance"), entities
 assert set(project.parent.rglob("*.tasset")) == assets_before, "Creating an entity or light must not create an asset"
 print("PASS creation: blank hierarchy Add, Add child at the parent's origin, selection, undo/redo, and save.", flush=True)
 
-root_light = authored["graph"]["next_entity_id"]
+root_light = authored["payload"]["graph"]["next_entity_id"]
 execute("reopen-and-root", [
     f"assert\toutliner.entity.{parent}\tlabel\tFixture parent",
     f"assert\toutliner.entity.{child}\tlabel\tPoint Light",
@@ -110,8 +110,8 @@ execute("reopen-and-root", [
     "snapshot\tBlank hierarchy adds an independent root",
 ])
 authored = read(level)
-entities = {item["id"]: item for item in authored["graph"]["entities"]}
-assert len(entities) == len(initial["graph"]["entities"]) + 3, authored
+entities = {item["id"]: item for item in authored["payload"]["graph"]["entities"]}
+assert len(entities) == len(initial["payload"]["graph"]["entities"]) + 3, authored
 assert not entities[root_light].get("parent"), "Blank hierarchy creation must not inherit the current selection"
 assert entities[root_light]["components"]["light"]["kind"] == "point", entities[root_light]
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]

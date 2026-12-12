@@ -6,7 +6,7 @@
 #include <utility>
 
 namespace tajs::runtime {
-LevelSimulation::LevelSimulation(scene::LevelDocument level, TickSchedule schedule, TickSystems systems)
+LevelSimulation::LevelSimulation(scene::SceneDocument level, TickSchedule schedule, TickSystems systems)
     : level_(std::move(level)), schedule_(schedule), systems_(std::move(systems)) {
     if (schedule_.fixed_step <= std::chrono::nanoseconds::zero() || schedule_.max_fixed_ticks_per_frame == 0) {
         throw std::invalid_argument("Runtime needs a positive fixed step and catch-up budget.");
@@ -15,7 +15,7 @@ LevelSimulation::LevelSimulation(scene::LevelDocument level, TickSchedule schedu
     if (std::ranges::any_of(systems_.fixed, empty_callback) || std::ranges::any_of(systems_.variable, empty_callback)) {
         throw std::invalid_argument("Runtime tick system callbacks cannot be empty.");
     }
-    if (!level_.composition_projection && level_.registry().count<scene::CompositionInstance>() != 0) {
+    if (!level_.scene_projection && level_.registry().count<scene::LinkedSceneInstance>() != 0) {
         throw std::invalid_argument("Runtime needs a Level with linked entities already resolved.");
     }
 }

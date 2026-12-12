@@ -409,17 +409,17 @@ TerrainComponent read_terrain(Json value, std::filesystem::path const& project_r
     return component;
 }
 
-Json write_composition(CompositionInstance const& instance) {
-    Json value = {{"source", assets::asset_id_string(instance.source)}};
-    if (instance.preserve_source_pose) {
-        value["preserve_source_pose"] = true;
-    }
-    if (!instance.overrides.empty()) {
-        auto& entries = value["overrides"] = Json::array();
-        for (auto const& override : instance.overrides) {
+Json write_scene_instance(LinkedSceneInstance const& instance) {
+    Json       value = {{"source", assets::asset_id_string(instance.source)}};
+    auto const write_overrides = [&](std::string_view field, std::vector<SceneEntityOverride> const& overrides) {
+        if (overrides.empty()) {
+            return;
+        }
+        auto& entries = value[field] = Json::array();
+        for (auto const& override : overrides) {
             Json path = Json::array();
             for (auto const& key : override.path) {
-                path.push_back({{"composition", assets::asset_id_string(key.composition)}, {"entity", key.entity}});
+                path.push_back({{"scene", assets::asset_id_string(key.composition)}, {"entity", key.entity}});
             }
             Json properties = Json::array();
             for (auto const& property : override.properties) {
@@ -433,40 +433,55 @@ Json write_composition(CompositionInstance const& instance) {
             }
             entries.push_back({{"path", std::move(path)}, {"properties", std::move(properties)}});
         }
-    }
+    };
+    write_overrides("overrides", instance.overrides);
+    write_overrides("placement_baseline", instance.placement_baseline);
     return value;
 }
 
-CompositionInstance read_composition(Json const& value) {
-    require_fields(value, {"source", "overrides", "preserve_source_pose"});
-    CompositionInstance instance{.source = read_id(value.at("source"))};
-    read_field(value, "preserve_source_pose", instance.preserve_source_pose);
-    if (auto const entries = value.find("overrides"); entries != value.end()) {
+LinkedSceneInstance read_scene_instance(Json const& value, bool legacy = false) {
+    if (legacy) {
+        require_fields(value, {"source", "overrides", "preserve_source_pose"});
+    } else {
+        require_fields(value, {"source", "overrides", "placement_baseline"});
+    }
+    LinkedSceneInstance instance{.source = read_id(value.at("source"))};
+    if (legacy) {
+        bool preserve_source_pose = false;
+        read_field(value, "preserve_source_pose", preserve_source_pose);
+        instance.merge_legacy_root = !preserve_source_pose;
+    }
+    auto const read_overrides = [&](std::string_view field, std::vector<SceneEntityOverride>& overrides) {
+        auto const entries = value.find(field);
+        if (entries == value.end()) {
+            return;
+        }
         require_array(*entries);
         for (auto const& entry : *entries) {
             require_fields(entry, {"path", "properties"});
-            CompositionEntityOverride override;
+            SceneEntityOverride override;
             require_array(entry.at("path"));
             for (auto const& key : entry.at("path")) {
-                require_fields(key, {"composition", "entity"});
+                auto const scene_key = legacy ? "composition" : "scene";
+                require_fields(key, {scene_key, "entity"});
                 auto const id = read_unsigned(key.at("entity"));
                 if (id == 0U) {
                     throw std::invalid_argument("Composition override paths need nonzero source entity IDs.");
                 }
-                override.path.push_back({read_id(key.at("composition")), id});
+                override.path.push_back({read_id(key.at(scene_key)), id});
             }
             if (override.path.empty() || override.path.front().composition != instance.source ||
-                std::ranges::any_of(instance.overrides, [&](auto const& previous) { return previous.path == override.path; })) {
+                std::ranges::any_of(overrides, [&](auto const& previous) { return previous.path == override.path; })) {
                 throw std::invalid_argument("Composition override paths must be unique and belong to the source.");
             }
             require_array(entry.at("properties"));
             for (auto const& field : entry.at("properties")) {
                 require_fields(field, {"property", "value", "remove"});
-                CompositionPropertyOverride property{.property = field.at("property").get<std::string>()};
-                auto const&                 key = property.property;
+                ScenePropertyOverride property{.property = field.at("property").get<std::string>()};
+                auto const&           key = property.property;
                 if (!(key == "/name" || key == "/position" || key.starts_with("/position/") || key == "/basis" ||
                       key == "/rotation_degrees" || key == "/scale" || key.starts_with("/components/")) ||
-                    std::ranges::contains(override.properties, key, &CompositionPropertyOverride::property)) {
+                    std::ranges::contains(override.properties, key, &ScenePropertyOverride::property)) {
                     throw std::invalid_argument("Composition overrides require unique editable property paths.");
                 }
                 static_cast<void>(Json::json_pointer(key));
@@ -480,9 +495,11 @@ CompositionInstance read_composition(Json const& value) {
                 }
                 override.properties.push_back(std::move(property));
             }
-            instance.overrides.push_back(std::move(override));
+            overrides.push_back(std::move(override));
         }
-    }
+    };
+    read_overrides("overrides", instance.overrides);
+    read_overrides("placement_baseline", instance.placement_baseline);
     return instance;
 }
 
@@ -545,13 +562,14 @@ Json write_entity(EntityRecord const& entity, std::filesystem::path const& proje
         value["components"] = std::move(components);
     }
     if (entity.composition) {
-        value["composition"] = write_composition(*entity.composition);
+        value["scene_instance"] = write_scene_instance(*entity.composition);
     }
     return value;
 }
 
-EntityRecord read_entity(Json const& value, std::filesystem::path const& project_root = {}) {
-    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "scale", "components", "composition"});
+EntityRecord read_entity(Json const& value, std::filesystem::path const& project_root = {}, bool legacy = false) {
+    auto const instance_key = legacy ? "composition" : "scene_instance";
+    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "scale", "components", instance_key});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
     entity.name = value.value("name", "");
@@ -626,8 +644,8 @@ EntityRecord read_entity(Json const& value, std::filesystem::path const& project
             }
         }
     }
-    if (auto const instance = value.find("composition"); instance != value.end()) {
-        entity.composition = read_composition(*instance);
+    if (auto const instance = value.find(instance_key); instance != value.end()) {
+        entity.composition = read_scene_instance(*instance, legacy);
     }
     return entity;
 }
@@ -635,7 +653,11 @@ EntityRecord read_entity(Json const& value, std::filesystem::path const& project
 Json write_graph(EntityWorld const& document, std::filesystem::path const& project_root) {
     Json entities = Json::array();
     for (auto const id : document.entities()) {
-        entities.push_back(write_entity(document.record(id), project_root));
+        auto const entity = document.record(id);
+        if (entity.composition && entity.composition->merge_legacy_root) {
+            throw std::invalid_argument("Convert legacy Composition placements before saving a Scene.");
+        }
+        entities.push_back(write_entity(entity, project_root));
     }
     return {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
 }
@@ -651,12 +673,12 @@ Json const& graph_entities(Json const& graph) {
     return entities;
 }
 
-void read_graph(Json const& graph, EntityWorld& document, std::filesystem::path const& project_root) {
+void read_graph(Json const& graph, EntityWorld& document, std::filesystem::path const& project_root, bool legacy = false) {
     auto const& entities = graph_entities(graph);
     auto const  next = read_unsigned(graph.at("next_entity_id"));
     document.reserve(entities.size());
     for (auto const& entity : entities) {
-        auto value = read_entity(entity, project_root);
+        auto value = read_entity(entity, project_root, legacy);
         if (value.id == 0) {
             throw std::invalid_argument("A saved entity needs a nonzero persistent ID.");
         }
@@ -707,10 +729,13 @@ GraphReferences inspect_graph(Json const& graph) {
     GraphReferences result;
     for (auto const& entity : graph_entities(graph)) {
         require_object(entity);
-        if (auto const instance = entity.find("composition"); instance != entity.end()) {
-            auto const link = read_composition(*instance);
+        if (entity.contains("composition")) {
+            throw std::invalid_argument("Legacy Composition links require a project Scene upgrade.");
+        }
+        if (auto const instance = entity.find("scene_instance"); instance != entity.end()) {
+            auto const link = read_scene_instance(*instance);
             result.dependencies.push_back(link.source);
-            auto const references = composition_override_references(link);
+            auto const references = scene_override_references(link);
             result.dependencies.insert(result.dependencies.end(), references.begin(), references.end());
         }
         auto const components = entity.find("components");
@@ -740,7 +765,7 @@ GraphReferences inspect_graph(Json const& graph) {
 
 namespace native_graph_json {
 document_json::Json encode(EntityWorld const& graph, std::filesystem::path const& project_root) {
-    if (graph.composition_projection) {
+    if (graph.scene_projection) {
         throw std::invalid_argument("Store Composition edits before saving an expanded graph.");
     }
     static_cast<void>(validate_graph(graph));
@@ -754,6 +779,13 @@ EntityWorld decode(document_json::Json const& value, std::filesystem::path const
     return graph;
 }
 
+EntityWorld decode_for_scene_upgrade(document_json::Json const& value, std::filesystem::path const& project_root) {
+    EntityWorld graph;
+    read_graph(value, graph, project_root, true);
+    static_cast<void>(validate_graph(graph));
+    return graph;
+}
+
 GraphReferences inspect(document_json::Json const& value) { return inspect_graph(value); }
 
 document_json::Json encode_entity(EntityRecord const& entity) { return write_entity(entity); }
@@ -761,13 +793,13 @@ document_json::Json encode_entity(EntityRecord const& entity) { return write_ent
 EntityRecord decode_entity(document_json::Json const& value) { return read_entity(value); }
 } // namespace native_graph_json
 
-void validate_composition_instance(CompositionInstance const& instance) {
-    static_cast<void>(read_composition(write_composition(instance)));
+void validate_scene_instance(LinkedSceneInstance const& instance) {
+    static_cast<void>(read_scene_instance(write_scene_instance(instance)));
 }
 
-std::vector<assets::AssetId> composition_override_references(CompositionInstance const& instance) {
+std::vector<assets::AssetId> scene_override_references(LinkedSceneInstance const& instance) {
     std::vector<assets::AssetId> references;
-    for (auto const& override : instance.overrides) {
+    auto const                   collect = [&](SceneEntityOverride const& override) {
         for (auto const& property : override.properties) {
             if (!property.value) {
                 continue;
@@ -801,9 +833,13 @@ std::vector<assets::AssetId> composition_override_references(CompositionInstance
                 references.insert(references.end(), dependencies.begin(), dependencies.end());
             } else if (path == "/components/environment") {
                 collect_reference(value, "texture", references);
+            } else if (path == "/components/animation_player") {
+                collect_reference(value, "source", references);
             }
         }
-    }
+    };
+    std::ranges::for_each(instance.placement_baseline, collect);
+    std::ranges::for_each(instance.overrides, collect);
     std::ranges::sort(references);
     auto const duplicates = std::ranges::unique(references);
     references.erase(duplicates.begin(), duplicates.end());

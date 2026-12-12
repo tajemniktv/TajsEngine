@@ -12,14 +12,14 @@ namespace {
 bool same_path(fs::path const& a, fs::path const& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 
 bool native_document(fs::path const& path) {
-    return is_native_level(path) || is_native_project(path) || same_path(path.extension(), L".tasset");
+    return is_native_scene(path) || is_native_project(path) || same_path(path.extension(), L".tasset");
 }
 
 fs::path ordinary_path(NativeProject const& project, fs::path const& path) {
     auto const resolved = project.checked_content_path(path);
     bool const mount = std::ranges::any_of(project.content_mounts(), [&](auto const& root) { return same_path(resolved, root); });
     if (native_document(resolved) || mount) {
-        throw std::invalid_argument("Use the asset or Level command for native documents. Content roots cannot be changed here.");
+        throw std::invalid_argument("Use the asset command for native documents. Content roots cannot be changed here.");
     }
     return resolved;
 }

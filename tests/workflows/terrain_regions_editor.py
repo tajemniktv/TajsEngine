@@ -31,7 +31,7 @@ def main():
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-terrain-regions-ui-"))
     run.mkdir(parents=True, exist_ok=True)
     project = run / "Project" / "Regions.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     cli = subprocess.run([args.exe, "--project", project, "--init-project", "Terrain regions"],
                          env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")),
                          capture_output=True, timeout=60)
@@ -39,8 +39,8 @@ def main():
         print(cli.stdout.decode("utf-8", errors="replace"), cli.stderr.decode("utf-8", errors="replace"))
         cli.check_returncode()
     initial = json.loads(level.read_text(encoding="utf-8"))
-    camera = next(entity["id"] for entity in initial["graph"]["entities"] if "camera" in entity.get("components", {}))
-    terrain = initial["graph"]["next_entity_id"]
+    camera = next(entity["id"] for entity in initial["payload"]["graph"]["entities"] if "camera" in entity.get("components", {}))
+    terrain = initial["payload"]["graph"]["next_entity_id"]
     group, region, prop = terrain + 1, terrain + 2, terrain + 3
 
     def execute(name, steps):
@@ -56,7 +56,7 @@ def main():
         assert any(line.startswith(b'{"op":"complete"') for line in result.stdout.splitlines())
 
     def entities():
-        return {entity["id"]: entity for entity in json.loads(level.read_text(encoding="utf-8"))["graph"]["entities"]}
+        return {entity["id"]: entity for entity in json.loads(level.read_text(encoding="utf-8"))["payload"]["graph"]["entities"]}
 
     execute("local-sculpt", [
         perform("outliner.more"), perform("outliner.action.add"), perform("create.entity.terrain"),
@@ -125,7 +125,7 @@ def main():
                        "assert\tdetails.region.move\tlabel\tMove region (0, 1)…"])
     execute("save-reusable", [
         perform(f"outliner.entity.{terrain}"), perform("details.terrain.save_asset"),
-        perform("modal.asset_value", "set-value", "Reusable Terrain"), perform("modal.apply"), *menu(101),
+        perform("modal.asset_value", "set-value", "Reusable Terrain"), perform("modal.apply"), *menu(659),
     ])
     [asset_path] = list(project.parent.rglob("*.tasset"))
     asset = json.loads(asset_path.read_text(encoding="utf-8"))
@@ -143,7 +143,7 @@ def main():
     execute("edit-shared-surface", [
         perform(f"outliner.entity.{prop + 1}"),
         perform("details.terrain.width_m", "set-value", "42"),
-        "assert\tdocument.tab.1\tlabel\tMain", *menu(101),
+        "assert\tdocument.tab.1\tlabel\tMain", *menu(659),
     ])
     assert json.loads(asset_path.read_bytes())["payload"]["terrain"]["width_m"] == 42
     assert level.read_bytes() == before_placement, "Editing shared terrain rewrote its placement"

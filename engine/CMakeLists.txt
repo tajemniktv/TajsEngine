@@ -130,7 +130,7 @@ add_library(tajs_engine STATIC
         scene/authoring.cpp
         scene/component_edit.cpp
         scene/components.cpp
-        scene/composition.cpp
+        scene/scene_instances.cpp
         scene/world_cells.cpp
         scene/terrain_regions.cpp
         scene/document.cpp
@@ -141,7 +141,6 @@ add_library(tajs_engine STATIC
         scene/material_variants.cpp
         scene/navigation.cpp
         scene/procedural_authoring.cpp
-        scene/native_level.cpp
         project/native_project.cpp
         project/content_files.cpp
         project/project_authoring.cpp

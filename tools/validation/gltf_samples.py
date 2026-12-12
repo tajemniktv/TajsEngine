@@ -294,7 +294,7 @@ def native_summary(project, imported_id):
     animations, skins, channels = 0, 0, 0
     variant_definitions, variant_mappings, ibl_mips, ibl_sh = 0, 0, 0, 0
     composition = None
-    for path in project.parent.rglob("*.tasset"):
+    for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")):
         asset = json.loads(path.read_text(encoding="utf-8"))
         kinds[asset["kind"]] += 1
         if asset["kind"] == "animation_set":
@@ -312,8 +312,8 @@ def native_summary(project, imported_id):
             ibl_sh += len(environment.get("irradiance_coefficients", []))
         if asset["id"] == imported_id:
             composition = asset
-    if composition is None or composition["kind"] != "composition":
-        raise ValueError("Import did not publish a native composition with the reported ID")
+    if composition is None or composition["kind"] != "scene":
+        raise ValueError("Import did not publish a native Scene with the reported ID")
     entities = composition["payload"]["graph"]["entities"]
     return {"assets_by_kind": dict(kinds), "composition_entities": len(entities),
             "animations": animations, "skins": skins, "animation_channels": channels,
@@ -344,7 +344,7 @@ def run_sample(record, index, args, report):
     identifiers = re.findall(r"^imported\t([0-9a-f-]+)\r?$", text, re.MULTILINE)
     try:
         if len(identifiers) != 1:
-            raise ValueError("Expected exactly one imported composition ID")
+            raise ValueError("Expected exactly one imported Scene ID")
         record["native_artifacts"] = native_summary(project, identifiers[0])
         source_counts = record["source_counts"]
         count_features = ("camera_instances", "light_instances", "environment_instances", "animations", "skins", "animation_channels",
@@ -355,8 +355,8 @@ def run_sample(record, index, args, report):
                                               "checked_counts": list(count_features),
                                               "scope": "Native optical/animation/skin counts, named variant mappings and authored IBL mip/SH counts; no rendered-semantic assertion"}
         if args.phase == "roundtrip":
-            level = project.parent / "Content" / "Levels" / "Imported.tlevel"
-            placed = execute([args.exe, "--project", project, "--place-asset", identifiers[0], "--save-level", level],
+            level = project.parent / "Content" / "Scenes" / "Imported.tscene"
+            placed = execute([args.exe, "--project", project, "--place-asset", identifiers[0], "--save-scene", level],
                              folder, "place", args.timeout, environment)
             record["placement"] = placed
             if placed["status"] == "passed":

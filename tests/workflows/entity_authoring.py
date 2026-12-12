@@ -64,21 +64,21 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
                              capture_output=True, text=True, encoding="utf-8", timeout=50)
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
-level = project.parent / "Content" / "Levels" / "Main.tlevel"
+level = project.parent / "Content" / "Scenes" / "Main.tscene"
 initial = read(level)
-root = initial["graph"]["next_entity_id"]
+root = initial["payload"]["graph"]["next_entity_id"]
 child = root + 1
-initial["graph"]["entities"].extend([
+initial["payload"]["graph"]["entities"].extend([
     {"id": root, "name": "Rig", "position": [2, 3, 4], "components": {}},
     {"id": child, "name": "Bulb", "parent": root, "position": [0, 2, 0],
      "components": {"light": {"kind": "point", "intensity": 120}}},
 ])
 # Enough rows to make a newly appended duplicate start outside the visible range.
 for entity in range(child + 1, child + 53):
-    initial["graph"]["entities"].append({"id": entity, "name": f"Spacer {entity}", "components": {}})
+    initial["payload"]["graph"]["entities"].append({"id": entity, "name": f"Spacer {entity}", "components": {}})
 duplicate = child + 53
 duplicate_child = duplicate + 1
-initial["graph"]["next_entity_id"] = duplicate
+initial["payload"]["graph"]["next_entity_id"] = duplicate
 level.write_text(json.dumps(initial, indent=2) + "\n", encoding="utf-8")
 assets_before = set(project.parent.rglob("*.tasset"))
 
@@ -147,10 +147,10 @@ snapshots = execute("duplicate-and-components", [
 ])
 assert_revealed(snapshots["Duplicate revealed after virtualized rows"], f"outliner.entity.{duplicate}")
 authored = read(level)
-entities = {item["id"]: item for item in authored["graph"]["entities"]}
+entities = {item["id"]: item for item in authored["payload"]["graph"]["entities"]}
 created = next(item["id"] for item in entities.values() if item["name"] == "Point Light")
 assert_revealed(snapshots["Creation revealed through excluding search and collapsed root"], f"outliner.entity.{created}")
-assert len(entities) == len(initial["graph"]["entities"]) + 3, authored
+assert len(entities) == len(initial["payload"]["graph"]["entities"]) + 3, authored
 assert entities[duplicate]["name"] == "Worklight Rig", entities[duplicate]
 assert entities[duplicate]["position"] == entities[root]["position"] == [2, 3, 4], entities
 assert entities[duplicate]["components"]["light"]["intensity"] == 321, entities[duplicate]
@@ -184,7 +184,7 @@ execute("delete-parent-and-reopen", [
     *menu_command(101),
     "snapshot\tParent deletion preserved the child world transform",
 ])
-entities = {item["id"]: item for item in read(level)["graph"]["entities"]}
+entities = {item["id"]: item for item in read(level)["payload"]["graph"]["entities"]}
 assert root not in entities and not entities[child].get("parent"), entities[child]
 assert entities[child]["position"] == [2, 5, 4], entities[child]
 assert entities[duplicate_child]["parent"] == duplicate and entities[duplicate_child]["position"] == [0, 2, 0], entities[duplicate_child]

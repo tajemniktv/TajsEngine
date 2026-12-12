@@ -88,8 +88,8 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
                              capture_output=True, text=True, encoding="utf-8", timeout=50)
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
-level = json.loads((project.parent / "Content" / "Levels" / "Main.tlevel").read_bytes())
-entities = level["graph"]["entities"]
+level = json.loads((project.parent / "Content" / "Scenes" / "Main.tscene").read_bytes())
+entities = level["payload"]["graph"]["entities"]
 assert len(entities) >= 2, level
 
 configure(lighting_transport="path", path_sample_limit=5, path_samples_per_frame=2, path_max_bounces=1,

@@ -22,6 +22,6 @@ struct TerrainFoliageStroke {
     std::span<assets::TerrainStrokePoint const> points;
     std::span<std::size_t const>                breaks{};
 };
-bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke);
+bool edit_terrain_foliage(SceneDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke);
 AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const& edit);
 } // namespace tajs::scene

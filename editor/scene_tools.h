@@ -16,16 +16,16 @@ struct OutlinerEntry {
 std::vector<OutlinerEntry> scene_outliner(scene::EntityWorld const& document);
 
 struct ViewportScene {
-    std::optional<scene::LevelDocument> preview;
+    std::optional<scene::SceneDocument> preview;
     std::vector<std::uint8_t>           hidden;
 
     [[nodiscard]] bool is_hidden(std::size_t object) const { return object < hidden.size() && hidden[object] != 0U; }
 
-    [[nodiscard]] scene::LevelDocument const& document(scene::LevelDocument const& authored) const { return preview ? *preview : authored; }
+    [[nodiscard]] scene::SceneDocument const& document(scene::SceneDocument const& authored) const { return preview ? *preview : authored; }
 };
 
 std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph, std::unordered_set<scene::EntityId> const& hidden);
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
+ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
                              scene::EntityId preview_camera = 0);
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,

@@ -56,7 +56,7 @@ struct SourceEditContext {
     bool operator==(SourceEditContext const&) const = default;
 };
 
-struct LevelDocumentViewState {
+struct SceneDocumentViewState {
     scene::EntityId                     selected_entity = 0;
     scene::Camera                       camera{}, bookmark{};
     scene::EntityId                     preview_camera = 0;
@@ -94,7 +94,7 @@ struct DocumentView {
     scene::DocumentKey                        document;
     HostId                                    host;
     std::shared_ptr<AssetDocumentViewState>   asset_state;
-    std::shared_ptr<LevelDocumentViewState>   level_state;
+    std::shared_ptr<SceneDocumentViewState>   level_state;
     std::shared_ptr<ProjectSettingsViewState> project_settings_state;
     unsigned                                  level_view_number = 1;
 };
@@ -105,14 +105,14 @@ struct DocumentTab {
     std::wstring                                        title;
     bool                                                dirty;
     std::shared_ptr<AssetDocumentViewState>             asset_state{};
-    std::shared_ptr<LevelDocumentViewState>             level_state{};
+    std::shared_ptr<SceneDocumentViewState>             level_state{};
     std::shared_ptr<ProjectSettingsViewState>           project_settings_state{};
     std::shared_ptr<scene::ProjectRenderSettings const> project_settings{};
 
     bool operator==(DocumentTab const&) const = default;
 };
 
-// Normal opens reuse a view. Extra Level views share the document key and own their view state.
+// Normal opens reuse a view. Extra Scene views share the document key and own their view state.
 class DocumentViews {
 public:
     [[nodiscard]] DocumentView const* find(ViewId view) const {
@@ -138,7 +138,7 @@ public:
         return std::ranges::any_of(views_, [&](DocumentView const& view) { return view.document == document && view.id != except; });
     }
 
-    ViewId open(scene::DocumentKey document, bool activate_view = true, bool graph_asset = false) {
+    ViewId open(scene::DocumentKey document, bool activate_view = true) {
         if (auto const* existing = find(document)) {
             if (activate_view) {
                 activate(existing->id);
@@ -147,13 +147,13 @@ public:
         }
         auto const view = next_view_++;
         bool const asset = document.kind == scene::DocumentKind::Asset;
-        bool const level_view = document.kind == scene::DocumentKind::Level || graph_asset;
+        bool const level_view = document.kind == scene::DocumentKind::Scene;
         bool const project_settings = document.kind == scene::DocumentKind::ProjectSettings;
         views_.push_back({.id = view,
                           .document = document,
                           .host = main_document_host,
                           .asset_state = asset ? std::make_shared<AssetDocumentViewState>() : nullptr,
-                          .level_state = level_view ? std::make_shared<LevelDocumentViewState>() : nullptr,
+                          .level_state = level_view ? std::make_shared<SceneDocumentViewState>() : nullptr,
                           .project_settings_state = project_settings ? std::make_shared<ProjectSettingsViewState>() : nullptr});
         if (activate_view) {
             activate(view);
@@ -163,11 +163,11 @@ public:
 
     ViewId duplicate_level(ViewId source) {
         auto const* original = find(source);
-        if (!original || original->document.kind != scene::DocumentKind::Level) {
+        if (!original || original->document.kind != scene::DocumentKind::Scene) {
             return {};
         }
         auto const& previous = *original->level_state;
-        auto        state = std::make_shared<LevelDocumentViewState>();
+        auto        state = std::make_shared<SceneDocumentViewState>();
         state->camera = previous.camera;
         state->bookmark = previous.bookmark;
         state->framed = previous.framed;

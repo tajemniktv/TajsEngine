@@ -10,7 +10,7 @@
 namespace {
 using namespace tajs;
 using namespace DirectX;
-void box(scene::LevelDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
+void box(scene::SceneDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
     scene::EntityRecord entity{.name = "Collider", .position = center};
     entity.components.collider = scene::ColliderComponent{.dimensions_m = size};
     level.insert(std::move(entity));
@@ -19,7 +19,7 @@ void box(scene::LevelDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
 
 TEST(PhysicsWorld, GravityContactAndWall) {
     assets::AssetDatabase database;
-    scene::LevelDocument  level;
+    scene::SceneDocument  level;
     box(level, {0, -.5F, 0}, {20, 1, 20});
     box(level, {2, 1, 0}, {.04F, 2, 4});
     physics::PhysicsWorld world(level, database);
@@ -38,7 +38,7 @@ TEST(PhysicsWorld, GravityContactAndWall) {
 
 TEST(PhysicsWorld, CharacterTriggerEnterExit) {
     assets::AssetDatabase database;
-    scene::LevelDocument  level;
+    scene::SceneDocument  level;
     box(level, {0, -.5F, 0}, {20, 1, 20});
     physics::PhysicsWorld world(level, database);
     auto                  trigger = world.create_trigger_box({1, 1, 0}, {.4F, 2, 2});
@@ -73,7 +73,7 @@ TEST(PhysicsWorld, TerrainCaveSeamInBothDirections) {
     auto                 cave = database.create("Cave", assets::StaticMeshAsset{.primitives = {{.mesh = mesh}},
                                                                                 .slots = {{.name = "Floor", .material = {}}},
                                                                                 .collision = assets::SharedCollision::MeshTriangles});
-    scene::LevelDocument level;
+    scene::SceneDocument level;
     scene::place_asset(level, database, terrain_id);
     scene::place_asset(level, database, cave);
     physics::PhysicsWorld world(level, database);
@@ -95,7 +95,7 @@ TEST(PhysicsWorld, TerrainCaveSeamInBothDirections) {
 
 TEST(PhysicsWorld, ConstraintLayersAndTriggerEvents) {
     assets::AssetDatabase database;
-    scene::LevelDocument  level;
+    scene::SceneDocument  level;
     box(level, {-1, -.5F, 0}, {2, 1, 4});
     physics::PhysicsWorld world(level, database);
     auto                  supported = world.create_dynamic_box({-1, 1, 0}, {.5F, .5F, .5F});
@@ -126,7 +126,7 @@ TEST(PhysicsWorld, StreamingLoadsUnloadsAndReloadsTerrainCollision) {
     assets::StaticMeshAsset terrain{.slots = {{.name = "Ground", .material = {}}}, .collision = assets::SharedCollision::MeshTriangles};
     rebuild_terrain_geometry(terrain, source);
     auto                 id = database.create("Terrain", terrain);
-    scene::LevelDocument level;
+    scene::SceneDocument level;
     auto                 original = scene::place_asset(level, database, id);
     scene::add_terrain_region(level, database, original, 1, 0);
     auto index = scene::index_world_cells(level, database);

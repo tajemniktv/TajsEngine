@@ -100,7 +100,7 @@ def main():
 
     try:
         run("initialize", "--project", project, "--init-project", "Project settings validation")
-        level = project.parent / "Content" / "Levels" / "Main.tlevel"
+        level = project.parent / "Content" / "Scenes" / "Main.tscene"
         original_level = sha(level)
         snapshots = editor("edit-save", [
             perform("title.preferences"),
@@ -204,7 +204,7 @@ def main():
             "snapshot\tnormal output restored",
         ])
         if sha(project) != saved_hash or sha(level) != original_level:
-            raise RuntimeError("The Reference output switch modified project or Level authoring")
+            raise RuntimeError("The Reference output switch modified project or Scene authoring")
         editor("reopen", [
             *open_settings(), category(8),
             assert_value("exposure_ev", "1.5"),

@@ -84,9 +84,9 @@ void native_assets(const std::filesystem::path& folder) {
            "Exact vertex welding must remove duplicates without changing triangle order.");
     const auto chair =
         assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}, SharedCollision::Bounds, true, 0.25f}, "Models");
-    tajs::scene::LevelDocument composition;
+    tajs::scene::SceneDocument composition;
     const auto                 root = tajs::scene::place_mesh(composition, chair, "Chair");
-    const auto composition_asset = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Compositions");
+    const auto                 composition_asset = assets.create("Chair and lamp", tajs::scene::capture_scene(composition, root), "Scenes");
 
     const auto previous = assets;
     const auto dark_revision = assets.find(dark)->revision;
@@ -129,7 +129,8 @@ void native_assets(const std::filesystem::path& folder) {
     expect(store.find(texture)->metadata.texture_extent == TextureExtent{2, 1},
            "Registry must expose native texture dimensions before opening the bulk payload.");
     const auto snapshot = store.load_catalog();
-    expect(snapshot.records().size() == assets.records().size() && snapshot.find(wood)->name == "Oak" &&
+    expect(snapshot.records().size() == assets.records().size() + 1U &&
+               snapshot.find(project.descriptor().startup_scene)->kind() == AssetKind::Scene && snapshot.find(wood)->name == "Oak" &&
                snapshot.find(wood)->folder == std::filesystem::path("Furniture/Finishes") &&
                snapshot.find(texture)->revision == assets.find(texture)->revision && snapshot.find(source, "normal")->id == texture,
            "The asset database did not preserve names, paths, identity, and revisions on reopen.");

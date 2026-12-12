@@ -1,9 +1,10 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/navigation.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +38,7 @@ assets::AssetId collision_mesh(assets::AssetDatabase& database, std::string name
                                                                     .collision = assets::SharedCollision::MeshTriangles});
 }
 
-scene::EntityId box(scene::LevelDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
+scene::EntityId box(scene::SceneDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
     auto entity = scene::EntityRecord{.name = "Navigation obstruction", .position = center};
     entity.components.collider = scene::ColliderComponent{.dimensions_m = size};
     return level.insert(std::move(entity));
@@ -55,7 +56,7 @@ TEST(SceneNavigation, TerrainCaveSeam) {
     auto const floor_id = database.create("Cave floor", assets::StaticMeshAsset{.primitives = {{.mesh = floor_mesh()}},
                                                                                 .slots = {{.name = "Floor", .material = {}}},
                                                                                 .collision = assets::SharedCollision::MeshTriangles});
-    auto       level = scene::create_default_level();
+    auto       level = scene::create_default_scene();
     scene::place_asset(level, database, terrain_id);
     scene::NavigationSettings const settings{.bounds = {{-4, -1, -6}, {4, 3, 4}}};
     constexpr XMFLOAT3              start{.125F, 0, 3.625F}, goal{.125F, -.15F, -5.625F};
@@ -101,7 +102,7 @@ TEST(SceneNavigation, TerrainCaveSeam) {
 
 TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
     assets::AssetDatabase database;
-    scene::LevelDocument  level;
+    scene::SceneDocument  level;
     auto const            floor = collision_mesh(database, "Floor", floor_mesh());
     auto const            wall = collision_mesh(database, "Wall", wall_mesh());
     scene::place_asset(level, database, floor);
@@ -128,7 +129,7 @@ TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
 
 TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
     assets::AssetDatabase database;
-    auto                  level = scene::create_default_level();
+    auto                  level = scene::create_default_scene();
     auto const            floor = collision_mesh(database, "Floor", floor_mesh());
     scene::place_asset(level, database, floor);
     level.navigation = scene::NavigationSettings{.bounds = {{-2, -1, -6}, {2, 3, 0}}, .agent_radius_m = 0};
@@ -138,8 +139,8 @@ TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
     EXPECT_TRUE(scene::ensure_navigation(level, database).path(start, goal).empty());
     ASSERT_TRUE(level.navigation->bake.has_value());
     auto const old_key = level.navigation->bake->source_key;
-    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Navigation", 1U, level});
-    auto       restored = scene::decode_native_level(encoded).document;
+    auto const encoded = tajs::test::scene_bytes(assets::new_asset_id(), "Navigation", level);
+    auto       restored = tajs::test::scene_from_bytes(encoded);
     ASSERT_TRUE(restored.navigation.has_value());
     ASSERT_EQ(restored.navigation->exclusions.size(), 1U);
     ASSERT_TRUE(restored.navigation->bake.has_value());

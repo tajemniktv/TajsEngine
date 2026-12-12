@@ -1,5 +1,5 @@
 add_test(NAME renderer.warp_capture
-    COMMAND TajsEngine --open "${TAJS_RENDER_TEST_PROJECT}/Lab.tproject" --all-levels --warp --size 320x180
+    COMMAND TajsEngine --open "${TAJS_RENDER_TEST_PROJECT}/Lab.tproject" --all-scenes --warp --size 320x180
             --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures")
 set_tests_properties(renderer.warp_capture PROPERTIES
     LABELS "workflow;renderer;gpu;warp;offscreen;expensive" RESOURCE_LOCK graphics_device TIMEOUT 900)

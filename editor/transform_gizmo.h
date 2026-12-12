@@ -58,7 +58,7 @@ bool hit_scale_handle(TransformGizmo const& gizmo, DirectX::XMFLOAT2 pixel);
 void draw_transform_gizmo(TransformGizmo const& gizmo, DirectX::XMFLOAT2 viewport, TransformTool tool, std::optional<unsigned> active_axis,
                           std::vector<renderer::OverlayTriangle>& triangles);
 void draw_view_orientation(scene::Camera const& camera, DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
-void draw_component_guides(scene::LevelDocument const& document, scene::EntityId entity, scene::Camera const& view,
+void draw_component_guides(scene::SceneDocument const& document, scene::EntityId entity, scene::Camera const& view,
                            DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
 void draw_placement_outline(scene::RenderWorldSnapshot const& world, DirectX::XMFLOAT3 position, scene::Camera const& view,
                             DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);

@@ -1,8 +1,8 @@
 file(MAKE_DIRECTORY "${ROOT}")
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
 set(project "${ROOT}/${run_id}/Authoring.tproject")
-set(level "${ROOT}/${run_id}/Content/Levels/Main.tlevel")
-set(edited "${ROOT}/${run_id}/Content/Levels/Edited.tlevel")
+set(level "${ROOT}/${run_id}/Content/Scenes/Main.tscene")
+set(edited "${ROOT}/${run_id}/Content/Scenes/Edited.tscene")
 
 function(check_output output needle)
     string(FIND "${output}" "${needle}" index)
@@ -28,7 +28,7 @@ execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Prope
 file(READ "${level}" document)
 file(SHA256 "${level}" original_level_hash)
 string(JSON original_level_id GET "${document}" id)
-string(JSON camera GET "${document}" settings active_camera)
+string(JSON camera GET "${document}" payload settings active_camera)
 
 execute_process(COMMAND "${ENGINE}" --open "${level}"
     --set-property "${camera}" name "A new name"
@@ -36,17 +36,17 @@ execute_process(COMMAND "${ENGINE}" --open "${level}"
     --set-property "${camera}" transform.scale.x "2"
     --set-property "${camera}" transform.rotation.z "90"
     --set-property "${camera}" camera.fov "41"
-    --save-level "${edited}" COMMAND_ERROR_IS_FATAL ANY)
+    --save-scene "${edited}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${edited}" document)
 file(SHA256 "${level}" source_level_hash)
 string(JSON edited_level_id GET "${document}" id)
 if(NOT source_level_hash STREQUAL original_level_hash OR edited_level_id STREQUAL original_level_id)
-    message(FATAL_ERROR "Saving edits to a new path must fork the Level identity and leave the source intact.")
+    message(FATAL_ERROR "Saving edits to a new path must fork the Scene identity and leave the source intact.")
 endif()
-string(JSON entity_count LENGTH "${document}" graph entities)
+string(JSON entity_count LENGTH "${document}" payload graph entities)
 math(EXPR last_index "${entity_count} - 1")
 foreach(index RANGE ${last_index})
-    string(JSON id GET "${document}" graph entities ${index} id)
+    string(JSON id GET "${document}" payload graph entities ${index} id)
     if(id STREQUAL camera)
         set(entity_index "${index}")
     endif()
@@ -54,10 +54,10 @@ endforeach()
 if(NOT DEFINED entity_index)
     message(FATAL_ERROR "The save lost the active camera entity.")
 endif()
-string(JSON name GET "${document}" graph entities ${entity_index} name)
-string(JSON x GET "${document}" graph entities ${entity_index} position 0)
-string(JSON rotated_x_axis_y GET "${document}" graph entities ${entity_index} basis 0 1)
-string(JSON fov GET "${document}" graph entities ${entity_index} components camera vertical_fov_degrees)
+string(JSON name GET "${document}" payload graph entities ${entity_index} name)
+string(JSON x GET "${document}" payload graph entities ${entity_index} position 0)
+string(JSON rotated_x_axis_y GET "${document}" payload graph entities ${entity_index} basis 0 1)
+string(JSON fov GET "${document}" payload graph entities ${entity_index} components camera vertical_fov_degrees)
 if(NOT name STREQUAL "A new name" OR NOT x EQUAL 1.25)
     message(FATAL_ERROR "Expected the saved name and position in meters.")
 endif()
@@ -67,7 +67,7 @@ endif()
 
 file(SHA256 "${edited}" before)
 execute_process(COMMAND "${ENGINE}" --open "${edited}" --set-property "${camera}" name "Must not persist"
-    --set-property "${camera}" transform.position.y "2 widgets" --save-level "${edited}"
+    --set-property "${camera}" transform.position.y "2 widgets" --save-scene "${edited}"
     RESULT_VARIABLE result ERROR_VARIABLE error)
 if(result EQUAL 0)
     message(FATAL_ERROR "The invalid distance was accepted.")

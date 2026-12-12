@@ -446,8 +446,8 @@ std::vector<TerrainFoliageInstance> scatter_foliage(std::span<TerrainFoliageInst
             !occupied.insert({x, z}).second) {
             return;
         }
-        if (existing.size() + added.size() >= maximum_level_foliage) {
-            throw std::invalid_argument("The Level has reached its foliage instance limit.");
+        if (existing.size() + added.size() >= maximum_scene_foliage) {
+            throw std::invalid_argument("The Scene has reached its foliage instance limit.");
         }
         added.push_back({.terrain = stroke.terrain,
                          .mesh = stroke.mesh,
@@ -474,12 +474,12 @@ std::vector<TerrainFoliageInstance> scatter_foliage(std::span<TerrainFoliageInst
 }
 } // namespace
 
-static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+static bool edit_region_foliage(SceneDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
     auto const* ground = entity_mesh(document, database, stroke.terrain);
     auto const* flora_record = database.find(stroke.mesh);
     auto const* flora = flora_record ? flora_record->get<assets::StaticMeshAsset>() : nullptr;
-    if (!ground || !ground->terrain || !flora || flora->terrain || stroke.terrain >= first_composition_entity_id) {
-        throw std::invalid_argument("Foliage needs a terrain placed in the Level and a regular static mesh to paint.");
+    if (!ground || !ground->terrain || !flora || flora->terrain || stroke.terrain >= first_inherited_entity_id) {
+        throw std::invalid_argument("Foliage needs a terrain placed in the Scene and a regular static mesh to paint.");
     }
     if (!(stroke.spacing_m >= .25F && stroke.spacing_m <= 100'000.F)) {
         throw std::invalid_argument("Foliage spacing must be between 0.25 m and 100 km.");
@@ -498,8 +498,8 @@ static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase c
     if (added.empty()) {
         return false;
     }
-    if (added.size() > first_composition_entity_id - document.next_entity_id) {
-        throw std::overflow_error("The Level has exhausted its entity identities.");
+    if (added.size() > first_inherited_entity_id - document.next_entity_id) {
+        throw std::overflow_error("The Scene has exhausted its entity identities.");
     }
     std::ranges::sort(added,
                       [](auto const& left, auto const& right) { return std::pair{left.z_m, left.x_m} < std::pair{right.z_m, right.x_m}; });
@@ -511,7 +511,7 @@ static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase c
     return true;
 }
 
-bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
+bool edit_terrain_foliage(SceneDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
     auto const* placement = geometry_component(document, stroke.terrain);
     if (!placement || !placement->terrain_region) {
         return edit_region_foliage(document, database, stroke);

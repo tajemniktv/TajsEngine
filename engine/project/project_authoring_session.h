@@ -11,26 +11,19 @@ namespace tajs::scene {
 using AssetCatalog = std::shared_ptr<assets::AssetDatabase const>;
 enum class HistoryDirection { Undo, Redo };
 
-struct SessionLevel {
+struct SessionScene {
     assets::AssetId                      id;
     std::string                          name;
     std::filesystem::path                path;
-    std::shared_ptr<LevelDocument const> document;
-    std::optional<NativeLevelSnapshot>   saved;
-
-private:
-    friend class ProjectAuthoringSession;
-    std::uint64_t version = 0;
-    std::uint64_t saved_version = 0;
-    EntityId      next_entity_id = 1;
+    std::shared_ptr<SceneDocument const> document;
 };
 
 struct SessionEdit {
-    assets::AssetId                                        level{};
-    std::optional<LevelDocument>                           document{};
+    assets::AssetId                                        scene{};
+    std::optional<SceneDocument>                           document{};
     AssetCatalog                                           database{};
     std::optional<ProjectRenderSettings>                   settings{};
-    std::vector<std::pair<assets::AssetId, LevelDocument>> additional_levels{};
+    std::vector<std::pair<assets::AssetId, SceneDocument>> additional_scenes{};
     std::optional<DocumentKey>                             history_owner{};
 };
 
@@ -42,7 +35,7 @@ struct SessionChange {
 // An authoring thread owns one session. Hosts select and present its documents independently.
 class ProjectAuthoringSession {
 public:
-    using Levels = std::unordered_map<assets::AssetId, SessionLevel, assets::AssetIdHash>;
+    using SceneViews = std::unordered_map<assets::AssetId, SessionScene, assets::AssetIdHash>;
 
     void reset(std::unique_ptr<NativeProject> project = {}, AssetCatalog database = {});
     assets::AssetId publish_new_project(std::filesystem::path const& path, std::string name, assets::AssetId startup);
@@ -60,12 +53,10 @@ public:
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] std::size_t unsaved_actions() const;
 
-    [[nodiscard]] Levels const& levels() const { return levels_; }
-    [[nodiscard]] SessionLevel const* find_level(assets::AssetId id) const;
+    [[nodiscard]] SessionScene const* find_scene(assets::AssetId id) const;
     [[nodiscard]] bool is_scene(assets::AssetId id) const;
-    assets::AssetId open_level(std::filesystem::path const& path);
-    assets::AssetId open_level(NativeLevelSnapshot snapshot);
-    assets::AssetId add_level(LevelDocument document, std::string name, std::filesystem::path path = {}, assets::AssetId id = {},
+    assets::AssetId open_scene(std::filesystem::path const& path);
+    assets::AssetId add_scene(SceneDocument document, std::string name, std::filesystem::path path = {}, assets::AssetId id = {},
                               bool pristine = false);
 
     SessionChange commit(SessionEdit edit);
@@ -82,23 +73,15 @@ public:
     SessionChange save(DocumentKey key, std::filesystem::path const& destination = {});
     SessionChange save(std::span<DocumentKey const> documents);
     SessionChange save_all();
-    assets::AssetId save_level_as(assets::AssetId id, std::filesystem::path const& destination);
-    assets::AssetId relocate_level(assets::AssetId id, std::filesystem::path const& destination, std::optional<std::string> name = {},
+    assets::AssetId save_scene_as(assets::AssetId id, std::filesystem::path const& destination);
+    assets::AssetId relocate_scene(assets::AssetId id, std::filesystem::path const& destination, std::optional<std::string> name = {},
                                    bool duplicate = false);
-    void set_startup_level(assets::AssetId id);
-    void delete_level(assets::AssetId id, assets::AssetId replacement = {});
+    void set_startup_scene(assets::AssetId id);
+    void delete_scene(assets::AssetId id, assets::AssetId replacement = {});
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
 
 private:
     using SettingsVersion = std::shared_ptr<ProjectRenderSettings const>;
-    struct LevelVersion {
-        std::shared_ptr<LevelDocument const> document;
-        std::uint64_t                        version;
-    };
-    struct LevelChange {
-        assets::AssetId id;
-        LevelVersion    before, after;
-    };
     struct AssetChange {
         assets::AssetId                    id;
         std::optional<assets::AssetRecord> before, after;
@@ -108,7 +91,6 @@ private:
         std::size_t before, after;
     };
     struct Transaction {
-        std::vector<LevelChange>   levels;
         std::vector<AssetChange>   assets;
         SettingsVersion            settings_before, settings_after;
         std::vector<ActionChange>  actions;
@@ -123,13 +105,11 @@ private:
         std::size_t current = 0, saved = 0;
     };
 
-    [[nodiscard]] SessionLevel& require_level(assets::AssetId id);
     [[nodiscard]] NativeProject& require_project();
-    [[nodiscard]] NativeLevelSnapshot saved_level(assets::AssetId id);
     [[nodiscard]] bool asset_dirty(assets::AssetId id) const;
     [[nodiscard]] std::vector<assets::AssetId> dirty_assets() const;
     [[nodiscard]] std::uint64_t allocate_version();
-    void validate_edit(Transaction const& transaction, std::span<LevelVersion const> versions, assets::AssetDatabase const& database) const;
+    void validate_edit(Transaction const& transaction, assets::AssetDatabase const& database) const;
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
@@ -144,10 +124,10 @@ private:
     SettingsVersion                                                        settings_ = std::make_shared<ProjectRenderSettings const>();
     ProjectRenderSettings                                                  saved_settings_;
     ProjectAssetRevisions                                                  asset_revisions_;
-    std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>     composition_entity_ids_;
+    std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>     scene_entity_ids_;
     mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;
-    Levels                                                                 levels_;
-    mutable Levels                                                         scene_views_;
+    AssetDestinations                                                      destinations_;
+    mutable SceneViews                                                     scene_views_;
     std::deque<Transaction>                                                undo_, redo_;
     std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3> action_cursors_;
     std::vector<ActionRevision>                                                           action_revisions_;

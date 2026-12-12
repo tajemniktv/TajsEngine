@@ -3,7 +3,7 @@
   "workloads": [
     {
       "name": "cornell-reference",
-      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--path-samples", "64", "--path-bounces", "3", "--linear"],
+      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tscene", "--size", "640x480", "--path-samples", "64", "--path-bounces", "3", "--linear"],
       "warmup_scene_frames": 8,
       "require_linear_output": true,
       "phase": "progressive_reference_first_64_samples",
@@ -13,7 +13,7 @@
     },
     {
       "name": "cornell-lighting-startup",
-      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tlevel", "--size", "640x480", "--output", "lighting", "--technique", "hard", "--linear"],
+      "arguments": ["--open", "{lab}/Content/Levels/Cornell.tscene", "--size", "640x480", "--output", "lighting", "--technique", "hard", "--linear"],
       "warmup_scene_frames": 0,
       "require_linear_output": true,
       "phase": "first_lighting_capture",

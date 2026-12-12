@@ -1,6 +1,7 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/graphics.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/assets/engine_content.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/render_settings.h"
@@ -41,7 +42,7 @@ void projections() {
 }
 
 void authored_components() {
-    scene::LevelDocument  document;
+    scene::SceneDocument  document;
     assets::AssetDatabase assets;
     auto const            group = scene::create_entity(document, assets, scene::EntityTemplate::Group, {2, 3, 4});
     auto const            camera_id = scene::create_entity(document, assets, scene::EntityTemplate::Camera, {});
@@ -77,8 +78,8 @@ void authored_components() {
                 world.lights.back().properties.intensity > 0,
             "The visibility fixture must contain geometry and both light categories.");
     scene::apply_property_edit(document, {group, "visibility.visible", "false"});
-    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Camera visibility", 1, document});
-    auto       restored = scene::decode_native_level(encoded).document;
+    auto const encoded = tajs::test::scene_bytes(assets::new_asset_id(), "Camera visibility", document);
+    auto       restored = tajs::test::scene_from_bytes(encoded);
     auto       hidden = scene::extract_render_world(restored, assets);
     require(hidden.sections.empty() && hidden.lights.empty() && hidden.environment.strength == 0,
             "Saved parent visibility must suppress descendant geometry, lights and environment illumination.");
@@ -132,7 +133,7 @@ void orthographic_occlusion(std::filesystem::path const& shaders) {
 } // namespace
 
 TEST(SceneCameraEnvironmentCpu, LocalSkyAndCameraOwnership) {
-    scene::LevelDocument  document;
+    scene::SceneDocument  document;
     assets::AssetDatabase assets;
     auto const            first = scene::create_entity(document, assets, scene::EntityTemplate::Camera, {-2.F, 1.F, -4.F});
     auto const            second = scene::create_entity(document, assets, scene::EntityTemplate::Camera, {3.F, 2.F, -5.F});
@@ -153,8 +154,8 @@ TEST(SceneCameraEnvironmentCpu, LocalSkyAndCameraOwnership) {
 
     scene::RenderSettings settings{.camera_near_m = .35F, .camera_far_m = 520.F};
     settings = scene::decode_render_settings(scene::encode_render_settings(settings));
-    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Local environment", 1, document});
-    auto       restored = scene::decode_native_level(encoded).document;
+    auto const encoded = tajs::test::scene_bytes(assets::new_asset_id(), "Local environment", document);
+    auto       restored = tajs::test::scene_from_bytes(encoded);
     auto const automatic = scene::extract_render_world(restored, assets);
     EXPECT_EQ(automatic.camera_entity, first);
     EXPECT_FLOAT_EQ(automatic.camera.near_distance_m, .2F);

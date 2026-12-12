@@ -43,7 +43,7 @@ def project_identities(directory):
         if linked(path):
             raise ValueError("Project identity does not follow links or junctions")
         suffix = path.suffix.lower()
-        if not path.is_file() or not (suffix in (".tproject", ".tlevel", ".tasset", ".tbulk") or
+        if not path.is_file() or not (suffix in (".tproject", ".tscene", ".tasset", ".tbulk") or
                                       (suffix == ".bin" and path.parent.name.lower() == "bulk")):
             continue
         name = path.relative_to(root).as_posix().encode("utf-8")

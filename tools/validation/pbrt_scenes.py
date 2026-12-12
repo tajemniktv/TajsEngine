@@ -34,7 +34,7 @@ def execute(command, folder, name, environment, timeout):
 
 
 def catalog(project):
-    return {record["id"]: record for path in project.parent.rglob("*.tasset")
+    return {record["id"]: record for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene"))
             if (record := json.loads(path.read_bytes()))}
 
 
@@ -63,8 +63,8 @@ def run_scene(source, index, args):
         if len(ids) != 1:
             raise ValueError("Expected exactly one imported native asset ID")
         initial = catalog(project)
-        if initial[ids[0]]["kind"] != "composition":
-            raise ValueError("PBRT import did not produce a Composition")
+        if initial[ids[0]]["kind"] != "scene":
+            raise ValueError("PBRT import did not produce a Scene")
         record["native_assets"] = dict(Counter(asset["kind"] for asset in initial.values()))
         record["native_composition"] = ids[0]
         if not run("reimport", "--reimport-asset", ids[0], "--allow-index-matches"):
@@ -72,8 +72,8 @@ def run_scene(source, index, args):
         second = catalog(project)
         if set(initial) != set(second) or initial[ids[0]]["payload"] != second[ids[0]]["payload"]:
             raise ValueError("An unchanged PBRT reimport changed native identities or hierarchy")
-        level = project.parent / "Content" / "Levels" / "Imported.tlevel"
-        if not run("placement", "--place-asset", ids[0], "--save-level", level):
+        level = project.parent / "Content" / "Scenes" / "Imported.tscene"
+        if not run("placement", "--place-asset", ids[0], "--save-scene", level):
             return record
         record["native_roundtrip"] = execute([args.exe, "--open", level, "--list-entities"], folder,
                                               "reopen", environment, args.timeout)

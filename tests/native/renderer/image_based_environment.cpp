@@ -6,7 +6,7 @@
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/scene_instances.h"
 #include "tests/support/render_fixture.h"
 #include "thirdparty/nlohmann/json.hpp"
 
@@ -79,18 +79,28 @@ void native_import(std::filesystem::path const& directory) {
     near_value(lighting->radiance_mips[0].pixels[0], 255.F / 128, "Base RGBD radiance must retain HDR range.");
     near_value(lighting->radiance_mips[1].pixels[2], 255.F / 128, "The roughness mip must retain its authored blue radiance.");
     assets::AssetDatabase database;
-    auto const            composition = assets::import_model_composition(database, path, imported);
-    auto const&           graph = database.find(composition)->get<assets::CompositionAsset>()->graph;
+    auto const            composition = assets::import_model_scene(database, path, imported);
+    auto const&           graph = database.find(composition)->get<assets::SceneAsset>()->graph;
     auto const            preview = scene::extract_render_world(graph, database);
     require(preview.environment.image_based == lighting && preview.environment.strength == 2,
             "Composition extraction must publish its authored environment and intensity.");
-    scene::LevelDocument level;
-    scene::place_asset(level, database, composition);
-    require(level.active_environment != 0, "Placing into a Level without an environment must activate the imported scene lighting.");
-    auto const active = level.active_environment;
+    scene::SceneDocument level;
+    auto const           placement = scene::place_asset(level, database, composition);
+    require(level.active_environment == 0 && !scene::extract_render_world(level, database).environment.image_based,
+            "A linked Scene must leave the containing Scene's lighting selection untouched.");
+    auto const projection = scene::resolve_scene_instances(level, database);
+    auto const origin = std::ranges::find_if(projection.origins, [&](auto const& member) {
+        return member.instance == placement && projection.graph.has<scene::Environment>(member.entity);
+    });
+    require(origin != projection.origins.end(), "An imported Scene's environment remains available as an inherited component.");
+    auto const active = origin->entity;
+    level.active_environment = active;
     scene::place_asset(level, database, composition, {3, 0, 0});
     require(level.active_environment == active, "Placing another scene must preserve an existing active environment.");
-    auto reopened_level = scene::decode_native_level(scene::encode_native_level({assets::new_asset_id(), "IBL", 1, level})).document;
+    auto const scene_record = assets::AssetRecord{
+        .id = assets::new_asset_id(), .name = "IBL", .payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{level})};
+    auto const  reopened_scene = assets::decode_native_asset(assets::encode_native_asset(scene_record, directory), directory);
+    auto const& reopened_level = reopened_scene.get<assets::SceneAsset>()->graph;
     require(scene::extract_render_world(reopened_level, database).environment.image_based == lighting,
             "Native Level reopen must preserve the inherited active environment reference.");
     auto const texture_id = preview.environment.texture;

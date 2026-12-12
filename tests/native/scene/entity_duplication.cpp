@@ -2,9 +2,9 @@
 #include "engine/scene/authoring.h"
 #include "engine/entity_graph/native_graph.h"
 #include "engine/project/project_authoring_session.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/document_validation.h"
-#include "engine/scene/native_level.h"
+#include "engine/assets/native_asset_codec.h"
 #include "engine/assets/engine_content.h"
 #include "engine/scene/render_world.h"
 
@@ -37,6 +37,14 @@ template <class Operation> void rejects(Operation operation, char const* message
 
 bool near(float first, float second) { return std::abs(first - second) < .0001F; }
 
+std::string encode_scene(assets::AssetId id, std::string name, SceneDocument const& document) {
+    assets::AssetRecord const record{
+        .id = id, .name = std::move(name), .payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{document})};
+    return assets::encode_native_asset(record, {});
+}
+
+SceneDocument decode_scene(std::string_view text) { return assets::decode_native_asset(text, {}).get<assets::SceneAsset>()->graph; }
+
 void same_matrix(FXMMATRIX first, CXMMATRIX second, char const* message) {
     for (unsigned row = 0; row < 4; ++row) {
         require(XMVector4NearEqual(first.r[row], second.r[row], XMVectorReplicate(.0001F)), message);
@@ -52,10 +60,10 @@ EntityId child(EntityWorld const& world, EntityId parent, std::string_view name)
 }
 
 void edit_instance(EntityWorld& authored, assets::AssetDatabase const& database, PropertyEdit const& edit) {
-    auto const before = resolve_compositions(authored, database);
+    auto const before = resolve_scene_instances(authored, database);
     auto       changed = before.graph;
     require(apply_property_edit(changed, edit), "The fixture property edit must change its inherited component.");
-    require(store_composition_edits(authored, before, changed), "An inherited component edit must retain override intent.");
+    require(store_scene_edits(authored, before, changed), "An inherited component edit must retain override intent.");
 }
 
 struct RuntimeCounter {
@@ -68,7 +76,7 @@ void local_hierarchy_preserves_affine_data_and_resources() {
     auto const            material = database.create("Shared surface", assets::MaterialAsset{});
     auto const            slot = database.find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
 
-    LevelDocument world;
+    SceneDocument world;
     auto const    parent = world.insert({.name = "Parent", .position = {4, -2, 3}, .id = 10});
     auto const    root = world.insert({.name = "Assembly", .position = {1, 2, -1}, .id = 20, .parent = parent});
     auto const    body = world.insert({.name = "Body", .position = {0, 1, 0}, .id = 30, .parent = root});
@@ -129,7 +137,7 @@ void local_hierarchy_preserves_affine_data_and_resources() {
     for (auto const& [source, copy] : pairs) {
         auto const& old_transform = previous.get<TransformComponent>(source);
         auto const& new_transform = world.get<TransformComponent>(copy);
-        require(copy >= previous.next_entity_id && copy < first_composition_entity_id &&
+        require(copy >= previous.next_entity_id && copy < first_inherited_entity_id &&
                     old_transform.position.x == new_transform.position.x && old_transform.position.y == new_transform.position.y &&
                     old_transform.position.z == new_transform.position.z &&
                     std::ranges::equal(
@@ -162,11 +170,11 @@ void local_hierarchy_preserves_affine_data_and_resources() {
     require(world.get<NameComponent>(next_copy).value == "Assembly Copy 3", "Repeated duplication must choose another unused copy name.");
 
     auto const level_id = assets::new_asset_id();
-    auto const encoded = encode_native_level({level_id, "Duplicated hierarchy", 1, world});
-    auto const reopened = decode_native_level(encoded).document;
-    require(encode_native_level({level_id, "Duplicated hierarchy", 1, reopened}) == encoded,
+    auto const encoded = encode_scene(level_id, "Duplicated hierarchy", world);
+    auto const reopened = decode_scene(encoded);
+    require(encode_scene(level_id, "Duplicated hierarchy", reopened) == encoded,
             "Copied hierarchy, affine transforms, components, document order, and selectors must survive save/reopen.");
-    validate_authored_level(reopened, database);
+    validate_authored_scene(reopened, database);
 }
 
 struct LinkedFixture {
@@ -180,20 +188,20 @@ struct LinkedFixture {
         auto const body = create_entity(source, database, EntityTemplate::Box, {});
         set_entity_name(source, body, "Body");
         source.set<ParentComponent>(body, {source_root});
-        lamp = database.create("Lamp", assets::CompositionAsset{scene::SceneDocument{std::move(source)}});
+        lamp = database.create("Lamp", assets::SceneAsset{scene::SceneDocument{std::move(source)}});
 
         EntityWorld fixture;
         frame = create_entity(fixture, database, EntityTemplate::Camera, {});
         set_entity_name(fixture, frame, "Fixture");
-        auto const nested = place_composition_instance(fixture, database, lamp, {1, 0, 0}, frame);
+        auto const nested = place_scene_instance(fixture, database, lamp, {1, 0, 0}, frame);
         set_entity_name(fixture, nested, "Lamp");
-        assembly = database.create("Fixture", assets::CompositionAsset{scene::SceneDocument{std::move(fixture)}});
+        assembly = database.create("Fixture", assets::SceneAsset{scene::SceneDocument{std::move(fixture)}});
     }
 
     void edit_source(assets::AssetId asset, PropertyEdit edit) {
-        auto source = database.find(asset)->get<assets::CompositionAsset>()->graph;
+        auto source = database.find(asset)->get<assets::SceneAsset>()->graph;
         require(apply_property_edit(source, edit), "The fixture source must change.");
-        replace_composition_graph(database, asset, std::move(source));
+        replace_scene_graph(database, asset, std::move(source));
     }
 
     assets::AssetDatabase database;
@@ -203,31 +211,33 @@ struct LinkedFixture {
 
 void linked_copies_retain_source_and_independent_overrides() {
     LinkedFixture fixture;
-    LevelDocument world;
-    auto const    original = place_composition_instance(world, fixture.database, fixture.assembly, {3, 0, 2});
+    SceneDocument world;
+    auto const    original = place_scene_instance(world, fixture.database, fixture.assembly, {3, 0, 2});
     auto const    accent = create_entity(world, fixture.database, EntityTemplate::PointLight, {0, 4, 0});
     set_entity_name(world, accent, "Local accent");
     world.set<ParentComponent>(accent, {original});
-    world.active_camera = original;
-    auto       resolved = resolve_compositions(world, fixture.database);
-    auto const original_lamp = child(resolved.graph, original, "Lamp");
+    auto       resolved = resolve_scene_instances(world, fixture.database);
+    auto const original_frame = child(resolved.graph, original, "Fixture");
+    auto const original_lamp = child(resolved.graph, child(resolved.graph, original_frame, "Lamp"), "Lamp");
     auto const original_bulb = child(resolved.graph, original_lamp, "Bulb");
+    world.active_camera = original_frame;
     edit_instance(world, fixture.database, {original_bulb, "light.intensity", "250"});
-    auto const original_link = world.get<CompositionInstance>(original);
+    auto const original_link = world.get<LinkedSceneInstance>(original);
     auto const original_size = world.size();
     auto const assets_before = fixture.database.records().size();
 
     auto const duplicate = duplicate_entity(world, original);
     auto const duplicate_accent = child(world, duplicate, "Local accent");
-    require(world.size() == original_size + 2 && world.get<CompositionInstance>(duplicate) == original_link &&
-                world.get<CompositionInstance>(original) == original_link && !world.has<CameraComponent>(duplicate) &&
-                world.active_camera == original && duplicate_accent != accent,
+    require(world.size() == original_size + 2 && world.get<LinkedSceneInstance>(duplicate) == original_link &&
+                world.get<LinkedSceneInstance>(original) == original_link && !world.has<CameraComponent>(duplicate) &&
+                world.active_camera == original_frame && duplicate_accent != accent,
             "A linked copy retains the source, exact override paths, local children, and selectors without baking inherited components.");
-    require(std::ranges::all_of(world.entities(), [](EntityId id) { return id < first_composition_entity_id; }) &&
+    require(std::ranges::all_of(world.entities(), [](EntityId id) { return id < first_inherited_entity_id; }) &&
                 fixture.database.records().size() == assets_before,
             "Linked duplication stores only authored IDs and never creates a Composition asset.");
-    resolved = resolve_compositions(world, fixture.database);
-    auto const duplicate_lamp = child(resolved.graph, duplicate, "Lamp");
+    resolved = resolve_scene_instances(world, fixture.database);
+    auto const duplicate_frame = child(resolved.graph, duplicate, "Fixture");
+    auto const duplicate_lamp = child(resolved.graph, child(resolved.graph, duplicate_frame, "Lamp"), "Lamp");
     auto const duplicate_bulb = child(resolved.graph, duplicate_lamp, "Bulb");
     require(original_lamp != duplicate_lamp && original_bulb != duplicate_bulb &&
                 near(resolved.graph.get<LightComponent>(duplicate_bulb).properties.intensity, 250),
@@ -237,27 +247,27 @@ void linked_copies_retain_source_and_independent_overrides() {
     fixture.edit_source(fixture.lamp, {fixture.bulb, "light.color.b", "0.4"});
     fixture.edit_source(fixture.lamp, {fixture.bulb, "transform.position.y", "3"});
     fixture.edit_source(fixture.assembly, {fixture.frame, "camera.fov", "71"});
-    resolved = resolve_compositions(world, fixture.database);
+    resolved = resolve_scene_instances(world, fixture.database);
     require(near(resolved.graph.get<LightComponent>(original_bulb).properties.intensity, 250) &&
                 near(resolved.graph.get<LightComponent>(duplicate_bulb).properties.intensity, 310) &&
                 near(resolved.graph.get<LightComponent>(original_bulb).properties.color.z, .4F) &&
                 near(resolved.graph.get<LightComponent>(duplicate_bulb).properties.color.z, .4F) &&
                 near(resolved.graph.get<TransformComponent>(duplicate_bulb).position.y, 3) &&
-                near(resolved.graph.get<CameraComponent>(original).vertical_fov_degrees, 71) &&
-                near(resolved.graph.get<CameraComponent>(duplicate).vertical_fov_degrees, 71),
+                near(resolved.graph.get<CameraComponent>(original_frame).vertical_fov_degrees, 71) &&
+                near(resolved.graph.get<CameraComponent>(duplicate_frame).vertical_fov_degrees, 71),
             "Copies must follow nested source edits and inherited root components while preserving independent local overrides.");
     auto const render = extract_render_world(world, fixture.database);
     require(render.sections.size() == 2 && render.sections[0].mesh == render.sections[1].mesh,
             "Duplicated linked assemblies must share their source mesh geometry.");
 
-    auto const text = encode_native_level({assets::new_asset_id(), "Linked duplicates", 1, world});
-    auto const reopened = decode_native_level(text).document;
-    auto const reopened_projection = resolve_compositions(reopened, fixture.database);
-    require(reopened.get<CompositionInstance>(duplicate) == world.get<CompositionInstance>(duplicate) &&
-                child(reopened_projection.graph, child(reopened_projection.graph, duplicate, "Lamp"), "Bulb") == duplicate_bulb &&
+    auto const text = encode_scene(assets::new_asset_id(), "Linked duplicates", world);
+    auto const reopened = decode_scene(text);
+    auto const reopened_projection = resolve_scene_instances(reopened, fixture.database);
+    require(reopened.get<LinkedSceneInstance>(duplicate) == world.get<LinkedSceneInstance>(duplicate) &&
+                child(reopened_projection.graph, duplicate_lamp, "Bulb") == duplicate_bulb &&
                 near(reopened_projection.graph.get<LightComponent>(duplicate_bulb).properties.intensity, 310),
             "Linked source paths, copied member identities, and independent overrides must survive save/reopen.");
-    validate_authored_level(reopened, fixture.database);
+    validate_authored_scene(reopened, fixture.database);
 }
 
 struct FailingCopy {
@@ -288,17 +298,16 @@ void rejected_duplication_preserves_original_world() {
     };
     unchanged([&] { duplicate_entity(world, 0); }, "A missing selection must be rejected.");
     unchanged([&] { duplicate_entity(world, 1234); }, "An unknown entity must be rejected.");
-    unchanged([&] { duplicate_entity(world, first_composition_entity_id + 1); }, "Inherited IDs must be rejected.");
+    unchanged([&] { duplicate_entity(world, first_inherited_entity_id + 1); }, "Inherited IDs must be rejected.");
 
     auto projection = world;
-    projection.composition_projection = true;
+    projection.scene_projection = true;
     auto const projected_cursor = projection.registry().cursor();
     rejects([&] { duplicate_entity(projection, root); }, "A resolved projection must never be duplicated into persistent records.");
-    require(projection.composition_projection && projection.size() == world.size() &&
-                !projection.registry().changed_since(projected_cursor),
+    require(projection.scene_projection && projection.size() == world.size() && !projection.registry().changed_since(projected_cursor),
             "Rejected projected duplication must leave the projection unchanged.");
 
-    world.next_entity_id = first_composition_entity_id - 1;
+    world.next_entity_id = first_inherited_entity_id - 1;
     unchanged([&] { duplicate_entity(world, root); }, "Insufficient persistent ID capacity must reject the entire subtree.");
     world.next_entity_id = 3;
     world.set<FailingCopy>(root, FailingCopy{9});
@@ -327,7 +336,7 @@ void rejected_duplication_preserves_original_world() {
 
 void history_restores_subtree_and_never_reuses_branch_ids() {
     auto       database = std::make_shared<assets::AssetDatabase>();
-    auto       original = create_default_level();
+    auto       original = create_default_scene();
     auto const root = create_entity(original, *database, EntityTemplate::Group, {});
     auto const light = create_entity(original, *database, EntityTemplate::PointLight, {0, 2, 0});
     original.set<ParentComponent>(light, {root});
@@ -335,34 +344,34 @@ void history_restores_subtree_and_never_reuses_branch_ids() {
     auto const              camera = original.active_camera;
     ProjectAuthoringSession session;
     session.reset({}, database);
-    auto const level = session.add_level(std::move(original), "Duplicate history", {}, {}, true);
-    auto       edited = *session.find_level(level)->document;
+    auto const level = session.add_scene(std::move(original), "Duplicate history", {}, {}, true);
+    auto       edited = *session.find_scene(level)->document;
     auto const duplicate = duplicate_entity(edited, root);
     auto const duplicate_child = child(edited, duplicate, "Point Light");
     auto const high_water = edited.next_entity_id;
-    auto const change = session.commit({.level = level, .document = std::move(edited)});
-    require(change.documents == std::vector{DocumentKey{DocumentKind::Level, level}} && session.can_undo(),
+    auto const change = session.commit({.scene = level, .document = std::move(edited)});
+    require(change.documents == std::vector{DocumentKey{DocumentKind::Scene, level}} && session.can_undo(),
             "A duplicated subtree must be one Level authoring transaction.");
     session.restore(HistoryDirection::Undo);
-    auto const& undone = *session.find_level(level)->document;
+    auto const& undone = *session.find_scene(level)->document;
     require(undone.size() == original_size && !undone.contains(duplicate) && !undone.contains(duplicate_child) &&
                 undone.next_entity_id >= high_water && undone.active_camera == camera && !session.can_undo() && session.can_redo(),
             "One Undo removes the whole copy, preserves selectors, and retains the persistent ID high-water mark.");
     session.restore(HistoryDirection::Redo);
-    auto const& redone = *session.find_level(level)->document;
+    auto const& redone = *session.find_scene(level)->document;
     require(redone.size() == original_size + 2 && child(redone, duplicate, "Point Light") == duplicate_child &&
                 redone.active_camera == camera,
             "Redo restores the same subtree with its original copied identities and parent relationships.");
     session.restore(HistoryDirection::Undo);
-    auto       branched = *session.find_level(level)->document;
+    auto       branched = *session.find_scene(level)->document;
     auto const branch_copy = duplicate_entity(branched, root);
     require(branch_copy >= high_water && child(branched, branch_copy, "Point Light") >= high_water,
             "A new history branch must never reuse the discarded duplicate's persistent IDs.");
-    session.commit({.level = level, .document = std::move(branched)});
-    require(!session.can_redo() && !session.find_level(level)->document->contains(duplicate),
+    session.commit({.scene = level, .document = std::move(branched)});
+    require(!session.can_redo() && !session.find_scene(level)->document->contains(duplicate),
             "A new duplication branch replaces Redo without reviving the discarded subtree.");
-    auto const text = encode_native_level({level, "Duplicate history", 1, *session.find_level(level)->document});
-    auto const reopened = decode_native_level(text).document;
+    auto const text = encode_scene(level, "Duplicate history", *session.find_scene(level)->document);
+    auto const reopened = decode_scene(text);
     require(reopened.contains(branch_copy) && !reopened.contains(duplicate) && reopened.next_entity_id > high_water,
             "Saving and reopening a branched duplicate retains the non-reused identities.");
 }

@@ -70,7 +70,7 @@ int run_application(int const argc, wchar_t** argv) {
             (capture_options || !capture.capture_directory.empty() || options.graphics_info || options.diagnostics_info ||
              options.diagnostics_compare || !options.diagnostics_ags_library.empty() || options.list_diagnostics_settings ||
              options.list_properties || options.list_setting_schema || options.list_render_settings || options.list_entities ||
-             options.validate_project || !options.native_project.empty() || !options.save_level.empty() || !options.edits.empty())) {
+             options.validate_project || !options.native_project.empty() || !options.save_scene.empty() || !options.edits.empty())) {
             throw std::invalid_argument("--editor selects an interactive session. Specify editor options only.");
         }
         if (auto const result = run_diagnostics_command(options, argc))

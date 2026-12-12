@@ -57,6 +57,6 @@ void attach_component(EntityComponents& parts, ComponentKind kind, assets::Asset
 void set_component_values(EntityWorld& graph, EntityId entity, std::string_view kind, EntityComponents const* snapshot);
 void edit_entity_component(EntityWorld& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, std::filesystem::path const& source = {});
-void edit_entity_component(LevelDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(SceneDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, std::filesystem::path const& source = {});
 } // namespace tajs::scene

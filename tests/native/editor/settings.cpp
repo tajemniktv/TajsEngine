@@ -4,7 +4,7 @@
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/render_settings.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/renderer/frame/frame_options.h"
 
 #include <nlohmann/json.hpp>
@@ -223,10 +223,10 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
     auto const           write = project.settings_write(settings);
     project.write({}, std::span(&write, 1U));
     scene::NativeProject const reopened(path);
-    expect(reopened.descriptor().render_settings == settings && scene::open_level(path).render_settings == settings.values,
+    expect(reopened.descriptor().render_settings == settings && scene::open_scene(path).render_settings == settings.values,
            "Opening the project or its Level must retain the same concrete render settings.");
     auto const json = nlohmann::json::parse(read_text(path));
-    expect(json.at("schema_version") == 2 && json.contains("render_settings") && !json.contains("render_defaults") &&
+    expect(json.at("schema_version") == 4 && json.contains("render_settings") && !json.contains("render_defaults") &&
                !json.contains("quality_profiles") && !json.contains("quality_profile"),
            "New project storage must contain one settings object without legacy layer keys.");
     expect(json.at("render_settings").size() == scene::render_setting_schema().size() &&
@@ -309,28 +309,28 @@ void check_legacy_migration(std::filesystem::path const& root) {
     auto const path = root / "migration" / assets::asset_id_string(assets::new_asset_id()) / "Migration.tproject";
     scene::create_native_project(path, "Legacy migration");
     scene::NativeProject const created(path);
-    auto const                 level_path = created.startup_level();
+    auto const                 level_path = created.startup_scene();
     auto const                 level_before = read_text(level_path);
     auto                       old = nlohmann::json::parse(read_text(path));
     old["schema_version"] = 1;
+    old["startup_level"] = old.at("startup_scene");
+    old.erase("startup_scene");
     old.erase("render_settings");
     old["render_defaults"] = nlohmann::json::parse(defaults);
     old["quality_profiles"] = nlohmann::json::parse(profiles);
     old["quality_profile"] = "Selected";
     auto const old_bytes = old.dump(2) + "\n";
     write_text(path, old_bytes);
-    scene::NativeProject project(path);
-    expect(project.descriptor().render_settings.values == migrated && scene::open_level(level_path).render_settings == migrated &&
-               read_text(path) == old_bytes && read_text(level_path) == level_before,
-           "Opening schema one must flatten in memory without rewriting either project or Level.");
-    auto const write = project.settings_write(project.descriptor().render_settings);
-    project.write({}, std::span(&write, 1U));
+    EXPECT_THROW(static_cast<void>(scene::NativeProject(path)), std::exception);
+    static_cast<void>(scene::upgrade_scenes(path, false));
+    expect(read_text(path) == old_bytes && read_text(level_path) == level_before, "Preview must not modify the project.");
+    static_cast<void>(scene::upgrade_scenes(path, true));
+    expect(scene::open_scene(level_path).render_settings == migrated, "The explicit upgrade must flatten render settings.");
     auto const saved = nlohmann::json::parse(read_text(path));
-    expect(
-        saved.at("schema_version") == 2 && !saved.contains("render_defaults") && !saved.contains("quality_profiles") &&
-            !saved.contains("quality_profile") && scene::NativeProject(path).descriptor().render_settings.values == migrated &&
-            read_text(level_path) == level_before,
-        "An explicit settings save must migrate to one complete concrete snapshot without changing effective rendering or Level content.");
+    expect(saved.at("schema_version") == 4 && !saved.contains("render_defaults") && !saved.contains("quality_profiles") &&
+               !saved.contains("quality_profile") && scene::NativeProject(path).descriptor().render_settings.values == migrated &&
+               scene::NativeProject(path).read_scene(level_path).id == created.descriptor().startup_scene,
+           "An explicit upgrade must migrate to one complete concrete snapshot without changing effective rendering or Level content.");
     for (auto const& invalid : {"render_defaults", "quality_profiles", "quality_profile"}) {
         auto mixed = saved;
         mixed[invalid] = invalid == std::string_view("quality_profile") ? nlohmann::json("") : nlohmann::json::object();
@@ -341,7 +341,7 @@ void check_legacy_migration(std::filesystem::path const& root) {
         } catch (std::exception const&) {
             rejected = true;
         }
-        expect(rejected, "Schema-two storage must not accept ambiguous legacy render layers.");
+        expect(rejected, "Scene storage must not accept ambiguous legacy render layers.");
     }
     write_text(path, saved.dump(2) + "\n");
 }

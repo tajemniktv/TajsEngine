@@ -42,7 +42,7 @@ def main():
         run.mkdir(parents=True)
     print(f"Artifacts: {run}", flush=True)
     project = run / "Project" / "SkyClock.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     phases = []
 
     def cli(*arguments):
@@ -91,7 +91,7 @@ def main():
         "key\tS\tctrl", perform("document.tab.1"),
         f"click\t{sky_tile}\tright", perform("asset.environment"), *save,
     ])
-    environment = load_json(level)["settings"]["active_environment"]
+    environment = load_json(level)["payload"]["settings"]["active_environment"]
     authored = f"outliner.entity.{environment}"
     clock = "details.environment.clock."
     editor_clock = "sky_clock_seconds"
@@ -137,7 +137,7 @@ def main():
     saved = level.read_bytes()
 
     def saved_clock():
-        return next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["graph"]["entities"]
+        return next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["payload"]["graph"]["entities"]
                     if entity["id"] == environment)
 
     native = saved_clock()

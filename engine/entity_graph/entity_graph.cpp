@@ -67,12 +67,12 @@ void validate_directional_light(LightProperties const& light) {
 } // namespace
 
 EntityWorld::EntityWorld(EntityWorld&& other) noexcept(false)
-    : next_entity_id(other.next_entity_id), composition_projection(other.composition_projection), registry_(std::move(other.registry_)),
+    : next_entity_id(other.next_entity_id), scene_projection(other.scene_projection), registry_(std::move(other.registry_)),
       order_(std::move(other.order_)), locations_(std::move(other.locations_)), transforms_(std::move(other.transforms_)) {
     other.order_.clear();
     other.locations_.clear();
     other.next_entity_id = 1;
-    other.composition_projection = false;
+    other.scene_projection = false;
     other.transforms_ = TransformSystem{};
 }
 
@@ -101,7 +101,7 @@ void EntityWorld::swap(EntityWorld& other) noexcept(false) {
     locations_.swap(other.locations_);
     std::swap(transforms_, other.transforms_);
     std::swap(next_entity_id, other.next_entity_id);
-    std::swap(composition_projection, other.composition_projection);
+    std::swap(scene_projection, other.scene_projection);
 }
 
 void EntityWorld::reserve(std::size_t const count) {
@@ -226,14 +226,14 @@ void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
 
 EntityId EntityWorld::insert(EntityRecord value) {
     auto const id = value.id != 0 ? value.id : next_entity_id;
-    if (id == 0 || (value.id == 0 && id >= first_composition_entity_id)) {
+    if (id == 0 || (value.id == 0 && id >= first_inherited_entity_id)) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
     if (contains(id)) {
         throw std::invalid_argument(std::format("Duplicate entity ID {}.", id));
     }
     value.id = id;
-    auto const next = id < first_composition_entity_id ? std::max(next_entity_id, id + 1) : next_entity_id;
+    auto const next = id < first_inherited_entity_id ? std::max(next_entity_id, id + 1) : next_entity_id;
     if (order_.size() == order_.max_size()) {
         throw std::length_error("The scene has exhausted its entity storage.");
     }
@@ -288,7 +288,7 @@ bool EntityWorld::erase(EntityId const id) {
 void EntityWorld::replace_all(std::vector<EntityRecord> values) {
     EntityWorld replacement;
     replacement.next_entity_id = next_entity_id;
-    replacement.composition_projection = composition_projection;
+    replacement.scene_projection = scene_projection;
     replacement.reserve(values.size());
     for (auto& value : values) {
         replacement.insert(std::move(value));
@@ -372,7 +372,7 @@ bool entity_visible(EntityWorld const& document, EntityId entity) {
 }
 
 EntityId allocate_entity_id(EntityWorld& document) {
-    if (document.next_entity_id == 0U || document.next_entity_id >= first_composition_entity_id) {
+    if (document.next_entity_id == 0U || document.next_entity_id >= first_inherited_entity_id) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
     return document.next_entity_id++;
@@ -599,7 +599,7 @@ void validate_components(EntityWorld const& document) {
             throw std::invalid_argument("Authored morph weights must be finite.");
         }
     });
-    document.each<CompositionInstance>([](EntityId, CompositionInstance const& instance) { validate_composition_instance(instance); });
+    document.each<LinkedSceneInstance>([](EntityId, LinkedSceneInstance const& instance) { validate_scene_instance(instance); });
     auto const validate_materials = [](StaticMeshComponent const& mesh) {
         std::unordered_set<std::string_view> slots;
         for (auto const& override : mesh.materials) {
@@ -655,7 +655,7 @@ void append_terrain_references(TerrainComponent const& terrain, std::vector<asse
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
     std::vector<assets::AssetId> references;
     if (entity.composition) {
-        references = composition_override_references(*entity.composition);
+        references = scene_override_references(*entity.composition);
         references.push_back(entity.composition->source);
     }
     auto const& parts = entity.components;
@@ -686,8 +686,8 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
 std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document) {
     std::vector<assets::AssetId> references;
     document.each<AnimationPlayerComponent>([&](EntityId, AnimationPlayerComponent const& player) { references.push_back(player.source); });
-    document.each<CompositionInstance>([&](EntityId, CompositionInstance const& instance) {
-        auto const used = composition_override_references(instance);
+    document.each<LinkedSceneInstance>([&](EntityId, LinkedSceneInstance const& instance) {
+        auto const used = scene_override_references(instance);
         references.insert(references.end(), used.begin(), used.end());
         references.push_back(instance.source);
     });
@@ -769,12 +769,12 @@ EntityWorld capture_subgraph(EntityWorld const& document, EntityId const root) {
 EntityTransforms validate_graph(EntityWorld const& document, TransformValidation const validation) {
     validate_components(document);
     for (auto const id : document.entities()) {
-        bool const derived = document.composition_projection && id >= first_composition_entity_id;
-        if (id == 0 || (id >= first_composition_entity_id && !derived) || (!derived && id >= document.next_entity_id)) {
+        bool const derived = document.scene_projection && id >= first_inherited_entity_id;
+        if (id == 0 || (id >= first_inherited_entity_id && !derived) || (!derived && id >= document.next_entity_id)) {
             throw std::runtime_error("Entity IDs must be unique, positive, and less than the next entity ID.");
         }
     }
-    if (document.next_entity_id == 0 || document.next_entity_id > first_composition_entity_id) {
+    if (document.next_entity_id == 0 || document.next_entity_id > first_inherited_entity_id) {
         throw std::runtime_error("Expected a positive authored entity allocator outside the Composition ID range.");
     }
     return EntityTransforms(document, validation);

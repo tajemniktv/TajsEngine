@@ -24,14 +24,14 @@ using assets::AssetRecord;
 
 namespace {
 std::wstring_view kind_label(AssetKind kind) {
-    constexpr std::array labels{L"Static mesh",         L"Material",    L"Material instance", L"Texture 2D",
-                                L"Environment texture", L"Composition", L"Animation set",     L"Terrain"};
+    constexpr std::array labels{L"Static mesh",         L"Material", L"Material instance", L"Texture 2D",
+                                L"Environment texture", L"Scene",    L"Animation set",     L"Terrain"};
     return labels.at(static_cast<unsigned>(kind));
 }
 
 bool material_kind(AssetKind kind) { return kind == AssetKind::Material || kind == AssetKind::MaterialInstance; }
 
-bool placeable_kind(AssetKind kind) { return assets::has_mesh_geometry(kind) || kind == AssetKind::Composition; }
+bool placeable_kind(AssetKind kind) { return assets::has_mesh_geometry(kind) || kind == AssetKind::Scene; }
 
 std::array<float, 2> texture_pair(std::wstring_view const text) {
     auto const value = utf8(text);
@@ -74,8 +74,8 @@ std::wstring preview_value(AssetPreviewStatus const& status) {
 void Workspace::State::send_asset(AssetEvent event) {
     if (event.action == AssetAction::AddComponent || event.action == AssetAction::RemoveComponent ||
         event.action == AssetAction::CreateEntity || event.action == AssetAction::Place ||
-        event.action == AssetAction::ApplyMaterialVariant || event.action == AssetAction::RevertCompositionOverrides ||
-        event.action == AssetAction::DetachComposition) {
+        event.action == AssetAction::ApplyMaterialVariant || event.action == AssetAction::RevertSceneOverrides ||
+        event.action == AssetAction::DetachSceneInstance) {
         flush_edit();
     }
     event.view = active_view;
@@ -84,8 +84,8 @@ void Workspace::State::send_asset(AssetEvent event) {
     }
 }
 
-void Workspace::set_project_levels(std::span<scene::NativeLevelEntry const> levels) {
-    state_->content.set_levels(levels);
+void Workspace::set_project_scenes(std::span<assets::NativeAssetEntry const> levels) {
+    state_->content.set_scenes(levels);
     state_->request();
 }
 
@@ -308,7 +308,7 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
         s.content.show_engine_content(assets::reserved_engine_id(selected));
         // Selection in Content is not an editing session. Never replace the
         // visible document as a side effect of catalog publication.
-        auto const kind = record->scene_document ? scene::DocumentKind::Scene : scene::DocumentKind::Asset;
+        auto const kind = record->kind() == assets::AssetKind::Scene ? scene::DocumentKind::Scene : scene::DocumentKind::Asset;
         s.content.select(ContentSelection{scene::DocumentKey{kind, selected}}, {}, false, false);
     }
     s.request();
@@ -406,30 +406,28 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     auto const            kind = record.kind();
     auto const            send_intent = [this, id](AssetAction action) { send_asset({.action = action, .asset = id}); };
     std::vector<MenuItem> items;
-    items.push_back({.id = "asset.open_document", .label = L"Open asset editor", .choose = [this, id] {
-                         open_document(scene::DocumentKind::Asset, id);
-                     }});
+    auto const            document_kind = kind == AssetKind::Scene ? scene::DocumentKind::Scene : scene::DocumentKind::Asset;
+    items.push_back(
+        {.id = "asset.open_document", .label = L"Open", .choose = [this, document_kind, id] { open_document(document_kind, id); }});
     if (placeable_kind(kind)) {
         items.push_back({.id = "asset.place",
-                         .label = kind == AssetKind::Composition                ? L"Place linked instance"
-                                  : active_document(scene::DocumentKind::Level) ? L"Place in Level"
-                                                                                : L"Place in Composition",
+                         .label = kind == AssetKind::Scene ? L"Place linked instance" : L"Place in Scene",
                          .choose = [send_intent] { send_intent(AssetAction::Place); },
-                         .enabled = command_available(Action::AddMenu) && id != active_document(scene::DocumentKind::Asset)});
+                         .enabled = command_available(Action::AddMenu) && id != active_document(scene::DocumentKind::Scene)});
     }
-    if (kind == AssetKind::Composition) {
+    if (kind == AssetKind::Scene) {
         auto const entity = object ? object->id : 0ULL;
         items.push_back(
             {.id = "asset.update_composition",
              .label = L"Update from selected hierarchy",
-             .choose = [this, id, entity] { send_asset({.action = AssetAction::UpdateComposition, .asset = id, .entity = entity}); },
-             .enabled = entity != 0ULL && static_cast<bool>(active_document(scene::DocumentKind::Level))});
+             .choose = [this, id, entity] { send_asset({.action = AssetAction::UpdateSceneFromSelection, .asset = id, .entity = entity}); },
+             .enabled = entity != 0ULL && static_cast<bool>(active_document(scene::DocumentKind::Scene))});
     }
     if (kind == AssetKind::EnvironmentTexture) {
         items.push_back({.id = "asset.environment",
-                         .label = L"Use as level environment",
+                         .label = L"Use as Scene environment",
                          .choose = [send_intent] { send_intent(AssetAction::SetEnvironment); },
-                         .enabled = static_cast<bool>(active_document(scene::DocumentKind::Level))});
+                         .enabled = static_cast<bool>(active_document(scene::DocumentKind::Scene))});
     }
     auto const destination = content.folder();
     if (material_kind(kind)) {
@@ -511,9 +509,9 @@ void Workspace::State::open_content_create(Box anchor) {
         {.id = "content.asset_new.sky",
          .label = L"New shared sky…",
          .choose = [create] { create(AssetKind::EnvironmentTexture, L"Sky", "sky"); }},
-        {.id = "content.asset_new.composition",
+        {.id = "content.save_selection_as_scene",
          .label = L"Save Selection as Scene",
-         .choose = [create] { create(AssetKind::Composition, L"Scene"); },
+         .choose = [create] { create(AssetKind::Scene, L"Scene"); },
          .enabled = entity != 0ULL},
         {.id = "content.import",
          .label = L"Import…",
@@ -521,8 +519,8 @@ void Workspace::State::open_content_create(Box anchor) {
          .enabled = !assets_busy},
     };
     if (content.mount_for(destination)) {
-        items.insert(items.begin(), {.id = "content.new_level", .label = L"New Level", .choose = [this, destination] {
-                                         send_asset({.action = AssetAction::CreateLevel, .destination = destination});
+        items.insert(items.begin(), {.id = "content.new_scene", .label = L"New Scene", .choose = [this, destination] {
+                                         send_asset({.action = AssetAction::CreateScene, .destination = destination});
                                      }});
         items.insert(items.begin(),
                      {.id = "content.new_folder", .label = L"New folder…", .choose = [this, destination] {
@@ -847,7 +845,7 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
                    for (auto const& row : outliner) {
                        auto const* placement = row.mesh ? native_assets().find(row.mesh) : nullptr;
                        auto const* surface = placement ? placement->get<assets::StaticMeshAsset>() : nullptr;
-                       if ((row.terrain || (surface && surface->terrain)) && row.entity < scene::first_composition_entity_id) {
+                       if ((row.terrain || (surface && surface->terrain)) && row.entity < scene::first_inherited_entity_id) {
                            items.push_back({.id = "anchor." + std::to_string(row.entity),
                                             .label = std::format(L"{} · {}", row.name, row.entity),
                                             .choose = [choose, id = row.entity] { choose(id); }});
@@ -877,14 +875,6 @@ void Workspace::set_asset_document_input(std::function<bool(ui::InputEvent const
     state_->asset_document_input = std::move(input);
 }
 
-void Workspace::set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input) {
-    state_->asset_graph_input = std::move(input);
-}
-
-void Workspace::set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick) {
-    state_->asset_document_pick = std::move(pick);
-}
-
 ui::Rect Workspace::asset_document_preview_rect() {
     state_->arrange_workspace();
     auto const* item = state_->tree.find("asset_document.preview");
@@ -897,13 +887,12 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
     }
     auto const  asset = tab.document.id;
     auto const* record = native_assets().find(asset);
-    if (!record || b.width <= 0.F || b.height <= 64.F) {
+    if (!record || record->kind() == AssetKind::Scene || b.width <= 0.F || b.height <= 64.F) {
         return;
     }
     auto&       document = region(root, "asset_document", Role::Panel, b, L"Asset editor");
     auto const  body_top = 37.F;
     auto const  body_height = b.height - body_top - 7.F;
-    bool const  composition = record->kind() == AssetKind::Composition;
     float const side_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
     float const top_height = side_width == 0.F ? std::max(0.F, body_height * .46F) : 0.F;
     Box         preview{.x = 7.F,
@@ -912,72 +901,20 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                         .height = side_width > 0.F ? body_height : top_height};
     bool const  docked_inspector =
         !detached_document && (box(regions_.details).width > 0.F || floating_panels.test(static_cast<unsigned>(DockPanel::Details)));
-    if (composition && detached_document) {
-        constexpr float gap = 7.F;
-        if (b.width >= 680.F) {
-            float const outliner_width = std::clamp(b.width * .21F, 184.F, 240.F);
-            float const details_width = std::clamp(b.width * .30F, 252.F, 340.F);
-            build_outliner(document, {gap, body_top, outliner_width, body_height});
-            build_details(document, {b.width - details_width - gap, body_top, details_width, body_height});
-            preview = {outliner_width + 2.F * gap, body_top, b.width - outliner_width - details_width - 4.F * gap, body_height};
-        } else {
-            float const preview_height = std::max(0.F, body_height * .42F);
-            float const panels_top = body_top + preview_height + gap;
-            float const outliner_width = (b.width - 3.F * gap) * .43F;
-            build_outliner(document, {gap, panels_top, outliner_width, body_height - preview_height - gap});
-            build_details(document, {outliner_width + 2.F * gap, panels_top, b.width - outliner_width - 3.F * gap,
-                                     body_height - preview_height - gap});
-            preview.height = preview_height;
-        }
-    } else if (composition || docked_inspector) {
+    if (docked_inspector) {
         preview.width = b.width - 14.F;
         preview.height = body_height;
     }
-    auto const      right_controls = b.width - 7.F;
-    constexpr float tools_start = 7.F;
-    float           next_tool = tools_start;
-    if (composition && detached_document && right_controls > tools_start + 30.F) {
-        bool const  narrow = right_controls < tools_start + 128.F;
-        float const add_width = narrow ? 26.F : 57.F;
-        style_button(button(document, "asset_document.add", {.x = next_tool, .y = 5.F, .width = add_width, .height = 26.F}, L"Add entity",
-                            [this] { send({.action = Action::AddMenu}); }),
-                     Icon::Plus, false, narrow);
-        next_tool += add_width + 4.F;
-    }
-    if (right_controls > next_tool + 72.F) {
-        style_button(button(document, "asset_document.frame", {.x = next_tool, .y = 5.F, .width = 67.F, .height = 26.F}, L"Frame",
-                            [this, composition] {
-                                if (composition && object) {
-                                    send({.action = Action::FrameSelection});
-                                } else if (asset_document_input && asset_document_input({.type = ui::InputType::KeyDown, .key = 'F'})) {
+    if (b.width - 14.F > 72.F) {
+        style_button(button(document, "asset_document.frame", {.x = 7.F, .y = 5.F, .width = 67.F, .height = 26.F}, L"Frame",
+                            [this] {
+                                if (asset_document_input && asset_document_input({.type = ui::InputType::KeyDown, .key = 'F'})) {
                                     request();
                                 }
                             }),
                      Icon::None);
-        next_tool += 71.F;
     }
-    if (composition) {
-        struct Tool {
-            Action         action;
-            TransformTool  tool;
-            Icon           icon;
-            wchar_t const* label;
-        };
-        constexpr std::array tools{Tool{Action::SelectTool, TransformTool::Select, Icon::Select, L"Select"},
-                                   Tool{Action::MoveTool, TransformTool::Move, Icon::Move, L"Move"},
-                                   Tool{Action::RotateTool, TransformTool::Rotate, Icon::Reset, L"Rotate"},
-                                   Tool{Action::ScaleTool, TransformTool::Scale, Icon::Frame, L"Scale"},
-                                   Tool{Action::CombinedTool, TransformTool::Combined, Icon::Hierarchy, L"Combined transform"}};
-        for (auto const& tool : tools) {
-            if (next_tool + 30.F > right_controls) {
-                break;
-            }
-            auto& item = command(document, {.x = next_tool, .y = 5.F, .width = 27.F, .height = 26.F}, tool.label, tool.action);
-            style_button(item, tool.icon, level_view().transform_tool == tool.tool, true, true);
-            tooltips[item.id] = tool.label;
-            next_tool += 30.F;
-        }
-    }
+
     auto item = node("asset_document.preview", Role::Image, preview, L"Asset preview");
     item.value = preview_value(live_asset_preview.status);
     item.clip_children = true;
@@ -1004,50 +941,15 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                   Workspace::asset_document_texture);
         out.pop_clip();
     };
-    item.on_input = [this, composition = record->kind() == AssetKind::Composition](Item& self, InputEvent const& event) {
-        if (composition && asset_graph_input) {
-            auto local = event;
-            local.position = {event.position.x - self.bounds.x, event.position.y - self.bounds.y};
-            ui::Size const extent{self.bounds.width, self.bounds.height};
-            if (asset_graph_drag) {
-                static_cast<void>(asset_graph_input(local, extent));
-                if (event.type == InputType::PointerUp || event.type == InputType::PointerCancel) {
-                    asset_graph_drag = false;
-                    request();
-                    return InputReply::Release;
-                }
-                request();
-                return InputReply::Handled;
-            }
-            if (event.type == InputType::PointerDown && event.button == PointerButton::Left && asset_graph_input(local, extent)) {
-                asset_graph_drag = true;
-                asset_preview_drag.reset();
-                request();
-                return InputReply::Capture;
-            }
-        }
-        if (event.type == InputType::PointerDown &&
-            (event.button == PointerButton::Left || (composition && event.button == PointerButton::Right))) {
-            asset_preview_drag = AssetPreviewDrag{.previous = event.position,
-                                                  .selects = event.button == PointerButton::Left,
-                                                  .orbit = !composition || event.button == PointerButton::Right};
+    item.on_input = [this](Item&, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+            asset_preview_drag = AssetPreviewDrag{.previous = event.position};
             return InputReply::Capture;
         }
-        if (event.type == InputType::PointerUp) {
-            auto const drag = std::exchange(asset_preview_drag, {});
-            auto const bounds = self.bounds;
-            if (drag && drag->selects && !drag->moved && composition && asset_document_pick && bounds.contains(event.position)) {
-                auto const x = (event.position.x - bounds.x) / bounds.width;
-                auto const y = (event.position.y - bounds.y) / bounds.height;
-                if (auto const selected = asset_document_pick({x, y})) {
-                    send({.action = Action::SelectObject, .entity = *selected});
-                }
-            }
-            return drag ? InputReply::Release : InputReply::Ignored;
-        }
-        if (event.type == InputType::PointerCancel) {
+        if (event.type == InputType::PointerUp || event.type == InputType::PointerCancel) {
             return std::exchange(asset_preview_drag, {}).has_value() ? InputReply::Release : InputReply::Ignored;
         }
+
         if (!asset_document_input) {
             return InputReply::Ignored;
         }
@@ -1064,7 +966,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
             }
             asset_preview_drag->previous = event.position;
             asset_preview_drag->moved = true;
-            if (asset_preview_drag->orbit && asset_document_input(delta)) {
+            if (asset_document_input(delta)) {
                 request();
                 return InputReply::Handled;
             }
@@ -1072,7 +974,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         return InputReply::Ignored;
     };
     document.add(std::move(item));
-    if (!composition && !docked_inspector) {
+    if (!docked_inspector) {
         build_asset_inspector(
             document,
             {.x = side_width + 6.F, .y = body_top + top_height, .width = b.width - side_width - 12.F, .height = body_height - top_height},
@@ -1219,7 +1121,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         auto const b = item.bounds;
         auto const glyph = material_kind(kind)               ? Icon::Material
                            : assets::has_mesh_geometry(kind) ? Icon::Box
-                           : kind == AssetKind::Composition  ? Icon::Hierarchy
+                           : kind == AssetKind::Scene        ? Icon::Hierarchy
                                                              : Icon::Image;
         surface(out, b, panel, true);
         paint_asset_preview(out, b, id, glyph, 25.F);

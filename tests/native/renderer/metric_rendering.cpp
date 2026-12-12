@@ -107,7 +107,7 @@ void verify_metric_camera(renderer::Renderer& renderer) {
 }
 
 void verify_probes(renderer::Renderer& renderer) {
-    const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto level = scene::open_scene(test::lab_level("Cornell.tscene"));
     auto       scene = scene::extract_render_world(level.document, level.assets);
     for (auto& object : scene.sections) {
         object.transform._41 += 50.0f;

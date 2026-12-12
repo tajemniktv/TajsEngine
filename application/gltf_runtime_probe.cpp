@@ -3,7 +3,7 @@
 #include "engine/entity_graph/native_graph.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/animation.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/material_variants.h"
@@ -182,9 +182,9 @@ Json run(std::filesystem::path const& project_path, assets::AssetId composition_
     scene::NativeProject project(project_path);
     auto                 database = project.asset_store().load_catalog();
     auto const*          record = database.find(composition_id);
-    auto const*          composition = record ? record->get<assets::CompositionAsset>() : nullptr;
-    require(composition != nullptr, "The probe needs a saved native Composition asset.");
-    auto graph = scene::resolve_compositions(composition->graph, database).graph;
+    auto const*          composition = record ? record->get<assets::SceneAsset>() : nullptr;
+    require(composition != nullptr, "The probe needs a saved native Scene asset.");
+    auto graph = scene::resolve_scene_instances(composition->graph, database).graph;
     scene::validate_authored_graph(graph, database);
     auto const             before = scene::encode_native_graph(graph);
     scene::AnimationSystem animation;

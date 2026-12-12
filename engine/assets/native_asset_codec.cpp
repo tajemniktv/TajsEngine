@@ -32,8 +32,8 @@ constexpr std::uint64_t                    schema_version = 2U;
 constexpr std::uint64_t                    mesh_bulk_version = 3U;
 constexpr std::size_t                      first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr auto                             all_material_properties = ~MaterialMask{};
-constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material",    "material_instance", "texture_2d",
-                                                       "environment_texture", "composition", "animation_set",     "terrain"};
+constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material", "material_instance", "texture_2d",
+                                                       "environment_texture", "scene",    "animation_set",     "terrain"};
 constexpr std::array<std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
 constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
@@ -110,8 +110,7 @@ NativeAssetMetadata read_metadata(Json const& document) {
     }
     NativeAssetMetadata metadata{};
     metadata.id = read_id(document.at("id"));
-    metadata.scene_document = document.at("kind") == "scene";
-    metadata.kind = metadata.scene_document ? AssetKind::Composition : read_enum<AssetKind>(document.at("kind"), asset_kinds);
+    metadata.kind = read_enum<AssetKind>(document.at("kind"), asset_kinds);
     if (metadata.kind == AssetKind::StaticMesh && document.contains("payload") && document.at("payload").contains("terrain")) {
         metadata.kind = AssetKind::Terrain;
     }
@@ -493,12 +492,10 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
             dependencies.push_back(read_id(payload.at("parent")));
             include_textures(payload.at("overrides"));
             break;
-        case AssetKind::Composition: {
+        case AssetKind::Scene: {
             auto graph = scene::native_graph_json::inspect(payload.at("graph"));
             dependencies = std::move(graph.dependencies);
-            if (metadata.scene_document) {
-                scene::native_graph_json::inspect_scene_settings(payload.at("settings"), dependencies);
-            }
+            scene::native_graph_json::inspect_scene_settings(payload.at("settings"), dependencies);
             metadata.slot_references = std::move(graph.mesh_slots);
             return;
         }
@@ -914,14 +911,12 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
             }
             return result;
         }
-        case AssetKind::Composition: {
+        case AssetKind::Scene: {
             auto graph = scene::SceneDocument{scene::native_graph_json::decode(payload.at("graph"), root)};
-            if (metadata.scene_document) {
-                scene::native_graph_json::decode_scene_settings(payload.at("settings"), graph);
-            } else {
-                scene::select_graph_environment(graph);
-            }
-            return CompositionAsset{.graph = std::move(graph)};
+            scene::native_graph_json::decode_scene_settings(payload.at("settings"), graph);
+            scene::validate_active_components(graph);
+            scene::validate_scene_foliage(graph);
+            return SceneAsset{.graph = std::move(graph)};
         }
         case AssetKind::AnimationSet:
             return decode_animation_asset(payload);
@@ -960,15 +955,29 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
                     result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
                 }
                 return result;
-            } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-                return {{"graph", scene::native_graph_json::encode(asset.graph, project_root)}};
+            } else if constexpr (std::is_same_v<T, SceneAsset>) {
+                scene::validate_active_components(asset.graph);
+                scene::validate_scene_foliage(asset.graph);
+                return {{"graph", scene::native_graph_json::encode(asset.graph, project_root)},
+                        {"settings", scene::native_graph_json::encode_scene_settings(asset.graph)}};
             } else if constexpr (std::is_same_v<T, AnimationSetAsset>) {
                 return encode_animation_asset(asset);
-            } else {
-                throw std::runtime_error("A level is an independent .tlevel document.");
             }
         },
         payload);
+}
+
+AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, std::filesystem::path const& project_root) {
+    return {
+        .id = metadata.id,
+        .name = std::move(metadata.name),
+        .folder = {},
+        .source = metadata.source.empty() ? metadata.source : (project_root / metadata.source).lexically_normal(),
+        .source_key = std::move(metadata.source_key),
+        .revision = metadata.revision,
+        .payload = std::make_shared<AssetPayload const>(std::move(payload)),
+        .import_provenance = std::move(metadata.import_provenance),
+    };
 }
 } // namespace
 
@@ -1011,7 +1020,7 @@ std::vector<AssetId> inspect_local_terrain(document_json::Json const& payload) {
     return std::move(metadata.dependencies);
 }
 
-std::filesystem::path native_asset_filename(std::string_view const name) {
+std::filesystem::path native_asset_filename(std::string_view const name, AssetKind const kind) {
     using namespace project::native_files;
     auto filename = utf8_path(name).native();
     std::ranges::replace_if(filename, invalid_filename_character, L'_');
@@ -1024,7 +1033,8 @@ std::filesystem::path native_asset_filename(std::string_view const name) {
     if (reserved_filename(filename)) {
         static_cast<void>(filename.insert(filename.begin(), L'_'));
     }
-    return filename + L".tasset";
+    filename.append(native_asset_extension(kind));
+    return filename;
 }
 
 NativeAssetMetadata inspect_native_asset(std::string_view json) {
@@ -1037,31 +1047,43 @@ NativeAssetMetadata inspect_native_asset(std::string_view json) {
 AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root) {
     auto const document = Json::parse(json);
     auto       metadata = read_metadata(document);
-    return AssetRecord{
-        .id = metadata.id,
-        .name = std::move(metadata.name),
-        .folder = {},
-        .source = metadata.source.empty() ? metadata.source : (project_root / metadata.source).lexically_normal(),
-        .source_key = std::move(metadata.source_key),
-        .revision = metadata.revision,
-        .payload = std::make_shared<AssetPayload const>(read_payload(document.at("payload"), metadata, project_root)),
-        .import_provenance = std::move(metadata.import_provenance),
-        .scene_document = metadata.scene_document,
-    };
+    auto       payload = read_payload(document.at("payload"), metadata, project_root);
+    return make_record(std::move(metadata), std::move(payload), project_root);
 }
 
-std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root, bool scene_document) {
+std::variant<NativeAssetMetadata, AssetRecord>
+read_native_asset_for_scene_upgrade(std::string_view json, std::filesystem::path const& project_root, bool scene_path) {
+    auto       document = Json::parse(json);
+    bool const old_composition = document.at("kind") == "composition";
+    if (scene_path != (document.at("kind") == "scene")) {
+        throw std::invalid_argument("Scene manifests belong in .tscene files.");
+    }
+    if (old_composition) {
+        document["kind"] = "scene";
+    }
+    auto        metadata = read_metadata(document);
+    auto const& payload = read_object(document.at("payload"));
+    if (metadata.kind != AssetKind::Scene) {
+        inspect_dependencies(metadata, payload);
+        return metadata;
+    }
+    auto graph = scene::SceneDocument{scene::native_graph_json::decode_for_scene_upgrade(payload.at("graph"), project_root)};
+    if (old_composition) {
+        scene::select_graph_environment(graph);
+    } else {
+        scene::native_graph_json::decode_scene_settings(payload.at("settings"), graph);
+    }
+    return make_record(std::move(metadata), SceneAsset{.graph = std::move(graph)}, project_root);
+}
+
+std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root) {
     if (!record.id || !record.has_payload() || record.revision == 0U) {
         throw std::invalid_argument("Invalid native asset record identity.");
-    }
-    auto const* authored_scene = scene_document ? record.get<CompositionAsset>() : nullptr;
-    if (scene_document && !authored_scene) {
-        throw std::invalid_argument("A .tscene file requires a Scene document.");
     }
     Json document{
         {"schema_version", schema_version},
         {"id", asset_id_string(record.id)},
-        {"kind", authored_scene ? "scene" : asset_kinds.at(static_cast<std::size_t>(record.kind()))},
+        {"kind", asset_kinds.at(static_cast<std::size_t>(record.kind()))},
         {"name", record.name},
         {"revision", record.revision},
     };
@@ -1086,9 +1108,6 @@ std::string encode_native_asset(AssetRecord const& record, std::filesystem::path
     }
     static_cast<void>(read_metadata(document));
     document["payload"] = write_payload(*record.payload_data(), project_root);
-    if (authored_scene) {
-        document["payload"]["settings"] = scene::native_graph_json::encode_scene_settings(authored_scene->graph);
-    }
     return document.dump(2) + '\n';
 }
 } // namespace tajs::assets

@@ -1,8 +1,9 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/render_world.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/assets/engine_content.h"
 #include "engine/project/project_authoring_session.h"
 
@@ -33,7 +34,7 @@ void set_basis(EntityWorld& document, EntityId id, FXMMATRIX matrix) {
     document.patch<TransformComponent>(id, [&](TransformComponent& transform) { XMStoreFloat4x4(&transform.local_basis, matrix); });
 }
 
-EntityId add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
+EntityId add(SceneDocument& document, XMFLOAT3 position, EntityId parent = 0) {
     return document.insert({.position = position, .id = allocate_entity_id(document), .parent = parent});
 }
 
@@ -64,7 +65,7 @@ void verify_primitive_reuse() {
 
 void verify_publication() {
     using namespace tajs::renderer;
-    LevelDocument document;
+    SceneDocument document;
     auto const    group_id = add(document, {10, 20, 30});
     set_basis(document, group_id, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
 
@@ -127,7 +128,7 @@ void verify_publication() {
 }
 
 void verify_camera_pose() {
-    auto       document = create_default_level();
+    auto       document = create_default_scene();
     auto const parent_id = add(document, {10, 20, 30});
     set_basis(document, parent_id, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
     auto const camera_id = add(document, {1, 2, 3}, parent_id);
@@ -144,8 +145,8 @@ void verify_camera_pose() {
     Camera const viewport{.position = {4, 2, 7}, .yaw = -XM_PIDIV2, .vertical_fov_degrees = 67.0F};
     set_world_view(document, camera_id, viewport);
     document.active_camera = camera_id;
-    auto const reopened = decode_native_level(encode_native_level({tajs::assets::new_asset_id(), "Camera", 1, document}));
-    view = evaluate_scene_camera(reopened.document);
+    auto const reopened = tajs::assets::decode_native_asset(tajs::test::scene_bytes(tajs::assets::new_asset_id(), "Camera", document), {});
+    view = evaluate_scene_camera(reopened.get<tajs::assets::SceneAsset>()->graph);
     near(view.position, {4, 2, 7}, "Aligning a parented Camera authors its entity's world position.");
     XMStoreFloat3(&forward, view.forward());
     near(forward, {-1, 0, 0}, "Aligning a parented Camera authors its entity's world direction.");
@@ -153,7 +154,7 @@ void verify_camera_pose() {
 }
 
 void verify_level_io() {
-    LevelDocument document;
+    SceneDocument document;
     document.replace_all(
         {{.name = "Child", .position = {1, 2, 3}, .id = 42, .parent = 17}, {.name = "Root", .position = {2, 3, 4}, .id = 17}});
     document.next_entity_id = 43;
@@ -161,17 +162,19 @@ void verify_level_io() {
     const EntityTransforms transforms(document);
     near(transforms.position(0), {0, 9, 16}, "Read parents and local bases before evaluating world position.");
     const auto id = tajs::assets::new_asset_id();
-    const auto saved = encode_native_level({id, "Tree", 1, document});
-    const auto reopened = decode_native_level(saved);
-    require(reopened.id == id && reopened.document.next_entity_id == 43 && reopened.document.size() == 2 &&
-                reopened.document.record_at(0).parent == 17,
+    const auto saved = tajs::test::scene_bytes(id, "Tree", document);
+    const auto reopened = tajs::assets::decode_native_asset(saved, {});
+    require(reopened.id == id && reopened.get<tajs::assets::SceneAsset>()->graph.next_entity_id == 43 &&
+                reopened.get<tajs::assets::SceneAsset>()->graph.size() == 2 &&
+                reopened.get<tajs::assets::SceneAsset>()->graph.record_at(0).parent == 17,
             "The serialized hierarchy must retain transform-only entities and its ID allocator.");
-    near_matrix(EntityTransforms(reopened.document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
+    near_matrix(EntityTransforms(reopened.get<tajs::assets::SceneAsset>()->graph).world(0), transforms.world(0),
+                "Hierarchy transforms must survive save and reopen.");
 
-    const auto reject = [&](LevelDocument invalid) {
+    const auto reject = [&](SceneDocument invalid) {
         bool rejected = false;
         try {
-            static_cast<void>(encode_native_level({id, "Invalid", 1, std::move(invalid)}));
+            static_cast<void>(tajs::test::scene_bytes(id, "Invalid", std::move(invalid)));
         } catch (const std::exception&) {
             rejected = true;
         }
@@ -192,7 +195,7 @@ void verify_level_io() {
 }
 
 void verify_transform_authoring() {
-    LevelDocument document;
+    SceneDocument document;
     const auto    parent = add(document, {10, 1, 0});
     const auto    child = add(document, {1, 1, 0}, parent);
     add(document, {0, 0, 2}, child);
@@ -245,13 +248,13 @@ void verify_transform_authoring() {
     require(rejected, "Zero scale must be rejected before the graph becomes singular.");
     near_matrix(XMLoadFloat4x4(&document.get<TransformComponent>(grandchild).local_basis), XMLoadFloat4x4(&valid),
                 "An invalid scale edit must leave the original basis unchanged.");
-    const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Transforms", 1, document});
-    near_matrix(EntityTransforms(decode_native_level(saved).document).world(2), EntityTransforms(document).world(2),
+    const auto saved = tajs::test::scene_bytes(tajs::assets::new_asset_id(), "Transforms", document);
+    near_matrix(EntityTransforms(tajs::test::scene_from_bytes(saved)).world(2), EntityTransforms(document).world(2),
                 "The edited affine hierarchy must survive a native Level round trip.");
 }
 
 void verify_depth() {
-    LevelDocument      document;
+    SceneDocument      document;
     constexpr unsigned depth = 8192;
     for (unsigned row = 0; row < depth; ++row) {
         add(document, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
@@ -261,7 +264,7 @@ void verify_depth() {
 }
 
 void verify_authored_angles() {
-    LevelDocument document;
+    SceneDocument document;
     auto const    id = add(document, {});
     document.set<LightComponent>(id, {.kind = LightKind::Directional});
     // The old-format Fixture Level light at (65, 25, 1) degrees.
@@ -275,8 +278,8 @@ void verify_authored_angles() {
                 apply_property_edit(document, {id, "transform.rotation.z", "23"}),
             "Both rotation fields must remain editable at the Euler singularity.");
     near(angles(), {65.F, 90.F, 23.F}, "Changing roll at the singularity must preserve the authored pitch and yaw.");
-    const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Light", 1, document});
-    document = decode_native_level(saved).document;
+    const auto saved = tajs::test::scene_bytes(tajs::assets::new_asset_id(), "Light", document);
+    document = tajs::test::scene_from_bytes(saved);
     require(apply_property_edit(document, {id, "transform.rotation.x", "50"}) &&
                 apply_property_edit(document, {id, "transform.rotation.y", "125"}),
             "Authored rotation axes must remain independently editable after reopening.");
@@ -296,7 +299,7 @@ TEST(SceneHierarchy, LevelIo) { verify_level_io(); }
 
 TEST(SceneHierarchy, RotationPreservesExactAuthoredScaleThroughHistory) {
     auto       database = std::make_shared<tajs::assets::AssetDatabase>();
-    auto       document = create_default_level();
+    auto       document = create_default_scene();
     auto const terrain = create_entity(document, *database, EntityTemplate::Terrain, {});
     auto const mesh = create_entity(document, *database, EntityTemplate::Box, {});
     auto const near_unit = std::nextafter(1.F, 0.F);
@@ -304,8 +307,8 @@ TEST(SceneHierarchy, RotationPreservesExactAuthoredScaleThroughHistory) {
     auto const              shear = document.get<TransformComponent>(mesh).local_basis;
     ProjectAuthoringSession session;
     session.reset({}, database);
-    auto const level = session.add_level(document, "Rotate", {}, {}, true);
-    auto const assert_scale = [&](LevelDocument const& graph) {
+    auto const level = session.add_scene(document, "Rotate", {}, {}, true);
+    auto const assert_scale = [&](SceneDocument const& graph) {
         auto const ground = local_transform_values(graph.record(terrain)).scale;
         EXPECT_EQ(ground.x, 1.F);
         EXPECT_EQ(ground.y, 1.F);
@@ -320,13 +323,13 @@ TEST(SceneHierarchy, RotationPreservesExactAuthoredScaleThroughHistory) {
     assert_scale(document);
     near_matrix(XMLoadFloat4x4(&document.get<TransformComponent>(mesh).local_basis),
                 XMLoadFloat4x4(&shear) * XMMatrixRotationX(XMConvertToRadians(53.5F)), "The world gizmo must rotate the existing shear.");
-    session.commit({.level = level, .document = document});
+    session.commit({.scene = level, .document = document});
     session.restore(HistoryDirection::Undo);
-    assert_scale(*session.find_level(level)->document);
-    EXPECT_EQ(local_transform_values(session.find_level(level)->document->record(terrain)).rotation_degrees.x, 0.F);
+    assert_scale(*session.find_scene(level)->document);
+    EXPECT_EQ(local_transform_values(session.find_scene(level)->document->record(terrain)).rotation_degrees.x, 0.F);
     session.restore(HistoryDirection::Redo);
-    auto const saved = encode_native_level({level, "Rotate", 1, *session.find_level(level)->document});
-    auto       reopened = decode_native_level(saved).document;
+    auto const saved = tajs::test::scene_bytes(level, "Rotate", *session.find_scene(level)->document);
+    auto       reopened = tajs::test::scene_from_bytes(saved);
     assert_scale(reopened);
     EXPECT_EQ(local_transform_values(reopened.record(terrain)).rotation_degrees.x, 53.5F);
     rotate_entity(reopened, mesh, 1, -22.25F, TransformSpace::Local);

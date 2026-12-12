@@ -331,7 +331,7 @@ def bundle_identity(executable, shaders=None, project=None, artifacts=()):
         if not root.is_dir():
             root = root.parent
         for path in sorted(root.rglob("*")):
-            if path.is_file() and (path.suffix.lower() in (".tproject", ".tlevel", ".tasset", ".tbulk") or
+            if path.is_file() and (path.suffix.lower() in (".tproject", ".tscene", ".tasset", ".tbulk") or
                                    (path.suffix.lower() == ".bin" and path.parent.name == "Bulk")):
                 result["project"].append(artifact_identity(path, root))
     for path in artifacts:

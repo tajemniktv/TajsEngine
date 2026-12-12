@@ -40,7 +40,7 @@ struct TerrainFoliageInstance {
     bool operator==(TerrainFoliageInstance const&) const = default;
 };
 
-inline constexpr std::size_t maximum_level_foliage = 16'384U;
+inline constexpr std::size_t maximum_scene_foliage = 16'384U;
 
 struct SceneDocument : EntityWorld {
     SceneDocument() = default;
@@ -52,6 +52,10 @@ struct SceneDocument : EntityWorld {
     std::vector<TerrainFoliageInstance> foliage{};
     std::optional<NavigationSettings>   navigation{};
 };
+
+void validate_active_components(SceneDocument const& document);
+void validate_scene_foliage(SceneDocument const& document);
+std::vector<assets::AssetId> graph_asset_references(SceneDocument const& document);
 
 // Reusable graphs used the first environment for their standalone preview.
 inline void select_graph_environment(SceneDocument& document) {

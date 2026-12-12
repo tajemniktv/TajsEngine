@@ -5,7 +5,7 @@
 #include "engine/assets/material_edit.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/document_validation.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/animation.h"
 #include "engine/scene/sky_bake_queue.h"
 
@@ -263,7 +263,7 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
     }
 }
 
-void extract_foliage(RenderWorldSnapshot& world, LevelDocument const& document, EntityTransforms const& transforms,
+void extract_foliage(RenderWorldSnapshot& world, SceneDocument const& document, EntityTransforms const& transforms,
                      assets::AssetDatabase const& database) {
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> meshes;
@@ -520,18 +520,16 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
         assets::procedural_sky_environment(*sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
 }
 
-bool needs_resolution(EntityWorld const& world) {
-    return !world.composition_projection && world.registry().count<CompositionInstance>() != 0;
-}
+bool needs_resolution(EntityWorld const& world) { return !world.scene_projection && world.registry().count<LinkedSceneInstance>() != 0; }
 }
 
-RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
+RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
                                          SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
-    std::optional<LevelDocument> resolved;
+    TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
+    std::optional<SceneDocument> resolved;
     if (needs_resolution(authored)) {
         resolved = authored;
-        auto linked = resolve_compositions(authored, database);
+        auto linked = resolve_scene_instances(authored, database);
         static_cast<EntityWorld&>(*resolved) = std::move(linked.graph);
         resolved->foliage.insert(resolved->foliage.end(), linked.foliage.begin(), linked.foliage.end());
         resolved->active_camera = authored.active_camera;
@@ -558,7 +556,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
         evaluate_terrain_anchors(*resolved, database);
     }
     auto const& document = resolved ? *resolved : authored;
-    auto const  transforms = validate_level(document, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
+    auto const  transforms = validate_scene(document, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
     world.camera_entity = view.entity ? *view.entity : select_runtime_camera(document);
     if (world.camera_entity) {
@@ -585,7 +583,7 @@ RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::As
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Graph", tajs::diagnostics::Category::Scene);
     std::optional<EntityWorld> resolved;
     if (needs_resolution(authored)) {
-        resolved = resolve_compositions(authored, database).graph;
+        resolved = resolve_scene_instances(authored, database).graph;
     }
     AnimationSystem local_animation;
     if ((resolved ? *resolved : authored).registry().count<AnimationPlayerComponent>() != 0U) {
@@ -610,10 +608,11 @@ RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::As
     auto const          transforms = validate_graph(graph, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
     extract_graph(world, graph, transforms, database, animation);
-    // Reusable graphs retain their first visible directional light as their atmosphere source.
-    auto const atmosphere_sun = std::ranges::find(world.lights, LightKind::Directional, &EvaluatedLight::kind);
+    auto const atmosphere_sun = std::ranges::find_if(world.lights, [](EvaluatedLight const& light) {
+        return light.entity < first_inherited_entity_id && light.kind == LightKind::Directional;
+    });
     for (auto const entity : graph.entities()) {
-        if (auto const* environment = graph.try_get<Environment>(entity)) {
+        if (auto const* environment = graph.try_get<Environment>(entity); entity < first_inherited_entity_id && environment) {
             auto const* clock = environment->sky_source() == EnvironmentSource::ProceduralAtmosphere && environment->sky_clock
                                     ? &*environment->sky_clock
                                     : nullptr;

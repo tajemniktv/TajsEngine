@@ -38,7 +38,7 @@ struct CharacterTriggerEvent {
 // A host calls step once per LevelSimulation fixed tick; no authored data is modified.
 class PhysicsWorld {
 public:
-    PhysicsWorld(scene::LevelDocument const& level, assets::AssetDatabase const& database, DirectX::XMFLOAT3 focus = {},
+    PhysicsWorld(scene::SceneDocument const& level, assets::AssetDatabase const& database, DirectX::XMFLOAT3 focus = {},
                  std::size_t budget_bytes = scene::default_world_cell_budget);
     ~PhysicsWorld();
     PhysicsWorld(PhysicsWorld const&) = delete;

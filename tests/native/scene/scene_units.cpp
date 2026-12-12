@@ -1,3 +1,4 @@
+#include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
 #include "engine/scene/render_world.h"
 #include "engine/project/native_project.h"
@@ -96,7 +97,7 @@ void check_scene_units(const std::filesystem::path& folder) {
     camera.position = {0, 0, -0.00011f};
     camera.near_distance_m = 0.0001f;
     camera.far_distance_m = 0.0001015f;
-    auto document = create_default_level(camera);
+    auto document = create_default_scene(camera);
     document.patch<LightComponent>(document.active_sun, [](auto& sun) {
         sun.properties.intensity = 100000;
         sun.properties.color = {2, 4, 1};
@@ -116,9 +117,9 @@ void check_scene_units(const std::filesystem::path& folder) {
     kilometers.far_distance_m = kilometers.near_distance_m;
     require_rejection([&] { validate_camera_clip(kilometers); }, "An empty camera clipping interval must fail.");
 
-    const auto serialized = encode_native_level({tajs::assets::new_asset_id(), "Metric", 1, document});
-    const auto reopened = decode_native_level(serialized);
-    const auto evaluated = extract_render_world(reopened.document, {});
+    const auto serialized = tajs::test::scene_bytes(tajs::assets::new_asset_id(), "Metric", document);
+    const auto reopened = tajs::assets::decode_native_asset(serialized, {});
+    const auto evaluated = extract_render_world(reopened.get<tajs::assets::SceneAsset>()->graph, {});
     require(evaluated.lights.size() == 2 && evaluated.lights.front().entity == document.active_sun &&
                 evaluated.lights.front().properties.intensity == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
                 evaluated.camera.far_distance_m == camera.far_distance_m,
@@ -137,8 +138,8 @@ void check_project_settings(const std::filesystem::path& folder) {
     create_native_project(path, "Settings fixture");
     NativeProject project(path);
     NativeProject stale(path);
-    const auto    level_path = project.startup_level();
-    const auto    before = project.read_level(level_path);
+    const auto    level_path = project.startup_scene();
+    const auto    before = project.read_scene(level_path);
     auto          settings = project.descriptor().render_settings;
     edit_render_setting(settings.values, "ao_radius_m", "125 cm");
     auto                              write = project.settings_write(settings);
@@ -148,8 +149,8 @@ void check_project_settings(const std::filesystem::path& folder) {
 
     require(project.descriptor().render_settings == settings,
             "The project store must advance its descriptor state as part of publication.");
-    const auto opened = open_level(level_path);
-    require(opened.render_settings.ao_radius == 1.25f && before.contents == project.read_level(level_path).contents,
+    const auto opened = open_scene(level_path);
+    require(opened.render_settings.ao_radius == 1.25f && before.revision == project.read_scene(level_path).revision,
             "Opening a Level uses concrete project settings without rewriting the Level.");
 
     auto stale_write = stale.settings_write({});

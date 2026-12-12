@@ -174,9 +174,9 @@ int wmain(int argc, wchar_t** argv) {
             }
             auto path = std::filesystem::absolute(options.scene);
             if (tajs::scene::is_native_project(path)) {
-                path = tajs::scene::NativeProject(path).startup_level();
+                path = tajs::scene::NativeProject(path).startup_scene();
             }
-            auto opened = tajs::scene::open_level(path);
+            auto opened = tajs::scene::open_scene(path);
             auto world = tajs::scene::extract_render_world(opened.document, opened.assets);
             auto camera = world.camera;
             auto frame = tajs::renderer::frame_options(opened.render_settings);

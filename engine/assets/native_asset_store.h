@@ -37,6 +37,9 @@ class NativeAssetStore {
 public:
     NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots);
 
+    [[nodiscard]] static std::vector<std::pair<std::filesystem::path, AssetRecord>>
+    load_scene_upgrade_catalog(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots);
+
     void rebuild();
     void with_read_lock(std::function<void()> const& read) const;
     [[nodiscard]] std::span<NativeAssetEntry const> entries() const { return entries_; }
@@ -53,22 +56,18 @@ public:
 private:
     friend class scene::NativeProject;
 
-    struct StagedDocumentReferences {
-        std::filesystem::path  path;
-        scene::GraphReferences references;
-    };
+    struct ValidateRootsOnly {};
+    NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots, ValidateRootsOnly);
 
     struct StagedAssets {
         std::vector<AssetRecord>                     records;
         std::vector<project::native_files::FileEdit> files;
-        std::vector<std::pair<AssetId, std::string>> removed_slots;
     };
 
     using AssetRelocations = std::vector<std::pair<NativeAssetEntry*, std::filesystem::path>>;
 
     void refresh_for_write(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions);
-    [[nodiscard]] StagedAssets stage(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions,
-                                     std::span<StagedDocumentReferences const> documents) const;
+    [[nodiscard]] StagedAssets stage(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions) const;
     void encode(StagedAssets& staged) const;
     void accept(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
@@ -83,6 +82,7 @@ private:
     [[nodiscard]] std::string read_current_manifest(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord decode_entry(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord defer_entry(NativeAssetEntry const& entry) const;
+    [[nodiscard]] AssetRecord defer_manifest(NativeAssetEntry const& entry, std::string manifest) const;
     std::filesystem::path                                          root_;
     std::vector<std::filesystem::path>                             content_roots_;
     std::vector<NativeAssetEntry>                                  entries_;

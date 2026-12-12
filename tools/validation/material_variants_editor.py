@@ -51,9 +51,9 @@ def main():
     imported = run("import", "--project", project, "--import-asset", args.source, "--managed-source")
     identities = re.findall(r"^imported\t([0-9a-f-]+)\r?$", imported, re.MULTILINE)
     if len(identities) != 1:
-        raise ValueError("Expected one imported Composition")
-    level = project.parent / "Content" / "Levels" / "Variants.tlevel"
-    run("placement", "--project", project, "--place-asset", identities[0], "--save-level", level)
+        raise ValueError("Expected one imported Scene")
+    level = project.parent / "Content" / "Scenes" / "Variants.tscene"
+    run("placement", "--project", project, "--place-asset", identities[0], "--save-scene", level)
     run("configure", "--project", project, "--set-render-setting", "lighting_transport", "composable",
         "--set-render-setting", "diffuse_indirect", "environment", "--set-render-setting", "reconstruction_method", "none",
         "--set-render-setting", "frame_generation", "false")

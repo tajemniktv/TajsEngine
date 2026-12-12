@@ -21,10 +21,10 @@ public:
     [[nodiscard]] std::vector<DirectX::XMFLOAT3> sample_positions(std::size_t limit) const;
 
 private:
-    friend NavigationSurface bake_navigation(LevelDocument const&, assets::AssetDatabase const&, NavigationSettings const&,
+    friend NavigationSurface bake_navigation(SceneDocument const&, assets::AssetDatabase const&, NavigationSettings const&,
                                              std::stop_token);
-    friend NavigationSurface ensure_navigation(LevelDocument&, assets::AssetDatabase const&, std::stop_token);
-    friend std::optional<NavigationSurface> current_navigation(LevelDocument const&, assets::AssetDatabase const&);
+    friend NavigationSurface ensure_navigation(SceneDocument&, assets::AssetDatabase const&, std::stop_token);
+    friend std::optional<NavigationSurface> current_navigation(SceneDocument const&, assets::AssetDatabase const&);
 
     NavigationSurface() = default;
 
@@ -39,11 +39,11 @@ private:
     std::vector<Sample>        samples_{};
 };
 
-[[nodiscard]] NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database,
+[[nodiscard]] NavigationSurface bake_navigation(SceneDocument const& level, assets::AssetDatabase const& database,
                                                 NavigationSettings const& settings, std::stop_token stop = {});
 void validate_navigation_settings(NavigationSettings const& settings);
-[[nodiscard]] std::optional<NavigationSurface> current_navigation(LevelDocument const& level, assets::AssetDatabase const& database);
+[[nodiscard]] std::optional<NavigationSurface> current_navigation(SceneDocument const& level, assets::AssetDatabase const& database);
 // Reuses the persisted bake only when the resolved collision source and settings
 // still match. Mutates the document when an invalidated bake must be rebuilt.
-[[nodiscard]] NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database, std::stop_token stop = {});
+[[nodiscard]] NavigationSurface ensure_navigation(SceneDocument& level, assets::AssetDatabase const& database, std::stop_token stop = {});
 } // namespace tajs::scene

@@ -8,7 +8,7 @@ namespace tajs::editor {
 class LevelTransformGesture {
 public:
     struct Preview {
-        scene::LevelDocument    document;
+        scene::SceneDocument    document;
         scene::EntityId         entity;
         std::optional<unsigned> axis;
         TransformTool           tool;
@@ -19,22 +19,22 @@ public:
 
     LevelTransformGesture() = default;
 
-    static LevelTransformGesture begin(scene::LevelDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
+    static LevelTransformGesture begin(scene::SceneDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
                                        TransformGizmo const& gizmo, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
                                        DirectX::XMFLOAT2 viewport, TransformTool tool);
-    static LevelTransformGesture begin_plane(scene::LevelDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
+    static LevelTransformGesture begin_plane(scene::SceneDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
                                              TransformGizmo const& gizmo, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
                                              DirectX::XMFLOAT2 viewport);
 
     explicit operator bool() const { return move_.has_value(); }
     [[nodiscard]] std::optional<unsigned> active_axis() const;
     [[nodiscard]] DirectX::XMFLOAT4X4 const* initial_world() const;
-    [[nodiscard]] scene::LevelDocument const* preview() const;
+    [[nodiscard]] scene::SceneDocument const* preview() const;
     [[nodiscard]] bool changed() const;
     [[nodiscard]] std::optional<Preview> update(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport, bool snap,
                                                 bool local) const;
     void accept(Preview preview);
-    std::optional<scene::LevelDocument> finish(bool cancel);
+    std::optional<scene::SceneDocument> finish(bool cancel);
 
 private:
     struct PlaneDrag {
@@ -49,7 +49,7 @@ private:
     using DragConstraint = std::variant<PlaneDrag, AxisDrag, RotationDrag, UniformScaleDrag>;
 
     struct Move {
-        scene::LevelDocument before;
+        scene::SceneDocument before;
         scene::EntityId      entity;
         DragConstraint       constraint;
         TransformTool        tool;
@@ -58,7 +58,7 @@ private:
         float                span_m;
     };
 
-    LevelTransformGesture(scene::LevelDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
+    LevelTransformGesture(scene::SceneDocument const& document, scene::EntityId entity, DirectX::XMFLOAT4X4 const& world,
                           TransformGizmo const& gizmo, DragConstraint constraint, TransformTool tool);
     [[nodiscard]] std::optional<DirectX::XMFLOAT3> drag_delta(scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
                                                               DirectX::XMFLOAT2 viewport, bool snap_transform) const;

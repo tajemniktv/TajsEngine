@@ -1,6 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/assets/engine_content.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
@@ -18,6 +18,13 @@ namespace {
 using namespace tajs;
 using namespace tajs::scene;
 namespace fs = std::filesystem;
+
+std::string bytes(fs::path const& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Missing test Scene.");
+    return std::string(std::istreambuf_iterator<char>(file), {});
+}
 
 void expect(bool condition, char const* message) {
     if (!condition) {
@@ -40,7 +47,8 @@ struct Fixture {
         assets::AssetDatabase catalog;
         first_material = catalog.duplicate(assets::engine_material_id, "Default Surface");
         second_material = catalog.create("Second material", assets::MaterialAsset{}, L"Materials");
-        create_native_project(project, "Documents", {.id = first_level, .name = "Main", .document = create_default_level()}, catalog);
+        catalog.create_with_id(first_level, "Main", assets::SceneAsset{create_default_scene()}, L"Scenes");
+        create_native_project(project, "Documents", catalog, first_level);
     }
 
     ~Fixture() {
@@ -54,13 +62,13 @@ struct Fixture {
     assets::AssetId first_material, second_material;
 };
 
-DocumentKey level(assets::AssetId id) { return {DocumentKind::Level, id}; }
+DocumentKey level(assets::AssetId id) { return {DocumentKind::Scene, id}; }
 DocumentKey asset(assets::AssetId id) { return {DocumentKind::Asset, id}; }
 
 void rename_camera(ProjectAuthoringSession& session, assets::AssetId id, std::string_view name) {
-    auto document = *session.find_level(id)->document;
+    auto document = *session.find_scene(id)->document;
     set_entity_name(document, document.active_camera, name);
-    session.commit({.level = id, .document = std::move(document)});
+    session.commit({.scene = id, .document = std::move(document)});
 }
 
 void roughness(ProjectAuthoringSession& session, assets::AssetId id, std::string_view value) {
@@ -84,8 +92,8 @@ void project_settings_lifecycle(fs::path const& root) {
     expect(key == DocumentKey{DocumentKind::ProjectSettings, session.project()->descriptor().id},
            "Project Settings uses the persisted project identity.");
 
-    auto const id = session.open_level(session.project()->startup_level());
-    auto const saved_level = session.find_level(id)->saved->contents;
+    auto const id = session.open_scene(session.project()->startup_scene());
+    auto const saved_level = bytes(session.project()->startup_scene());
     rename_camera(session, id, "Unsaved camera");
     auto       draft = session.settings();
     auto const unchanged = session.commit({.settings = draft});
@@ -98,7 +106,7 @@ void project_settings_lifecycle(fs::path const& root) {
            "A change to effective exposure identifies the settings render input.");
     auto const saved = session.save(key);
     expect(saved.documents == std::vector{key} && saved.render_inputs.empty() && !session.dirty(key) && session.dirty(level(id)) &&
-               session.project()->read_level(session.project()->startup_level()).contents == saved_level,
+               bytes(session.project()->startup_scene()) == saved_level,
            "Saving Project Settings advances only the descriptor baseline.");
 
     ProjectAuthoringSession reloaded;
@@ -112,7 +120,7 @@ void project_settings_lifecycle(fs::path const& root) {
     expect(session.discard(key).documents == std::vector{key} && session.settings() == draft && !session.dirty(key),
            "Discard restores Project Settings to its saved baseline.");
     expect(session.restore(HistoryDirection::Undo).documents == std::vector{key} && session.dirty(key) && session.dirty(level(id)),
-           "Undo restores a discarded settings draft independently of Level drafts.");
+           "Undo restores a discarded settings draft independently of Scene drafts.");
     expect(session.restore(HistoryDirection::Redo).documents == std::vector{key} && !session.dirty(key),
            "Redo restores the settings discard.");
 }
@@ -151,14 +159,14 @@ void specific_saves_and_identity(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const first = session.open_level(session.project()->startup_level());
-    expect(first == fixture.first_level, "Project creation preserves a supplied startup Level ID.");
-    auto const path = session.project()->levels_directory() / L"Second.tlevel";
-    auto const second = session.add_level(create_default_level(), "Second", path);
-    expect(session.dirty(level(second)), "A new native Level requires its first save even before property edits.");
-    auto const original_first = session.find_level(first)->saved->contents;
+    auto const first = session.open_scene(session.project()->startup_scene());
+    expect(first == fixture.first_level, "Project creation preserves a supplied startup Scene ID.");
+    auto const path = session.project()->startup_scene().parent_path() / L"Second.tscene";
+    auto const second = session.add_scene(create_default_scene(), "Second", path);
+    expect(session.dirty(level(second)), "A new native Scene requires its first save even before property edits.");
+    auto const original_first = bytes(session.project()->startup_scene());
     auto const original_second_material = saved_roughness(fixture, fixture.second_material);
-    rename_camera(session, first, "Unsaved first Level");
+    rename_camera(session, first, "Unsaved first Scene");
     roughness(session, fixture.second_material, "0.37");
     roughness(session, fixture.first_material, "0.82");
     auto const save_material = session.save(asset(fixture.first_material));
@@ -167,119 +175,120 @@ void specific_saves_and_identity(fs::path const& root) {
            "Save Material advances only its saved baseline.");
     expect(std::abs(saved_roughness(fixture, fixture.first_material) - .82F) < .0001F &&
                saved_roughness(fixture, fixture.second_material) == original_second_material &&
-               session.project()->read_level(session.project()->startup_level()).contents == original_first && !fs::exists(path),
+               bytes(session.project()->startup_scene()) == original_first && !fs::exists(path),
            "Save Material publishes exactly its requested file to disk.");
 
     auto const undo_material = session.restore(HistoryDirection::Undo);
     expect(undo_material.documents == std::vector{asset(fixture.first_material)} && session.dirty(level(first)) &&
-               session.find_level(first)->document->record_at(0).name == "Unsaved first Level",
-           "Material Undo affects only the Material even when unrelated Level drafts are loaded.");
+               session.find_scene(first)->document->record_at(0).name == "Unsaved first Scene",
+           "Material Undo affects only the Material even when unrelated Scene drafts are loaded.");
     session.restore(HistoryDirection::Redo);
-    auto const save_level = session.save(level(second));
-    expect(save_level.documents == std::vector{level(second)} && session.project()->read_level(path).level.id == second &&
+    auto const save_scene = session.save(level(second));
+    expect(save_scene.documents == std::vector{level(second)} && session.project()->read_scene(path).id == second &&
                session.dirty(level(first)) && session.dirty(asset(fixture.second_material)),
-           "First Level save preserves its draft identity and leaves unrelated edits dirty.");
+           "First Scene save preserves its draft identity and leaves unrelated edits dirty.");
 
-    rename_camera(session, second, "Unsaved second Level");
-    auto const moved = session.project()->levels_directory() / L"Renamed.tlevel";
-    expect(session.relocate_level(second, moved, "Renamed") == second && !fs::exists(path) && session.open_level(moved) == second &&
-               session.dirty(level(second)) && session.find_level(second)->document->record_at(0).name == "Unsaved second Level",
+    rename_camera(session, second, "Unsaved second Scene");
+    auto const moved = session.project()->startup_scene().parent_path() / L"Renamed.tscene";
+    expect(session.relocate_scene(second, moved, "Renamed") == second && !fs::exists(path) && session.open_scene(moved) == second &&
+               session.dirty(level(second)) && session.find_scene(second)->document->record_at(0).name == "Unsaved second Scene",
            "Rename keeps the registered identity and its dirty draft.");
-    auto const fork_path = session.project()->levels_directory() / L"Fork.tlevel";
-    auto const fork = session.save_level_as(second, fork_path);
-    expect(fork != second && session.project()->read_level(fork_path).level.id == fork && session.dirty(level(second)) &&
-               session.project()->read_level(moved).level.document.record_at(0).name != "Unsaved second Level" &&
-               session.find_level(fork)->document->record_at(0).name == "Unsaved second Level",
+    auto const fork_path = session.project()->startup_scene().parent_path() / L"Fork.tscene";
+    auto const fork = session.save_scene_as(second, fork_path);
+    expect(fork != second && session.project()->read_scene(fork_path).id == fork && session.dirty(level(second)) &&
+               session.project()->read_scene(moved).get<assets::SceneAsset>()->graph.record_at(0).name != "Unsaved second Scene" &&
+               session.find_scene(fork)->document->record_at(0).name == "Unsaved second Scene",
            "Save As publishes a new identity and the working content while preserving the original draft and saved file.");
     session.save_all();
-    expect(!session.dirty() && session.project()->read_level(moved).level.document.record_at(0).name == "Unsaved second Level" &&
+    expect(!session.dirty() &&
+               session.project()->read_scene(moved).get<assets::SceneAsset>()->graph.record_at(0).name == "Unsaved second Scene" &&
                std::abs(saved_roughness(fixture, fixture.second_material) - .37F) < .0001F,
            "Save All publishes all remaining drafts in the project.");
 }
 
-void startup_level_selection(fs::path const& root) {
+void startup_scene_selection(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const first_path = session.project()->startup_level();
-    auto const first = session.open_level(first_path);
-    auto const second_path = session.project()->levels_directory() / L"Second.tlevel";
-    auto const second = session.add_level(create_default_level(), "Second", second_path);
-    rejects([&] { session.set_startup_level(second); }, "An unsaved Level cannot become the startup Level.");
-    expect(session.project()->startup_level() == first_path && !fs::exists(second_path),
-           "Rejecting an unsaved Level leaves the original selection and draft intact.");
+    auto const first_path = session.project()->startup_scene();
+    auto const first = session.open_scene(first_path);
+    auto const second_path = session.project()->startup_scene().parent_path() / L"Second.tscene";
+    auto const second = session.add_scene(create_default_scene(), "Second", second_path);
+    rejects([&] { session.set_startup_scene(second); }, "An unsaved Scene cannot become the startup Scene.");
+    expect(session.project()->startup_scene() == first_path && !fs::exists(second_path),
+           "Rejecting an unsaved Scene leaves the original selection and draft intact.");
     session.save(level(second));
 
-    auto const first_contents = session.project()->read_level(first_path).contents;
-    auto const second_contents = session.project()->read_level(second_path).contents;
+    auto const first_contents = bytes(first_path);
+    auto const second_contents = bytes(second_path);
     auto const original_settings = session.project()->descriptor().render_settings;
     rename_camera(session, first, "A pending camera edit");
     auto const    pending_actions = session.unsaved_actions();
     NativeProject stale(fixture.project);
 
-    session.set_startup_level(second);
-    session.set_startup_level(second);
-    rejects([&] { stale.set_startup_level(second); }, "A stale descriptor cannot publish a startup Level selection.");
-    rejects([&] { stale.set_startup_level(first); }, "Even a same-ID selection must reject a stale descriptor.");
-    expect(session.project()->startup_level() == second_path && session.unsaved_actions() == pending_actions &&
+    session.set_startup_scene(second);
+    session.set_startup_scene(second);
+    rejects([&] { stale.set_startup_scene(second); }, "A stale descriptor cannot publish a startup Scene selection.");
+    rejects([&] { stale.set_startup_scene(first); }, "Even a same-ID selection must reject a stale descriptor.");
+    expect(session.project()->startup_scene() == second_path && session.unsaved_actions() == pending_actions &&
                session.dirty(level(first)) && session.can_undo(),
            "Startup selection updates independently of open drafts and undo history.");
     session.restore(HistoryDirection::Undo);
-    expect(!session.dirty(level(first)) && session.project()->startup_level() == second_path,
-           "Undo still reverts the previous Level edit rather than the persisted startup choice.");
+    expect(!session.dirty(level(first)) && session.project()->startup_scene() == second_path,
+           "Undo still reverts the previous Scene edit rather than the persisted startup choice.");
 
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(fixture.project));
     auto const& project = *reopened.project();
-    expect(reopened.open_level(project.startup_level()) == second && project.descriptor().render_settings == original_settings,
-           "Reopening uses the chosen Level without changing other project settings.");
-    expect(project.read_level(first_path).contents == first_contents && project.read_level(second_path).contents == second_contents,
-           "Changing the startup Level must not change either Level file, identity, or references.");
-    reopened.set_startup_level({});
+    expect(reopened.open_scene(project.startup_scene()) == second && project.descriptor().render_settings == original_settings,
+           "Reopening uses the chosen Scene without changing other project settings.");
+    expect(bytes(first_path) == first_contents && bytes(second_path) == second_contents,
+           "Changing the startup Scene must not change either Scene file, identity, or references.");
+    reopened.set_startup_scene({});
     NativeProject overview(fixture.project);
-    expect(!overview.descriptor().startup_level && !overview.find_startup_level() && overview.levels().size() == 2,
+    expect(!overview.descriptor().startup_scene && !overview.find_startup_scene() && overview.scenes().size() == 2,
            "Overview mode retains both saved documents without designating a startup Scene.");
-    rejects([&] { static_cast<void>(overview.startup_level()); },
+    rejects([&] { static_cast<void>(overview.startup_scene()); },
             "Headless consumers must choose a Scene explicitly when no startup is set.");
-    overview.set_startup_level(first);
-    expect(overview.startup_level() == first_path, "A saved Level can become the startup again.");
+    overview.set_startup_scene(first);
+    expect(overview.startup_scene() == first_path, "A saved Scene can become the startup again.");
 }
 
 void shared_save_history(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const first = session.open_level(session.project()->startup_level());
-    auto const path = session.project()->levels_directory() / L"New.tlevel";
-    auto const second = session.add_level(create_default_level(), "New", path);
-    expect(session.unsaved_actions() == 1, "Creating a Level is a single dirty action.");
+    auto const first = session.open_scene(session.project()->startup_scene());
+    auto const path = session.project()->startup_scene().parent_path() / L"New.tscene";
+    auto const second = session.add_scene(create_default_scene(), "New", path);
+    expect(session.unsaved_actions() == 1, "Creating a Scene is a single dirty action.");
     session.restore(HistoryDirection::Undo);
-    expect(!session.find_level(second)->document && session.unsaved_actions() == 0, "Undo removes an unsaved Level draft.");
+    expect(!session.find_scene(second) && session.unsaved_actions() == 0, "Undo removes an unsaved Scene draft.");
     session.restore(HistoryDirection::Redo);
     session.save_all();
-    expect(fs::exists(path) && session.unsaved_actions() == 0, "Saving all publishes the restored Level.");
+    expect(fs::exists(path) && session.unsaved_actions() == 0, "Saving all publishes the restored Scene.");
     session.restore(HistoryDirection::Undo);
-    expect(session.unsaved_actions() == 1 && session.dirty(level(second)), "Undo across a save marks the Level removal dirty.");
+    expect(session.unsaved_actions() == 1 && session.dirty(level(second)), "Undo across a save marks the Scene removal dirty.");
     session.save_all();
-    expect(!fs::exists(path) && !session.dirty(), "Saving an undone Level creation removes its file.");
+    expect(!fs::exists(path) && !session.dirty(), "Saving an undone Scene creation removes its file.");
     session.restore(HistoryDirection::Redo);
     session.save_all();
-    expect(session.project()->read_level(path).level.id == second, "Redo after deletion restores the Level with its original identity.");
+    expect(session.project()->read_scene(path).id == second, "Redo after deletion restores the Scene with its original identity.");
 
     rename_camera(session, first, "Older level edit");
-    auto draft = *session.find_level(first)->document;
+    auto draft = *session.find_scene(first)->document;
     set_entity_name(draft, draft.active_camera, "Most recent level edit");
     auto       catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     auto const imported = catalog->create("Imported material", assets::MaterialAsset{});
     auto       settings = session.settings();
     edit_render_setting(settings.values, "exposure_ev", "2");
     session.commit({.settings = std::move(settings)});
-    session.commit({.level = first, .document = std::move(draft), .database = std::move(catalog)});
-    expect(session.unsaved_actions() == 3, "A transaction spanning a Level and an asset counts once.");
+    session.commit({.scene = first, .document = std::move(draft), .database = std::move(catalog)});
+    expect(session.unsaved_actions() == 3, "A transaction spanning a Scene and an asset counts once.");
     std::array const selected{asset(imported)};
     session.save(selected);
     expect(session.unsaved_actions() == 3 && session.dirty(level(first)),
-           "A partial save leaves the Level's part of the same action pending.");
+           "A partial save leaves the Scene's part of the same action pending.");
     session.save_all();
     expect(session.unsaved_actions() == 0, "The project has one saved state.");
     session.restore(HistoryDirection::Undo);
@@ -294,30 +303,30 @@ void shared_save_history(fs::path const& root) {
 void first_project_save_history(fs::path const& root) {
     Fixture                 occupied(root);
     ProjectAuthoringSession session;
-    auto const              id = session.add_level({}, "Opening scene", {}, {}, true);
+    auto const              id = session.add_scene({}, "Opening scene", {}, {}, true);
     auto                    catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     EntityWorld             source;
     create_entity(source, *catalog, EntityTemplate::Group, {});
-    auto const imported = catalog->create("Imported object", assets::CompositionAsset{.graph = scene::SceneDocument{std::move(source)}});
+    auto const imported = catalog->create("Imported object", assets::SceneAsset{.graph = scene::SceneDocument{std::move(source)}});
     session.commit({.database = std::move(catalog)});
-    auto       draft = *session.find_level(id)->document;
-    auto const placed = place_composition_instance(draft, *session.database(), imported);
-    session.commit({.level = id, .document = std::move(draft)});
+    auto       draft = *session.find_scene(id)->document;
+    auto const placed = place_scene_instance(draft, *session.database(), imported);
+    session.commit({.scene = id, .document = std::move(draft)});
     rejects([&] { session.publish_new_project(occupied.project, "Occupied", id); }, "The first save cannot replace an existing project.");
     expect(!session.project() && session.unsaved_actions() == 2, "A failed first save retains the standalone draft and history.");
 
     auto const destination = root / L"First save" / L"Documents.tproject";
     expect(session.publish_new_project(destination, "First save", id) == id && !session.dirty(),
-           "First save preserves the Level identity and establishes a clean baseline.");
-    expect(session.find_level(id)->name == "Opening scene" &&
-               session.project()->read_level(session.project()->startup_level()).level.name == "Opening scene",
-           "First save preserves an authored Level name.");
+           "First save preserves the Scene identity and establishes a clean baseline.");
+    expect(session.find_scene(id)->name == "Opening scene" &&
+               session.project()->read_scene(session.project()->startup_scene()).name == "Opening scene",
+           "First save preserves an authored Scene name.");
     session.restore(HistoryDirection::Undo);
-    expect(session.find_level(id)->document->entities().empty() && session.database()->find(imported) && !session.dirty(asset(imported)) &&
+    expect(session.find_scene(id)->document->entities().empty() && session.database()->find(imported) && !session.dirty(asset(imported)) &&
                session.unsaved_actions() == 1,
            "Undo removes only the placement after first save.");
     session.restore(HistoryDirection::Redo);
-    expect(session.find_level(id)->document->get<CompositionInstance>(placed).source == imported && !session.dirty(),
+    expect(session.find_scene(id)->document->get<LinkedSceneInstance>(placed).source == imported && !session.dirty(),
            "Redo restores the placement's original identity and returns to the saved baseline.");
     session.restore(HistoryDirection::Undo);
     session.restore(HistoryDirection::Undo);
@@ -326,8 +335,11 @@ void first_project_save_history(fs::path const& root) {
     session.restore(HistoryDirection::Redo);
     session.restore(HistoryDirection::Redo);
     session.save_all();
-    expect(session.project()->read_level(session.project()->startup_level()).level.document.get<CompositionInstance>(placed).source ==
-               imported,
+    expect(session.project()
+                   ->read_scene(session.project()->startup_scene())
+                   .get<assets::SceneAsset>()
+                   ->graph.get<LinkedSceneInstance>(placed)
+                   .source == imported,
            "Saving the restored asset and placement preserves their identities.");
 }
 
@@ -335,11 +347,11 @@ void dependency_and_discard(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const first = session.open_level(session.project()->startup_level());
-    auto const new_path = session.project()->levels_directory() / L"Dependent.tlevel";
-    auto const second = session.add_level(create_default_level(), "Dependent", new_path);
-    auto       draft = *session.find_level(second)->document;
-    auto       sibling = *session.find_level(first)->document;
+    auto const first = session.open_scene(session.project()->startup_scene());
+    auto const new_path = session.project()->startup_scene().parent_path() / L"Dependent.tscene";
+    auto const second = session.add_scene(create_default_scene(), "Dependent", new_path);
+    auto       draft = *session.find_scene(second)->document;
+    auto       sibling = *session.find_scene(first)->document;
     auto       catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     catalog->set_material_parameter(fixture.first_material, "roughness", "0.73");
     auto const material = catalog->create("New assigned material", assets::MaterialAsset{}, L"Materials");
@@ -349,16 +361,16 @@ void dependency_and_discard(fs::path const& root) {
     auto const slot = catalog->find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
     set_material_slot(draft, mesh_entity, slot, material);
     set_entity_name(sibling, sibling.active_camera, "Sibling edit in one transaction");
-    session.commit({.level = second,
+    session.commit({.scene = second,
                     .document = std::move(draft),
                     .database = std::move(catalog),
-                    .additional_levels = {{first, std::move(sibling)}}});
+                    .additional_scenes = {{first, std::move(sibling)}}});
     auto const undone = session.restore(HistoryDirection::Undo);
     expect(std::ranges::contains(undone.documents, level(first)) && std::ranges::contains(undone.documents, level(second)) &&
                std::ranges::contains(undone.documents, asset(mesh)) && !session.dirty(level(first)) && !session.database()->find(mesh),
-           "Both Levels and the new Mesh undo together.");
+           "Both Scenes and the new Mesh undo together.");
     session.restore(HistoryDirection::Redo);
-    rejects([&] { session.discard(asset(material)); }, "Discard must keep the Material used by an authored Level draft.");
+    rejects([&] { session.discard(asset(material)); }, "Discard must keep the Material used by an authored Scene draft.");
     expect(session.database()->find(material) && session.dirty(asset(material)) && session.dirty(level(second)) && session.can_undo(),
            "A rejected discard preserves its draft, dependents, and history.");
 
@@ -366,21 +378,23 @@ void dependency_and_discard(fs::path const& root) {
     expect(writes.documents.size() == 3 && std::ranges::contains(writes.documents, asset(material)) &&
                std::ranges::contains(writes.documents, asset(mesh)) && session.dirty(level(first)) &&
                session.dirty(asset(fixture.first_material)),
-           "Save Level publishes new Mesh and Material dependencies, leaving compatible saved dependencies and sibling drafts alone.");
+           "Save Scene publishes new Mesh and Material dependencies, leaving compatible saved dependencies and sibling drafts alone.");
     NativeProject reopened(fixture.project);
-    expect(reopened.asset_store().find(material) && reopened.asset_store().find(mesh) && reopened.read_level(new_path).level.id == second &&
-               reopened.read_level(reopened.startup_level()).level.document.record_at(0).name != "Sibling edit in one transaction",
-           "The Level and its required asset writes are visible as one batch on disk.");
+    expect(reopened.asset_store().find(material) && reopened.asset_store().find(mesh) && reopened.read_scene(new_path).id == second &&
+               reopened.read_scene(reopened.startup_scene()).get<assets::SceneAsset>()->graph.record_at(0).name !=
+                   "Sibling edit in one transaction",
+           "The Scene and its required asset writes are visible as one batch on disk.");
 
     session.discard(level(first));
-    expect(!session.dirty(level(first)), "Discard restores the selected Level's saved baseline.");
+    expect(!session.dirty(level(first)), "Discard restores the selected Scene's saved baseline.");
     expect(session.restore(HistoryDirection::Undo).documents == std::vector{level(first)} && session.dirty(level(first)),
-           "Undo of Discard restores the dirty Level as its explicit target.");
-    auto const untitled = session.add_level(create_default_level(), "Untitled", session.project()->levels_directory() / L"Untitled.tlevel");
+           "Undo of Discard restores the dirty Scene as its explicit target.");
+    auto const untitled =
+        session.add_scene(create_default_scene(), "Untitled", session.project()->startup_scene().parent_path() / L"Untitled.tscene");
     session.discard(level(untitled));
-    expect(!session.find_level(untitled)->document && !session.dirty(level(untitled)), "Discard drops the live unsaved Level draft.");
+    expect(!session.find_scene(untitled) && !session.dirty(level(untitled)), "Discard drops the live unsaved Scene draft.");
     session.restore(HistoryDirection::Undo);
-    expect(session.find_level(untitled)->document && session.dirty(level(untitled)), "Undo restores the unsaved draft under the same ID.");
+    expect(session.find_scene(untitled)->document && session.dirty(level(untitled)), "Undo restores the unsaved draft under the same ID.");
 
     ProjectAuthoringSession fresh;
     fresh.reset(std::make_unique<NativeProject>(fixture.project));
@@ -389,21 +403,22 @@ void dependency_and_discard(fs::path const& root) {
     mesh_record.slots.front().id = "replacement_slot";
     changed_slots->replace(mesh, std::move(mesh_record));
     rejects([&] { fresh.commit({.database = std::move(changed_slots)}); },
-            "An unopened saved Level's material overrides protect the Mesh slot it uses.");
+            "An unopened saved Scene's material overrides protect the Mesh slot it uses.");
     auto removed_material = std::make_shared<assets::AssetDatabase>(*fresh.database());
-    removed_material->erase(material);
-    rejects([&] { fresh.commit({.database = removed_material}); }, "An unopened saved Level prevents deleting its assigned Material.");
+    rejects([&] { removed_material->erase(material); }, "An unopened saved Scene prevents deleting its assigned Material.");
     expect(!fresh.dirty() && !fresh.can_undo(), "Rejected dependency edits leave a clean authoring session and no history entry.");
 
-    expect(fresh.open_level(new_path) == second, "Open Level keeps the persisted ID.");
-    auto updated = *fresh.find_level(second)->document;
+    expect(fresh.open_scene(new_path) == second, "Open Scene keeps the persisted ID.");
+    auto updated = *fresh.find_scene(second)->document;
     set_material_slot(updated, mesh_entity, slot, {});
-    fresh.commit({.level = second, .document = std::move(updated), .database = std::move(removed_material)});
-    rejects([&] { fresh.save(asset(material)); }, "The saved Level still needs its Material until the reference change is saved too.");
+    removed_material->replace(second, assets::SceneAsset{std::move(updated)});
+    removed_material->erase(material);
+    fresh.commit({.database = std::move(removed_material)});
+    rejects([&] { fresh.save(asset(material)); }, "The saved Scene still needs its Material until the reference change is saved too.");
     expect(fresh.dirty(asset(material)) && fresh.dirty(level(second)), "A rejected partial save preserves both related drafts.");
     fresh.save_all();
     NativeProject published(fixture.project);
-    expect(!published.asset_store().find(material) && !fresh.dirty(), "Save All can publish the Level edit and Material removal together.");
+    expect(!published.asset_store().find(material) && !fresh.dirty(), "Save All can publish the Scene edit and Material removal together.");
 
     auto        updated_assets = std::make_shared<assets::AssetDatabase>(*fresh.database());
     auto const  transient = updated_assets->create("Recovered Material", assets::MaterialAsset{}, L"Materials");
@@ -422,9 +437,9 @@ void refresh_external_documents(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession local;
     local.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const first = local.open_level(local.project()->startup_level());
-    auto const source = local.project()->levels_directory() / L"Sibling.tlevel";
-    auto const deleted = local.add_level(create_default_level(), "Sibling", source);
+    auto const first = local.open_scene(local.project()->startup_scene());
+    auto const source = local.project()->startup_scene().parent_path() / L"Sibling.tscene";
+    auto const deleted = local.add_scene(create_default_scene(), "Sibling", source);
     rename_camera(local, deleted, "Saved sibling camera");
     local.save(level(deleted));
     expect(local.can_undo(), "The fixture has history before refresh.");
@@ -432,22 +447,22 @@ void refresh_external_documents(fs::path const& root) {
 
     ProjectAuthoringSession external;
     external.reset(std::make_unique<NativeProject>(fixture.project));
-    external.open_level(external.project()->startup_level());
-    external.open_level(source);
+    external.open_scene(external.project()->startup_scene());
+    external.open_scene(source);
     rename_camera(external, first, "Camera changed externally");
     roughness(external, fixture.first_material, "0.41");
     auto settings = external.settings();
     edit_render_setting(settings.values, "exposure_ev", "2");
     external.commit({.settings = settings});
     external.save_all();
-    auto const moved = external.project()->levels_directory() / L"Renamed.tlevel";
-    external.relocate_level(first, moved, "Renamed");
-    external.delete_level(deleted, {});
+    auto const moved = external.project()->startup_scene().parent_path() / L"Renamed.tscene";
+    external.relocate_scene(first, moved, "Renamed");
+    external.delete_scene(deleted, {});
 
     rename_camera(local, first, "Local unsaved camera");
     rejects([&] { local.refresh(); }, "An external refresh must never replace unsaved drafts.");
     expect(local.dirty(level(first)) && local.can_undo() &&
-               local.find_level(first)->document->record_at(0).name == "Local unsaved camera" && local.find_level(deleted)->document &&
+               local.find_scene(first)->document->record_at(0).name == "Local unsaved camera" && local.find_scene(deleted)->document &&
                local.settings() != settings,
            "A rejected refresh preserves local state and history.");
     local.discard(level(first));
@@ -456,18 +471,18 @@ void refresh_external_documents(fs::path const& root) {
                std::ranges::contains(changed.documents, level(deleted)) &&
                std::ranges::contains(changed.documents, asset(fixture.first_material)) &&
                std::ranges::contains(changed.documents, *local.settings_document()),
-           "Refresh identifies the externally edited asset and settings and the moved and deleted Levels.");
-    expect(!local.dirty() && !local.can_undo() && !local.can_redo() && !local.find_level(deleted) &&
-               local.find_level(first)->path == moved && local.settings() == settings &&
-               local.find_level(first)->document->record_at(0).name == "Camera changed externally" &&
+           "Refresh identifies the externally edited asset and settings and the moved and deleted Scenes.");
+    expect(!local.dirty() && !local.can_undo() && !local.can_redo() && !local.find_scene(deleted) &&
+               local.find_scene(first)->path == moved && local.settings() == settings &&
+               local.find_scene(first)->document->record_at(0).name == "Camera changed externally" &&
                std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
            "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
 
     fs::remove(moved);
     auto const removed_startup = local.refresh();
-    expect(removed_startup.documents == std::vector{level(first)} && !local.find_level(first) && !local.project()->find_startup_level() &&
-               local.project()->descriptor().startup_level == first,
-           "Refresh reports a deleted startup Level and keeps the configured startup identity.");
+    expect(removed_startup.documents == std::vector{level(first)} && !local.find_scene(first) && !local.project()->find_startup_scene() &&
+               local.project()->descriptor().startup_scene == first,
+           "Refresh reports a deleted startup Scene and keeps the configured startup identity.");
 }
 
 void concurrent_save(fs::path const& root) {
@@ -475,8 +490,8 @@ void concurrent_save(fs::path const& root) {
     ProjectAuthoringSession current, other;
     current.reset(std::make_unique<NativeProject>(fixture.project));
     other.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const id = current.open_level(current.project()->startup_level());
-    auto const before = current.find_level(id)->saved->contents;
+    auto const id = current.open_scene(current.project()->startup_scene());
+    auto const before = bytes(current.project()->startup_scene());
     rename_camera(current, id, "Draft waiting for save");
     roughness(current, fixture.first_material, "0.61");
     roughness(other, fixture.first_material, "0.47");
@@ -484,15 +499,14 @@ void concurrent_save(fs::path const& root) {
     rejects([&] { current.save_all(); }, "Save All must reject a stale saved revision.");
     NativeProject reopened(fixture.project);
     expect(current.dirty(level(id)) && current.dirty(asset(fixture.first_material)) && current.can_undo() &&
-               reopened.read_level(reopened.startup_level()).contents == before &&
-               std::abs(saved_roughness(fixture, fixture.first_material) - .47F) < .0001F,
-           "A conflicting asset save leaves Level disk state, both drafts, and history unchanged.");
+               bytes(reopened.startup_scene()) == before && std::abs(saved_roughness(fixture, fixture.first_material) - .47F) < .0001F,
+           "A conflicting asset save leaves Scene disk state, both drafts, and history unchanged.");
 }
 
 void authoring_validation_is_independent_of_render_payloads() {
     ProjectAuthoringSession session;
     assets::AssetDatabase   catalog;
-    auto                    draft = create_default_level();
+    auto                    draft = create_default_scene();
     auto const              material = catalog.create("Authored Material", assets::MaterialAsset{});
     auto const              mesh_entity = create_entity(draft, catalog, EntityTemplate::Box, {});
     auto const              mesh_id = draft.record(draft.entities().back()).components.static_mesh->mesh;
@@ -531,12 +545,12 @@ void authoring_validation_is_independent_of_render_payloads() {
     assets->set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture});
     draft.patch<Environment>(draft.active_environment, [&](auto& component) { component.texture = environment; });
     session.reset({}, std::move(assets));
-    auto const id = session.add_level(std::move(draft), "Headless Level");
-    auto       renamed = *session.find_level(id)->document;
+    auto const id = session.add_scene(std::move(draft), "Headless Scene");
+    auto       renamed = *session.find_scene(id)->document;
     set_entity_name(renamed, renamed.active_camera, "Renamed Camera");
-    auto const metadata = session.commit({.level = id, .document = std::move(renamed)});
+    auto const metadata = session.commit({.scene = id, .document = std::move(renamed)});
     expect(metadata.documents == std::vector{level(id)} && metadata.render_inputs.empty() && payload_loads == 0,
-           "Level metadata edits publish without loading unavailable preview bulk or rebuilding the viewport.");
+           "Scene metadata edits publish without loading unavailable preview bulk or rebuilding the viewport.");
     expect(session.restore(HistoryDirection::Undo).render_inputs.empty() && session.restore(HistoryDirection::Redo).render_inputs.empty(),
            "Undo and Redo preserve the same metadata-only change semantics.");
 
@@ -548,14 +562,14 @@ void authoring_validation_is_independent_of_render_payloads() {
     expect(session.commit({.database = edited_assets}).render_inputs == std::vector{asset(material)} && payload_loads == 0,
            "A material parameter edit identifies the affected asset without loading texture pixels.");
 
-    auto moved = *session.find_level(id)->document;
+    auto moved = *session.find_scene(id)->document;
     set_world_position(moved, mesh_entity, {1, 2, 3});
-    expect(session.commit({.level = id, .document = std::move(moved)}).render_inputs == std::vector{level(id)},
+    expect(session.commit({.scene = id, .document = std::move(moved)}).render_inputs == std::vector{level(id)},
            "A transform edit identifies the affected render inputs.");
 
-    auto invalid = *session.find_level(id)->document;
+    auto invalid = *session.find_scene(id)->document;
     invalid.patch<Environment>(invalid.active_environment, [&](auto& component) { component.texture = material; });
-    rejects([&] { session.commit({.level = id, .document = std::move(invalid)}); },
+    rejects([&] { session.commit({.scene = id, .document = std::move(invalid)}); },
             "Headless validation must reject an environment reference with the wrong asset type.");
     auto invalid_assets = std::make_shared<assets::AssetDatabase>(*session.database());
     invalid_assets->set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
@@ -568,8 +582,8 @@ void saved_levels_protect_material_compatibility(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession setup;
     setup.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const id = setup.open_level(setup.project()->startup_level());
-    auto       document = *setup.find_level(id)->document;
+    auto const id = setup.open_scene(setup.project()->startup_scene());
+    auto       document = *setup.find_scene(id)->document;
     auto       catalog = std::make_shared<assets::AssetDatabase>(*setup.database());
     auto const mesh_entity = create_entity(document, *catalog, EntityTemplate::Box, {});
     auto const mesh = document.record(document.entities().back()).components.static_mesh->mesh;
@@ -584,55 +598,57 @@ void saved_levels_protect_material_compatibility(fs::path const& root) {
     auto const texture = catalog->create("Color", assets::Texture2DAsset{.image = std::move(image)});
     catalog->set_material_texture(fixture.second_material, "base_color_texture", assets::AssetTextureBinding{texture});
     set_material_slot(document, mesh_entity, slot, fixture.second_material);
-    setup.commit({.level = id, .document = std::move(document), .database = std::move(catalog)});
+    setup.commit({.scene = id, .document = std::move(document), .database = std::move(catalog)});
     setup.save_all();
 
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
     auto edited = std::make_shared<assets::AssetDatabase>(*session.database());
     edited->set_material_texture(fixture.second_material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
-    rejects([&] { session.commit({.database = edited}); }, "An unopened Level protects the UV channel of its assigned Material.");
+    rejects([&] { session.commit({.database = edited}); }, "An unopened Scene protects the UV channel of its assigned Material.");
     expect(!session.dirty() && !session.can_undo(), "Rejection preserves the clean session and its history.");
 
-    session.open_level(session.project()->startup_level());
-    auto repaired = *session.find_level(id)->document;
+    session.open_scene(session.project()->startup_scene());
+    auto repaired = *session.find_scene(id)->document;
     set_material_slot(repaired, mesh_entity, slot, {});
-    session.commit({.level = id, .document = std::move(repaired), .database = std::move(edited)});
+    session.commit({.scene = id, .document = std::move(repaired), .database = std::move(edited)});
     auto const key = asset(fixture.second_material);
-    rejects([&] { session.save(key); }, "A partial save cannot invalidate the older saved version of a repaired Level.");
+    rejects([&] { session.save(key); }, "A partial save cannot invalidate the older saved version of a repaired Scene.");
     expect(session.dirty(key) && session.dirty(level(id)), "A rejected partial save leaves both edited drafts available.");
     session.save_all();
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(fixture.project));
-    expect(!session.dirty() && reopened.open_level(reopened.project()->startup_level()) == id &&
+    expect(!session.dirty() && reopened.open_scene(reopened.project()->startup_scene()) == id &&
                reopened.database()->resolve_authored_material(fixture.second_material).textures.front().texcoord == 1,
-           "Save All atomically publishes the compatible combination of Level and Material.");
+           "Save All atomically publishes the compatible combination of Scene and Material.");
 
     auto&      project = *reopened.project();
-    auto const before = project.read_level(project.startup_level());
-    auto       invalid_level = before.level;
-    ++invalid_level.revision;
-    set_material_slot(invalid_level.document, mesh_entity, slot, fixture.second_material);
-    auto const write = project.level_write(before.path, invalid_level, &before);
-    rejects([&] { project.write({}, std::span(&write, 1)); },
-            "NativeProject must reject a staged Level with an incompatible material binding.");
-    expect(project.read_level(before.path).contents == before.contents,
-           "Rejecting a staged Level preserves the original document and its revision.");
+    auto const before = project.read_scene(project.startup_scene());
+    auto       invalid_level = before.get<assets::SceneAsset>()->graph;
+    set_material_slot(invalid_level, mesh_entity, slot, fixture.second_material);
+    auto invalid = before;
+    ++invalid.revision;
+    invalid.payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{invalid_level});
+    assets::NativeAssetWrite write{invalid, before.revision, {}};
+    rejects([&] { project.write(std::span(&write, 1)); },
+            "NativeProject must reject a staged Scene with an incompatible material binding.");
+    expect(project.read_scene(project.startup_scene()).revision == before.revision,
+           "Rejecting a staged Scene preserves the original document and its revision.");
 
     auto reusable = std::make_shared<assets::AssetDatabase>(*reopened.database());
-    set_material_slot(invalid_level.document, mesh_entity, slot, fixture.first_material);
-    auto const composition = reusable->create("Unused Composition", capture_composition(invalid_level.document, mesh_entity));
+    set_material_slot(invalid_level, mesh_entity, slot, fixture.first_material);
+    auto const composition = reusable->create("Unused Scene", capture_scene(invalid_level, mesh_entity));
     reopened.commit({.database = reusable});
     reopened.save(asset(composition));
     reusable = std::make_shared<assets::AssetDatabase>(*reopened.database());
     reusable->set_material_texture(fixture.first_material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
-    rejects([&] { reopened.commit({.database = reusable}); }, "An unused Composition protects the UV channel of its assigned Material.");
+    rejects([&] { reopened.commit({.database = reusable}); }, "An unused Scene protects the UV channel of its assigned Material.");
     auto const original = project.asset_store().find(fixture.first_material)->metadata.revision;
     auto const asset_write = assets::NativeAssetWrite{*reusable->find(fixture.first_material), original, {}};
     rejects([&] { project.write(std::span(&asset_write, 1)); },
-            "NativeProject must validate saved Composition dependencies before publishing a Material.");
+            "NativeProject must validate saved Scene dependencies before publishing a Material.");
     expect(project.asset_store().find(fixture.first_material)->metadata.revision == original && !reopened.dirty(),
-           "Rejecting a Composition dependency change preserves the saved asset, its revision, and the session.");
+           "Rejecting a Scene dependency change preserves the saved asset, its revision, and the session.");
 }
 } // namespace
 
@@ -653,7 +669,7 @@ TEST(SceneProjectAuthoringSession, SpecificSavesAndIdentity) {
 
 TEST(SceneProjectAuthoringSession, StartupLevelSelection) {
     tajs::test::TestDirectory temp;
-    startup_level_selection(temp.path());
+    startup_scene_selection(temp.path());
 }
 
 TEST(SceneProjectAuthoringSession, SharedSaveHistory) {
@@ -666,139 +682,70 @@ TEST(SceneProjectAuthoringSession, ScopedHistory) {
     Fixture                 fixture(scratch.path());
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const containing = session.open_level(session.project()->startup_level());
-    auto const source = session.add_level(create_default_level(), "Source", {}, {}, true);
-    auto const original = session.find_level(source)->document->record_at(0).name;
+    auto const containing = session.open_scene(session.project()->startup_scene());
+    auto const source = session.add_scene(create_default_scene(), "Source");
+    session.save(level(source));
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const original = session.find_scene(source)->document->record_at(0).name;
 
     rename_camera(session, source, "Source edit");
     rename_camera(session, containing, "Containing edit");
     ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
     EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents, std::vector{level(source)});
-    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, original);
-    EXPECT_EQ(session.find_level(containing)->document->record_at(0).name, "Containing edit");
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, original);
+    EXPECT_EQ(session.find_scene(containing)->document->record_at(0).name, "Containing edit");
     EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
     EXPECT_EQ(session.restore(HistoryDirection::Redo, level(source)).documents, std::vector{level(source)});
-    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
 
-    auto first = *session.find_level(source)->document;
-    auto second = *session.find_level(containing)->document;
+    auto first = *session.find_scene(source)->document;
+    auto second = *session.find_scene(containing)->document;
     set_entity_name(first, first.active_camera, "Grouped source edit");
     set_entity_name(second, second.active_camera, "Grouped containing edit");
-    session.commit({.level = source, .document = std::move(first), .additional_levels = {{containing, std::move(second)}}});
+    session.commit({.scene = source, .document = std::move(first), .additional_scenes = {{containing, std::move(second)}}});
     EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
     EXPECT_TRUE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
     EXPECT_EQ(session.restore(HistoryDirection::Undo).documents.size(), 2U);
-    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
-    EXPECT_EQ(session.find_level(containing)->document->record_at(0).name, "Containing edit");
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
+    EXPECT_EQ(session.find_scene(containing)->document->record_at(0).name, "Containing edit");
 
-    auto owned_scene = *session.find_level(source)->document;
+    auto owned_scene = *session.find_scene(source)->document;
     set_entity_name(owned_scene, owned_scene.active_camera, "Grouped source and asset");
     auto catalog = std::make_shared<assets::AssetDatabase>(*session.database());
     ASSERT_TRUE(catalog->set_material_parameter(fixture.first_material, "roughness", "0.29"));
-    session.commit({.level = source, .document = std::move(owned_scene), .database = std::move(catalog), .history_owner = level(source)});
+    session.commit({.scene = source, .document = std::move(owned_scene), .database = std::move(catalog), .history_owner = level(source)});
     roughness(session, fixture.first_material, "0.74");
     EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, level(source)));
     session.restore(HistoryDirection::Undo);
     ASSERT_TRUE(session.can_restore(HistoryDirection::Undo, level(source)));
     EXPECT_EQ(session.restore(HistoryDirection::Undo, level(source)).documents.size(), 2U);
-    EXPECT_EQ(session.find_level(source)->document->record_at(0).name, "Source edit");
-}
-
-TEST(SceneProjectAuthoringSession, UpgradeLegacyScenes) {
-    test::TestDirectory   scratch;
-    auto const            descriptor = scratch.path() / L"Campus.tproject";
-    assets::AssetDatabase database;
-    SceneDocument         lamp;
-    auto const            bulb = allocate_entity_id(lamp);
-    lamp.insert({.name = "Bulb", .position = {0, 2, 0}, .id = bulb});
-    lamp.set<LightComponent>(bulb, {.kind = LightKind::Point, .properties = {.intensity = 120}});
-    auto const source = database.create("Streetlamp", assets::CompositionAsset{std::move(lamp)});
-    auto       campus = create_default_level();
-    auto const first = place_composition_instance(campus, database, source, {5, 0, 0});
-    auto const second = place_composition_instance(campus, database, source, {-5, 0, 0});
-    auto const resolved = resolve_compositions(campus, database);
-    auto       edited = resolved.graph;
-    edited.patch<LightComponent>(first, [](auto& value) { value.properties.intensity = 75; });
-    ASSERT_TRUE(store_composition_edits(campus, resolved, edited));
-    auto const campus_id = assets::new_asset_id();
-    create_native_project(descriptor, "Campus", {.id = campus_id, .name = "Campus", .document = campus}, database);
-
-    NativeProject legacy(descriptor);
-    auto const    old_path = legacy.startup_level();
-    auto const    old_source = legacy.asset_store().find(source)->path;
-    auto const    old_contents = legacy.read_level(old_path).contents;
-    auto const    preview = legacy.upgrade_scenes(false);
-    ASSERT_EQ(preview.size(), 2U);
-    EXPECT_EQ(legacy.read_level(old_path).contents, old_contents);
-    EXPECT_TRUE(fs::exists(old_source));
-    auto const destination = fs::path(old_source).replace_extension(L".tscene");
-    {
-        std::ofstream collision(destination);
-        collision << "occupied";
-    }
-    EXPECT_THROW(legacy.upgrade_scenes(true), std::exception);
-    EXPECT_EQ(legacy.read_level(old_path).contents, old_contents);
-    EXPECT_TRUE(fs::exists(old_source));
-    fs::remove(destination);
-    ASSERT_EQ(legacy.upgrade_scenes(true).size(), 2U);
-    EXPECT_FALSE(fs::exists(old_path));
-    EXPECT_FALSE(fs::exists(old_source));
-    EXPECT_TRUE(legacy.upgrade_scenes(true).empty());
-    EXPECT_TRUE(legacy.descriptor().scene_format);
-    EXPECT_EQ(legacy.descriptor().startup_level, campus_id);
-    ASSERT_TRUE(is_native_scene(legacy.startup_level()));
-    ASSERT_TRUE(legacy.asset_store().find(source)->metadata.scene_document);
-
-    ProjectAuthoringSession session;
-    session.reset(std::make_unique<NativeProject>(descriptor));
-    ASSERT_EQ(session.open_level(session.project()->startup_level()), campus_id);
-    ASSERT_EQ(session.open_level(destination), source);
-    auto after = resolve_compositions(*session.find_level(campus_id)->document, *session.database()).graph;
-    EXPECT_FLOAT_EQ(after.get<LightComponent>(first).properties.intensity, 75);
-    EXPECT_FLOAT_EQ(after.get<LightComponent>(second).properties.intensity, 120);
-    EXPECT_FLOAT_EQ(after.record(first).position.x, 5);
-    EXPECT_FLOAT_EQ(after.record(second).position.x, -5);
-    auto const saved_host = session.project()->read_level(session.project()->startup_level()).contents;
-    auto       source_draft = *session.find_level(source)->document;
-    source_draft.patch<LightComponent>(bulb, [](auto& value) { value.properties.intensity = 160; });
-    session.commit({.level = source, .document = std::move(source_draft)});
-    ASSERT_TRUE(session.dirty(level(source)));
-    EXPECT_FALSE(session.dirty(level(campus_id)));
-    session.save(level(source));
-    EXPECT_EQ(session.project()->read_level(session.project()->startup_level()).contents, saved_host);
-    after = resolve_compositions(*session.find_level(campus_id)->document, *session.database()).graph;
-    EXPECT_FLOAT_EQ(after.get<LightComponent>(first).properties.intensity, 75);
-    EXPECT_FLOAT_EQ(after.get<LightComponent>(second).properties.intensity, 160);
-    session.set_startup_level(source);
-    EXPECT_EQ(NativeProject(descriptor).startup_level(), destination);
-    session.set_startup_level(campus_id);
-    EXPECT_EQ(NativeProject(descriptor).descriptor().startup_level, campus_id);
+    EXPECT_EQ(session.find_scene(source)->document->record_at(0).name, "Source edit");
 }
 
 TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {
     test::TestDirectory scratch;
     auto const          descriptor = scratch.path() / L"Campus.tproject";
-    create_native_scene_project(descriptor, "Campus");
+    create_native_project(descriptor, "Campus");
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(descriptor));
-    auto const campus = session.open_level(session.project()->startup_level());
+    auto const campus = session.open_scene(session.project()->startup_scene());
     ASSERT_TRUE(session.is_scene(campus));
     SceneDocument lamp;
     auto const    bulb = allocate_entity_id(lamp);
     lamp.insert({.name = "Bulb", .position = {0, 2, 0}, .id = bulb});
     lamp.set<LightComponent>(bulb, {.kind = LightKind::Point, .properties = {.intensity = 120}});
-    auto const source = session.add_level(std::move(lamp), "Streetlamp", scratch.path() / L"Content/Scenes/Streetlamp.tscene");
-    auto       campus_draft = *session.find_level(campus)->document;
-    auto const first = place_composition_instance(campus_draft, *session.database(), source, {5, 0, 0});
-    auto const second = place_composition_instance(campus_draft, *session.database(), source, {-5, 0, 0});
-    session.commit({.level = campus, .document = campus_draft});
+    auto const source = session.add_scene(std::move(lamp), "Streetlamp", scratch.path() / L"Content/Scenes/Streetlamp.tscene");
+    auto       campus_draft = *session.find_scene(campus)->document;
+    auto const first = place_scene_instance(campus_draft, *session.database(), source, {5, 0, 0});
+    auto const second = place_scene_instance(campus_draft, *session.database(), source, {-5, 0, 0});
+    session.commit({.scene = campus, .document = campus_draft});
     session.save(level(campus));
     EXPECT_FALSE(session.dirty(level(source)));
-    auto const host_path = session.project()->startup_level();
-    auto const host_bytes = session.project()->read_level(host_path).contents;
-    auto const projection = resolve_compositions(campus_draft, *session.database());
-    auto const first_member = std::ranges::find(projection.origins, first, &CompositionEntityOrigin::instance)->entity;
-    auto const second_member = std::ranges::find(projection.origins, second, &CompositionEntityOrigin::instance)->entity;
+    auto const host_path = session.project()->startup_scene();
+    auto const host_bytes = bytes(host_path);
+    auto const projection = resolve_scene_instances(campus_draft, *session.database());
+    auto const first_member = std::ranges::find(projection.origins, first, &SceneEntityOrigin::instance)->entity;
+    auto const second_member = std::ranges::find(projection.origins, second, &SceneEntityOrigin::instance)->entity;
     EXPECT_NE(first, first_member);
     EXPECT_NE(second, second_member);
 
@@ -806,22 +753,46 @@ TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {
     static_cast<EntityWorld&>(displayed) = projection.graph;
     auto preview = displayed;
     set_world_position(preview, first_member, {5, 3, 0});
-    auto source_draft = *session.find_level(source)->document;
+    auto source_draft = *session.find_scene(source)->document;
     ASSERT_TRUE(store_source_context_edits(source_draft, projection, displayed, preview, first, *session.database()));
-    session.commit({.level = source, .document = std::move(source_draft)});
-    EXPECT_FLOAT_EQ(session.find_level(source)->document->record(bulb).position.y, 3);
+    session.commit({.scene = source, .document = std::move(source_draft)});
+    EXPECT_FLOAT_EQ(session.find_scene(source)->document->record(bulb).position.y, 3);
     EXPECT_FALSE(session.dirty(level(campus)));
     ASSERT_FALSE(session.restore(HistoryDirection::Undo, level(source)).documents.empty());
-    EXPECT_FLOAT_EQ(session.find_level(source)->document->record(bulb).position.y, 2);
+    EXPECT_FLOAT_EQ(session.find_scene(source)->document->record(bulb).position.y, 2);
     ASSERT_FALSE(session.restore(HistoryDirection::Redo, level(source)).documents.empty());
     session.save(level(source));
-    EXPECT_EQ(session.project()->read_level(host_path).contents, host_bytes);
-    auto const             linked = resolve_compositions(*session.find_level(campus)->document, *session.database());
+    EXPECT_EQ(bytes(host_path), host_bytes);
+    auto const             linked = resolve_scene_instances(*session.find_scene(campus)->document, *session.database());
     EntityTransforms const transforms(linked.graph);
     EXPECT_FLOAT_EQ(transforms.position(*transforms.index(first_member)).x, 5);
     EXPECT_FLOAT_EQ(transforms.position(*transforms.index(second_member)).x, -5);
     EXPECT_FLOAT_EQ(transforms.position(*transforms.index(first_member)).y, 3);
     EXPECT_FLOAT_EQ(transforms.position(*transforms.index(second_member)).y, 3);
+}
+
+TEST(SceneProjectAuthoringSession, DraftInSecondaryContentRoot) {
+    tajs::test::TestDirectory temp;
+    auto const                project = temp.path() / L"Draft.tproject";
+    create_native_project(project, "Draft", ProjectContentLayout{.content_roots = {L"Game", L"Art"}});
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(project));
+    auto const  id = session.add_scene(create_default_scene(), "Lamp");
+    auto const* record = session.database()->find(id);
+    ASSERT_NE(record, nullptr);
+    ASSERT_EQ(record->kind(), assets::AssetKind::Scene);
+    EXPECT_EQ(session.find_scene(id)->document.get(), &record->get<assets::SceneAsset>()->graph);
+    auto const target = temp.path() / L"Art/Props/Lamp.tscene";
+    auto const reserved = session.add_scene({}, "Other", temp.path() / L"Art/Props/Other.tscene");
+    auto const original = session.find_scene(id)->path;
+    EXPECT_THROW(static_cast<void>(session.save_scene_as(id, session.find_scene(reserved)->path)), std::invalid_argument);
+    EXPECT_EQ(session.find_scene(id)->path, original);
+    EXPECT_EQ(session.save_scene_as(id, target), id);
+    EXPECT_EQ(session.find_scene(id)->path, target);
+    EXPECT_FALSE(fs::exists(session.find_scene(reserved)->path));
+    NativeProject reopened(project);
+    EXPECT_EQ(reopened.read_scene(target).id, id);
+    EXPECT_EQ(session.database()->find(id)->folder, reopened.asset_store().asset_folder(target.parent_path()));
 }
 
 TEST(SceneProjectAuthoringSession, FirstProjectSaveHistory) {
@@ -858,12 +829,12 @@ TEST(SceneProjectAuthoringSession, OutdoorAtmosphereUndoAndReopen) {
     Fixture                 fixture(scratch.path());
     ProjectAuthoringSession session;
     session.reset(std::make_unique<NativeProject>(fixture.project));
-    auto const id = session.open_level(session.project()->startup_level());
-    auto       document = *session.find_level(id)->document;
+    auto const id = session.open_scene(session.project()->startup_scene());
+    auto       document = *session.find_scene(id)->document;
     auto       assets = *session.database();
     auto const environment = create_entity(document, assets, EntityTemplate::Environment, {});
     document.active_environment = environment;
-    session.commit({.level = id, .document = document});
+    session.commit({.scene = id, .document = document});
 
     auto const original = document.get<Environment>(environment);
     ASSERT_TRUE(apply_property_edit(document, {environment, "environment.aerial_strength", "2.5"}));
@@ -874,14 +845,14 @@ TEST(SceneProjectAuthoringSession, OutdoorAtmosphereUndoAndReopen) {
     auto const authored = document.get<Environment>(environment);
     EXPECT_THROW(apply_property_edit(document, {environment, "environment.fog_height_falloff", "0 m"}), std::runtime_error);
     EXPECT_EQ(document.get<Environment>(environment), authored);
-    session.commit({.level = id, .document = std::move(document)});
+    session.commit({.scene = id, .document = std::move(document)});
     session.restore(HistoryDirection::Undo);
-    EXPECT_EQ(session.find_level(id)->document->get<Environment>(environment), original);
+    EXPECT_EQ(session.find_scene(id)->document->get<Environment>(environment), original);
     session.restore(HistoryDirection::Redo);
-    EXPECT_EQ(session.find_level(id)->document->get<Environment>(environment), authored);
+    EXPECT_EQ(session.find_scene(id)->document->get<Environment>(environment), authored);
     session.save(level(id));
 
     NativeProject reopened(fixture.project);
-    auto const    saved = reopened.read_level(reopened.startup_level());
-    EXPECT_EQ(saved.level.document.get<Environment>(environment), authored);
+    auto const    saved = reopened.read_scene(reopened.startup_scene());
+    EXPECT_EQ(saved.get<assets::SceneAsset>()->graph.get<Environment>(environment), authored);
 }

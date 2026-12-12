@@ -73,9 +73,9 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
                              capture_output=True, text=True, encoding="utf-8", timeout=50)
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
-level = project.parent / "Content" / "Levels" / "Main.tlevel"
+level = project.parent / "Content" / "Scenes" / "Main.tscene"
 initial = read(level)
-first = initial["graph"]["next_entity_id"]
+first = initial["payload"]["graph"]["next_entity_id"]
 shapes = ["box", "column", "plane", "sphere", "cylinder", "cone"]
 sphere = first + shapes.index("sphere")
 child = first + len(shapes)
@@ -96,12 +96,12 @@ steps += [f"click\toutliner.entity.{first}\tright", perform("outliner.context.ad
           "snapshot\tPrimitive creation and material slots"]
 execute("create-and-history", steps)
 authored = read(level)
-entities = {entity["id"]: entity for entity in authored["graph"]["entities"]}
-assert len(entities) == len(initial["graph"]["entities"]) + len(shapes) + 1, authored
+entities = {entity["id"]: entity for entity in authored["payload"]["graph"]["entities"]}
+assert len(entities) == len(initial["payload"]["graph"]["entities"]) + len(shapes) + 1, authored
 for index, shape in enumerate(shapes):
     entity = entities[first + index]
     assert entity["name"] == shape.title() and not entity.get("parent"), entity
-    assert "static_mesh" in entity["components"] and not entity.get("composition"), entity
+    assert "static_mesh" in entity["components"] and not entity.get("scene_instance"), entity
 assert entities[child]["parent"] == first and entities[child]["position"] == [0, 0, 0], entities[child]
 records = asset_records()
 assert not records, records
@@ -151,13 +151,13 @@ assert instance["kind"] == "material_instance" and instance["payload"]["parent"]
 assert math.isclose(instance["payload"]["overrides"]["roughness"], .18, abs_tol=1e-6), instance
 assert math.isclose(records[copy_material][1]["payload"]["parameters"]["roughness"], .64, abs_tol=1e-6)
 authored = read(level)
-entities = {entity["id"]: entity for entity in authored["graph"]["entities"]}
+entities = {entity["id"]: entity for entity in authored["payload"]["graph"]["entities"]}
 assert entities[sphere]["components"]["static_mesh"]["materials"]["surface"] == instance["id"], entities[sphere]
 assert all(not entities[first + index]["components"]["static_mesh"].get("materials")
            for index, shape in enumerate(shapes) if shape != "sphere"), entities
 print("PASS material authoring: edit the explicit copy, create and assign an instance, save each, and retain entity-only assignment.", flush=True)
 
-capsule = authored["graph"]["next_entity_id"]
+capsule = authored["payload"]["graph"]["next_entity_id"]
 second_sphere = capsule + 1
 execute("rename-and-reuse", [
     perform("command.126"), perform("content.asset_search", "set-value", "Project Finish"),
@@ -182,7 +182,7 @@ records = asset_records()
 assert len(records) == 3, records
 assert records[copy_material][1]["name"] == "Workshop Surface", records[copy_material]
 assert records[copy_mesh][1]["name"] == "Round Form", records[copy_mesh]
-entities = {entity["id"]: entity for entity in read(level)["graph"]["entities"]}
+entities = {entity["id"]: entity for entity in read(level)["payload"]["graph"]["entities"]}
 assert entities[second_sphere]["components"]["static_mesh"]["mesh"] == copy_mesh, entities[second_sphere]
 assert entities[second_sphere]["components"]["static_mesh"]["materials"]["surface"] == copy_material, entities[second_sphere]
 assert entities[capsule]["name"] == "Capsule" and entities[capsule]["position"][1] >= 1, entities[capsule]

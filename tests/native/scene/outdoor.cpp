@@ -114,7 +114,7 @@ AssetId pine_mesh(AssetDatabase& db) {
 }
 
 struct Hillside {
-    LevelDocument level = create_default_level({.position = {.25F, 1.64F, -11.F}, .pitch = .045F});
+    SceneDocument level = create_default_scene({.position = {.25F, 1.64F, -11.F}, .pitch = .045F});
     AssetDatabase db;
     EntityId      west = 0, east = 0, prop = 0;
     Hillside() {
@@ -176,14 +176,14 @@ struct Hillside {
             l.properties.intensity = 8;
             l.properties.color = {1, .61F, .23F};
         });
-        set_level_environment(level, db, {.strength = .35F, .texture = create_sky_asset(db, "Mountain daylight")});
+        set_scene_environment(level, db, {.strength = .35F, .texture = create_sky_asset(db, "Mountain daylight")});
         level.navigation = NavigationSettings{.bounds = {{-5, -1, -14}, {5, 9, 15}}};
         static_cast<void>(ensure_navigation(level, db));
     }
 };
 
 TEST(SceneOutdoor, NewRegionGridLeavesReusableSourceAndOtherPlacementsUntouched) {
-    auto          level = create_default_level();
+    auto          level = create_default_scene();
     AssetDatabase db;
     auto const    original = create_entity(level, db, EntityTemplate::Terrain, {});
     auto const    reusable = save_terrain_asset(level, db, original, "Reusable", {});
@@ -202,7 +202,7 @@ TEST(SceneOutdoor, NewRegionGridLeavesReusableSourceAndOtherPlacementsUntouched)
 }
 
 TEST(SceneOutdoor, PlacementStrokeKeepsSharedTerrainAssetAndOtherPlacement) {
-    auto          level = create_default_level();
+    auto          level = create_default_scene();
     AssetDatabase db;
     auto const    template_id = create_entity(level, db, EntityTemplate::Terrain, {});
     auto const    reusable = save_terrain_asset(level, db, template_id, "Reusable", {});
@@ -227,7 +227,7 @@ TEST(SceneOutdoor, PlacementStrokeKeepsSharedTerrainAssetAndOtherPlacement) {
 }
 
 TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
-    auto          level = create_default_level();
+    auto          level = create_default_scene();
     AssetDatabase db;
     auto const    first = create_entity(level, db, EntityTemplate::Terrain, {0, 2, 0});
     auto const    second = add_terrain_region(level, db, first, 1, 0);
@@ -265,7 +265,7 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
         EXPECT_EQ(left.paint->weights.at(a), right.paint->weights.at(b));
     }
     EXPECT_GT(left.paint->weights.at(32 * 65 + 64), 0);
-    auto const check = [&](LevelDocument const& doc, AssetDatabase const& catalog) {
+    auto const check = [&](SceneDocument const& doc, AssetDatabase const& catalog) {
         auto copy = doc;
         evaluate_terrain_anchors(copy, catalog);
         EntityTransforms transforms(copy);
@@ -277,12 +277,13 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     EXPECT_FLOAT_EQ(check(level, db), 3 + height);
     ProjectAuthoringSession session;
     session.reset({}, std::make_shared<AssetDatabase>(authored));
-    auto const scene = session.add_level(before_stroke, "Valley");
-    session.commit({.level = scene, .document = level, .database = std::make_shared<AssetDatabase>(db)});
+    auto const scene = session.add_scene(before_stroke, "Valley");
+    db.create_with_id(scene, "Valley", SceneAsset{before_stroke}, L"Scenes");
+    session.commit({.scene = scene, .document = level, .database = std::make_shared<AssetDatabase>(db)});
     session.restore(HistoryDirection::Undo);
-    EXPECT_FLOAT_EQ(check(*session.find_level(scene)->document, *session.database()), 3.F);
+    EXPECT_FLOAT_EQ(check(*session.find_scene(scene)->document, *session.database()), 3.F);
     session.restore(HistoryDirection::Redo);
-    EXPECT_FLOAT_EQ(check(*session.find_level(scene)->document, *session.database()), 3 + height);
+    EXPECT_FLOAT_EQ(check(*session.find_scene(scene)->document, *session.database()), 3 + height);
     auto const parent = level.get<ParentComponent>(first).entity;
     level.patch<TransformComponent>(parent, [](auto& pose) { pose.position.y += 4; });
     EXPECT_FLOAT_EQ(check(level, db), 7 + height);
@@ -318,7 +319,7 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
 
 TEST(SceneOutdoor, SignedRegionImportAndSharedCorner) {
     test::TestDirectory directory;
-    auto                level = create_default_level();
+    auto                level = create_default_scene();
     AssetDatabase       db;
     auto const          root = create_entity(level, db, EntityTemplate::Terrain, {});
     auto const          across = add_terrain_region(level, db, root, -1, -1);
@@ -367,20 +368,20 @@ TEST(SceneOutdoor, SignedRegionImportAndSharedCorner) {
 TEST(SceneOutdoor, PublishedCaveWalkAndReturn) {
     test::TestDirectory directory;
     auto const          file = std::filesystem::absolute(directory.path()) / "Hillside" / "Hillside.tproject";
-    create_native_scene_project(file, "Hillside");
+    create_native_project(file, "Hillside");
     Hillside sample;
     {
         ProjectAuthoringSession session;
         session.reset(std::make_unique<NativeProject>(file));
-        auto const startup = session.project()->descriptor().startup_level;
+        auto const startup = session.project()->descriptor().startup_scene;
         auto       catalog = std::make_shared<AssetDatabase>(*session.database());
         for (auto const& record : sample.db.records()) {
             catalog->create_with_id(record.id, record.name, *record.payload_data(), record.folder);
         }
-        session.commit({.level = startup, .document = sample.level, .database = std::move(catalog)});
+        session.commit({.scene = startup, .document = sample.level, .database = std::move(catalog)});
         session.save_all();
     }
-    auto  reopened = open_level(file);
+    auto  reopened = open_scene(file);
     auto& level = reopened.document;
     EXPECT_EQ(level.foliage, sample.level.foliage);
     EXPECT_GT(level.foliage.size(), 40U);

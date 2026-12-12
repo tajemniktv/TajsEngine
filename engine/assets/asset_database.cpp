@@ -282,9 +282,9 @@ void check_payload(AssetPayload const& payload) {
                 if (asset.encoded.empty()) {
                     throw std::invalid_argument("An environment texture needs HDR image data.");
                 }
-            } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-                if (asset.graph.composition_projection) {
-                    throw std::invalid_argument("Store Composition edits as source links and overrides before publishing an asset.");
+            } else if constexpr (std::is_same_v<T, SceneAsset>) {
+                if (asset.graph.scene_projection) {
+                    throw std::invalid_argument("Store Scene edits as source links and overrides before publishing an asset.");
                 }
                 static_cast<void>(scene::validate_graph(asset.graph));
             } else if constexpr (std::is_same_v<T, AnimationSetAsset>) {
@@ -345,25 +345,25 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
             }
         }
     }
-    if (auto const* composition = record.get<CompositionAsset>()) {
-        for (auto const& entity : composition->graph.records()) {
+    if (auto const* source = record.get<SceneAsset>()) {
+        for (auto const& entity : source->graph.records()) {
             if (entity.components.animation_player &&
                 require_input(entity.components.animation_player->source) != AssetKind::AnimationSet) {
-                throw std::invalid_argument("A Composition animation player needs an Animation Set asset.");
+                throw std::invalid_argument("A Scene animation player needs an Animation Set asset.");
             }
-            if (entity.composition && require_input(entity.composition->source) != AssetKind::Composition) {
-                throw std::invalid_argument("A linked Composition instance needs a Composition source asset.");
+            if (entity.composition && require_input(entity.composition->source) != AssetKind::Scene) {
+                throw std::invalid_argument("A linked instance needs a Scene source asset.");
             }
             if (auto const& mesh = entity.components.static_mesh; mesh.has_value()) {
                 if (!has_mesh_geometry(require_input(mesh->mesh))) {
-                    throw std::invalid_argument("A Composition mesh component needs a Static Mesh asset.");
+                    throw std::invalid_argument("A Scene mesh component needs a Static Mesh asset.");
                 }
                 if (!mesh->materials.empty()) {
                     auto const& slots = db.find(mesh->mesh)->get<StaticMeshAsset>()->slots;
                     for (auto const& material : mesh->materials) {
                         if (!is_material(require_input(material.material)) ||
                             !std::ranges::contains(slots, material.slot, &MaterialSlot::identifier)) {
-                            throw std::invalid_argument("A Composition needs valid named material slots.");
+                            throw std::invalid_argument("A Scene needs valid named material slots.");
                         }
                     }
                 }
@@ -382,11 +382,11 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
             }
             if (auto const& collider = entity.components.collider;
                 collider && collider->mesh && !has_mesh_geometry(require_input(collider->mesh))) {
-                throw std::invalid_argument("A Composition mesh collider needs a Static Mesh asset.");
+                throw std::invalid_argument("A Scene mesh collider needs a Static Mesh asset.");
             }
             if (auto const& environment = entity.components.environment;
                 environment && environment->texture && require_input(environment->texture) != AssetKind::EnvironmentTexture) {
-                throw std::invalid_argument("A Composition environment needs an Environment Texture asset.");
+                throw std::invalid_argument("A Scene environment needs an Environment Texture asset.");
             }
         }
     }
@@ -592,8 +592,8 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
-    constexpr std::array<std::string_view, 8U> names{"Static Mesh",         "Material",    "Material Instance", "Texture 2D",
-                                                     "Environment Texture", "Composition", "Animation Set",     "Terrain"};
+    constexpr std::array<std::string_view, 8U> names{"Static Mesh",         "Material", "Material Instance", "Texture 2D",
+                                                     "Environment Texture", "Scene",    "Animation Set",     "Terrain"};
     return names.at(static_cast<std::size_t>(kind));
 }
 
@@ -689,11 +689,8 @@ std::vector<AssetId> AssetRecord::dependencies() const {
     } else if (auto const* instance = get<MaterialInstanceAsset>()) {
         ids.push_back(instance->parent);
         textures(instance->overrides, instance->overridden);
-    } else if (auto const* composition = get<CompositionAsset>()) {
-        ids = scene::graph_asset_references(composition->graph);
-        for (auto const& placement : composition->graph.foliage) {
-            ids.push_back(placement.mesh);
-        }
+    } else if (auto const* source = get<SceneAsset>()) {
+        ids = scene::graph_asset_references(source->graph);
     } else if (auto const* animation = get<AnimationSetAsset>()) {
         ids = animation->materials;
     }

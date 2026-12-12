@@ -517,7 +517,7 @@ void draw_navigation(scene::NavigationSettings const& settings, std::span<XMFLOA
     }
 }
 
-void draw_component_guides(scene::LevelDocument const& document, scene::EntityId entity, scene::Camera const& view, XMFLOAT2 viewport,
+void draw_component_guides(scene::SceneDocument const& document, scene::EntityId entity, scene::Camera const& view, XMFLOAT2 viewport,
                            std::vector<renderer::OverlayTriangle>& triangles) {
     if (!entity || viewport.x <= 0.0F || viewport.y <= 0.0F) {
         return;

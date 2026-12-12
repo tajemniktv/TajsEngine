@@ -1,3 +1,5 @@
+#include "tests/native/scene/scene_fixture.h"
+#include "engine/scene/scene_instances.h"
 #include "tests/support/graphics.h"
 #include "engine/platform/image.h"
 #include "engine/assets/texture_product.h"
@@ -384,7 +386,8 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
             "Unchanged material instances should reuse their GPU resources.");
 
     const auto  first_entity = document.sections.front().id;
-    auto const* placement = imported.document.try_get<scene::StaticMeshComponent>(first_entity);
+    auto const  projection = scene::resolve_scene_instances(imported.document, imported.assets);
+    auto const* placement = projection.graph.try_get<scene::StaticMeshComponent>(first_entity);
     require(placement != nullptr, "The first evaluated surface must reference its authored placement.");
     const auto                    mesh = imported.assets.find(placement->mesh)->get<assets::StaticMeshAsset>();
     const auto&                   slot = mesh->slots.at(mesh->primitives.front().slot);
@@ -393,10 +396,12 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     painted.overrides.surface.roughness = .25f;
     painted.overridden.set(static_cast<unsigned>(assets::MaterialProperty::Roughness));
     const auto painted_id = imported.assets.create("Rough panel", painted);
-    scene::set_material_slot(imported.document, first_entity, slot.identifier(), painted_id);
-    const auto saved = scene::encode_native_level({assets::new_asset_id(), "Textured", 1, imported.document});
-    const auto reopened = scene::decode_native_level(saved);
-    auto       restored = scene::extract_render_world(reopened.document, imported.assets);
+    auto       edited = projection.graph;
+    scene::set_material_slot(edited, first_entity, slot.identifier(), painted_id);
+    require(scene::store_scene_edits(imported.document, projection, edited), "The painted slot must create an instance override.");
+    const auto saved = tajs::test::scene_bytes(assets::new_asset_id(), "Textured", imported.document);
+    const auto reopened = tajs::assets::decode_native_asset(saved, {});
+    auto       restored = scene::extract_render_world(reopened.get<tajs::assets::SceneAsset>()->graph, imported.assets);
     require(restored.sections.size() == 2 && restored.sections.front().id == document.sections.front().id &&
                 restored.sections[0].mesh == restored.sections[1].mesh && restored.sections.front().material.base_color_texture.image &&
                 restored.sections.front().material.roughness == 0.25f,

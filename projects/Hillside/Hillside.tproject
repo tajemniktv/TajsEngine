@@ -45,6 +45,8 @@
     "ao_intensity": 2.4000000953674316,
     "ao_method": "screen_space",
     "ao_radius_m": 1.149999976158142,
+    "camera_far_m": 250.0,
+    "camera_near_m": 0.05000000074505806,
     "descriptor_binding": "automatic",
     "diffuse_indirect": "environment",
     "exposure_ev": 0.0,
@@ -73,6 +75,6 @@
     "shadow_filter_scale": 1.0,
     "shadow_method": "hard"
   },
-  "schema_version": 3,
+  "schema_version": 4,
   "startup_scene": "839f97fc-285a-4c9c-bf8d-d1dc013c017a"
 }

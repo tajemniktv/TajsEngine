@@ -1,7 +1,7 @@
 # Taj's Engine
 
 TajsEngine is a personal Windows x64 engine and editor for real-time rendering experiments.
-Build a Level, inspect how the renderer produces an image, then capture the same scene
+Build a Scene, inspect how the renderer produces an image, then capture the same scene
 offscreen for comparison. The editor and command-line tools share one Direct3D 12 engine.
 
 The engine is in active development with no public release planned. Native project,
@@ -22,7 +22,9 @@ python tools/tajs.py build --preset development
 The first configure downloads pinned graphics packages. The renderer requires
 Shader Model 6.8. Run the executable with `--graphics-info` to check your adapter.
 
-## Try a Level
+## Try a Scene
+
+Older projects require the [one-time Scene upgrade](docs/DEVELOPMENT.md#upgrading-an-older-project).
 
 Launch without arguments to choose a project. To explore a small example,
 open the Cornell box from the [rendering fixture](tests/fixtures/rendering/README.md).
@@ -44,8 +46,8 @@ Closing a tab keeps its draft for the session. Reopen the document to continue
 editing. Editor preferences use **Apply**. Drag a panel tab to the left, right
 or bottom edge to dock it. Drag a detached document tab back to the document strip.
 
-To start without a Level, choose **Start in project overview** on the startup
-document in Content. The overview lists available Levels and recently opened
+To start without a Scene, choose **Start in project overview** on the startup
+document in Content. The overview lists available Scenes and recently opened
 documents from the current session. Select **Engine Content** for read-only
 primitives and defaults. Duplicate an item into the project to customize it.
 

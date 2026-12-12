@@ -26,8 +26,8 @@ struct VariableTick {
 };
 
 struct TickSystems {
-    using Fixed = std::function<void(scene::LevelDocument&, FixedTick const&)>;
-    using Variable = std::function<void(scene::LevelDocument const&, VariableTick const&)>;
+    using Fixed = std::function<void(scene::SceneDocument&, FixedTick const&)>;
+    using Variable = std::function<void(scene::SceneDocument const&, VariableTick const&)>;
     std::vector<Fixed>    fixed{};
     std::vector<Variable> variable{};
 };
@@ -36,11 +36,11 @@ struct TickSystems {
 // The simulation has a stable address for callbacks throughout its lifetime.
 class LevelSimulation {
 public:
-    explicit LevelSimulation(scene::LevelDocument level, TickSchedule schedule = {}, TickSystems systems = {});
+    explicit LevelSimulation(scene::SceneDocument level, TickSchedule schedule = {}, TickSystems systems = {});
     LevelSimulation(LevelSimulation const&) = delete;
     LevelSimulation& operator=(LevelSimulation const&) = delete;
 
-    [[nodiscard]] scene::LevelDocument const& level() const { return level_; }
+    [[nodiscard]] scene::SceneDocument const& level() const { return level_; }
 
     // Runs the sky clock, then fixed systems in order per step, then variable systems in order once per frame.
     // Excess fixed time carries forward. A system exception faults this simulation because writes may be partial.
@@ -56,7 +56,7 @@ private:
 
     void advance_sky(FixedTick const& tick);
 
-    scene::LevelDocument       level_;
+    scene::SceneDocument       level_;
     TickSchedule               schedule_;
     TickSystems                systems_;
     std::optional<SkyPlayback> sky_;

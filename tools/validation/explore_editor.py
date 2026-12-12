@@ -100,7 +100,7 @@ class Exploration:
         self.warp = ["--warp"] if warp else []
         self.driver = driver
         self.project = directory / "Project" / "Exploration.tproject"
-        self.level = self.project.parent / "Content" / "Levels" / "Main.tlevel"
+        self.level = self.project.parent / "Content" / "Scenes" / "Main.tscene"
         self.source = directory / (MODEL + ".obj")
         self.env = dict(os.environ, LOCALAPPDATA=str(directory / "Profile"))
         self.trace = directory / "trace.jsonl"
@@ -220,12 +220,12 @@ class Exploration:
             raise AssertionError(action)
 
     def imported(self):
-        records = [json.loads(path.read_bytes()) for path in self.project.parent.rglob("*.tasset")]
-        return one(records, lambda record: record["kind"] == "composition" and record["name"] == MODEL, "imported Composition")
+        records = [json.loads(path.read_bytes()) for path in (*self.project.parent.rglob("*.tasset"), *self.project.parent.rglob("*.tscene"))]
+        return one(records, lambda record: record["kind"] == "scene" and record["name"] == MODEL, "imported Composition")
 
     def saved_entity(self, record):
-        entities = json.loads(self.level.read_bytes())["graph"]["entities"]
-        return one(entities, lambda entity: entity.get("composition", {}).get("source") == record["id"], "saved model instance")
+        entities = json.loads(self.level.read_bytes())["payload"]["graph"]["entities"]
+        return one(entities, lambda entity: entity.get("scene_instance", {}).get("source") == record["id"], "saved model instance")
 
     def author(self, obs):
         getter = lambda id: self.widget(obs, id)

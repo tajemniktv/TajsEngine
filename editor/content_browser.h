@@ -20,8 +20,8 @@ struct ContentAssetPath {
     std::filesystem::path path;
 };
 
-enum class ContentEntryKind { Folder, Asset, Level, File };
-enum class ContentFilter { All, Meshes, Materials, Textures, Compositions, Levels, Terrain };
+enum class ContentEntryKind { Folder, Asset, Scene, File };
+enum class ContentFilter { All, Meshes, Materials, Textures, Scenes, Terrain };
 
 using ContentSelection = std::variant<scene::DocumentKey, std::filesystem::path>;
 
@@ -38,7 +38,7 @@ struct ContentEntry {
 class ContentBrowser {
 public:
     void set_project(std::vector<std::filesystem::path> mounts, std::vector<ContentAssetPath> assets, assets::AssetId startup);
-    void set_levels(std::span<scene::NativeLevelEntry const> levels);
+    void set_scenes(std::span<assets::NativeAssetEntry const> levels);
     void remap(std::filesystem::path const& source, std::filesystem::path const& destination);
     void reset_selection();
     void show_engine_content(bool show);
@@ -54,7 +54,7 @@ public:
     void set_thumbnail_width(float width);
     void reverse_sort();
 
-    [[nodiscard]] std::span<scene::NativeLevelEntry const> levels() const { return levels_; }
+    [[nodiscard]] std::span<assets::NativeAssetEntry const> scenes() const { return scenes_; }
     [[nodiscard]] std::span<std::filesystem::path const> mounts() const { return mounts_; }
     [[nodiscard]] std::filesystem::path const& folder() const { return folder_; }
     [[nodiscard]] std::filesystem::path const* mount_for(std::filesystem::path const& path) const;
@@ -89,7 +89,7 @@ private:
 
     std::vector<std::filesystem::path>                                            mounts_;
     std::vector<ContentAssetPath>                                                 asset_paths_;
-    std::vector<scene::NativeLevelEntry>                                          levels_;
+    std::vector<assets::NativeAssetEntry>                                         scenes_;
     assets::AssetId                                                               startup_{};
     std::filesystem::path                                                         folder_;
     std::vector<std::filesystem::path>                                            back_, forward_;

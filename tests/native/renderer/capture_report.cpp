@@ -62,7 +62,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     const std::filesystem::path output = temp.path();
     const auto                  report = capture::capture_batch(
         {
-            .input = test::lab_level("Fixture.tlevel"),
+            .input = test::lab_level("Fixture.tscene"),
             .capture_directory = output,
             .warp = test::use_warp(),
             .gpu_frustum_culling = false,

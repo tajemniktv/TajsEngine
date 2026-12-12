@@ -126,7 +126,7 @@ struct Workspace::State {
         bool            terrain = false;
     };
 
-    struct CompositionContext {
+    struct SceneInstanceContext {
         assets::AssetId source;
         scene::EntityId instance = 0;
         std::size_t     overrides = 0;
@@ -204,7 +204,7 @@ struct Workspace::State {
     [[nodiscard]] DocumentTab const* active_tab() const;
     [[nodiscard]] bool tab_dirty(DocumentTab const& tab) const;
     [[nodiscard]] assets::AssetId active_document(scene::DocumentKind kind) const;
-    [[nodiscard]] LevelDocumentViewState& level_view();
+    [[nodiscard]] SceneDocumentViewState& level_view();
     void update_title() const;
     void request(bool layout = true);
     void arrange_workspace();
@@ -241,7 +241,7 @@ struct Workspace::State {
     [[nodiscard]] std::wstring save_label() const;
     void build_header(Item& root);
     void build_document_tabs(Item& root);
-    void build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area);
+    void build_terrain_toolbar(Item& root, SceneDocumentViewState& level, Box area);
     void build_overview(Item& root, Box area);
     void build_viewport(Item& root);
     void build_camera_toolbar(Item& root, Box bounds);
@@ -352,7 +352,7 @@ struct Workspace::State {
     float                                                 overview_scroll = 0.F;
     ViewId                                                active_view = 0;
     bool                                                  detached_document = false;
-    LevelDocumentViewState                                empty_level_view;
+    SceneDocumentViewState                                empty_level_view;
     std::shared_ptr<assets::AssetDatabase const>          asset_catalog;
     [[nodiscard]] assets::AssetDatabase const& native_assets() const;
     struct TextureMetadata {
@@ -365,36 +365,31 @@ struct Workspace::State {
     std::unordered_map<ui::TextureId, assets::AssetId>                        thumbnail_assets;
     LiveAssetPreview                                                          live_asset_preview;
     std::function<bool(ui::InputEvent const&)>                                asset_document_input;
-    std::function<bool(ui::InputEvent const&, ui::Size)>                      asset_graph_input;
-    bool                                                                      asset_graph_drag = false;
     struct AssetPreviewDrag {
         ui::Point previous;
         bool      moved = false;
-        bool      selects = true;
-        bool      orbit = true;
     };
     std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> terrain_input;
 
-    std::optional<AssetPreviewDrag>                          asset_preview_drag;
-    std::function<std::optional<scene::EntityId>(ui::Point)> asset_document_pick;
-    std::function<AssetPreviewStatus(assets::AssetId)>       preview_lookup;
-    ui::TextureId                                            next_asset_thumbnail = 1ULL << 61;
-    std::optional<std::vector<scene::ProjectReference>>      project_references;
-    assets::AssetId                                          reference_asset{};
-    float                                                    reference_results_y = 0.F;
-    std::vector<OutlinerRow>                                 outliner;
-    std::unordered_map<scene::EntityId, scene::EntityId>     entity_parents;
-    std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
-    std::wstring                                             source_edit_name;
-    std::unordered_set<scene::EntityId>                      local_source_entities;
-    scene::MaterialVariantOptions                            material_variants;
-    std::shared_ptr<scene::EntityComponents const>           copied_values;
-    std::string                                              copied_component;
-    ContentBrowser                                           content;
-    bool                                                     content_action_available = false;
-    KeyBindings                                              keybindings;
-    ui::PointerDrag                                          content_drag;
-    std::filesystem::path                                    content_drop;
+    std::optional<AssetPreviewDrag>                           asset_preview_drag;
+    std::function<AssetPreviewStatus(assets::AssetId)>        preview_lookup;
+    ui::TextureId                                             next_asset_thumbnail = 1ULL << 61;
+    std::optional<std::vector<scene::ProjectReference>>       project_references;
+    assets::AssetId                                           reference_asset{};
+    float                                                     reference_results_y = 0.F;
+    std::vector<OutlinerRow>                                  outliner;
+    std::unordered_map<scene::EntityId, scene::EntityId>      entity_parents;
+    std::unordered_map<scene::EntityId, SceneInstanceContext> scene_instance_context;
+    std::wstring                                              source_edit_name;
+    std::unordered_set<scene::EntityId>                       local_source_entities;
+    scene::MaterialVariantOptions                             material_variants;
+    std::shared_ptr<scene::EntityComponents const>            copied_values;
+    std::string                                               copied_component;
+    ContentBrowser                                            content;
+    bool                                                      content_action_available = false;
+    KeyBindings                                               keybindings;
+    ui::PointerDrag                                           content_drag;
+    std::filesystem::path                                     content_drop;
 
     std::vector<std::size_t>                visible_objects, visible_logs;
     ui::CollectionView                      outliner_model, reference_model, log_model;

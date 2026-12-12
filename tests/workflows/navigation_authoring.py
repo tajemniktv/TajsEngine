@@ -30,7 +30,7 @@ def main():
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-navigation-ui-"))
     run.mkdir(parents=True, exist_ok=True)
     project = run / "Project" / "Navigation.tproject"
-    level = project.parent / "Content" / "Levels" / "Main.tlevel"
+    level = project.parent / "Content" / "Scenes" / "Main.tscene"
     env = dict(os.environ, LOCALAPPDATA=str(run / "profile-cli"))
     subprocess.run([args.exe, "--project", project, "--init-project", "Navigation workflow"], env=env, check=True, timeout=60)
 
@@ -60,17 +60,17 @@ def main():
         perform("viewport.mode"),perform("mode.select"),"assert-missing\tviewport.navigation.settings",
         perform("status.save"), perform("command.101.menu"),
     ])
-    saved = json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"]
+    saved = json.loads(level.read_text(encoding="utf-8"))["payload"]["settings"]["navigation"]
     assert saved["cell_m"] == 0.5 and saved["bounds"]["min"] == [-2, -1, -2], saved
     assert len(saved["exclusions"]) == 1, saved
     assert saved["bake"]["column_starts"] and "source_key" in saved["bake"], saved
     data = json.loads(level.read_text(encoding="utf-8"))
-    box = next(entity["id"] for entity in data["graph"]["entities"] if entity["name"] == "Box")
+    box = next(entity["id"] for entity in data["payload"]["graph"]["entities"] if entity["name"] == "Box")
     execute("reopen", [perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
                        perform("navigation.setting.x"), "assert\tmodal.asset_value\tvalue\t-2 2", perform("modal.cancel"),
                        perform(f"outliner.entity.{box}"), perform("details.field.1", "set-value", "1.5"),
                        "assert\tviewport.navigation.status\tlabel\tBake out of date", *walk(), "wait\t200", *walk()])
-    assert json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"] == saved
+    assert json.loads(level.read_text(encoding="utf-8"))["payload"]["settings"]["navigation"] == saved
     print(f"Navigation UI workflow passed; artifacts: {run}", flush=True)
 
 

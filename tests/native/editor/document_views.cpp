@@ -71,7 +71,7 @@ TEST(EditorDocumentViews, Contracts) {
     using scene::DocumentKind;
     retained_history_coverage();
     editor::DocumentViews registry;
-    DocumentKey const     level{DocumentKind::Level, assets::new_asset_id()};
+    DocumentKey const     level{DocumentKind::Scene, assets::new_asset_id()};
     DocumentKey const     material{DocumentKind::Asset, assets::new_asset_id()};
     DocumentKey const     settings{DocumentKind::ProjectSettings, assets::new_asset_id()};
     auto const            level_view = registry.open(level);

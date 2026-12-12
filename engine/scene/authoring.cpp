@@ -1,5 +1,5 @@
 #include "engine/scene/authoring.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 
 #include "engine/scene/components.h"
 #include "engine/scene/document_validation.h"
@@ -510,7 +510,7 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
     return document.insert(std::move(entity));
 }
 
-EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
+EntityId create_entity(SceneDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
     if (kind == EntityTemplate::Environment && document.active_environment) {
         throw std::invalid_argument("This Scene already has an environment. Edit its Environment component or remove it first.");
     }
@@ -522,7 +522,7 @@ EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database,
 }
 
 EntityId duplicate_entity(EntityWorld& document, EntityId const root) {
-    if (document.composition_projection || root >= first_composition_entity_id) {
+    if (document.scene_projection || root >= first_inherited_entity_id) {
         throw std::invalid_argument("Duplicate an authored entity. Edit Source or Detach before duplicating an inherited entity.");
     }
     if (!document.contains(root)) {
@@ -604,32 +604,14 @@ EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& databas
         }
         return place_mesh(document, id, record->name, position);
     }
-    if (record->kind() == assets::AssetKind::Composition) {
-        return place_composition_instance(document, database, id, position);
+    if (record->kind() == assets::AssetKind::Scene) {
+        return place_scene_instance(document, database, id, position);
     }
-    throw std::invalid_argument("Select a Static Mesh or Composition to place.");
+    throw std::invalid_argument("Select a Static Mesh or Scene to place.");
 }
 
-EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
-    auto       staged = document;
-    auto const entity = place_asset(static_cast<EntityWorld&>(staged), database, id, position);
-    if (staged.active_environment == 0 && staged.has<CompositionInstance>(entity)) {
-        // Resolve this new instance separately: editor transactions may already
-        // be projections, and should not expand unrelated inherited roots twice.
-        EntityWorld isolated;
-        auto        root = staged.record(entity);
-        root.parent = 0;
-        isolated.insert(std::move(root));
-        auto const resolved = resolve_compositions(isolated, database);
-        for (auto const member : resolved.graph.entities()) {
-            if (resolved.graph.has<Environment>(member)) {
-                staged.active_environment = member;
-                break;
-            }
-        }
-    }
-    document = std::move(staged);
-    return entity;
+EntityId place_asset(SceneDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
+    return place_asset(static_cast<EntityWorld&>(document), database, id, position);
 }
 
 bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
@@ -670,7 +652,7 @@ bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatab
     return true;
 }
 
-void set_level_environment(LevelDocument& document, assets::AssetDatabase const& database, Environment environment) {
+void set_scene_environment(SceneDocument& document, assets::AssetDatabase const& database, Environment environment) {
     validate_environment(environment);
     if (environment.texture) {
         if (auto const* record = database.find(environment.texture);
@@ -689,17 +671,14 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
     }
 }
 
-void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityWorld graph) {
+void replace_scene_graph(assets::AssetDatabase& database, assets::AssetId id, EntityWorld graph) {
     auto const* record = database.find(id);
-    if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
-        throw std::invalid_argument("Select a Composition.");
+    if (record == nullptr || record->kind() != assets::AssetKind::Scene) {
+        throw std::invalid_argument("Select a Scene.");
     }
-    auto next = *record->get<assets::CompositionAsset>();
+    auto next = *record->get<assets::SceneAsset>();
     static_cast<EntityWorld&>(next.graph) = std::move(graph);
-    if (!record->scene_document) {
-        select_graph_environment(next.graph);
-    }
-    validate_authored_level(next.graph, database);
+    validate_authored_scene(next.graph, database);
     database.replace(id, std::move(next));
 }
 
@@ -707,8 +686,8 @@ bool asset_edit_requires_graph(AssetEdit const& edit) {
     using enum AssetOperation;
     switch (edit.operation) {
         case Create:
-            return edit.kind == assets::AssetKind::Composition;
-        case UpdateComposition:
+            return edit.kind == assets::AssetKind::Scene;
+        case UpdateSceneFromSelection:
         case CreateSlotInstance:
         case AssignMaterial:
             return true;
@@ -721,12 +700,12 @@ AssetEditResult apply_asset_edit(EntityWorld& document, assets::AssetDatabase& d
     using enum AssetOperation;
     switch (edit.operation) {
         case Create:
-            if (edit.kind == assets::AssetKind::Composition) {
-                return {.selected = database.create(edit.value.value_or(""), capture_composition(document, edit.entity), L"Compositions")};
+            if (edit.kind == assets::AssetKind::Scene) {
+                return {.selected = database.create(edit.value.value_or(""), capture_scene(document, edit.entity), L"Scenes")};
             }
             break;
-        case UpdateComposition: {
-            replace_composition_graph(database, edit.asset, capture_subgraph(document, edit.entity));
+        case UpdateSceneFromSelection: {
+            replace_scene_graph(database, edit.asset, capture_subgraph(document, edit.entity));
             return {.selected = edit.asset};
         }
         case CreateSlotInstance:
@@ -948,7 +927,7 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             result.affects_world = true;
             break;
         }
-        case UpdateComposition:
+        case UpdateSceneFromSelection:
         case CreateSlotInstance:
         case AssignMaterial:
             throw std::invalid_argument("This asset edit requires an entity graph.");

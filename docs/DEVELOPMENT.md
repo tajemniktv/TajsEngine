@@ -79,14 +79,14 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 ```
 
 - **Project data** — List entities before creating a graphics device. Open a specific
-  `.tlevel` to distinguish a startup selection problem from a Level loading failure.
+  `.tscene` to distinguish a startup selection problem from a Scene loading failure.
 - **Device or driver** — Compare the hardware and WARP capability reports. Add
   `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
   Graphics Tools if the debug layer is unavailable. WARP can be much slower.
 - **Editor** — Check Output Log (**Ctrl+L**) for subsystem messages. Use the Gallery
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.
-  Reproduce with the same Level, camera, size and settings before comparing captures.
+  Reproduce with the same Scene, camera, size and settings before comparing captures.
 
 ## Capture and compare
 
@@ -95,7 +95,7 @@ so local Lab edits cannot change the input. The following commands use `$exe` fr
 [Choose a build](#choose-a-build).
 
 ```powershell
-$level = '.\tests\fixtures\rendering\Content\Levels\Cornell.tlevel'
+$level = '.\tests\fixtures\rendering\Content\Levels\Cornell.tscene'
 & $exe --open $level --size 320x180 --capture-dir .codex/temp/docs-capture --capture-report .codex/temp/docs-capture/report.json
 ```
 
@@ -112,3 +112,19 @@ Pass `--scale-scene` for the optional culling comparison. Use
 `python tools/tajs.py benchmark lab --help` for sampling and trial controls.
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
+
+## Upgrading an older project
+
+Close the editor and make a backup before upgrading a project from schemas 1–3.
+Use the descriptor path for both commands. The preview checks the catalog,
+linked instances and destination paths without publishing changes.
+
+```powershell
+$exe = '.\cmake-build-clang-development\TajsEngine.exe'
+& $exe --project .\Example\Example.tproject --preview-scene-upgrade
+& $exe --project .\Example\Example.tproject --upgrade-scenes
+```
+
+The upgrade preserves Scene UUIDs and source provenance. It publishes the
+converted `.tscene` files and descriptor together. Resolve reported path
+collisions before retrying. Running the upgrade on schema 4 makes no changes.

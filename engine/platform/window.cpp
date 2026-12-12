@@ -27,12 +27,11 @@ namespace tajs::platform {
 namespace {
 std::filesystem::path pick_file(HWND owner, bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename);
 constexpr auto class_name = L"TajsEngineEditor";
-constexpr auto native_level_filter = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
 constexpr auto native_scene_filter = L"TajsEngine Scene (*.tscene)\0*.tscene\0";
 constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
-constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tscene;*.tlevel;*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0"
+constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tscene;*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0"
                              L"TajsEngine projects\0*.tproject\0"
-                             L"TajsEngine Scenes\0*.tscene;*.tlevel\0"
+                             L"TajsEngine Scenes\0*.tscene\0"
                              L"Models (*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt)\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0";
 constexpr auto capture_filter = L"PNG image (*.png)\0*.png\0";
 constexpr auto heightmap_filter =
@@ -443,9 +442,8 @@ std::filesystem::path Window::select_exr_destination(std::wstring const& filenam
 
 void Window::wait_for_events(DWORD const timeout) { wait_for_window_messages(timeout); }
 
-std::filesystem::path Window::select_level_destination(std::wstring const& filename) const {
-    bool const scene = CompareStringOrdinal(std::filesystem::path(filename).extension().c_str(), -1, L".tscene", -1, TRUE) == CSTR_EQUAL;
-    return file_dialog(true, scene ? native_scene_filter : native_level_filter, scene ? L"tscene" : L"tlevel", filename);
+std::filesystem::path Window::select_scene_destination(std::wstring const& filename) const {
+    return file_dialog(true, native_scene_filter, L"tscene", filename);
 }
 
 std::filesystem::path Window::select_project_destination(std::wstring const& filename) const {

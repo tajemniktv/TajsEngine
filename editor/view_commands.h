@@ -23,7 +23,7 @@ struct Event {
 enum class AssetAction {
     Import,
     Create,
-    CreateLevel,
+    CreateScene,
     Duplicate,
     Rename,
     Move,
@@ -48,11 +48,11 @@ enum class AssetAction {
     ViewFromCamera,
     AlignCameraToView,
     AssignMesh,
-    UpdateComposition,
+    UpdateSceneFromSelection,
     EditSourceInContext,
     ExitSourceContext,
-    RevertCompositionOverrides,
-    DetachComposition,
+    RevertSceneOverrides,
+    DetachSceneInstance,
     SetEntityProperty,
     TerrainAnchor,
     AddTerrainRegion,
@@ -88,10 +88,10 @@ enum class AssetAction {
     BrowseDuplicate,
     BrowseDelete,
     BrowseMove,
-    RelocateLevel,
-    DuplicateLevel,
-    SetStartupLevel,
-    DeleteLevel
+    RelocateScene,
+    DuplicateScene,
+    SetStartupScene,
+    DeleteScene
 };
 
 struct AssetEvent {

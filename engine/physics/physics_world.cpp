@@ -1,7 +1,7 @@
 #include "engine/physics/physics_world.h"
 
 #include "engine/assets/asset_database.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/world_cells.h"
 
 #include <Jolt/Jolt.h>
@@ -163,7 +163,7 @@ struct PhysicsWorld::Impl {
         XMFLOAT3              velocity{};
     };
     assets::AssetDatabase                                         database;
-    scene::ResolvedCompositionGraph                               resolved;
+    scene::ResolvedSceneGraph                                     resolved;
     scene::WorldCellIndex                                         cells;
     std::size_t                                                   budget;
     std::size_t                                                   resident_bytes = 0;
@@ -183,8 +183,8 @@ struct PhysicsWorld::Impl {
     std::vector<Ref<Constraint>>                                  constraints;
     std::vector<Character>                                        characters;
 
-    Impl(scene::LevelDocument const& level, assets::AssetDatabase const& db, std::size_t cell_budget)
-        : database(db), resolved(scene::resolve_compositions(level, database)), budget(cell_budget) {
+    Impl(scene::SceneDocument const& level, assets::AssetDatabase const& db, std::size_t cell_budget)
+        : database(db), resolved(scene::resolve_scene_instances(level, database)), budget(cell_budget) {
         scene::evaluate_terrain_anchors(resolved.graph, database);
         cells = scene::index_world_cells(resolved.graph, database);
         system.Init(65536, 0, 65536, 10240, layers, broad_filter, pair_filter);
@@ -278,7 +278,7 @@ struct PhysicsWorld::Impl {
     }
 };
 
-PhysicsWorld::PhysicsWorld(scene::LevelDocument const& level, assets::AssetDatabase const& database, XMFLOAT3 focus, std::size_t budget) {
+PhysicsWorld::PhysicsWorld(scene::SceneDocument const& level, assets::AssetDatabase const& database, XMFLOAT3 focus, std::size_t budget) {
     initialize();
     impl_ = std::make_unique<Impl>(level, database, budget);
     update_streaming(focus);

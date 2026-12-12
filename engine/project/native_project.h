@@ -2,43 +2,27 @@
 
 #include "engine/assets/native_asset_store.h"
 #include "engine/project/native_document_write.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/document.h"
 #include "engine/scene/render_settings.h"
 
 #include <memory>
 #include <span>
-#include <utility>
 
 namespace tajs::scene {
-inline constexpr auto native_levels_path = L"Content/Levels";
-
 struct ProjectContentLayout {
     std::vector<std::filesystem::path> content_roots{L"Content"};
-    std::filesystem::path              levels_root;
 };
 
 struct NativeProjectDescriptor {
     assets::AssetId       id;
     std::string           name;
-    assets::AssetId       startup_level;
+    assets::AssetId       startup_scene;
     ProjectRenderSettings render_settings;
     ProjectContentLayout  layout;
-    bool                  scene_format = false;
 };
 
-struct NativeLevelEntry {
-    NativeLevelMetadata   metadata;
-    std::filesystem::path path;
-};
-
-struct NativeLevelSnapshot {
-    NativeLevel           level;
-    std::filesystem::path path;
-    std::string           contents;
-};
-
-struct OpenedLevel {
-    LevelDocument         document;
+struct OpenedScene {
+    SceneDocument         document;
     assets::AssetDatabase assets;
     RenderSettings        render_settings{};
 };
@@ -49,50 +33,40 @@ struct SceneUpgrade {
 };
 
 bool is_native_project(std::filesystem::path const& path);
-bool is_native_level(std::filesystem::path const& path);
 bool is_native_scene(std::filesystem::path const& path);
-std::optional<std::filesystem::path> find_native_project(std::filesystem::path const& level);
+std::optional<std::filesystem::path> find_native_project(std::filesystem::path const& scene);
 
 class NativeProject {
 public:
     explicit NativeProject(std::filesystem::path const& descriptor_path);
 
+    static std::unique_ptr<NativeProject> create(std::filesystem::path const& destination, std::string name,
+                                                 assets::AssetDatabase const& database, assets::AssetId startup,
+                                                 ProjectContentLayout layout = {}, ProjectRenderSettings settings = {},
+                                                 std::span<assets::NativeAssetWrite const> paths = {});
+
     [[nodiscard]] NativeProjectDescriptor const& descriptor() const { return descriptor_; }
     [[nodiscard]] std::filesystem::path const& path() const { return path_; }
-    [[nodiscard]] std::filesystem::path levels_directory() const;
     [[nodiscard]] std::vector<std::filesystem::path> content_mounts() const;
     [[nodiscard]] std::filesystem::path checked_content_path(std::filesystem::path const& path) const;
-    [[nodiscard]] std::filesystem::path checked_level_path(std::filesystem::path const& path) const;
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
 
-    [[nodiscard]] std::vector<NativeLevelEntry> levels() const;
-    [[nodiscard]] std::optional<std::filesystem::path> find_startup_level() const;
-    [[nodiscard]] std::filesystem::path startup_level() const;
+    [[nodiscard]] std::vector<assets::NativeAssetEntry> scenes() const;
+    [[nodiscard]] std::optional<std::filesystem::path> find_startup_scene() const;
+    [[nodiscard]] std::filesystem::path startup_scene() const;
     [[nodiscard]] RenderSettings effective_render_settings() const;
     [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
-    [[nodiscard]] NativeLevelSnapshot read_level(std::filesystem::path const& source) const;
+    [[nodiscard]] assets::AssetRecord read_scene(std::filesystem::path const& path) const;
     [[nodiscard]] bool same_descriptor(NativeProject const& other) const { return descriptor_contents_ == other.descriptor_contents_; }
     [[nodiscard]] std::vector<assets::AssetId> changed_assets(NativeProject const& other) const;
-    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
-                                 std::span<NativeLevelSnapshot const* const> opened_levels = {});
-    project::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,
-                                             NativeLevelSnapshot const* expected = nullptr) const;
+
+    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
     void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
                std::span<assets::NativeAssetDelete const> deletions = {});
-    void set_startup_level(assets::AssetId id);
-    void delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement = {});
-    std::vector<SceneUpgrade> upgrade_scenes(bool publish);
+    void set_startup_scene(assets::AssetId id);
+    void delete_scene(assets::NativeAssetDelete const& deletion, assets::AssetId replacement = {});
 
 private:
-    friend class ProjectAuthoringSession;
-    friend void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout);
-    friend void create_native_scene_project(std::filesystem::path const& destination, std::string name);
-    friend void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
-                                      assets::AssetDatabase const& database);
-
-    friend OpenedLevel open_level(std::filesystem::path const& source);
-
-    struct DocumentBatch;
     struct OpenDescriptor {
         std::filesystem::path   path;
         NativeProjectDescriptor descriptor;
@@ -101,14 +75,8 @@ private:
 
     explicit NativeProject(OpenDescriptor opened);
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
-    static std::pair<std::unique_ptr<NativeProject>, NativeLevelSnapshot> create(std::filesystem::path const& destination, std::string name,
-                                                                                 NativeLevel level, assets::AssetDatabase const& database,
-                                                                                 ProjectContentLayout layout, bool scene_format = false);
-    [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
-    [[nodiscard]] std::vector<NativeLevelEntry> legacy_levels_locked() const;
-    [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;
-    void validate_documents(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                            assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup, bool require_startup) const;
+    [[nodiscard]] project::NativeDocumentWrite startup_write(assets::AssetId startup) const;
+    void validate_scenes(std::span<assets::AssetRecord const> records, std::span<assets::NativeAssetDelete const> deletions) const;
 
     std::filesystem::path    path_;
     assets::NativeAssetStore assets_;
@@ -117,8 +85,8 @@ private:
 };
 
 void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout = {});
-void create_native_scene_project(std::filesystem::path const& destination, std::string name);
-void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
-                           assets::AssetDatabase const& database);
-OpenedLevel open_level(std::filesystem::path const& source);
+void create_native_project(std::filesystem::path const& destination, std::string name, assets::AssetDatabase const& database,
+                           assets::AssetId startup);
+OpenedScene open_scene(std::filesystem::path const& source);
+std::vector<SceneUpgrade> upgrade_scenes(std::filesystem::path const& descriptor_path, bool publish);
 } // namespace tajs::scene

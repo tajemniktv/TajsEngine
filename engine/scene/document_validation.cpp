@@ -1,5 +1,5 @@
 #include "engine/scene/document_validation.h"
-#include "engine/scene/composition.h"
+#include "engine/scene/scene_instances.h"
 #include "engine/scene/world_cells.h"
 
 #include <algorithm>
@@ -190,8 +190,8 @@ void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDataba
             throw std::invalid_argument("An animation player references a nonexistent clip.");
         }
     }
-    if (entity.composition && !is_kind(database, entity.composition->source, assets::AssetKind::Composition)) {
-        throw std::invalid_argument("A linked Composition requires a Composition source asset.");
+    if (entity.composition && !is_kind(database, entity.composition->source, assets::AssetKind::Scene)) {
+        throw std::invalid_argument("A linked Scene requires a Scene source asset.");
     }
     if (auto const& environment = entity.components.environment;
         environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
@@ -232,9 +232,9 @@ void validate_entity_asset_types(EntityWorld const& world, EntityId entity, asse
             throw std::invalid_argument("An Animation Node needs a valid source index and matching morph weight count.");
         }
     }
-    if (auto const* instance = world.try_get<CompositionInstance>(entity);
-        instance && !is_kind(database, instance->source, assets::AssetKind::Composition)) {
-        throw std::invalid_argument("A linked Composition requires a Composition source asset.");
+    if (auto const* instance = world.try_get<LinkedSceneInstance>(entity);
+        instance && !is_kind(database, instance->source, assets::AssetKind::Scene)) {
+        throw std::invalid_argument("A linked Scene requires a Scene source asset.");
     }
     if (auto const* environment = world.try_get<Environment>(entity);
         environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
@@ -248,16 +248,16 @@ void validate_entity_asset_types(EntityWorld const& world, EntityId entity, asse
 }
 
 void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase const& database) {
-    auto const resolved = resolve_compositions(graph, database);
+    auto const resolved = resolve_scene_instances(graph, database);
     static_cast<void>(validate_graph(resolved.graph));
     validate_graph_assets(resolved.graph, database);
 }
 
-void validate_authored_level(LevelDocument const& level, assets::AssetDatabase const& database) {
-    validate_level_foliage(level);
+void validate_authored_scene(SceneDocument const& level, assets::AssetDatabase const& database) {
+    validate_scene_foliage(level);
     auto resolved = level;
-    static_cast<EntityWorld&>(resolved) = resolve_compositions(level, database).graph;
-    static_cast<void>(validate_level(resolved));
+    static_cast<EntityWorld&>(resolved) = resolve_scene_instances(level, database).graph;
+    static_cast<void>(validate_scene(resolved));
     validate_graph_assets(resolved, database, level.foliage);
 }
 
@@ -289,7 +289,7 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
         }
         case assets::AssetKind::Texture2D:
             return before.texture_compression() != after.texture_compression();
-        case assets::AssetKind::Composition:
+        case assets::AssetKind::Scene:
         case assets::AssetKind::AnimationSet:
             return true;
         case assets::AssetKind::EnvironmentTexture:
@@ -310,7 +310,7 @@ bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
     return true;
 }
 
-bool same_render_inputs(LevelDocument const& first, LevelDocument const& second) {
+bool same_render_inputs(SceneDocument const& first, SceneDocument const& second) {
     return first.active_camera == second.active_camera && first.active_environment == second.active_environment &&
            first.active_sun == second.active_sun && first.foliage == second.foliage &&
            same_render_inputs(static_cast<EntityWorld const&>(first), second);

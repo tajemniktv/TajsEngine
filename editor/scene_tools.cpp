@@ -291,7 +291,7 @@ std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph,
 }
 
 namespace {
-std::unordered_set<scene::EntityId> camera_transform_chain(scene::LevelDocument const& authored, scene::EntityId camera) {
+std::unordered_set<scene::EntityId> camera_transform_chain(scene::SceneDocument const& authored, scene::EntityId camera) {
     std::unordered_set<scene::EntityId> chain;
     if (!authored.has<scene::CameraComponent>(camera)) {
         return chain;
@@ -304,7 +304,7 @@ std::unordered_set<scene::EntityId> camera_transform_chain(scene::LevelDocument 
     return chain;
 }
 
-void hide_viewport_entity(scene::LevelDocument& preview, scene::EntityId id, bool retain_camera_transform, bool clock_binds_sun) {
+void hide_viewport_entity(scene::SceneDocument& preview, scene::EntityId id, bool retain_camera_transform, bool clock_binds_sun) {
     if (id == preview.active_camera) {
         preview.active_camera = 0;
     }
@@ -330,7 +330,7 @@ void hide_viewport_entity(scene::LevelDocument& preview, scene::EntityId id, boo
 }
 } // namespace
 
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
+ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
                              scene::EntityId preview_camera) {
     ViewportScene result{.preview = {}, .hidden = hidden_graph_entities(authored, hidden)};
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {

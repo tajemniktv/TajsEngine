@@ -14,6 +14,7 @@
 #include "engine/platform/native_file_transaction.h"
 #include "engine/assets/material_edit.h"
 #include "engine/entity_graph/native_graph.h"
+#include "engine/entity_graph/native_graph_json.h"
 
 #include <algorithm>
 #include <fstream>
@@ -33,8 +34,8 @@ constexpr auto fbx_importer = "fbx";
 constexpr auto pbrt_importer = "pbrt";
 constexpr auto blend_importer = "blend";
 constexpr auto image_importer = "image";
-// Existing imports use this opaque subobject key to resolve the composition's asset ID.
-constexpr auto composition_source_key = "prefab";
+// Existing imports use this opaque subobject key to resolve the Scene's asset ID.
+constexpr auto scene_source_key = "prefab";
 
 std::string path_text(fs::path const& path) {
     auto const text = path.generic_u8string();
@@ -46,6 +47,10 @@ std::string hash_text(std::string_view const text) {
 }
 
 std::string graph_fingerprint(scene::EntityWorld const& graph) { return hash_text(scene::encode_native_graph(graph)); }
+
+std::string scene_fingerprint(scene::SceneDocument const& document) {
+    return hash_text(scene::encode_native_graph(document) + scene::native_graph_json::encode_scene_settings(document).dump());
+}
 
 scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId first, scene::EntityId* active_environment = nullptr) {
     std::unordered_map<scene::EntityId, scene::EntityId> ids;
@@ -142,19 +147,21 @@ AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::str
     auto const& folder = run.destination_folder ? *run.destination_folder : default_folder;
     if (!run.occupied_names_initialized) {
         for (auto const& entry : database.records()) {
-            run.occupied_names.insert(entry.folder / native_asset_filename(entry.name));
+            run.occupied_names.insert(entry.folder / native_asset_filename(entry.name, entry.kind()).stem());
         }
         run.occupied_names_initialized = true;
     }
     name = clean_import_name(std::move(name));
     std::string candidate = name;
-    auto const  collision = [&](fs::path const& filename) { return run.occupied_names.contains(folder / filename); };
-    auto&       next_suffix = run.next_name_suffix[folder / native_asset_filename(name)];
+    auto const  kind = std::holds_alternative<SceneAsset>(payload) ? AssetKind::Scene : AssetKind::StaticMesh;
+    // The catalog shares display names across all asset kinds in the same folder.
+    auto const name_path = [&](std::string_view value) { return folder / native_asset_filename(value, kind).stem(); };
+    auto&      next_suffix = run.next_name_suffix[name_path(name)];
     next_suffix = std::max(next_suffix, 2U);
-    while (collision(native_asset_filename(candidate))) {
+    while (run.occupied_names.contains(name_path(candidate))) {
         candidate = name + " " + std::to_string(next_suffix++);
     }
-    auto const path = folder / native_asset_filename(candidate);
+    auto const path = name_path(candidate);
     auto const result =
         database.create(std::move(candidate), std::move(payload), folder, run.source, std::move(key), std::move(provenance));
     run.occupied_names.insert(path);
@@ -362,8 +369,8 @@ AssetId import_model_animation(AssetDatabase& staged, ModelSource const& model, 
     return store(staged, run, "animation:set", utf8_stem(run.source) + " Animations", L"Animations", std::move(animation), run.refresh);
 }
 
-CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes,
-                                        std::vector<AssetId> const& environments, AssetId const animation) {
+SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes,
+                             std::vector<AssetId> const& environments, AssetId const animation) {
     scene::EntityWorld  definition;
     scene::EntityRecord root;
     root.name = clean_import_name(utf8_stem(input));
@@ -461,23 +468,22 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
     return imported;
 }
 
-AssetId import_model_composition(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
+AssetId import_model_scene(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
     auto const environments = import_model_environments(staged, gltf, run);
     auto const animation = import_model_animation(staged, gltf, run);
-    auto       incoming = build_gltf_composition(input, gltf, meshes, environments, animation);
-    if (auto const* previous = staged.find(run.source, composition_source_key); reimport && previous) {
-        auto const* current = previous->get<CompositionAsset>();
+    auto       incoming = build_model_scene(input, gltf, meshes, environments, animation);
+    if (auto const* previous = staged.find(run.source, scene_source_key); reimport && previous) {
+        auto const* current = previous->get<SceneAsset>();
         if (!current || !same_imported_hierarchy(current->graph, incoming.graph)) {
-            throw std::invalid_argument(
-                "Reimport changed the Composition hierarchy. Use native import and explicitly Preserve or Replace it.");
+            throw std::invalid_argument("Reimport changed the Scene hierarchy. Use native import and explicitly Preserve or Replace it.");
         }
         incoming = *current;
     }
-    auto const result = store(staged, run, composition_source_key, utf8_stem(input), L"Compositions", std::move(incoming), reimport);
+    auto const result = store(staged, run, scene_source_key, utf8_stem(input), L"Scenes", std::move(incoming), reimport);
     staged.validate();
     database = std::move(staged);
     return result;
@@ -487,8 +493,8 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const&
     return import_model_assets(database, input, gltf, reimport);
 }
 
-AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
-    return import_model_composition(database, input, gltf, reimport);
+AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
+    return import_model_scene(database, input, gltf, reimport);
 }
 
 namespace {
@@ -604,7 +610,7 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
 }
 
 std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
-    std::unordered_set<std::string> objects{composition_source_key};
+    std::unordered_set<std::string> objects{scene_source_key};
     if (gltf.animation) {
         objects.insert("animation:set");
     }
@@ -650,7 +656,7 @@ bool is_model_source(fs::path const& path) {
 
 std::optional<AssetKind> native_import_source_kind(fs::path const& path) {
     if (is_model_source(path)) {
-        return AssetKind::StaticMesh;
+        return AssetKind::Scene;
     }
     auto const extension = path.extension().wstring();
     auto const matches = [&](wchar_t const* value) { return _wcsicmp(extension.c_str(), value) == 0; };
@@ -775,7 +781,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     }
     if (selected != nullptr) {
         auto const selected_is_gltf = selected->kind() == AssetKind::StaticMesh || selected->kind() == AssetKind::Material ||
-                                      selected->kind() == AssetKind::Composition || selected->kind() == AssetKind::AnimationSet ||
+                                      selected->kind() == AssetKind::Scene || selected->kind() == AssetKind::AnimationSet ||
                                       selected->source_key.starts_with("texture:") || selected->source_key.starts_with("environment:");
         if (selected_is_gltf != (gltf != nullptr)) {
             throw std::invalid_argument("The new source must use the original importer.");
@@ -864,7 +870,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                           : std::unordered_set<std::string>{
                                 std::holds_alternative<Texture2DAsset>(std::get<AssetPayload>(source.payload)) ? "texture" : "environment"};
     if (options.relink && std::ranges::none_of(database.records(), [&](AssetRecord const& record) {
-            return members(record) && record.source_key != composition_source_key && keys.contains(record.source_key);
+            return members(record) && record.source_key != scene_source_key && keys.contains(record.source_key);
         })) {
         throw std::invalid_argument("The relink source has no matching objects in this import group.");
     }
@@ -891,12 +897,12 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         auto const meshes = import_gltf_meshes(staged, *gltf, run);
         auto const environments = import_model_environments(staged, *gltf, run);
         auto const animation = import_model_animation(staged, *gltf, run);
-        auto       incoming = build_gltf_composition(source.path, *gltf, meshes, environments, animation);
+        auto       incoming = build_model_scene(source.path, *gltf, meshes, environments, animation);
         auto const incoming_hash = graph_fingerprint(incoming.graph);
-        if (auto const* record = staged.find(effective, composition_source_key)) {
-            auto const* current = record->get<CompositionAsset>();
+        if (auto const* record = staged.find(effective, scene_source_key)) {
+            auto const* current = record->get<SceneAsset>();
             if (current == nullptr) {
-                throw std::runtime_error("The model import group has an invalid Composition.");
+                throw std::runtime_error("The model import group has an invalid Scene.");
             }
             auto next = *run.provenance;
             next.imported_graph = record->import_provenance ? record->import_provenance->imported_graph : std::string{};
@@ -913,8 +919,8 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                 static_cast<scene::EntityWorld&>(incoming.graph) =
                     remap_graph_ids(std::move(incoming.graph), current->graph.next_entity_id, &incoming.graph.active_environment);
                 result.replace_hierarchy = ImportHierarchyReplacement{.asset = record->id,
-                                                                      .composition = std::move(incoming),
-                                                                      .expected_graph = current_hash,
+                                                                      .scene = std::move(incoming),
+                                                                      .expected_document = scene_fingerprint(current->graph),
                                                                       .expected_source = source.fingerprint};
                 result.diagnostics.push_back(
                     "Imported hierarchy changed. Preserve keeps existing entities; Replace assigns new entity IDs and leaves old instance overrides dormant.");
@@ -923,8 +929,8 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                 staged.set_import_source(result.asset, effective, std::move(next));
             }
         } else {
-            result.asset = store(staged, run, composition_source_key, utf8_stem(source.path), L"Compositions", std::move(incoming), false,
-                                 incoming_hash);
+            result.asset =
+                store(staged, run, scene_source_key, utf8_stem(source.path), L"Scenes", std::move(incoming), false, incoming_hash);
         }
     } else {
         result.asset = import_image_source(staged, std::get<AssetPayload>(std::move(source.payload)), run);
@@ -945,17 +951,17 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
 void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacement replacement) {
     auto const* record = database.find(replacement.asset);
     if (record == nullptr || !record->import_provenance.has_value()) {
-        throw std::invalid_argument("The imported Composition is unavailable.");
+        throw std::invalid_argument("The imported Scene is unavailable.");
     }
-    auto const* composition = record->get<CompositionAsset>();
-    if (composition == nullptr || graph_fingerprint(composition->graph) != replacement.expected_graph ||
+    auto const* source_scene = record->get<SceneAsset>();
+    if (source_scene == nullptr || scene_fingerprint(source_scene->graph) != replacement.expected_document ||
         record->import_provenance->fingerprint != replacement.expected_source) {
-        throw std::invalid_argument("The Composition changed after the replacement was prepared.");
+        throw std::invalid_argument("The Scene changed after the replacement was prepared.");
     }
     auto staged = database;
     auto provenance = *record->import_provenance;
-    provenance.imported_graph = graph_fingerprint(replacement.composition.graph);
-    staged.replace(replacement.asset, std::move(replacement.composition));
+    provenance.imported_graph = graph_fingerprint(replacement.scene.graph);
+    staged.replace(replacement.asset, std::move(replacement.scene));
     staged.set_import_source(replacement.asset, record->source, std::move(provenance));
     database = std::move(staged);
 }

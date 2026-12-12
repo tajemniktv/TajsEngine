@@ -1,7 +1,56 @@
 #include "engine/entity_graph/native_graph_json.h"
 
 #include <algorithm>
+#include <cmath>
+#include <unordered_set>
 #include <utility>
+
+namespace tajs::scene {
+void validate_active_components(SceneDocument const& document) {
+    // Linked occurrence IDs need a catalog to resolve. A projected graph can
+    // validate them immediately, as can local components in any authored Scene.
+    bool const defer_linked = !document.scene_projection && document.registry().count<LinkedSceneInstance>() != 0;
+    auto const deferred = [&](EntityId id) { return defer_linked && id >= first_inherited_entity_id; };
+    if (document.active_camera && !deferred(document.active_camera) && !document.has<CameraComponent>(document.active_camera)) {
+        throw std::invalid_argument("The active camera entity needs a camera component.");
+    }
+    if (document.active_environment && !deferred(document.active_environment) && !document.has<Environment>(document.active_environment)) {
+        throw std::invalid_argument("The active environment entity needs an environment component.");
+    }
+    if (document.active_sun && !deferred(document.active_sun)) {
+        auto const* light = document.try_get<LightComponent>(document.active_sun);
+        if (!light || light->kind != LightKind::Directional) {
+            throw std::invalid_argument("The active sun entity needs a directional light component.");
+        }
+    }
+}
+
+void validate_scene_foliage(SceneDocument const& document) {
+    if (document.foliage.size() > maximum_scene_foliage) {
+        throw std::invalid_argument("The Scene has too many terrain foliage instances.");
+    }
+    std::unordered_set<EntityId> identities;
+    for (auto const& instance : document.foliage) {
+        if (!instance.id || instance.id >= document.next_entity_id || document.contains(instance.id) ||
+            !identities.insert(instance.id).second || !document.contains(instance.terrain) ||
+            !geometry_component(document, instance.terrain) || !instance.mesh || !std::isfinite(instance.x_m) ||
+            !std::isfinite(instance.z_m) || !std::isfinite(instance.yaw) || !(instance.scale >= .1F && instance.scale <= 10.F)) {
+            throw std::invalid_argument("A foliage instance needs a reserved identity, placed terrain, mesh, and finite pose.");
+        }
+    }
+}
+
+std::vector<assets::AssetId> graph_asset_references(SceneDocument const& document) {
+    auto ids = graph_asset_references(static_cast<EntityWorld const&>(document));
+    for (auto const& instance : document.foliage) {
+        ids.push_back(instance.mesh);
+    }
+    std::ranges::sort(ids);
+    auto const duplicates = std::ranges::unique(ids);
+    ids.erase(duplicates.begin(), duplicates.end());
+    return ids;
+}
+} // namespace tajs::scene
 
 namespace tajs::scene::native_graph_json {
 namespace {
@@ -9,7 +58,7 @@ using namespace document_json;
 
 void require_foliage_array(Json const& placements) {
     require_array(placements);
-    if (placements.size() > maximum_level_foliage) {
+    if (placements.size() > maximum_scene_foliage) {
         throw std::invalid_argument("The Scene has too many terrain foliage instances.");
     }
 }

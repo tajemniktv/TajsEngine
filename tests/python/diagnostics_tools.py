@@ -137,7 +137,7 @@ class DiagnosticsToolsTest(unittest.TestCase):
         project = self.root / "project"
         bulk = project / "Bulk"
         bulk.mkdir(parents=True)
-        (project / "scene.tlevel").write_text("{}")
+        (project / "scene.tscene").write_text("{}")
         payload = bulk / ("a" * 64 + ".bin")
         payload.write_bytes(b"first")
         before = TOOLS.bundle_identity(exe, project=project)
@@ -261,7 +261,7 @@ class DiagnosticsToolsTest(unittest.TestCase):
                         self.fail("Owned detached descendant did not terminate")
 
     def test_planning_is_interleaved_and_does_not_execute(self):
-        config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--open", "{repo}/Cornell.tlevel"]}]}
+        config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--open", "{repo}/Cornell.tscene"]}]}
         result = RUNNER.workload_plan(config, {"before": self.root / "absent-before.exe", "after": self.root / "absent-after.exe"},
                                       self.root, self.root / "uncreated", 2)
         self.assertEqual([run["variant"] for run in result], ["before", "after", "after", "before"])
@@ -269,7 +269,7 @@ class DiagnosticsToolsTest(unittest.TestCase):
         self.assertIn("--diagnostics-session", result[0]["command"])
 
     def test_malformed_workload_json_is_an_input_error(self):
-        workload = {"name": "cornell", "arguments": ["--open", "{lab}/Cornell.tlevel"]}
+        workload = {"name": "cornell", "arguments": ["--open", "{lab}/Cornell.tscene"]}
         configs = [None, [], "invalid", 7, {}, {"schema_version": True, "workloads": [workload]}]
         entries = [None, [], "invalid", 7, {}, {"name": "cornell"}]
         for field, value in (("warmup_scene_frames", {}), ("warmup_scene_frames", 1.5),
@@ -304,12 +304,12 @@ class DiagnosticsToolsTest(unittest.TestCase):
             RUNNER.workload_plan(config, {"before": self.root / "absent.exe"}, self.root, self.root / "out", 1)
 
     def test_workload_context_and_external_lab(self):
-        config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--open", "{lab}/Cornell.tlevel"],
+        config = {"schema_version": 1, "workloads": [{"name": "cornell", "arguments": ["--open", "{lab}/Cornell.tscene"],
                   "cache_state": "retained", "phase": "startup"}]}
         result = RUNNER.workload_plan(config, {"before": self.root / "absent.exe"}, self.root, self.root / "out", 1,
                                       background="none declared", lab=self.root / "external-lab")
         command = result[0]["command"]
-        self.assertIn(str(self.root / "external-lab") + "/Cornell.tlevel", command)
+        self.assertIn(str(self.root / "external-lab") + "/Cornell.tscene", command)
         self.assertIn("background=none declared", command)
         self.assertIn("cache_state=retained", command)
         self.assertIn("phase=startup", command)
