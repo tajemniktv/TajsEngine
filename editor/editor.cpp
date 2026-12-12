@@ -241,12 +241,9 @@ public:
                 // Apply scripted actions through the normal editor event loop before advancing.
                 continue;
             }
-            // A paced present can carry both pending UI and a ready scene frame.
-            bool const prioritize_ui = preferences_.frame_limit == 0U && main_window().dirty;
-            auto       work = input.extent.client.cx > 0 && input.extent.client.cy > 0
-                                  ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
-                                                                  main_window().viewport_waits_for_ui)
-                                  : ViewportWork{};
+            auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
+                            ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera)
+                            : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
@@ -357,6 +354,8 @@ private:
 
     struct LevelRuntime {
         LevelViewport                                         viewport;
+        Clock::time_point                                     last_scene_start{};
+        double                                                scene_seconds = 0.0;
         LevelTransformGesture                                 gesture;
         std::optional<Bounds>                                 selection_bounds;
         std::optional<XMFLOAT4X4>                             selection_world;
@@ -580,6 +579,9 @@ private:
             if (views_.active(view.host) == view.id) {
                 inactive_views_.erase(view.id);
                 continue;
+            }
+            if (auto level = level_runtimes_.find(view.id); level != level_runtimes_.end()) {
+                level->second.last_scene_start = {};
             }
             auto const inactive = inactive_views_.try_emplace(view.id, now).first;
             if (now - inactive->second < grace) {
@@ -1034,16 +1036,16 @@ private:
         if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
                 host.last_present = {};
-                host.present_seconds = 0.0;
             }
-            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending || viewport_capture_ ? 4ms
-                                    : work.live_updates                                                           ? 16ms
-                                    : background_work                                                             ? 32ms
-                                    : project_.session().settings().diagnostics.enabled                           ? 200ms
-                                                                                                                  : 1000ms;
+            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 1ms
+                                    : viewport_capture_                                      ? 4ms
+                                    : work.live_updates                                      ? 16ms
+                                    : background_work                                        ? 32ms
+                                    : project_.session().settings().diagnostics.enabled      ? 200ms
+                                                                                             : 1000ms;
             auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
             TAJS_PROFILE_WAIT("Editor idle event wait");
-            platform::Window::wait_for_events(static_cast<DWORD>(delay.count()));
+            timer.wait_until(start + delay);
             return nullptr;
         }
         if (!resize_surface(host, client)) {
@@ -1093,7 +1095,10 @@ private:
         return true;
     }
 
-    static void update_pipeline_status(EditorWindow& host, ViewportWork const& work) {
+    void update_pipeline_status(EditorWindow& host, ViewportWork const& work) {
+        if (!work.pending) {
+            level_runtime().last_scene_start = {};
+        }
         host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed);
         host.dirty |= host.workspace.consume_present_dirty();
     }
@@ -1156,9 +1161,20 @@ private:
                     view->id, std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
                                           static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
             }
-            host.scene_renderer_id = level_runtime().viewport.diagnostics_id();
+            auto& runtime = level_runtime();
+            // Count fresh scenes only. Keep the last reading across finite
+            // accumulation pauses without including idle time in the next sample.
+            if (work.render) {
+                if (runtime.last_scene_start != Clock::time_point{}) {
+                    auto const interval = std::chrono::duration<double>(start - runtime.last_scene_start).count();
+                    runtime.scene_seconds = runtime.scene_seconds > 0.0 ? std::lerp(runtime.scene_seconds, interval, 0.15) : interval;
+                }
+                runtime.last_scene_start = start;
+            }
+            host.workspace.set_frame_interval(runtime.scene_seconds);
+            host.scene_renderer_id = runtime.viewport.diagnostics_id();
             record_level_frame(extent.viewport, work, images);
-            host.scene_image_id = level_runtime().viewport.scene_image_id();
+            host.scene_image_id = runtime.viewport.scene_image_id();
             if (preview) {
                 preview->set_diagnostic_context(host.diagnostic_context);
                 preview->record(images);
@@ -1403,9 +1419,8 @@ private:
             auto* const preview = prepare_asset_document(host->workspace, host->host, dpi);
 
             host->dirty |= preview && preview->wants_frame();
-            auto&      level = level_runtime().viewport;
-            bool const prioritize_ui = preferences_.frame_limit == 0U && host->dirty;
-            auto       work = level.plan(graphics_, viewport, input.moving_camera, prioritize_ui, host->viewport_waits_for_ui);
+            auto& level = level_runtime().viewport;
+            auto  work = level.plan(graphics_, viewport, input.moving_camera);
             update_pipeline_status(*host, work);
             host->viewport_pending = work.pending;
             host->set_frame_limit(preferences_.frame_limit);

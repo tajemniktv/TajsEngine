@@ -12,7 +12,7 @@ struct ViewportWork {
     bool                          refresh_overlay = false;
     bool                          waiting_for_submission = false;
     renderer::PipelinePreparation pipelines;
-    // Actual scene or overlay demand, including work yielding this presentation to UI.
+    // Keep the event loop awake for detached views with pending work.
     bool pending = false;
     bool live_updates = false;
 };
@@ -67,7 +67,7 @@ public:
         return renderer_ && renderer_->frame_plan().effective.temporal_antialiasing && renderer_->temporal_pending();
     }
 
-    [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving, bool ui_pending, bool waiting_for_ui);
+    [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving);
     void resize(SIZE viewport);
     void record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
                 std::span<renderer::OverlayTriangle const> overlay);

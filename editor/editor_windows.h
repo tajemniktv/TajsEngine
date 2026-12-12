@@ -54,9 +54,7 @@ public:
     std::uint64_t                     submission = 0;
     Clock::time_point                 next_frame{}, last_present{};
     HANDLE                            ready_event = nullptr;
-    double                            present_seconds = 0.0;
     bool                              viewport_pending = false;
-    bool                              viewport_waits_for_ui = false;
     bool                              dirty = true;
     bool                              closing = false;
     std::optional<DockPanel>          panel;

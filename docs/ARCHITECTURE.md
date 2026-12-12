@@ -405,8 +405,10 @@ to the current sample and resetting history when that mapping changes.
 can share immutable geometry and textures. Each view needs its own targets
 and accumulation history because cameras, sizes and sample counts can differ.
 
-A UI-only redraw can reuse the completed scene image. Advancing scene history
-on every UI repaint would make convergence depend on unrelated window activity.
+Visible composable views keep rendering after temporal and probe convergence.
+Finite path views stop at their sample budget until an edit or camera change
+requires another frame. UI-only redraws reuse the completed image and do not
+count toward the viewport's frame rate or advance scene history.
 After resize the host must query the replacement preview. Retain resources
 referenced by already submitted work until the graphics fence completes,
 even if the view closes or the caller abandons an export.

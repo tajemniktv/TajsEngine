@@ -932,9 +932,9 @@ void Workspace::State::build_viewport(Item& root) {
     // Keep the mode switch and scrollable palette reachable in short detached views.
     bool const  compact_palette = (sculpt || nav) && v.height < 270.F;
     bool const  hud = diagnostics_hud && !compact_palette;
-    bool const  show_cpu = hud && !timing.empty();
+    bool const  show_frame = hud && !timing.empty();
     bool const  show_gpu = hud && diagnostics_gpu && gpu_timings && !gpu_timing.empty();
-    float const performance_height = show_cpu && show_gpu ? 43.F : show_cpu || show_gpu ? 26.F : 0.F;
+    float const performance_height = show_frame && show_gpu ? 43.F : show_frame || show_gpu ? 26.F : 0.F;
     float const left = v.x + inset;
     float const top_row = v.y + inset;
     float const right = v.right() - inset;
@@ -1038,14 +1038,14 @@ void Workspace::State::build_viewport(Item& root) {
             region(root, "viewport.metrics", Role::Group,
                    {.x = right - performance_width, .y = performance_top, .width = performance_width, .height = performance_height},
                    L"Viewport performance", viewport_overlay);
-        if (show_cpu) {
+        if (show_frame) {
             label(performance, "viewport.timing", {10.F, 0.F, performance_width - 18.F, show_gpu ? 24.F : performance_height}, timing, live,
                   true);
-            tooltips["viewport.timing"] = L"CPU cadence between host Present returns.";
+            tooltips["viewport.timing"] = L"Smoothed time between scene frames, excluding UI-only and generated frames.";
         }
         if (show_gpu) {
             label(performance, "viewport.gpu_timing",
-                  {10.F, show_cpu ? 22.F : 0.F, performance_width - 18.F, show_cpu ? 18.F : performance_height}, gpu_timing);
+                  {10.F, show_frame ? 22.F : 0.F, performance_width - 18.F, show_frame ? 18.F : performance_height}, gpu_timing);
         }
     }
 
@@ -2024,9 +2024,9 @@ void Workspace::set_system_load(platform::SystemLoad value) {
     s.request(false);
 }
 
-void Workspace::set_presentation_rate(double fps) {
+void Workspace::set_frame_interval(double seconds) {
     auto& s = *state_;
-    auto  rate = fps > 0.0 ? std::format(L"Host CPU {:.0f}/s", fps) : std::wstring{};
+    auto  rate = seconds > 0.0 ? std::format(L"FPS {:.0f}  ·  {:.2f} ms", 1.0 / seconds, seconds * 1000.0) : std::wstring{};
     if (rate != s.timing) {
         bool const rows_changed = rate.empty() != s.timing.empty();
         s.timing = std::move(rate);

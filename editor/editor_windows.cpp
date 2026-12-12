@@ -97,8 +97,7 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         frame.begin = diagnostics::now();
         return frame;
     };
-    auto composition = make_summary(diagnostics::FrameKind::Composition);
-    workspace.set_presentation_rate(present_seconds > 0.0 ? 1.0 / present_seconds : 0.0);
+    auto        composition = make_summary(diagnostics::FrameKind::Composition);
     auto const& draw = workspace.draw_list();
     auto        thumbnail_context = diagnostic_context;
     thumbnail_context.view_id = 0;
@@ -241,7 +240,6 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
     auto const now = Clock::now();
     if (last_present != Clock::time_point{}) {
         auto const seconds = std::chrono::duration<double>(now - last_present).count();
-        present_seconds = present_seconds > 0.0 ? std::lerp(present_seconds, seconds, 0.15) : seconds;
         diagnostics::counter("Host CPU present-return interval", seconds * 1000.0, "ms", diagnostics::Category::Present, host);
     }
     last_present = now;
@@ -249,7 +247,6 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         auto const period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / static_cast<double>(frame_limit_)));
         next_frame = start + period;
     }
-    viewport_waits_for_ui = !rendered_scene && extent.viewport.cx > 0 && extent.viewport.cy > 0;
     ready_event = nullptr;
     workspace.consume_present_dirty();
     dirty = false;

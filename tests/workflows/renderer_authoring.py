@@ -186,11 +186,17 @@ snapshots = execute("probe-temporal-settle", [
     "wait-state\ttemporal_pending\teq\t0",
     "assert-state\tscene_frames\tgt\t$refinement_start_frames",
     "assert-state\tpath_samples\teq\t0",
-    *popup_reuse("Settled probes and TAA"),
-    "wait\t500",
-    "assert-state\tscene_frames\teq\t$settled_frames",
+    "remember\tsettled_frames\tscene_frames",
+    "snapshot\tSettled probes and TAA before popup",
+    perform("command.608"),
+    "assert\tmenu.viewport\trole\tmenu",
+    "wait-state\tscene_frames\tgt\t$settled_frames",
+    "snapshot\tSettled probes and TAA with popup",
+    "key\tEscape",
+    "remember\tlive_frames\tscene_frames",
+    "wait-state\tscene_frames\tgt\t$live_frames",
 ])
 started = snapshots["Probe refinement started"]
 assert started["probes_pending"] > 0 and started["temporal_pending"] and started["scene_frames"] > 0, started
 assert viewport_bounds(snapshots["Settled probes and TAA before popup"]) == viewport_bounds(snapshots["Settled probes and TAA with popup"])
-print("PASS refinement: bounded probe updates and temporal phases complete, then the static viewport stops recording scene frames.", flush=True)
+print("PASS refinement: bounded probe updates and temporal phases complete, then the viewport keeps rendering with and without a popup.", flush=True)

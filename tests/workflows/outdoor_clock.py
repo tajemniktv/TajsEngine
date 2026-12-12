@@ -158,8 +158,8 @@ def main():
         *active, perform(day_field, "set-value", "2100-12-31"), perform(field, "set-value", "23.99"),
         perform(clock + "playing"), *at_end, *save, "assert\tdocument.tab.1\tlabel\tMain",
         "wait\t300", "remember\tstopped_frames\tscene_frames", "wait\t500",
-        test_state("scene_frames", "eq", "$stopped_frames"),
-        "snapshot\tPlayback stopped scheduling frames at the calendar endpoint",
+        test_state("scene_frames", "gt", "$stopped_frames", True), test_state(editor_clock, "eq", 86400),
+        "snapshot\tPlayback stopped at the calendar endpoint while the viewport stayed live",
     ])
     start = saved_clock()
     assert start["date"] == 21001231 and abs(start["hours"] - 23.99) < .00001 and start["playing"], start

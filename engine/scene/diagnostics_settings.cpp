@@ -105,7 +105,7 @@ std::array const schema{
         "external_tools", "External tool integration",
         "Allows explicit user capture/export actions to open configured external tools; tools are never launched implicitly.",
         Group::Tools),
-    field<&Settings::show_hud>("show_hud", "Viewport diagnostics HUD", "Shows CPU host cadence and completed scene GPU intervals.",
+    field<&Settings::show_hud>("show_hud", "Viewport diagnostics HUD", "Shows scene FPS, frame time and completed GPU stage timings.",
                                Group::Display),
     field<&Settings::graph_window_ms>("graph_window_ms", "Graph window",
                                       "Visible timeline window; collection continues while the analysis view is frozen.", Group::Display,

@@ -104,12 +104,12 @@ def main():
     perform("details.animation.pause")
     add("wait-state", "animations_playing", "eq", 0)
     add("wait", 150)
-    add("remember", "settled_frames", "scene_frames")
+    add("remember", "paused_frames", "scene_frames")
     add("remember", "settled_time", "animation_time_ms")
     add("wait", 180)
     add("assert-state", "animation_time_ms", "eq", "$settled_time")
-    add("assert-state", "scene_frames", "eq", "$settled_frames")
-    add("snapshot", "paused_without_render_churn")
+    add("wait-state", "scene_frames", "gt", "$paused_frames")
+    add("snapshot", "paused_in_live_viewport")
     script = args.output / "workflow.tsv"
     script.write_text("\n".join(commands) + "\n", encoding="utf-8")
     output = run("editor", "--open", level, "--ui-script", script)
@@ -123,10 +123,10 @@ def main():
         raise RuntimeError("The source model changed")
     run("reopen", "--open", level, "--list-entities")
     report = {"status": "passed", "source": str(args.source), "source_sha256": original,
-              "scope": "Actual editor pause/seek/play/clip menu, settled rendering, unchanged authored data and native reopening",
+              "scope": "Actual editor pause/seek/play/clip menu, live rendering, unchanged authored data and native reopening",
               "seek_ms": seek_ms, "events": events}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Animation editor pause, seek, playback, clip menu, settled rendering and unchanged authored data passed.")
+    print("Animation editor pause, seek, playback, clip menu, live rendering and unchanged authored data passed.")
 
 
 if __name__ == "__main__":

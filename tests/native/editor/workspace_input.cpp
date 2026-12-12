@@ -110,12 +110,14 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     auto completed = std::make_shared<renderer::CompletedRenderFrame>();
     completed->plan.output_producer.effective = renderer::FrameProvider::RasterLighting;
     completed->timings.milliseconds.front() = 4.F;
-    workspace.set_presentation_rate(60.0);
+    workspace.set_frame_interval(1.0 / 60.0);
     workspace.set_completed_frame(completed);
     ASSERT_NE(find("viewport.metrics"), nullptr);
     EXPECT_EQ(find("viewport.metrics")->bounds.height, 43.F);
-    EXPECT_NE(find("viewport.timing"), nullptr);
-    EXPECT_NE(find("viewport.gpu_timing"), nullptr);
+    ASSERT_NE(find("viewport.timing"), nullptr);
+    ASSERT_NE(find("viewport.gpu_timing"), nullptr);
+    EXPECT_EQ(find("viewport.timing")->label, L"FPS 60  ·  16.67 ms");
+    EXPECT_EQ(find("viewport.gpu_timing")->label, L"Scene GPU 4.00 ms");
 
     auto apply_diagnostics = [&] {
         ++diagnostics->revision;
@@ -143,7 +145,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     ASSERT_NE(find("viewport.metrics"), nullptr);
     EXPECT_EQ(find("viewport.metrics")->bounds.height, 26.F);
     EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
-    workspace.set_presentation_rate(0.0);
+    workspace.set_frame_interval(0.0);
     EXPECT_EQ(find("viewport.metrics"), nullptr);
 }
 
