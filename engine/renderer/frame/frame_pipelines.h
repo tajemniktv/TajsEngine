@@ -113,6 +113,7 @@ private:
         char const*                        operation;
         wchar_t const*                     name = nullptr;
         bool                               geometry;
+        bool                               instrumented = false;
     };
     using Variants = std::array<Pipeline, 2>;
     struct Entry {
@@ -121,24 +122,17 @@ private:
         PipelineJob<Pipeline> job;
         Variants              variants;
     };
-    struct RayDiagnostics {
-        Signature root;
-        Pipeline  optical, opaque, thin;
-    };
+    [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
-    static RayDiagnostics compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
-                                                  D3D12_GRAPHICS_PIPELINE_STATE_DESC description, std::filesystem::path const& directory,
-                                                  std::string const& material_suffix, std::stop_token cancel);
+    static Signature create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes);
     PipelinePreparation prepare_ray_diagnostics(bool wait);
 
     NativeDevice                                    device_;
     FramePipelineWorker*                            worker_;
     std::map<Pipeline*, Entry>                      entries_;
-    PipelineJob<RayDiagnostics>                     ray_job_;
-    std::filesystem::path                           shader_directory_;
+    PipelineJob<Signature>                          ray_job_;
     std::string                                     material_shader_suffix_;
     std::vector<std::byte>                          root_signature_bytes_;
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC              ray_diagnostic_template_{};
     std::map<ID3D12PipelineState*, Variants const*> topology_pipelines_;
     bool                                            warm_validation_;
     std::vector<Pipeline>*                          cache_;
@@ -152,7 +146,7 @@ private:
         outline_pipeline_, overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_,
         material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, path_thin_pipeline_, hybrid_reflections_pipeline_,
         ray_reflections_pipeline_, temporal_pipeline_, probe_pipeline_, composition_pipeline_, view_layer_pipeline_,
-        refractive_layer_pipeline_, path_denoise_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
+        refractive_layer_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, shared_surface_pipeline_, software_primary_pipeline_,
         primary_lighting_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_,
         blended_refraction_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_pipeline_,
         visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;

@@ -744,6 +744,16 @@ can share immutable geometry and textures. Each view needs its own targets
 and accumulation history because cameras, sizes and sample counts can differ.
 
 Visible composable views keep rendering after temporal and probe convergence.
+Large path batches span multiple queue submissions. Each submission traces
+one pixel per block at a different offset, with at most 131,072 requested
+bounce slots. This bounds requested work, not GPU time. Pixel coordinates,
+random streams and primary surfaces stay at the full view resolution.
+The first phase fills a coarse preview. Later phases replace only the
+pixels they trace. Accumulation, proposal history and linear capture advance
+only after a complete batch. A camera or scene change discards partial work.
+Interactive hosts submit one phase per update. Synchronous draws finish the
+batch before returning.
+
 Finite path views stop at their sample budget until an edit or camera change
 requires another frame. UI-only redraws reuse the completed image and do not
 count toward the viewport's frame rate or advance scene history.

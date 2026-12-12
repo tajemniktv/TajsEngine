@@ -99,6 +99,7 @@ public:
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }
+    unsigned path_phase() const { return history_.path_phase(); }
     scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
     scene::RayGeometryMode ray_geometry_mode() const { return scene_.ray_geometry_mode(); }
     unsigned material_capacity() const { return material_capacity_; }

@@ -334,7 +334,7 @@ void FramePipelineWorker::run(std::stop_token stop) {
 
 FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path const& assets, unsigned material_capacity,
                                graphics::DescriptorHeap const& material_samplers)
-    : device_(&resources.device().native()), worker_(resources.pipeline_worker()), shader_directory_(assets),
+    : device_(&resources.device().native()), worker_(resources.pipeline_worker()),
       warm_validation_(worker_ && resources.device().diagnostics_status().gpu_validation),
       cache_(worker_ ? &resources.frame_pipelines(assets, material_capacity) : nullptr) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Pipelines.Describe", diagnostics::Category::Pipeline);
@@ -705,14 +705,26 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, screen_diffuse_composition_pipeline_, "Create screen-space diffuse composition pipeline");
     desc.pixel = path_denoise_ps;
     create_pipeline(desc, path_denoise_pipeline_, "Create path display denoising pipeline");
-    desc.pixel = path_ps;
     desc.RTVFormats[0] = reference_format;
-    ray_diagnostic_template_ = desc;
+    desc.pixel = assets / "ResolvePathPhase.dxil";
+    create_pipeline(desc, path_phase_pipeline_, "Create path phase resolve pipeline");
+    desc.pixel = path_ps;
     create_pipeline(desc, path_pipeline_, "Create software reference pipeline", L"Path transport: optical and participating media");
     desc.pixel = path_opaque_ps;
     create_pipeline(desc, path_opaque_pipeline_, "Create opaque software reference pipeline", L"Path transport: opaque vacuum");
     desc.pixel = path_thin_ps;
     create_pipeline(desc, path_thin_pipeline_, "Create thin software reference pipeline", L"Path transport: thin surface");
+    auto const counter_path = [&](Pipeline& destination, char const* file, char const* operation, wchar_t const* name) {
+        desc.pixel = material_shader(file);
+        create_pipeline(desc, destination, operation, name);
+        entries_.at(std::addressof(destination)).recipe.instrumented = true;
+    };
+    counter_path(path_counter_pipeline_, "TraceReferenceCounters.dxil", "Create instrumented optical path pipeline",
+                 L"Instrumented path transport: optical and participating media");
+    counter_path(path_opaque_counter_pipeline_, "TraceReferenceOpaqueCounters.dxil", "Create instrumented opaque path pipeline",
+                 L"Instrumented path transport: opaque vacuum");
+    counter_path(path_thin_counter_pipeline_, "TraceReferenceThinCounters.dxil", "Create instrumented thin path pipeline",
+                 L"Instrumented path transport: thin surface");
     desc.pixel = probes_ps;
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
@@ -750,11 +762,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         cache_->resize(entries_.size());
 }
 
-FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
-                                                                       D3D12_GRAPHICS_PIPELINE_STATE_DESC description_pipeline,
-                                                                       std::filesystem::path const&       directory,
-                                                                       std::string const& material_suffix, std::stop_token cancel) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Ray.Diagnostics.CreatePipelines", diagnostics::Category::Pipeline);
+FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
+    if (plan.complex_path_transport)
+        return instrumented ? path_counter_pipeline_ : path_pipeline_;
+    if (plan.thin_path_transport)
+        return instrumented ? path_thin_counter_pipeline_ : path_thin_pipeline_;
+    return instrumented ? path_opaque_counter_pipeline_ : path_opaque_pipeline_;
+}
+
+FramePipelines::Signature FramePipelines::create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Ray.Diagnostics.CreateRoot", diagnostics::Category::Pipeline);
     ComPtr<ID3D12RootSignatureDeserializer> decoded;
     check(D3D12CreateRootSignatureDeserializer(root_bytes.data(), root_bytes.size(), IID_PPV_ARGS(&decoded)),
           "Deserialize ray diagnostic root signature");
@@ -775,31 +792,7 @@ FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Dev
     ComPtr<ID3D12RootSignature> root;
     check(device.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
           "Create ray diagnostic root signature");
-    auto const vertex = load_shader(directory / "PreviewVertex.dxil");
-    auto const optical = load_shader(directory / ("TraceReferenceCounters" + material_suffix + ".dxil"));
-    auto const opaque = load_shader(directory / ("TraceReferenceOpaqueCounters" + material_suffix + ".dxil"));
-    auto const thin = load_shader(directory / ("TraceReferenceThinCounters" + material_suffix + ".dxil"));
-    description_pipeline.pRootSignature = root.Get();
-    description_pipeline.VS = bytecode(vertex);
-    description_pipeline.PS = bytecode(optical);
-    ComPtr<ID3D12PipelineState> optical_pipeline, opaque_pipeline, thin_pipeline;
-    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&optical_pipeline)),
-          "Create instrumented optical software path pipeline");
-    if (cancel.stop_requested())
-        return {};
-    description_pipeline.PS = bytecode(opaque);
-    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&opaque_pipeline)),
-          "Create instrumented opaque software path pipeline");
-    if (cancel.stop_requested())
-        return {};
-    description_pipeline.PS = bytecode(thin);
-    check(device.CreateGraphicsPipelineState(&description_pipeline, IID_PPV_ARGS(&thin_pipeline)),
-          "Create instrumented thin software path pipeline");
-    check(optical_pipeline->SetName(L"Instrumented path transport: optical and participating media"),
-          "Name instrumented optical path pipeline");
-    check(opaque_pipeline->SetName(L"Instrumented path transport: opaque vacuum"), "Name instrumented opaque path pipeline");
-    check(thin_pipeline->SetName(L"Instrumented path transport: thin surface"), "Name instrumented thin path pipeline");
-    return {std::move(root), std::move(optical_pipeline), std::move(opaque_pipeline), std::move(thin_pipeline)};
+    return root;
 }
 
 FramePipelines::Pipeline FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel) {
@@ -885,8 +878,10 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Materials).required)
         add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);
     bool const instrument = ray_counters && plan.pass(Stage::Reference).required;
-    if (plan.pass(Stage::Reference).required && !instrument)
-        add(plan.complex_path_transport ? path_pipeline_ : plan.thin_path_transport ? path_thin_pipeline_ : path_opaque_pipeline_);
+    if (plan.pass(Stage::Reference).required) {
+        add(path_phase_pipeline_);
+        add(path_pipeline(plan, instrument));
+    }
     if (plan.pass(Stage::Denoise).required)
         add(path_denoise_pipeline_);
     if (plan.pass(Stage::Composition).required)
@@ -919,11 +914,15 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             ray_job_.cancel();
     }
 
-    auto result = PipelinePreparation{};
+    // Counter variants use the ordinary per-view jobs and shared device cache.
+    // Only the extra UAV root signature is specific to instrumentation.
+    auto result = instrument ? prepare_ray_diagnostics(wait) : PipelinePreparation{};
     for (auto* destination : requested) {
         if (*destination)
             continue;
-        auto&      entry = entries_.at(destination);
+        auto& entry = entries_.at(destination);
+        if (entry.recipe.instrumented && !ray_diagnostic_root_)
+            continue;
         auto const publish = [&](Pipeline compiled) {
             if (entry.recipe.geometry)
                 topology_pipelines_.emplace(compiled.Get(), &entry.variants);
@@ -936,7 +935,8 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         }
         auto const preparation = entry.job.poll(
             worker_, wait, entry.recipe.operation,
-            [recipe = entry.recipe, device = device_, root = root_, warm = warm_validation_](std::stop_token cancel) mutable {
+            [recipe = entry.recipe, device = device_, root = entry.recipe.instrumented ? ray_diagnostic_root_ : root_,
+             warm = warm_validation_](std::stop_token cancel) mutable {
                 recipe.description.pRootSignature = root.Get();
                 return compile(recipe, *device.Get(), warm, cancel);
             },
@@ -950,11 +950,6 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         if (result.state == PipelinePreparation::State::Ready)
             result = preparation;
     }
-    if (instrument) {
-        auto const ray = prepare_ray_diagnostics(wait);
-        if (ray.state == PipelinePreparation::State::Failed || result.state == PipelinePreparation::State::Ready)
-            return ray;
-    }
     return result;
 }
 
@@ -962,17 +957,9 @@ PipelinePreparation FramePipelines::prepare_ray_diagnostics(bool wait) {
     if (ray_diagnostic_root_)
         return {};
     return ray_job_.poll(
-        worker_, wait, "Create instrumented path pipelines",
-        [device = device_, bytes = root_signature_bytes_, description = ray_diagnostic_template_, directory = shader_directory_,
-         suffix = material_shader_suffix_](std::stop_token cancel) {
-            return compile_ray_diagnostics(*device.Get(), bytes, description, directory, suffix, cancel);
-        },
-        [&](RayDiagnostics result) {
-            ray_diagnostic_root_ = std::move(result.root);
-            path_counter_pipeline_ = std::move(result.optical);
-            path_opaque_counter_pipeline_ = std::move(result.opaque);
-            path_thin_counter_pipeline_ = std::move(result.thin);
-        });
+        worker_, wait, "Create instrumented path signature",
+        [device = device_, bytes = root_signature_bytes_](std::stop_token) { return create_ray_diagnostic_root(*device.Get(), bytes); },
+        [&](Signature result) { ray_diagnostic_root_ = std::move(result); });
 }
 
 void FramePipelines::retry() {

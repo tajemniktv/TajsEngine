@@ -224,14 +224,15 @@ void history(graphics::Device& device) {
         return state.begin_temporal(camera.view(), projection, camera, frame);
     };
     static_cast<void>(begin());
-    state.finish_frame(matrix, frame, 0, true);
+    state.finish_frame(matrix, frame, {}, true);
     static_cast<void>(begin());
     require(state.temporal_valid(), "A stable camera must retain temporal history.");
     camera.reflected_y = true;
     static_cast<void>(begin());
     require(!state.temporal_valid(), "Changing film reflection must invalidate TAA history before reconstruction.");
     state.begin_path(matrix, camera, {.reference_bounces = 1});
-    state.finish_frame(matrix, frame, 2, false);
+    state.finish_frame(matrix, frame,
+                       state.schedule_path({.reference_samples = 2, .reference_bounces = 1, .reference_samples_per_frame = 2}), false);
     state.begin_path(matrix, camera, {.reference_bounces = 1});
     require(state.path_samples() == 2, "A stable reflected camera must retain path accumulation.");
     camera.reflected_y = false;

@@ -8,7 +8,7 @@
 
 namespace tajs::renderer {
 // A frozen capture uses the finite budget even when the interactive view
-// accumulates continuously. One sample per frame is the minimum offscreen rate.
+// accumulates continuously. A batch advances across one or more submissions.
 class CaptureRefinement {
 public:
     explicit CaptureRefinement(FrameOptions options) : options_(options), path_(frame_uses_path_transport(options)) {
@@ -30,11 +30,14 @@ public:
         if (path_) {
             auto const target = plan.effective.reference_samples;
             auto const samples = renderer.path_samples();
-            if (samples != target && (samples > target || samples <= previous_samples_)) {
+            auto const phase = renderer.path_phase();
+            if (samples != target &&
+                (samples > target || samples < previous_samples_ || (samples == previous_samples_ && phase <= previous_phase_))) {
                 throw std::runtime_error(std::format("Path capture did not advance toward its {} SPP target ({} before, {} after).", target,
                                                      previous_samples_, samples));
             }
             previous_samples_ = samples;
+            previous_phase_ = phase;
             if (samples < target) {
                 return false;
             }
@@ -56,6 +59,7 @@ private:
     FrameOptions options_;
     bool         path_;
     unsigned     previous_samples_ = 0;
+    unsigned     previous_phase_ = 0;
     unsigned     refinement_frames_ = 0;
 };
 } // namespace tajs::renderer

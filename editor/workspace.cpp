@@ -2064,6 +2064,9 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         auto const& plan = s.completed_frame->plan;
         if (plan.available() && plan.path_transport) {
             sample_progress = std::format(L"{} spp", s.completed_frame->path_samples_total);
+            if (s.completed_frame->path_phase_count > 1U && s.completed_frame->path_samples_generated == 0U) {
+                sample_progress += std::format(L" · {}/{}", s.completed_frame->path_phase + 1U, s.completed_frame->path_phase_count);
+            }
         }
         if (plan.available()) {
             if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {

@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
+#include "engine/renderer/frame/capture_refinement.h"
 
 #include <cmath>
 #include <iostream>
@@ -110,5 +111,86 @@ TEST(RendererPathReconstructionGpu, Contracts) {
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(41, 31);
     verify_reconstruction(renderer);
+    device.wait_idle();
+}
+
+TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
+    graphics::Device   device(test::use_warp(), test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    constexpr unsigned width = 151U, height = 113U;
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto receiver = test::section(1);
+    test::set_scale(receiver, {4, 4, .2F});
+    receiver.material.base_color = {.45F, .25F, .1F};
+    world.sections.push_back(receiver);
+    static_cast<void>(test::publish(view, world, true));
+
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::PathReference;
+    frame.reference_bounces = 4;
+    frame.reference_samples = 4;
+    frame.reference_samples_per_frame = 2;
+    auto submit = [&]() {
+        view.draw(world.camera, frame, renderer::FrameExecution::Queued);
+        device.wait_idle();
+        view.collect_diagnostics();
+        return view.latest_completed_frame();
+    };
+    ASSERT_TRUE(submit());
+    ASSERT_EQ(view.path_phase(), 1U);
+    EXPECT_EQ(view.path_samples(), 0U);
+    EXPECT_THROW(static_cast<void>(view.capture_linear(frame.output)), std::invalid_argument);
+    world.camera.position.x += .2F;
+    renderer::CaptureRefinement refinement(frame);
+    for (unsigned batch = 0; batch < 2; ++batch) {
+        std::uint64_t total = 0;
+        auto const    previous = batch ? view.capture_linear(frame.output).pixels : std::vector<float>{};
+        for (unsigned phase = 0; phase < 4; ++phase) {
+            auto const record = submit();
+            ASSERT_TRUE(record);
+            EXPECT_EQ(record->path_phase, phase);
+            EXPECT_EQ(record->path_phase_count, 4U);
+            EXPECT_EQ(record->path_samples_generated, phase == 3U ? 2U : 0U);
+            total += record->workload.pixel_samples;
+            EXPECT_EQ(refinement.complete(view), batch == 1U && phase == 3U);
+            if (batch && phase < 3U) {
+                EXPECT_EQ(view.capture_linear(frame.output).pixels, previous);
+            }
+        }
+        EXPECT_EQ(total, 2U * width * height);
+    }
+    auto const tiled = view.capture_linear(frame.output);
+    ASSERT_EQ(view.path_samples(), 4U);
+    view.reset_surface_history();
+    frame.reference_samples_per_frame = 1;
+    for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
+        view.draw(world.camera, frame);
+        ASSERT_EQ(view.path_samples(), sample + 1U);
+        ASSERT_EQ(view.latest_completed_frame()->path_phase_count, 1U);
+    }
+    auto const whole = view.capture_linear(frame.output);
+    ASSERT_EQ(tiled.pixels.size(), whole.pixels.size());
+    for (std::size_t i = 0; i < whole.pixels.size(); ++i) {
+        ASSERT_NEAR(tiled.pixels[i], whole.pixels[i], .00002F * std::max(1.F, std::abs(whole.pixels[i]))) << i;
+    }
+
+    view.reset_surface_history();
+    frame.output = renderer::Output::Lighting;
+    frame.path_transport = true;
+    frame.reference_denoise = true;
+    frame.reference_samples_per_frame = 2;
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.path_samples(), 2U);
+    EXPECT_TRUE(view.frame_plan().executes(renderer::Stage::Denoise));
+    auto const completed = view.capture_linear(frame.output);
+    ASSERT_TRUE(submit());
+    EXPECT_EQ(view.path_phase(), 1U);
+    EXPECT_EQ(view.capture_linear(frame.output).pixels, completed.pixels);
+    view.resize(41, 31);
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.path_samples(), 2U);
+    EXPECT_EQ(view.path_phase(), 0U);
     device.wait_idle();
 }

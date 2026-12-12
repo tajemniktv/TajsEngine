@@ -270,6 +270,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/hybrid_reflect
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/hybrid_reflections.slang" RayTracedReflections fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/temporal_resolve.slang" TemporalResolve fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-denoise.slang" DenoisePath fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-phase.slang" ResolvePathPhase fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReference fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaque fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceThin fragment)

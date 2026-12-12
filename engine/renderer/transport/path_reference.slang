@@ -506,11 +506,17 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
 
 float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(float4 position, float2 uv)
 {
-    const uint2 pixel = uint2(position.xy);
     const uint first_sample = path_options.x;
     const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
     uint width, height;
     pass_input.GetDimensions(width, height);
+    const uint stride = uint(temporal_controls.z);
+    const uint phase = uint(temporal_controls.w);
+    const uint columns = min(width, stride);
+    const uint2 pixel = uint2(position.xy) * stride + uint2(phase % columns, phase / columns);
+    // Derive primary rays from full-resolution pixel centers for both paths.
+    // A compact viewport must not change jitter, raster hits or random streams.
+    const float2 pixel_uv = (float2(pixel) + 0.5) / float2(width, height);
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
     const bool raster_primary = temporal_controls.y != 0.0 &&
             (uint(camera_medium_scattering.w) & path_scene_medium_interfaces) == 0u &&
@@ -532,7 +538,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
         const float jitter_x = path_random(random_state);
         const float jitter_y = path_random(random_state);
         const float2 jitter = float2(jitter_x, jitter_y) - 0.5;
-        const float2 sample_uv = raster_primary ? uv : uv + jitter / float2(width, height);
+        const float2 sample_uv = raster_primary ? pixel_uv : pixel_uv + jitter / float2(width, height);
         float3 origin, direction;
         float near_distance, far_distance;
         camera_primary_ray(sample_uv, inverse_view_projection, origin, direction, near_distance, far_distance);

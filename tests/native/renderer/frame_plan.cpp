@@ -1,9 +1,11 @@
 #include "tests/support/environment.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/reconstruction/path_schedule.h"
 
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace tajs::renderer;
@@ -814,6 +816,68 @@ TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
 }
 
 TEST(RendererFramePlan, ReferenceOverride) { verify_reference_override(); }
+
+TEST(RendererFramePlan, InterleavedPathBatches) {
+    for (auto const [width, height] :
+         {std::pair{1180U, 604U}, std::pair{1U, 16383U}, std::pair{12289U, 3U}, std::pair{307U, 237U}, std::pair{19U, 13U}}) {
+        FrameOptions options;
+        options.reference_bounces = 64;
+        options.reference_samples = 4;
+        options.reference_samples_per_frame = 4.F;
+        PathSchedule               schedule;
+        std::vector<unsigned char> visits(width * height);
+        std::uint64_t              total = 0;
+        do {
+            auto const phase = schedule.next(width, height, options);
+            ASSERT_EQ(schedule.samples(), 0U);
+            ASSERT_EQ(phase.index, schedule.phase());
+            ASSERT_EQ(phase.samples, 4U);
+            ASSERT_GT(phase.pixel_samples(), 0U);
+            ASSERT_LE(phase.pixel_samples() * options.reference_bounces, PathSchedule::bounce_slots);
+            ASSERT_LT(phase.index, phase.count);
+            for (unsigned y = 0; y < phase.height; ++y) {
+                for (unsigned x = 0; x < phase.width; ++x) {
+                    auto const column = phase.x + phase.stride * x;
+                    auto const row = phase.y + phase.stride * y;
+                    if (column >= width || row >= height || ++visits[row * width + column] != 1U) {
+                        FAIL() << "Invalid or duplicate full-resolution pixel at " << column << "," << row;
+                    }
+                }
+            }
+            total += phase.pixel_samples();
+            schedule.finish(phase);
+        } while (schedule.phase() != 0U);
+        EXPECT_EQ(total, std::uint64_t{width} * height * 4U);
+        EXPECT_EQ(schedule.samples(), 4U);
+        EXPECT_EQ(schedule.next(width, height, options).samples, 0U);
+    }
+}
+
+TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
+    FrameOptions options;
+    options.reference_bounces = 4;
+    options.reference_samples = 3;
+    options.reference_samples_per_frame = .25F;
+    PathSchedule schedule;
+    for (unsigned i = 0; i < 8; ++i) {
+        auto const phase = schedule.next(199, 171, options);
+        ASSERT_EQ(phase.samples, 1U);
+        ASSERT_EQ(phase.count, 4U);
+        schedule.finish(phase);
+        EXPECT_EQ(schedule.samples(), (i + 1U) / 4U);
+    }
+    options.reference_samples_per_frame = 4.F;
+    options.reference_samples = 6;
+    auto const initial = schedule.next(199, 171, options);
+    ASSERT_EQ(initial.samples, 4U);
+    schedule.finish(initial);
+    ASSERT_EQ(schedule.phase(), 1U);
+    options.reference_samples = 3;
+    auto const clamped = schedule.next(199, 171, options);
+    EXPECT_EQ(clamped.index, 0U);
+    EXPECT_EQ(clamped.samples, 1U);
+    EXPECT_EQ(schedule.samples(), 2U);
+}
 
 TEST(RendererFramePlan, PrimaryModes) { verify_primary_modes(); }
 

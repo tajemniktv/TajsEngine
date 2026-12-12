@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
-#include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/reconstruction/path_schedule.h"
 #include "engine/scene/document.h"
 
 namespace tajs::graphics {
@@ -22,15 +22,18 @@ public:
                                      FrameOptions const& options);
     void begin_path(DirectX::XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
                     bool raster_primary = false);
-    unsigned schedule_path_samples(FrameOptions const& options);
+    [[nodiscard]] PathPhase schedule_path(FrameOptions const& options);
     DirectX::XMMATRIX jitter_path_projection(DirectX::XMMATRIX const& projection, bool accumulate) const;
-    void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, unsigned accumulated_samples, bool temporal);
-    [[nodiscard]] unsigned path_samples() const { return path_samples_; }
+    void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, PathPhase const& phase, bool temporal);
+    [[nodiscard]] unsigned path_samples() const { return path_.samples(); }
+    [[nodiscard]] unsigned path_phase() const { return path_.phase(); }
     [[nodiscard]] bool temporal_pending() const { return temporal_settle_ != 0; }
     [[nodiscard]] bool temporal_valid() const { return temporal_frames_ != 0; }
     [[nodiscard]] DirectX::XMFLOAT4X4 const& previous_view() const { return temporal_previous_view_; }
 
-    void record_path(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline) const;
+    void record_path(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
+                     PathPhase const& phase) const;
+    void resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     void record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     void prepare_denoise();
     void record_denoise(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline, bool accumulated) const;
@@ -67,10 +70,10 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_denoise_;
     DirectX::XMFLOAT4X4                                   path_view_{};
-    unsigned                                              path_samples_ = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                path_phase_target_;
+    PathSchedule                                          path_;
     unsigned                                              path_frames_ = 0;
     unsigned                                              path_previous_samples_ = 0;
-    double                                                path_sample_credit_ = 0;
     unsigned                                              path_bounces_ = 0;
     bool                                                  path_raster_primary_ = false;
     bool                                                  path_mesh_light_sampling_ = false;

@@ -86,6 +86,11 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
                     frame.path_samples_total));
     if (frame.plan.path_transport) {
+        if (frame.path_phase_count > 1U) {
+            row(rows, L"Path refinement",
+                std::format(L"Phase {} of {} · {} pixel samples", frame.path_phase + 1U, frame.path_phase_count,
+                            frame.workload.pixel_samples));
+        }
         auto const requested = frame.plan.requested.reference_samples_per_frame;
         auto const effective = frame.plan.effective.reference_samples_per_frame;
         row(rows, L"Accumulation",
