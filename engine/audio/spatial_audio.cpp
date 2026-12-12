@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <spanstream>
 #include <string_view>
 
 namespace tajs::audio {
@@ -20,44 +21,82 @@ bool tag(std::span<std::byte const> bytes, std::size_t offset, std::string_view 
 }
 } // namespace
 
-Sound decode_wave(std::span<std::byte const> file) {
-    if (file.size() < 12 || file.size() > max_wave_bytes || !tag(file, 0, "RIFF") || !tag(file, 8, "WAVE") ||
-        read<std::uint32_t>(file, 4) != file.size() - 8) {
+WaveReader::WaveReader(std::istream& input) : input_(input) {
+    std::streamoff const length = input_.seekg(0, std::ios::end).tellg();
+    if (length < 12 || length > static_cast<std::streamoff>(max_wave_bytes)) {
         throw std::invalid_argument("Expected a complete RIFF/WAVE file of at most 16 MiB.");
     }
-    Sound sound{};
-    for (auto rest = file.subspan(12); !rest.empty();) {
-        if (rest.size() < 8) {
+    auto const                file_size = static_cast<std::size_t>(length);
+    std::array<std::byte, 18> header{};
+    auto const                read_header = [&](std::size_t count) {
+        if (!input_.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(count))) {
+            throw std::invalid_argument("Incomplete WAVE header.");
+        }
+    };
+    input_.seekg(0);
+    read_header(12);
+    if (!tag(header, 0, "RIFF") || !tag(header, 8, "WAVE") || read<std::uint32_t>(header, 4) != file_size - 8) {
+        throw std::invalid_argument("Expected a complete RIFF/WAVE file.");
+    }
+    // Scan through trailing metadata too, before exposing any sample data.
+    std::size_t data_offset = 0;
+    for (std::size_t offset = 12; offset < file_size;) {
+        if (file_size - offset < 8) {
             throw std::invalid_argument("Incomplete WAVE chunk header.");
         }
-        std::size_t const size = read<std::uint32_t>(rest, 4);
+        read_header(8);
+        offset += 8;
+        std::size_t const size = read<std::uint32_t>(header, 4);
         auto const        padded = size + (size & 1U);
-        if (padded > rest.size() - 8) {
+        if (padded > file_size - offset) {
             throw std::invalid_argument("Incomplete WAVE chunk payload.");
         }
-        auto const bytes = rest.subspan(8, size);
-        if (tag(rest, 0, "fmt ")) {
-            if (sound.sample_rate || (size != 16 && size != 18) || read<std::uint16_t>(bytes, 0) != 1 ||
-                read<std::uint16_t>(bytes, 2) != 1 || read<std::uint16_t>(bytes, 12) != 2 || read<std::uint16_t>(bytes, 14) != 16 ||
-                (size == 18 && read<std::uint16_t>(bytes, 16) != 0)) {
+        if (tag(header, 0, "fmt ")) {
+            if (sample_rate_ || (size != 16 && size != 18)) {
                 throw std::invalid_argument("Expected one mono 16-bit PCM format.");
             }
-            sound.sample_rate = read<std::uint32_t>(bytes, 4);
-            if (sound.sample_rate < 8000 || sound.sample_rate > 96000 || read<std::uint32_t>(bytes, 8) != sound.sample_rate * 2) {
+            read_header(size);
+            if (read<std::uint16_t>(header, 0) != 1 || read<std::uint16_t>(header, 2) != 1 || read<std::uint16_t>(header, 12) != 2 ||
+                read<std::uint16_t>(header, 14) != 16 || (size == 18 && read<std::uint16_t>(header, 16) != 0)) {
+                throw std::invalid_argument("Expected one mono 16-bit PCM format.");
+            }
+            sample_rate_ = read<std::uint32_t>(header, 4);
+            if (sample_rate_ < 8000 || sample_rate_ > 96000 || read<std::uint32_t>(header, 8) != sample_rate_ * 2) {
                 throw std::invalid_argument("Expected 8–96 kHz PCM with matching byte rate.");
             }
-        } else if (tag(rest, 0, "data")) {
-            if (!sound.sample_rate || !size || (size & 1U) || !sound.pcm.empty()) {
-                throw std::invalid_argument("Expected one complete WAVE data chunk after the format.");
+        } else {
+            if (tag(header, 0, "data")) {
+                if (!sample_rate_ || !size || (size & 1U) || data_offset) {
+                    throw std::invalid_argument("Expected one complete WAVE data chunk after the format.");
+                }
+                data_offset = offset;
+                remaining_ = size / sizeof(std::int16_t);
             }
-            sound.pcm.resize(size / 2);
-            std::memcpy(sound.pcm.data(), bytes.data(), size);
+            if (padded && !input_.seekg(static_cast<std::streamoff>(padded), std::ios::cur)) {
+                throw std::invalid_argument("Cannot skip WAVE chunk.");
+            }
         }
-        rest = rest.subspan(8 + padded);
+        offset += padded;
     }
-    if (sound.pcm.empty()) {
-        throw std::invalid_argument("WAVE has no samples.");
+    if (!data_offset || !input_.seekg(static_cast<std::streamoff>(data_offset))) {
+        throw std::invalid_argument("WAVE has no readable samples.");
     }
+}
+
+std::size_t WaveReader::read_samples(std::span<std::int16_t> destination) {
+    auto const samples = destination.first(std::min(destination.size(), remaining_));
+    if (!samples.empty() && !input_.read(reinterpret_cast<char*>(samples.data()), static_cast<std::streamsize>(samples.size_bytes()))) {
+        throw std::runtime_error("Incomplete WAVE sample read.");
+    }
+    remaining_ -= samples.size();
+    return samples.size();
+}
+
+Sound decode_wave(std::span<std::byte const> file) {
+    std::ispanstream input{std::span(reinterpret_cast<char const*>(file.data()), file.size())};
+    WaveReader       reader(input);
+    Sound            sound{reader.sample_rate(), std::vector<std::int16_t>(reader.remaining())};
+    static_cast<void>(reader.read_samples(sound.pcm));
     return sound;
 }
 
