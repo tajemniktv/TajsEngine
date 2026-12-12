@@ -140,11 +140,6 @@ Options parse_options(int argc, wchar_t** argv) {
                 throw std::invalid_argument("Specify one camera entity ID after --capture-camera.");
             }
             capture.camera_entity = entity_id(argv[index]);
-        } else if (flag == L"--preview-scene-upgrade" || flag == L"--upgrade-scenes") {
-            if (options.upgrade_scenes.has_value()) {
-                throw std::invalid_argument("Choose one Scene upgrade operation.");
-            }
-            options.upgrade_scenes = flag == L"--upgrade-scenes";
         } else if (flag == L"--init-project") {
             if (++index == argc) {
                 throw std::runtime_error("--init-project requires a project name.");
@@ -318,6 +313,13 @@ Options parse_options(int argc, wchar_t** argv) {
             throw std::runtime_error("Unknown argument. Run TajsEngine --help.");
         }
     }
+    // With no explicit project, resolve CLI paths before discovering the owning project.
+    if (options.native_project.empty() && !capture.input.empty()) {
+        capture.input = std::filesystem::absolute(capture.input);
+        if (!options.save_scene.empty()) {
+            options.save_scene = std::filesystem::absolute(options.save_scene);
+        }
+    }
     return options;
 }
 
@@ -360,7 +362,6 @@ void write_usage() {
     std::cout << "TajsEngine --open FILE.tproject --list-diagnostics-settings\n";
     std::cout << "TajsEngine --project FILE.tproject --set-diagnostics-setting KEY VALUE [--reset-diagnostics-setting KEY]\n";
     std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]...\n";
-    std::cout << "TajsEngine --project FILE.tproject --preview-scene-upgrade | --upgrade-scenes\n";
     std::cout << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
     std::cout
         << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source] [--allow-missing-textures]\n";

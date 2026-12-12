@@ -131,6 +131,4 @@ bool edit_render_setting(RenderSettings& settings, std::string_view key, std::op
 
 std::string encode_render_settings(RenderSettings const& settings);
 RenderSettings decode_render_settings(std::string_view source);
-// Schema-one migration resolves the old selected profile once, without retaining layers.
-RenderSettings migrate_legacy_render_settings(std::string_view defaults, std::string_view profiles, std::string_view selected_profile);
 } // namespace tajs::scene

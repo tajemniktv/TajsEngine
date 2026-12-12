@@ -38,13 +38,13 @@ def entities(path):
     return rows
 
 
-def author_capture_level(level, rows, composition, archive):
+def author_capture_scene(level, rows, source_scene, archive):
     original = level.read_bytes()
     archive.write_bytes(original)
     document = json.loads(original)
-    if document.get("format") != "tajs-level" or document.get("schema_version") != 1:
-        raise ValueError("Expected a native level with the supported schema")
-    imported = [row for row in rows if row["source"] == composition and row["origin"].startswith("linked-")]
+    if document.get("kind") != "scene" or document.get("schema_version") != 2:
+        raise ValueError("Expected a native Scene with the supported schema")
+    imported = [row for row in rows if row["source"] == source_scene and row["origin"].startswith("linked-")]
     cameras = [row for row in imported if "camera" in row["components"].split(",")]
     environments = [row for row in imported if "environment" in row["components"].split(",")]
     if len(cameras) != 1 or len(environments) > 1:
@@ -69,7 +69,7 @@ def author_capture_level(level, rows, composition, archive):
         # PBRT with no infinite light needs zero background radiance instead.
         empty = graph["next_entity_id"]
         if any(entity["id"] == empty for entity in graph["entities"]):
-            raise ValueError("The native level's next entity ID is already in use")
+            raise ValueError("The native Scene's next entity ID is already in use")
         graph["next_entity_id"] += 1
         graph["entities"].append({"id": empty, "name": "PBRT zero background", "position": [0, 0, 0],
                                   "components": {"environment": {"strength": 0, "yaw_degrees": 0}}})
@@ -93,7 +93,7 @@ def check_artifacts(report_path, level, size, samples, bounces):
     if (Path(scene["path"]).resolve() != level.resolve() or frame["output"] != "path-reference"
             or frame["samples_per_pixel"] != samples or frame["requested_samples_per_pixel"] != samples
             or frame["reference_bounces"] != bounces or frame["linear_product"] != "raw_path_radiance"):
-        raise ValueError("The capture did not use the requested native level and reference path budget")
+        raise ValueError("The capture did not use the requested native Scene and reference path budget")
     display, linear = (Path(frame["artifacts"][key]).resolve(strict=True) for key in ("display", "linear"))
     for artifact in (display, linear):
         if report_path.parent not in artifact.parents:
@@ -150,14 +150,14 @@ def run_scene(source, index, args):
             raise ValueError("Expected exactly one imported Scene ID")
         assets_before = catalog(project)
         if assets_before[ids[0]]["kind"] != "scene":
-            raise ValueError("PBRT import did not produce a composition")
+            raise ValueError("PBRT import did not produce a Scene")
         run("placement", "--project", project, "--place-asset", ids[0], "--save-scene", level)
         rows = entities(run("entities", "--open", level, "--list-entities"))
-        record["native_authoring"] = author_capture_level(level, rows, ids[0], folder / "placement-original.json")
+        record["native_authoring"] = author_capture_scene(level, rows, ids[0], folder / "placement-original.json")
         reopened = entities(run("reopen", "--open", level, "--list-entities"))
         before_imported = [row for row in rows if row["origin"].startswith("linked-")]
         after_imported = [row for row in reopened if row["origin"].startswith("linked-")]
-        if before_imported != after_imported or catalog(project) != assets_before:
+        if before_imported != after_imported or catalog(project, exclude=level) != assets_before:
             raise ValueError("Capture preparation changed imported native entities or assets")
         capture = folder / "Capture"
         report_path = capture / "capture.json"
@@ -166,7 +166,7 @@ def run_scene(source, index, args):
             "--size", "x".join(map(str, args.size)), "--path-samples", args.samples, "--path-bounces", args.bounces,
             "--timings", *flags)
         record["artifacts"] = check_artifacts(report_path, level, args.size, args.samples, args.bounces)
-        if digest(source) != record["source_sha256"] or catalog(project) != assets_before:
+        if digest(source) != record["source_sha256"] or catalog(project, exclude=level) != assets_before:
             raise ValueError("The PBRT source or imported native assets changed during capture")
         record["status"] = "passed"
     except (OSError, EOFError, ValueError, KeyError, TypeError, RuntimeError) as error:

@@ -218,11 +218,11 @@ void apply_edits(Options const& options) {
         throw std::runtime_error("Scene authoring requires --open, at least one edit, and --save-scene.");
     }
     if (!scene::is_native_project(input) && !scene::is_native_scene(input)) {
-        throw std::runtime_error("Open a native project or level.");
+        throw std::runtime_error("Open a native project or Scene.");
     }
     auto const descriptor = scene::is_native_project(input) ? std::optional(input) : scene::find_native_project(input);
     if (!descriptor) {
-        throw std::runtime_error("A native level edit needs its owning .tproject.");
+        throw std::runtime_error("A Scene edit needs its owning .tproject.");
     }
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
     auto const                     path = scene::is_native_project(input) ? project->startup_scene() : input;
@@ -287,7 +287,7 @@ void validate_project(std::filesystem::path const& path) {
     auto const                 levels = project.scenes();
     if (project.descriptor().startup_scene &&
         std::ranges::none_of(levels, [&](auto const& level) { return level.metadata.id == project.descriptor().startup_scene; })) {
-        throw std::runtime_error("The startup level could not be found in the project.");
+        throw std::runtime_error("The startup Scene could not be found in the project.");
     }
     auto const&                  store = project.asset_store();
     std::vector<assets::AssetId> roots;
@@ -460,20 +460,6 @@ bool run_project_command(Options const& options) {
     }
     if (!options.initialize_project && !options.content_roots.empty()) {
         throw std::invalid_argument("Project layout options require --init-project.");
-    }
-    if (options.upgrade_scenes.has_value()) {
-        if (options.native_project.empty() || options.initialize_project || importing || options.place_asset || options.list_assets ||
-            options.find_references || !options.asset_edits.empty() || !options.edits.empty() || !options.render_edits.empty() ||
-            !capture.input.empty() || !options.save_scene.empty() || scripted || rendering) {
-            throw std::invalid_argument("Use --project FILE.tproject with one Scene upgrade option.");
-        }
-        auto const upgrades = scene::upgrade_scenes(options.native_project, *options.upgrade_scenes);
-        std::cout << "source\tdestination\n";
-        for (auto const& upgrade : upgrades) {
-            std::cout << tsv_text(editor::utf8(upgrade.source.native())) << '\t' << tsv_text(editor::utf8(upgrade.destination.native()))
-                      << '\n';
-        }
-        return true;
     }
     if (options.initialize_project) {
         if (options.native_project.empty() || importing || options.place_asset || options.list_assets || options.find_references ||

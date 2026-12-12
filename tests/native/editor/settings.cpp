@@ -269,68 +269,16 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
            "Current-schema projects written before fractional rates must keep their integer cadence.");
 }
 
-void check_legacy_migration(std::filesystem::path const& root) {
-    auto const empty = scene::migrate_legacy_render_settings("{}", "{}", "");
-    expect(empty.primary_visibility == scene::PrimaryVisibility::Raster &&
-               empty.lighting_transport == scene::LightingTransport::Composable && empty.shadow_method == scene::ShadowMethod::Hard &&
-               empty.ao_enabled && empty.ao_radius == 1.15F && empty.ao_intensity == 2.4F && empty.path_sample_limit == 32 &&
-               empty.path_max_bounces == 3 && empty.path_samples_per_frame == 1 && !empty.path_continuous && !empty.path_denoise &&
-               empty.reconstruction_method == scene::ReconstructionMethod::None,
-           "Schema-one migration must retain the original fixed rendering defaults.");
-    constexpr std::string_view defaults =
-        R"({"software_primary":true,"visibility_buffer":true,"shadow_technique":2,"ambient_occlusion":true,"ray_ambient_occlusion":true,"screen_reflections":true,"hybrid_reflections":true,"diffuse_probes":true,"fsr_quality":3,"temporal_antialiasing":true,"reference_samples":64,"reference_bounces":7,"reference_samples_per_frame":4,"continuous_reference":true,"reference_denoise":true,"path_transport":true,"exposure_ev":2})";
-    constexpr std::string_view profiles =
-        R"({"Unused":{"ao_radius_m":0.25},"Selected":{"software_primary":false,"ambient_occlusion":false,"screen_reflections":false,"fsr_quality":0,"continuous_reference":false,"exposure_ev":0}})";
-    auto const migrated = scene::migrate_legacy_render_settings(defaults, profiles, "Selected");
-    expect(migrated.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer && !migrated.ao_enabled &&
-               migrated.ao_method == scene::AmbientOcclusionMethod::RayTraced && !migrated.reflections_enabled &&
-               migrated.reflection_method == scene::ReflectionMethod::ScreenSpaceWithRayFallback && migrated.exposure_ev == 0 &&
-               !migrated.path_continuous && migrated.path_sample_limit == 64 && migrated.path_max_bounces == 7 &&
-               migrated.path_samples_per_frame == 4 && migrated.path_denoise &&
-               migrated.diffuse_indirect == scene::DiffuseIndirect::Probes &&
-               migrated.reconstruction_method == scene::ReconstructionMethod::TemporalAA,
-           "An active legacy profile must flatten false/zero values while retaining unmodified transport and disabled-effect selections.");
-    auto const base = scene::migrate_legacy_render_settings(defaults, profiles, "");
-    expect(base.primary_visibility == scene::PrimaryVisibility::SoftwareRay &&
-               base.reconstruction_method == scene::ReconstructionMethod::Fsr && base.fsr_quality == scene::FsrQuality::Balanced &&
-               base.fsr_fallback == scene::FsrFallback::TemporalAA,
-           "Legacy precedence must retain software primary and the TAA fallback of an FSR request.");
-    auto const base_frame = renderer::frame_options(base);
-    expect(base_frame.software_primary && !base_frame.visibility_buffer && base_frame.fsr_quality == 3 && base_frame.temporal_antialiasing,
-           "Migrated typed values must retain the old runtime primary and FSR-fallback choices.");
-    expect_invalid([&] { scene::migrate_legacy_render_settings(defaults, profiles, "Missing"); }, "Missing legacy profiles must fail.");
-    expect_invalid([&] { scene::migrate_legacy_render_settings("{}", R"({"Unused":{"unknown":false}})", ""); },
-                   "Unknown keys in unused legacy profiles must not be silently discarded.");
-    expect_invalid([&] { scene::migrate_legacy_render_settings(R"({"fsr_quality":6})", "{}", ""); },
-                   "Invalid legacy enum indices must fail before conversion.");
-    expect_invalid([&] { scene::migrate_legacy_render_settings("{}", R"({" bad ":{}})", ""); },
-                   "Legacy profile names retain their validation contract.");
-
-    auto const path = root / "migration" / assets::asset_id_string(assets::new_asset_id()) / "Migration.tproject";
-    scene::create_native_project(path, "Legacy migration");
-    scene::NativeProject const created(path);
-    auto const                 level_path = created.startup_scene();
-    auto const                 level_before = read_text(level_path);
-    auto                       old = nlohmann::json::parse(read_text(path));
-    old["schema_version"] = 1;
-    old["startup_level"] = old.at("startup_scene");
-    old.erase("startup_scene");
-    old.erase("render_settings");
-    old["render_defaults"] = nlohmann::json::parse(defaults);
-    old["quality_profiles"] = nlohmann::json::parse(profiles);
-    old["quality_profile"] = "Selected";
-    auto const old_bytes = old.dump(2) + "\n";
-    write_text(path, old_bytes);
-    EXPECT_THROW(static_cast<void>(scene::NativeProject(path)), std::exception);
-    static_cast<void>(scene::upgrade_scenes(path, false));
-    expect(read_text(path) == old_bytes && read_text(level_path) == level_before, "Preview must not modify the project.");
-    static_cast<void>(scene::upgrade_scenes(path, true));
-    expect(scene::open_scene(level_path).render_settings == migrated, "The explicit upgrade must flatten render settings.");
+void check_project_schema(std::filesystem::path const& root) {
+    auto const path = root / "schema" / "Study.tproject";
+    scene::create_native_project(path, "Study");
     auto const saved = nlohmann::json::parse(read_text(path));
-    expect(saved.at("schema_version") == 4 && !saved.contains("render_defaults") && !saved.contains("quality_profiles") &&
-               !saved.contains("quality_profile") && scene::NativeProject(path).descriptor().render_settings.values == migrated &&
-               scene::NativeProject(path).read_scene(level_path).id == created.descriptor().startup_scene,
-           "An explicit upgrade must migrate to one complete concrete snapshot without changing effective rendering or Level content.");
+    auto       old = saved;
+    old["schema_version"] = 3;
+    auto const bytes = old.dump();
+    write_text(path, bytes);
+    EXPECT_THROW(static_cast<void>(scene::NativeProject(path)), std::exception);
+    EXPECT_EQ(read_text(path), bytes);
     for (auto const& invalid : {"render_defaults", "quality_profiles", "quality_profile"}) {
         auto mixed = saved;
         mixed[invalid] = invalid == std::string_view("quality_profile") ? nlohmann::json("") : nlohmann::json::object();
@@ -399,7 +347,7 @@ TEST(SettingsTypedScopes, Contracts) {
     check_cache(root);
     check_render();
     check_render_pipeline_settings(root);
-    check_legacy_migration(root);
+    check_project_schema(root);
     check_diagnostics(root);
 }
 

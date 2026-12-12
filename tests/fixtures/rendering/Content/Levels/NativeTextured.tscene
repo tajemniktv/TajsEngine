@@ -93,38 +93,6 @@
             0.0
           ],
           "scene_instance": {
-            "placement_baseline": [
-              {
-                "path": [
-                  {
-                    "entity": 1,
-                    "scene": "6de28360-57d3-4cbc-93da-1adcf9b2b67e"
-                  }
-                ],
-                "properties": [
-                  {
-                    "property": "/position",
-                    "value": [
-                      0,
-                      0,
-                      0
-                    ]
-                  },
-                  {
-                    "property": "/basis",
-                    "remove": true
-                  },
-                  {
-                    "property": "/rotation_degrees",
-                    "remove": true
-                  },
-                  {
-                    "property": "/scale",
-                    "remove": true
-                  }
-                ]
-              }
-            ],
             "source": "6de28360-57d3-4cbc-93da-1adcf9b2b67e"
           }
         }

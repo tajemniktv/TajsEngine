@@ -37,9 +37,6 @@ class NativeAssetStore {
 public:
     NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots);
 
-    [[nodiscard]] static std::vector<std::pair<std::filesystem::path, AssetRecord>>
-    load_scene_upgrade_catalog(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots);
-
     void rebuild();
     void with_read_lock(std::function<void()> const& read) const;
     [[nodiscard]] std::span<NativeAssetEntry const> entries() const { return entries_; }
@@ -55,9 +52,6 @@ public:
 
 private:
     friend class scene::NativeProject;
-
-    struct ValidateRootsOnly {};
-    NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots, ValidateRootsOnly);
 
     struct StagedAssets {
         std::vector<AssetRecord>                     records;

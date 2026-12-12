@@ -56,11 +56,6 @@ struct SceneEntityOverride {
 struct LinkedSceneInstance {
     assets::AssetId                  source{};
     std::vector<SceneEntityOverride> overrides{};
-    // Preserved placement behavior from the Scene upgrade, applied before editable overrides.
-    std::vector<SceneEntityOverride> placement_baseline{};
-    // Set only while upgrading old project data that merged a sole source root.
-    bool merge_legacy_root = false;
-
     bool operator==(LinkedSceneInstance const&) const = default;
 };
 

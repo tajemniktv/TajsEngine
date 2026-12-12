@@ -26,7 +26,4 @@ NativeAssetMetadata inspect_native_asset(std::string_view json);
 AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root);
 // Publishes any required immutable bulk files before returning the manifest to write.
 std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root);
-// Explicit project upgrade input. Scenes are decoded eagerly so legacy placement data can be migrated.
-std::variant<NativeAssetMetadata, AssetRecord>
-read_native_asset_for_scene_upgrade(std::string_view json, std::filesystem::path const& project_root, bool scene_path);
 } // namespace tajs::assets

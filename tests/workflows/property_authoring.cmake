@@ -30,13 +30,13 @@ file(SHA256 "${level}" original_level_hash)
 string(JSON original_level_id GET "${document}" id)
 string(JSON camera GET "${document}" payload settings active_camera)
 
-execute_process(COMMAND "${ENGINE}" --open "${level}"
+execute_process(COMMAND "${ENGINE}" --open "${run_id}/Content/Scenes/Main.tscene"
     --set-property "${camera}" name "A new name"
     --set-property "${camera}" transform.position.x "125 cm"
     --set-property "${camera}" transform.scale.x "2"
     --set-property "${camera}" transform.rotation.z "90"
     --set-property "${camera}" camera.fov "41"
-    --save-scene "${edited}" COMMAND_ERROR_IS_FATAL ANY)
+    --save-scene "${run_id}/Content/Scenes/Edited.tscene" WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${edited}" document)
 file(SHA256 "${level}" source_level_hash)
 string(JSON edited_level_id GET "${document}" id)

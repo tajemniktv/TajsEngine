@@ -1051,31 +1051,6 @@ AssetRecord decode_native_asset(std::string_view json, std::filesystem::path con
     return make_record(std::move(metadata), std::move(payload), project_root);
 }
 
-std::variant<NativeAssetMetadata, AssetRecord>
-read_native_asset_for_scene_upgrade(std::string_view json, std::filesystem::path const& project_root, bool scene_path) {
-    auto       document = Json::parse(json);
-    bool const old_composition = document.at("kind") == "composition";
-    if (scene_path != (document.at("kind") == "scene")) {
-        throw std::invalid_argument("Scene manifests belong in .tscene files.");
-    }
-    if (old_composition) {
-        document["kind"] = "scene";
-    }
-    auto        metadata = read_metadata(document);
-    auto const& payload = read_object(document.at("payload"));
-    if (metadata.kind != AssetKind::Scene) {
-        inspect_dependencies(metadata, payload);
-        return metadata;
-    }
-    auto graph = scene::SceneDocument{scene::native_graph_json::decode_for_scene_upgrade(payload.at("graph"), project_root)};
-    if (old_composition) {
-        scene::select_graph_environment(graph);
-    } else {
-        scene::native_graph_json::decode_scene_settings(payload.at("settings"), graph);
-    }
-    return make_record(std::move(metadata), SceneAsset{.graph = std::move(graph)}, project_root);
-}
-
 std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root) {
     if (!record.id || !record.has_payload() || record.revision == 0U) {
         throw std::invalid_argument("Invalid native asset record identity.");

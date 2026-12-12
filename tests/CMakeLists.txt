@@ -136,9 +136,6 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_SOURC
 add_subdirectory(workflows)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME scene.upgrade COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/workflows/scene_upgrade.py"
-        "$<TARGET_FILE:TajsEngine>")
-    set_tests_properties(scene.upgrade PROPERTIES LABELS "workflow;scene;cpu;small" TIMEOUT 120)
     foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study)
         add_test(NAME python.${tool} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/${tool}.py")
         set_tests_properties(python.${tool} PROPERTIES LABELS "python;diagnostics;cpu;small" TIMEOUT 120)

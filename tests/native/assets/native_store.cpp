@@ -1,10 +1,8 @@
 #include "tests/support/environment.h"
 #include "engine/assets/native_asset_store.h"
-#include "engine/entity_graph/native_graph_json.h"
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring.h"
 #include "engine/scene/components.h"
-#include "engine/scene/scene_instances.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
@@ -434,180 +432,6 @@ void check_content_folder_relocation(fs::path const& base) {
             "A case-only folder rename must still reopen using the same mesh and Scene identity.");
 }
 
-void check_legacy_scene_upgrade(fs::path const& root) {
-    using tajs::document_json::Json;
-    auto const descriptor = root / L"Lab.tproject";
-    auto const source_path = root / L"Content/Streetlamp.tasset";
-    auto const relay_path = root / L"Content/Mount.tasset";
-    auto const host_path = root / L"Maps/Campus.tlevel";
-    auto const destination = root / L"Content/Scenes/Campus.tscene";
-    auto const upgraded_source_path = root / L"Content/Streetlamp.tscene";
-    fs::create_directories(host_path.parent_path());
-    fs::create_directories(destination.parent_path());
-
-    scene::ProjectRenderSettings settings;
-    settings.values.ao_radius = 1.25F;
-    assets::AssetRecord source{
-        .id = assets::new_asset_id(),
-        .name = "Streetlamp",
-        .folder = {},
-        .source = root / L"Sources/streetlamp.glb",
-        .source_key = "scene/streetlamp",
-        .revision = 7,
-        .payload = {},
-        .import_provenance = assets::ImportProvenance{
-            .group = assets::new_asset_id(), .importer = "gltf", .fingerprint = {}, .original_source = root / L"Sources/streetlamp.glb"}};
-    scene::SceneDocument source_graph;
-    scene::EntityRecord  camera_entity{.name = "Camera", .position = {2, 0, 0}};
-    camera_entity.components.camera = scene::CameraComponent{};
-    auto const          camera = source_graph.insert(std::move(camera_entity));
-    scene::EntityRecord bulb_entity{.name = "Bulb", .position = {0, 3, 0}, .parent = camera};
-    bulb_entity.components.light = scene::LightComponent{};
-    auto const bulb = source_graph.insert(std::move(bulb_entity));
-    source.payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{source_graph});
-    auto old_instance_keys = [](Json& graph) {
-        graph["schema_version"] = 3U;
-        for (auto& entity : graph.at("entities")) {
-            if (auto link = entity.find("scene_instance"); link != entity.end()) {
-                auto composition = std::move(*link);
-                entity.erase(link);
-                if (auto overrides = composition.find("overrides"); overrides != composition.end()) {
-                    for (auto& entry : *overrides) {
-                        for (auto& key : entry.at("path")) {
-                            auto id = std::move(key.at("scene"));
-                            key.erase("scene");
-                            key["composition"] = std::move(id);
-                        }
-                    }
-                }
-                entity["composition"] = std::move(composition);
-            }
-        }
-    };
-    auto legacy_manifest = [&](assets::AssetRecord const& record) {
-        auto value = Json::parse(assets::encode_native_asset(record, root));
-        value["kind"] = "composition";
-        value["payload"].erase("settings");
-        old_instance_keys(value["payload"]["graph"]);
-        return value.dump(2);
-    };
-    auto const source_contents = legacy_manifest(source);
-    write_text(source_path, source_contents);
-
-    scene::SceneDocument relay_graph;
-    auto const           mount =
-        relay_graph.insert({.name = "Mount origin", .position = {5, 0, 0}, .composition = scene::LinkedSceneInstance{.source = source.id}});
-    assets::AssetRecord const relay{.id = assets::new_asset_id(),
-                                    .name = "Mount",
-                                    .folder = {},
-                                    .source = {},
-                                    .source_key = {},
-                                    .revision = 2,
-                                    .payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{relay_graph}),
-                                    .import_provenance = {}};
-    write_text(relay_path, legacy_manifest(relay));
-
-    scene::SceneDocument host;
-    scene::EntityRecord  first_placement{.name = "Walkway lamp", .position = {10, 0, 0}};
-    first_placement.components.camera = scene::CameraComponent{.vertical_fov_degrees = 48};
-    first_placement.composition = scene::LinkedSceneInstance{
-        .source = relay.id, .overrides = {{{{relay.id, mount}, {source.id, bulb}}, {{"/components/light/intensity", "37"}}}}};
-    auto const first = host.insert(std::move(first_placement));
-    auto const second =
-        host.insert({.name = "Garden lamp", .position = {24, 0, 0}, .composition = scene::LinkedSceneInstance{.source = relay.id}});
-    auto const marker = host.insert({.name = "Local marker", .position = {0, 1, 0}, .parent = first});
-    host.active_camera = first;
-    auto const host_id = assets::new_asset_id();
-    auto       host_graph = scene::native_graph_json::encode(host);
-    old_instance_keys(host_graph);
-    auto const host_contents = Json{{"format", "tajs-level"},
-                                    {"schema_version", 1U},
-                                    {"id", assets::asset_id_string(host_id)},
-                                    {"name", "Campus"},
-                                    {"revision", 9U},
-                                    {"graph", std::move(host_graph)},
-                                    {"settings", scene::native_graph_json::encode_scene_settings(host)}}
-                                   .dump(2);
-    write_text(host_path, host_contents);
-    auto const project_id = assets::new_asset_id();
-    auto const project_contents = Json{{"schema_version", 2U},
-                                       {"kind", "project"},
-                                       {"id", assets::asset_id_string(project_id)},
-                                       {"name", "Campus"},
-                                       {"levels_root", "Maps"},
-                                       {"startup_level", assets::asset_id_string(host_id)},
-                                       {"render_settings", Json::parse(scene::encode_render_settings(settings.values))}}
-                                      .dump(2);
-    write_text(descriptor, project_contents);
-
-    expect_failure([&] { scene::NativeProject ordinary(descriptor); }, "explicit Scene upgrade");
-    auto const dry_run = scene::upgrade_scenes(descriptor, false);
-    require(dry_run.size() == 3 && !fs::exists(upgraded_source_path) && !fs::exists(destination) &&
-                read_text(source_path) == source_contents && read_text(descriptor) == project_contents,
-            "A Scene upgrade preview must preserve the project files.");
-
-    assets::AssetRecord occupant{.id = assets::new_asset_id(),
-                                 .name = "Occupant",
-                                 .folder = {},
-                                 .source = {},
-                                 .source_key = {},
-                                 .payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{}),
-                                 .import_provenance = {}};
-    auto const          occupant_bytes = assets::encode_native_asset(occupant, root);
-    write_text(destination, occupant_bytes);
-    expect_failure([&] { static_cast<void>(scene::upgrade_scenes(descriptor, true)); }, "destination already exists");
-    require(read_text(descriptor) == project_contents && read_text(host_path) == host_contents &&
-                read_text(source_path) == source_contents && read_text(destination) == occupant_bytes && !fs::exists(upgraded_source_path),
-            "A Scene upgrade collision must preserve every input file.");
-    fs::remove(destination);
-
-    require(scene::upgrade_scenes(descriptor, true).size() == 3, "The Scene upgrade should publish three conversions together.");
-    scene::NativeProject project(descriptor);
-    auto const           opened = scene::open_scene(descriptor);
-    auto const           saved_host = project.read_scene(project.startup_scene());
-    auto const           saved_source = project.read_scene(upgraded_source_path);
-    require(project.descriptor().id == project_id && project.descriptor().startup_scene == host_id &&
-                project.startup_scene() == destination && saved_host.revision == 9 && project.scenes().size() == 3 &&
-                opened.render_settings.ao_radius == 1.25F && !fs::exists(host_path) && !fs::exists(source_path),
-            "Upgrade must preserve the project, startup identity, revision and settings.");
-    require(saved_source.id == source.id && saved_source.revision == source.revision && saved_source.source == source.source &&
-                saved_source.source_key == source.source_key && saved_source.import_provenance == source.import_provenance,
-            "Upgrade must preserve the source identity and import metadata.");
-    require(scene::upgrade_scenes(descriptor, true).empty(), "An already upgraded project must be a no-op.");
-    require(opened.document.contains(first) && opened.document.contains(second) && opened.document.record(marker).parent == first,
-            "Upgrade must preserve authored placement and local child IDs.");
-    auto        resolved = scene::resolve_scene_instances(opened.document, opened.assets);
-    auto const* selected = scene::scene_origin(resolved, opened.document.active_camera);
-    require(selected && selected->instance == first && selected->path.size() == 2 &&
-                resolved.graph.get<scene::CameraComponent>(selected->entity).vertical_fov_degrees == 48,
-            "A camera selection must follow the migrated legacy root and keep its local camera component.");
-    auto const source_bulb = [&](scene::ResolvedSceneGraph const& result, scene::EntityId const instance) {
-        auto const match = std::ranges::find_if(result.origins, [&](auto const& origin) {
-            return origin.instance == instance && origin.path.size() == 2 && origin.path.back().entity == bulb;
-        });
-        require(match != result.origins.end(), "The nested bulb origin must survive the Scene upgrade.");
-        return match->entity;
-    };
-    auto const first_bulb = source_bulb(resolved, first);
-    auto const second_bulb = source_bulb(resolved, second);
-    auto const position = [&](scene::ResolvedSceneGraph const& result, scene::EntityId const entity) {
-        scene::EntityTransforms const transforms(result.graph);
-        DirectX::XMFLOAT3             value;
-        DirectX::XMStoreFloat3(&value, transforms.world(transforms.index(entity).value()).r[3]);
-        return value;
-    };
-    require(position(resolved, first_bulb).x == 10 && position(resolved, first_bulb).y == 3 && position(resolved, second_bulb).x == 24 &&
-                resolved.graph.get<scene::LightComponent>(first_bulb).properties.intensity == 37 &&
-                resolved.graph.get<scene::LightComponent>(second_bulb).properties.intensity == 120,
-            "A merged legacy root's source pose must not move either instance, and the override must stay local.");
-    auto local = opened.document;
-    require(scene::revert_scene_overrides(local, opened.assets, first), "The migrated local override should be revertible.");
-    auto const reverted = scene::resolve_scene_instances(local, opened.assets);
-    require(position(reverted, first_bulb).x == 10 && reverted.graph.get<scene::LightComponent>(first_bulb).properties.intensity == 120 &&
-                reverted.graph.get<scene::CameraComponent>(local.active_camera).vertical_fov_degrees == 48,
-            "Revert must restore the source property without changing the migrated placement or its local components.");
-}
-
 } // namespace
 
 TEST(AssetsNativeTransactions, ProjectSlots) {
@@ -633,9 +457,4 @@ TEST(AssetsNativeTransactions, ContentFolderRelocation) {
 TEST(AssetsNativeTransactions, Run) {
     tajs::test::TestDirectory temp;
     run(temp.path());
-}
-
-TEST(AssetsNativeTransactions, LegacySceneUpgrade) {
-    tajs::test::TestDirectory temp;
-    check_legacy_scene_upgrade(temp.path());
 }

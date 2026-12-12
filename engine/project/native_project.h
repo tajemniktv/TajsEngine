@@ -27,11 +27,6 @@ struct OpenedScene {
     RenderSettings        render_settings{};
 };
 
-struct SceneUpgrade {
-    std::filesystem::path source;
-    std::filesystem::path destination;
-};
-
 bool is_native_project(std::filesystem::path const& path);
 bool is_native_scene(std::filesystem::path const& path);
 std::optional<std::filesystem::path> find_native_project(std::filesystem::path const& scene);
@@ -88,5 +83,4 @@ void create_native_project(std::filesystem::path const& destination, std::string
 void create_native_project(std::filesystem::path const& destination, std::string name, assets::AssetDatabase const& database,
                            assets::AssetId startup);
 OpenedScene open_scene(std::filesystem::path const& source);
-std::vector<SceneUpgrade> upgrade_scenes(std::filesystem::path const& descriptor_path, bool publish);
 } // namespace tajs::scene

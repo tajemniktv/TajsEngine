@@ -24,8 +24,6 @@ Shader Model 6.8. Run the executable with `--graphics-info` to check your adapte
 
 ## Try a Scene
 
-Older projects require the [one-time Scene upgrade](docs/DEVELOPMENT.md#upgrading-an-older-project).
-
 Launch without arguments to choose a project. To explore a small example,
 open the Cornell box from the [rendering fixture](tests/fixtures/rendering/README.md).
 Copy the project first if you plan to save changes.

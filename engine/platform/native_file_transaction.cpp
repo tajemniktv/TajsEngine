@@ -199,8 +199,7 @@ static fs::path staged_path(fs::path const& directory, std::wstring_view const p
 
 static bool native_extension(fs::path const& path) {
     auto const suffix = path.extension();
-    return same_path(suffix, L".tasset") || same_path(suffix, L".tproject") || same_path(suffix, L".tlevel") ||
-           same_path(suffix, L".tscene");
+    return same_path(suffix, L".tasset") || same_path(suffix, L".tproject") || same_path(suffix, L".tscene");
 }
 
 void check_edits(std::span<FileEdit const> edits) {

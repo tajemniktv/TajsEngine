@@ -129,7 +129,7 @@ Path source_path(assets::AssetId source, EntityRecord const& member, SceneEntity
 
 class Resolver {
 public:
-    explicit Resolver(assets::AssetDatabase const& database, bool legacy = false) : database_(database), legacy_(legacy) {}
+    explicit Resolver(assets::AssetDatabase const& database) : database_(database) {}
 
     ResolvedSceneGraph graph(EntityWorld const& authored) {
         if (authored.scene_projection) {
@@ -149,21 +149,9 @@ public:
                 continue;
             }
             result.graph.scene_projection = true;
-            auto const& instance = *local.composition;
-            auto const& source = asset(instance.source);
-            auto const  members = source.graph.records();
-            EntityId    merged_root = 0;
-            if (legacy_ && instance.merge_legacy_root) {
-                for (auto const& entity : members) {
-                    if (entity.parent == 0U) {
-                        if (merged_root != 0U) {
-                            merged_root = 0;
-                            break;
-                        }
-                        merged_root = entity.id;
-                    }
-                }
-            }
+            auto const&                                            instance = *local.composition;
+            auto const&                                            source = asset(instance.source);
+            auto const                                             members = source.graph.records();
             std::unordered_map<EntityId, EntityId>                 remapping;
             std::unordered_map<EntityId, Path>                     paths;
             std::unordered_map<EntityId, SceneEntityOrigin const*> source_origins;
@@ -173,8 +161,8 @@ public:
             for (auto const& entity : members) {
                 auto const origin = source_origins.find(entity.id);
                 auto       path = source_path(instance.source, entity, origin == source_origins.end() ? nullptr : origin->second);
-                auto const id = entity.id == merged_root ? local.id : member_id(local.id, path);
-                if (id != local.id && !used.insert(id).second) {
+                auto const id = member_id(local.id, path);
+                if (!used.insert(id).second) {
                     throw std::invalid_argument("Scene member identity collides with another entity. Detach or replace the instance.");
                 }
                 remapping.emplace(entity.id, id);
@@ -189,12 +177,10 @@ public:
                 }
                 result.foliage.push_back(std::move(foliage));
             }
-            if (!merged_root) {
-                auto root = local;
-                root.composition.reset();
-                resolved_order.push_back(root.id);
-                result.graph.replace(std::move(root));
-            }
+            auto root = local;
+            root.composition.reset();
+            resolved_order.push_back(root.id);
+            result.graph.replace(std::move(root));
             for (auto const& inherited : members) {
                 auto entity = inherited;
                 entity.id = remapping.at(inherited.id);
@@ -202,45 +188,16 @@ public:
                 entity.composition.reset();
                 auto const& path = paths.at(inherited.id);
                 auto const  override = std::ranges::find(instance.overrides, path, &SceneEntityOverride::path);
-                auto const  baseline = std::ranges::find(instance.placement_baseline, path, &SceneEntityOverride::path);
-                if (override != instance.overrides.end() || baseline != instance.placement_baseline.end() || entity.id == local.id) {
+                if (override != instance.overrides.end()) {
                     auto value = native_graph_json::encode_entity(entity);
-                    if (entity.id == local.id) {
-                        // The legacy merged entity applied its local components before overrides.
-                        auto const local_value = native_graph_json::encode_entity(local);
-                        if (local_value.contains("components")) {
-                            for (auto const& [kind, component] : local_value.at("components").items()) {
-                                value["components"][kind] = component;
-                            }
-                        }
-                    }
-                    if (baseline != instance.placement_baseline.end()) {
-                        for (auto const& property : baseline->properties) {
-                            apply_override(value, property);
-                        }
-                    }
-                    if (override != instance.overrides.end()) {
-                        for (auto const& property : override->properties) {
-                            apply_override(value, property);
-                        }
+                    for (auto const& property : override->properties) {
+                        apply_override(value, property);
                     }
                     entity = native_graph_json::decode_entity(value);
                 }
-                if (entity.id == local.id) {
-                    entity.name = local.name;
-                    entity.parent = local.parent;
-                    entity.position = local.position;
-                    entity.local_basis = local.local_basis;
-                    entity.authored_rotation_degrees = local.authored_rotation_degrees;
-                    entity.authored_scale = local.authored_scale;
-                }
                 result.origins.push_back({entity.id, local.id, path});
                 resolved_order.push_back(entity.id);
-                if (result.graph.contains(entity.id)) {
-                    result.graph.replace(std::move(entity));
-                } else {
-                    result.graph.insert(std::move(entity));
-                }
+                result.graph.insert(std::move(entity));
             }
         }
         result.graph.reorder(resolved_order);
@@ -269,7 +226,6 @@ private:
     }
 
     assets::AssetDatabase const&                                                 database_;
-    bool                                                                         legacy_;
     std::unordered_set<assets::AssetId, assets::AssetIdHash>                     active_;
     std::unordered_map<assets::AssetId, ResolvedSceneGraph, assets::AssetIdHash> cache_;
 };
@@ -295,10 +251,6 @@ void store_override(LinkedSceneInstance& instance, Path const& path, std::vector
 
 ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::AssetDatabase const& database) {
     return Resolver(database).graph(graph);
-}
-
-ResolvedSceneGraph resolve_scene_upgrade_legacy(EntityWorld const& graph, assets::AssetDatabase const& database) {
-    return Resolver(database, true).graph(graph);
 }
 
 SceneEntityOrigin const* scene_origin(ResolvedSceneGraph const& graph, EntityId entity) {

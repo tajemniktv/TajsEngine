@@ -50,14 +50,8 @@ source provenance and dependency checks as other assets. A `.tscene` may live
 anywhere under a mounted content root. Its folder and root count have no
 bearing on whether it can be opened, linked or chosen for startup.
 
-The project format is schema 4. Opening an older project requires an
-[explicit upgrade](DEVELOPMENT.md#upgrading-an-older-project). The upgrader
-resolves old mounts in isolation and converts all affected manifests and
-the project descriptor in one native file transaction. A formerly merged
-root becomes a placement and an inherited member. A placement baseline
-preserves the original local pose and component precedence even after
-Revert. The upgrader maps active selectors by occurrence path and preserves
-the startup UUID. Ordinary loading accepts only the current representation.
+Project descriptors and entity graphs both use schema 4. The loader
+rejects unsupported versions without rewriting the files.
 
 [Assets](../engine/assets/) owns typed content identities, dependencies, codecs
 and payload lifetimes. Import records the source identity and management policy.

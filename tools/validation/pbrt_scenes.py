@@ -33,9 +33,9 @@ def execute(command, folder, name, environment, timeout):
     return {"status": status, "exit_code": code, "seconds": round(time.monotonic() - start, 3), "log": str(log)}
 
 
-def catalog(project):
+def catalog(project, *, exclude=None):
     return {record["id"]: record for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene"))
-            if (record := json.loads(path.read_bytes()))}
+            if path != exclude and (record := json.loads(path.read_bytes()))}
 
 
 def run_scene(source, index, args):

@@ -127,19 +127,3 @@ Pass `--scale-scene` for the optional culling comparison. Use
 `python tools/tajs.py benchmark lab --help` for sampling and trial controls.
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
-
-## Upgrading an older project
-
-Close the editor and make a backup before upgrading a project from schemas 1–3.
-Use the descriptor path for both commands. The preview checks the catalog,
-linked instances and destination paths without publishing changes.
-
-```powershell
-$exe = '.\cmake-build-clang-development\TajsEngine.exe'
-& $exe --project .\Example\Example.tproject --preview-scene-upgrade
-& $exe --project .\Example\Example.tproject --upgrade-scenes
-```
-
-The upgrade preserves Scene UUIDs and source provenance. It publishes the
-converted `.tscene` files and descriptor together. Resolve reported path
-collisions before retrying. Running the upgrade on schema 4 makes no changes.

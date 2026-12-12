@@ -49,12 +49,7 @@ template <typename Visitor> void visit_asset_files(fs::path const& project_root,
 }
 } // namespace
 
-NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots)
-    : NativeAssetStore(project_root, content_roots, ValidateRootsOnly{}) {
-    rebuild();
-}
-
-NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots, ValidateRootsOnly) {
+NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots) {
     if (project_root.empty()) {
         throw std::invalid_argument("A native asset store needs a project directory.");
     }
@@ -71,30 +66,7 @@ NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs:
         }
         content_roots_.push_back(std::move(root));
     }
-}
-
-std::vector<std::pair<fs::path, AssetRecord>> NativeAssetStore::load_scene_upgrade_catalog(fs::path const&              project_root,
-                                                                                           std::vector<fs::path> const& content_roots) {
-    NativeAssetStore                              store(project_root, content_roots, ValidateRootsOnly{});
-    std::vector<std::pair<fs::path, AssetRecord>> records;
-    store.with_read_lock([&] {
-        visit_asset_files(store.root_, store.content_roots_, [&](fs::path const& path, bool scene_file) {
-            auto manifest = read_text(path);
-            auto result = read_native_asset_for_scene_upgrade(manifest, store.root_, scene_file);
-            if (auto* record = std::get_if<AssetRecord>(&result)) {
-                record->folder = store.folder_for(path);
-                records.emplace_back(path, std::move(*record));
-                return;
-            }
-            auto metadata = std::get<NativeAssetMetadata>(std::move(result));
-            if (!metadata.source.empty() && metadata.source.is_relative()) {
-                metadata.source = (store.root_ / metadata.source).lexically_normal();
-            }
-            records.emplace_back(path, store.defer_manifest({.metadata = std::move(metadata), .path = path}, std::move(manifest)));
-        });
-    });
-    std::ranges::sort(records, PathLess{}, &std::pair<fs::path, AssetRecord>::first);
-    return records;
+    rebuild();
 }
 
 void NativeAssetStore::rebuild() {

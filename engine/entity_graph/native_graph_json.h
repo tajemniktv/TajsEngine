@@ -17,7 +17,6 @@ ProceduralSkyParameters read_sky(document_json::Json const& recipe);
 // JSON boundary shared by the Level and asset codecs.
 document_json::Json encode(EntityWorld const& graph, std::filesystem::path const& project_root = {});
 EntityWorld decode(document_json::Json const& value, std::filesystem::path const& project_root = {});
-EntityWorld decode_for_scene_upgrade(document_json::Json const& value, std::filesystem::path const& project_root = {});
 GraphReferences inspect(document_json::Json const& value);
 // Canonical entity fields are shared with Composition override capture and application.
 document_json::Json encode_entity(EntityRecord const& entity);

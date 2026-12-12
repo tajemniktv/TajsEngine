@@ -423,7 +423,6 @@ private:
                 auto mounted = *source;
                 auto placement = mounted.record(source_edit->placement);
                 placement.composition->overrides.clear();
-                placement.composition->placement_baseline.clear();
                 placement.components = {};
                 mounted.replace(std::move(placement));
                 next.resolved = scene::resolve_scene_instances(mounted, *catalog);

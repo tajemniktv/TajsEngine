@@ -215,12 +215,14 @@ void verify_codec_and_projections() {
     require(encode_native_graph(loaded) == saved && loaded.next_entity_id == 72 && loaded.has<LightComponent>(id),
             "Native scenes must round-trip the existing schema and persistent IDs from ECS pools.");
     require(!loaded.registry().valid(world.handle(id)), "Reopened scenes must not reuse runtime world identity.");
-    rejects([&] { decode_native_graph(R"({"schema_version":3,"next_entity_id":1,"entities":[{"id":4}]})"); },
+    rejects([&] { decode_native_graph(R"({"schema_version":4,"next_entity_id":1,"entities":[{"id":4}]})"); },
             "Decoding must reject an invalid saved allocator rather than silently repair it.");
-    rejects([&] { decode_native_graph(R"({"schema_version":3,"next_entity_id":1,"entities":[{"id":0}]})"); },
+    rejects([&] { decode_native_graph(R"({"schema_version":4,"next_entity_id":1,"entities":[{"id":0}]})"); },
             "Zero persisted IDs must not be converted to allocated entities.");
-    auto const schema2 = decode_native_graph(R"({"schema_version":2,"next_entity_id":6,"entities":[{"id":5,"name":"Legacy"}]})");
-    require(schema2.contains(5), "Existing schema 2 scenes remain readable.");
+    rejects([&] { decode_native_graph(R"({"schema_version":2,"next_entity_id":6,"entities":[{"id":5}]})"); },
+            "A graph with an obsolete schema must be rejected even when its IDs are valid.");
+    rejects([&] { decode_native_graph(R"({"schema_version":3,"next_entity_id":1,"entities":[]})"); },
+            "An empty graph must still use the current schema.");
 
     EntityWorld projected;
     projected.scene_projection = true;
