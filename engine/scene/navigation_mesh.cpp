@@ -1,4 +1,5 @@
 #include "engine/scene/navigation_mesh.h"
+#include "engine/scene/navigation_grid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,12 +19,6 @@ constexpr float floor_tolerance = .0001F;
 
 bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
 
-bool overlaps(Bounds const& floor, Bounds const& obstacle, NavigationSettings const& settings) {
-    auto const radius = settings.agent_radius_m;
-    return floor.max.x > obstacle.min.x - radius && floor.min.x < obstacle.max.x + radius && floor.max.z > obstacle.min.z - radius &&
-           floor.min.z < obstacle.max.z + radius && floor.min.y + settings.agent_height_m > obstacle.min.y &&
-           floor.min.y + floor_tolerance < obstacle.max.y;
-}
 } // namespace
 
 NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles) {
@@ -40,22 +35,28 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
             throw std::invalid_argument("Dynamic navigation obstacles require finite increasing bounds.");
         }
     }
-    auto const boundary = [&](unsigned index, float low, float high) {
-        return std::min(high, static_cast<float>(low + static_cast<double>(index) * settings.cell_m));
-    };
     auto const point = [&](unsigned x, unsigned z, float y) {
         auto const& [low, high] = settings.bounds;
-        return XMFLOAT3{boundary(x, low.x, high.x), y, boundary(z, low.z, high.z)};
+        return XMFLOAT3{navigation::boundary(x, low.x, high.x, settings.cell_m), y,
+                        navigation::boundary(z, low.z, high.z, settings.cell_m)};
     };
     std::vector<std::uint32_t> owners(samples.size(), missing);
-    if (!obstacles.empty()) {
-        for (std::uint32_t i = 0; i < samples.size(); ++i) {
-            auto const [column, y] = samples[i];
-            auto const   x = column % columns, z = column / columns;
-            Bounds const floor{point(x, z, y), point(x + 1U, z + 1U, y)};
-            if (std::ranges::any_of(obstacles, [&](Bounds const& obstacle) { return overlaps(floor, obstacle, settings); })) {
-                owners[i] = blocked;
-                ++blocked_samples_;
+    for (auto const& obstacle : obstacles) {
+        auto const range = navigation::obstacle_columns(settings, columns, rows, obstacle);
+        obstacle_column_visits_ += range.count();
+        if (obstacle_column_visits_ > 8'000'000U) {
+            throw std::invalid_argument("Dynamic navigation obstacles cover too many grid columns.");
+        }
+        for (unsigned z = range.front; z < range.back; ++z) {
+            for (unsigned x = range.left; x < range.right; ++x) {
+                auto const column = z * columns + x;
+                for (auto i = offsets[column]; i < offsets[column + 1U]; ++i) {
+                    float const y = samples[i].height;
+                    if (owners[i] != blocked && y + settings.agent_height_m > obstacle.min.y && y + floor_tolerance < obstacle.max.y) {
+                        owners[i] = blocked;
+                        ++blocked_samples_;
+                    }
+                }
             }
         }
     }

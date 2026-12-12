@@ -199,6 +199,75 @@ TEST(SceneNavigation, ObstacleOverlayReplansOneAgentWithoutRebaking) {
     EXPECT_EQ(surface.path(start, goal).size(), 10U);
 }
 
+TEST(SceneNavigation, MovingBoxMatchesFullRebakeWithoutRerasterizingTheFloor) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::place_asset(level, database, collision_mesh(database, "Floor", floor_mesh()));
+    scene::NavigationSettings const settings{.bounds = {{-2, -1, -6}, {2, 3, 0}}};
+    auto const                      floor = scene::bake_navigation(level, database, settings);
+    constexpr XMFLOAT3              start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
+    ASSERT_EQ(floor.sample_count(), 384U);
+    // The two floor triangles each span all 16 x 24 candidate columns.
+    ASSERT_EQ(floor.raster_column_visits(), 768U);
+    for (float half_depth : {3.F, .2F}) {
+        SCOPED_TRACE(half_depth);
+        std::array const            obstacles{scene::Bounds{{-.2F, -1, -3 - half_depth}, {.2F, 1, -3 + half_depth}}};
+        scene::NavigationMesh const overlay(floor, obstacles);
+        auto const                  id = box(level, {0, 0, -3}, {.4F, 2, 2 * half_depth});
+        auto const                  baked = scene::bake_navigation(level, database, settings);
+        scene::NavigationMesh const rebuilt(baked);
+        scene::remove_entity(level, id);
+
+        // Compare candidate column visits only. Both paths still construct
+        // polygons and plan over the same walkable area.
+        bool const closed = half_depth == 3.F;
+        auto const columns = closed ? 96U : 16U;
+        EXPECT_EQ(overlay.obstacle_column_visits(), columns);
+        EXPECT_EQ(baked.raster_column_visits(), 768U + columns);
+        EXPECT_EQ(overlay.blocked_samples(), columns);
+        EXPECT_EQ(baked.sample_count(), floor.sample_count() - columns);
+        auto const route = overlay.path(start, goal);
+        auto const reference = rebuilt.path(start, goal);
+        ASSERT_EQ(route.empty(), closed);
+        ASSERT_EQ(route.size(), reference.size());
+        for (std::size_t i = 0; i < route.size(); ++i) {
+            EXPECT_FLOAT_EQ(route[i].x, reference[i].x);
+            EXPECT_FLOAT_EQ(route[i].y, reference[i].y);
+            EXPECT_FLOAT_EQ(route[i].z, reference[i].z);
+        }
+        if (!closed) {
+            // Padding extends the blocker to exactly ±0.5 m. The outer
+            // cells touching each face must remain traversable on both axes.
+            for (float sign : {-1.F, 1.F}) {
+                for (auto axis : {XMFLOAT3{sign, 0, 0}, XMFLOAT3{0, 0, sign}}) {
+                    for (float distance : {.375F, .625F}) {
+                        XMFLOAT3 const probe{axis.x * distance, -.15F, -3 + axis.z * distance};
+                        EXPECT_EQ(overlay.path(probe, goal).empty(), distance < .5F);
+                        EXPECT_EQ(rebuilt.path(probe, goal).empty(), distance < .5F);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(SceneNavigation, RoundedBoxEdgeLeavesTheAdjacentCellWalkable) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::place_asset(level, database, collision_mesh(database, "Floor", floor_mesh()));
+    scene::NavigationSettings const settings{.bounds = {{0, -1, -1}, {1, 3, 0}}, .cell_m = .1F, .agent_radius_m = 0};
+    auto const                      floor = scene::bake_navigation(level, database, settings);
+    std::array const                obstacles{scene::Bounds{{.1F, -1, -1}, {.3F, 1, 0}}};
+    scene::NavigationMesh const     overlay(floor, obstacles);
+    box(level, {.2F, 0, -.5F}, {.2F, 2, 1});
+    auto const baked = scene::bake_navigation(level, database, settings);
+    EXPECT_EQ(overlay.blocked_samples(), 20U);
+    EXPECT_EQ(baked.sample_count(), 80U);
+    constexpr XMFLOAT3 start{.35F, -.15F, -.55F}, goal{.85F, -.15F, -.55F};
+    EXPECT_FALSE(overlay.path(start, goal).empty());
+    EXPECT_FALSE(scene::NavigationMesh(baked).path(start, goal).empty());
+}
+
 TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
     assets::AssetDatabase database;
     auto                  level = scene::create_default_scene();

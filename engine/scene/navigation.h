@@ -18,6 +18,8 @@ class NavigationSurface {
 public:
     [[nodiscard]] std::vector<DirectX::XMFLOAT3> path(DirectX::XMFLOAT3 start, DirectX::XMFLOAT3 goal) const;
     [[nodiscard]] std::size_t sample_count() const { return samples_.size(); }
+    // Triangle/box column visits charged to the bake budget. Loading a persisted surface does no raster work.
+    [[nodiscard]] std::size_t raster_column_visits() const { return raster_column_visits_; }
     [[nodiscard]] std::vector<DirectX::XMFLOAT3> sample_positions(std::size_t limit) const;
 
 private:
@@ -35,6 +37,7 @@ private:
     };
 
     NavigationSettings         settings_{};
+    std::size_t                raster_column_visits_ = 0;
     unsigned                   columns_ = 0, rows_ = 0;
     std::vector<std::uint32_t> column_starts_{};
     std::vector<Sample>        samples_{};

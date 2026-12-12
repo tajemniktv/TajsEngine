@@ -1,4 +1,5 @@
 #include "engine/scene/navigation.h"
+#include "engine/scene/navigation_grid.h"
 
 #include "engine/assets/asset_database.h"
 #include "engine/scene/scene_instances.h"
@@ -202,17 +203,13 @@ public:
         }
     }
 
-    void obstacle(Bounds bounds) {
-        float const radius = grid_.settings.agent_radius_m;
-        bounds.min.x -= radius;
-        bounds.min.z -= radius;
-        bounds.max.x += radius;
-        bounds.max.z += radius;
-        for_columns(bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z,
-                    [&](Column& column, unsigned, unsigned) { add_block(column, {bounds.min.y, bounds.max.y}); });
+    void obstacle(Bounds const& bounds) {
+        auto const range = navigation::obstacle_columns(grid_.settings, grid_.columns, grid_.rows, bounds);
+        visit_columns(range, [&](Column& column, unsigned, unsigned) { add_block(column, {bounds.min.y, bounds.max.y}); });
     }
 
     std::vector<Column>& columns() { return columns_; }
+    [[nodiscard]] std::size_t column_visits() const { return work_; }
 
 private:
     template <class Visit> void for_columns(float min_x, float max_x, float min_z, float max_z, Visit visit) {
@@ -225,12 +222,16 @@ private:
         };
         auto const left = cell(min_x, low.x, grid_.columns), right = cell(max_x, low.x, grid_.columns);
         auto const top = cell(min_z, low.z, grid_.rows), bottom = cell(max_z, low.z, grid_.rows);
-        work_ += static_cast<std::size_t>(right - left + 1U) * (bottom - top + 1U);
+        visit_columns({left, right + 1U, top, bottom + 1U}, visit);
+    }
+
+    template <class Visit> void visit_columns(navigation::ColumnRange range, Visit visit) {
+        work_ += range.count();
         if (work_ > maximum_raster_samples) {
             throw std::invalid_argument("The navigation bounds cover too much collision geometry. Use smaller bounds.");
         }
-        for (unsigned z = top; z <= bottom; ++z) {
-            for (unsigned x = left; x <= right; ++x) {
+        for (unsigned z = range.front; z < range.back; ++z) {
+            for (unsigned x = range.left; x < range.right; ++x) {
                 visit(columns_[grid_.column(x, z)], x, z);
             }
         }
@@ -346,6 +347,7 @@ NavigationSurface bake_navigation(SceneDocument const& level, assets::AssetDatab
     }
 
     NavigationSurface result;
+    result.raster_column_visits_ = raster.column_visits();
     result.settings_ = settings_without_bake(settings);
     result.columns_ = grid.columns;
     result.rows_ = grid.rows;
@@ -403,6 +405,10 @@ std::uint64_t navigation_source_key(SceneDocument const& level, assets::AssetDat
         auto const* record = collider && collider->kind == ColliderComponent::Kind::Mesh ? database.find(collider->mesh) : nullptr;
         auto const* asset = record ? record->get<assets::StaticMeshAsset>() : entity_mesh(resolved.graph, database, id);
         hash.integer(id);
+        // Only box coverage changed. Keep triangle-only bakes valid.
+        if (collider ? collider->kind != ColliderComponent::Kind::Mesh : asset && asset->collision == assets::SharedCollision::Bounds) {
+            hash.text("navigation-box-v2");
+        }
         if (!asset) {
             hash.integer(0);
             continue;
