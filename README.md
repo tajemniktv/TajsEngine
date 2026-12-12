@@ -103,6 +103,9 @@ The checkpoint lasts until you stop Play. It includes the camera, light
 changes, animation progress, sky clock and particle time. Restoring starts
 physics and cloth simulation afresh.
 
+Try [Winter Courtyard](tests/fixtures/rendering/README.md#winter-courtyard)
+to see which changes survive a restore while snow falls and the banners move.
+
 To preview spatial audio, drop a mono PCM16 WAV (8–96 kHz, up to 16 MiB)
 into the editor's Play window. The sound loops at a fixed point three metres
 ahead of your starting position at the time of the drop. Move around to

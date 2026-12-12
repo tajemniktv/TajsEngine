@@ -1,0 +1,211 @@
+{
+  "id": "0b0fbc67-2f80-44b8-bd80-71983552913e",
+  "kind": "scene",
+  "name": "Winter Courtyard",
+  "payload": {
+    "graph": {
+      "entities": [
+        {
+          "components": {
+            "camera": {
+              "far_m": 250.0,
+              "near_m": 0.05,
+              "vertical_fov_degrees": 51.0
+            }
+          },
+          "id": 1,
+          "name": "South walk",
+          "position": [
+            1.75,
+            1.72,
+            -5.7
+          ]
+        },
+        {
+          "components": {
+            "data_layer": {
+              "active": true
+            }
+          },
+          "id": 2,
+          "name": "Winter wind",
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "components": {
+            "layer_membership": {
+              "layer": 2
+            },
+            "particle_emitter": {
+              "blue": 1.0,
+              "gravity_mps2": 0.17,
+              "green": 0.94,
+              "lifetime_s": 4.0,
+              "luminance": 0.22,
+              "prewarm": true,
+              "radius_m": 0.018,
+              "rate": 48,
+              "red": 0.85,
+              "rise_mps": -0.8,
+              "scatter_mps": 0.22,
+              "seed": 713,
+              "width_m": 7.6,
+              "wind_x_mps": 0.24,
+              "wind_z_mps": -0.26
+            }
+          },
+          "id": 3,
+          "name": "Snow over the walk",
+          "position": [
+            1,
+            4.55,
+            -0.65
+          ]
+        },
+        {
+          "basis": [
+            [
+              -1,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              -1
+            ]
+          ],
+          "components": {
+            "cloth_panel": {
+              "height_m": 2.2,
+              "width_m": 1.48,
+              "wind_mps2": 3.8
+            },
+            "layer_membership": {
+              "layer": 2
+            }
+          },
+          "id": 4,
+          "name": "West banner",
+          "position": [
+            -1.75,
+            3.4,
+            4.06
+          ]
+        },
+        {
+          "basis": [
+            [
+              -1,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              -1
+            ]
+          ],
+          "components": {
+            "cloth_panel": {
+              "height_m": 2.2,
+              "width_m": 1.48,
+              "wind_mps2": 4.6
+            },
+            "layer_membership": {
+              "layer": 2
+            }
+          },
+          "id": 5,
+          "name": "East banner",
+          "position": [
+            5.25,
+            3.4,
+            4.06
+          ]
+        },
+        {
+          "components": {
+            "light": {
+              "color": [
+                1.0,
+                0.51,
+                0.21
+              ],
+              "inner_degrees": 18.0,
+              "intensity": 8.0,
+              "kind": "point",
+              "outer_degrees": 32.0,
+              "range_m": 4.5,
+              "shadows": true
+            }
+          },
+          "id": 6,
+          "name": "West uplight",
+          "position": [
+            0.0,
+            0.66,
+            3.16
+          ]
+        },
+        {
+          "components": {
+            "light": {
+              "color": [
+                1.0,
+                0.51,
+                0.21
+              ],
+              "inner_degrees": 18.0,
+              "intensity": 8.0,
+              "kind": "point",
+              "outer_degrees": 32.0,
+              "range_m": 4.5,
+              "shadows": true
+            }
+          },
+          "id": 7,
+          "name": "East uplight",
+          "position": [
+            3.5,
+            0.66,
+            3.16
+          ]
+        },
+        {
+          "id": 8,
+          "name": "Gallery",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "scene_instance": {
+            "source": "7f2eed7c-bed6-4e89-a4a4-0bfc1b46fe41"
+          }
+        }
+      ],
+      "next_entity_id": 9,
+      "schema_version": 4
+    },
+    "settings": {
+      "active_camera": 1
+    }
+  },
+  "revision": 1,
+  "schema_version": 2
+}

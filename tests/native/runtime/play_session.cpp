@@ -1,17 +1,22 @@
 #include "engine/runtime/play_session.h"
 
 #include "engine/project/project_authoring_session.h"
+#include "engine/runtime/play_preview.h"
 #include "engine/scene/scene_instances.h"
 #include "tests/support/environment.h"
+#include "tests/support/lab_fixture.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace tajs::runtime {
 namespace {
@@ -30,6 +35,54 @@ std::map<fs::path, std::string> project_files(fs::path const& root) {
         }
     }
     return files;
+}
+
+TEST(RuntimePlaySession, WinterCourtyardRestoresSnowAndLightsButRestartsCloth) {
+    constexpr scene::EntityId      wind_layer = 2, emitter = 3, west_banner = 4, east_banner = 5, west_lamp = 6;
+    scene::ProjectAuthoringSession authoring;
+    authoring.reset(std::make_unique<scene::NativeProject>(test::lab_directory / "Lab.tproject"));
+    auto const  id = authoring.open_scene(test::lab_level("WinterCourtyard.tscene"));
+    auto const  root = authoring.find_scene(id)->document;
+    PlayPreview preview(id, root, authoring.database(), authoring.settings().values);
+    auto const  sections = [&]() -> auto const& { return preview.session().world().sections; };
+    auto const  snow = [&] {
+        std::vector<std::array<float, 3>> positions;
+        for (auto const& section : sections()) {
+            if (section.id == emitter) {
+                positions.push_back({section.transform._41, section.transform._42, section.transform._43});
+            }
+        }
+        return positions;
+    };
+    auto const banner = [&] { return std::ranges::find(sections(), west_banner, &scene::EvaluatedStaticMeshSection::id); };
+    ASSERT_EQ(preview.session().world().camera_entity, 1U);
+    ASSERT_EQ(snow().size(), 192U);
+    ASSERT_NE(banner(), sections().end());
+    auto const rest = banner()->mesh->vertices.back().position.z;
+    preview.session().set_light_intensity(west_lamp, 0.F);
+    preview.session().advance(100ms);
+    auto const saved = snow();
+    ASSERT_NE(banner(), sections().end());
+    EXPECT_LT(banner()->mesh->vertices.back().position.z, rest);
+    preview.save();
+    preview.session().set_light_intensity(west_lamp, 16.F);
+    preview.session().advance(100ms);
+    EXPECT_NE(snow(), saved);
+    ASSERT_TRUE(preview.restore());
+    EXPECT_EQ(snow(), saved);
+    ASSERT_NE(banner(), sections().end());
+    EXPECT_NEAR(banner()->mesh->vertices.back().position.z, rest, 1.e-5F);
+    EXPECT_FLOAT_EQ(preview.session().level().get<scene::LightComponent>(west_lamp).properties.intensity, 0.F);
+    EXPECT_FLOAT_EQ(root->get<scene::LightComponent>(west_lamp).properties.intensity, 8.F);
+
+    auto calm = *root;
+    ASSERT_TRUE(scene::set_layer_active(calm, wind_layer, false));
+    PlaySession shelter(calm, *authoring.database());
+    EXPECT_FALSE(std::ranges::any_of(
+        shelter.world().sections, [](auto const& part) { return part.id == emitter || part.id == west_banner || part.id == east_banner; }));
+    EXPECT_TRUE(
+        std::ranges::any_of(shelter.world().sections, [](auto const& part) { return part.id >= scene::first_inherited_entity_id; }));
+    EXPECT_TRUE(std::ranges::contains(shelter.world().lights, west_lamp, &scene::EvaluatedLight::entity));
 }
 
 TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop) {

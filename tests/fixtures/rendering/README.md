@@ -5,6 +5,22 @@ renderer, asset-storage and capture tests. Its Levels, assets and Bulk files
 define the test inputs. Keep its saved identities and source dependencies
 together. Test code creates writable copies or disposable projects when needed.
 
+## Winter Courtyard
+
+Open [Winter Courtyard](Content/Levels/WinterCourtyard.tscene) in the editor
+and press **Ctrl+F5**. The Scene links the original Courtyard. Its own camera
+looks along the walk toward two wind-driven banners. Two warm uplights sit
+beside the steps. Snow starts in flight and passes through the paving without
+accumulating. The emitter produces 48 flakes per second with a four-second
+lifetime. The wind on the cloth and the drift of the flakes are independent.
+
+Press **F1**, switch off a light and press **F5**. Switch it back on and
+press **F9**. The light should go out again and the snow should resume from
+the saved instant. The banners restart from their hanging pose. Press **Esc**
+twice to return to the editor. Select **Winter wind** in the Outliner and
+clear **Active** in Details to remove snow and both banners. The courtyard
+and uplights should remain. Undo to bring the weather back.
+
 ## Rendering reference fixtures
 
 These three standalone PBRT-v4 documents define the source geometry, camera,
