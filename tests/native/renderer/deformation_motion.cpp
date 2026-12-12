@@ -88,8 +88,8 @@ void check_motion(renderer::Renderer& view, float x, float y, bool valid) {
     require(static_pixels != 0U, "The fixture must exercise both static and previous-pose input stream strides.");
 }
 
-void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets) {
-    auto               resources = std::make_shared<renderer::RenderResources>(device);
+void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, renderer::RayGeometryMode mode) {
+    auto               resources = std::make_shared<renderer::RenderResources>(device, nullptr, mode);
     renderer::Renderer direct(device, shader_assets, resources), visibility(device, shader_assets, resources),
         software(device, shader_assets, resources);
     std::array                             views{&direct, &visibility, &software};
@@ -129,7 +129,9 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     float const y_scale = 1.0F / std::tan(scene::Camera::default_vertical_fov_degrees * std::numbers::pi_v<float> / 360.0F);
     float const x_scale = y_scale * static_cast<float>(height) / width;
     for (std::size_t i = 0U; i < views.size(); ++i) {
-        static_cast<void>(publish(*views[i]));
+        auto const update = publish(*views[i]);
+        EXPECT_EQ(update.ray_blas_refits, i == 0U && mode != renderer::RayGeometryMode::Rebuild ? 1U : 0U);
+        EXPECT_EQ(update.ray_blas_builds, i == 0U && mode == renderer::RayGeometryMode::Rebuild ? 1U : 0U);
         views[i]->draw(world.camera, options[i]);
         check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);
         views[i]->draw(world.camera, options[i]);
@@ -159,7 +161,8 @@ TEST(RendererDeformationMotionGpu, Contracts) {
     bool             warp = tajs::test::use_warp();
     bool             validation = tajs::test::validation() == graphics::ValidationMode::Gpu;
     graphics::Device device(warp, validation);
-    verify_motion(device, tajs::test::shader_assets());
+    verify_motion(device, tajs::test::shader_assets(), renderer::RayGeometryMode::Rebuild);
+    verify_motion(device, tajs::test::shader_assets(), renderer::RayGeometryMode::Refit);
     device.wait_idle();
     std::cout << "Raster, visibility and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
 }

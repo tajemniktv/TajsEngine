@@ -2,10 +2,14 @@
 #include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
 #include "engine/physics/physics_world.h"
+#include "engine/runtime/level_simulation.h"
 #include "engine/scene/authoring.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <stdexcept>
 
 namespace {
 using namespace tajs;
@@ -15,6 +19,173 @@ void box(scene::SceneDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
     entity.components.collider = scene::ColliderComponent{.dimensions_m = size};
     level.insert(std::move(entity));
 }
+}
+
+TEST(PhysicsWorld, ScaledSphereAndRotatedChildBoxUseAuthoredShapes) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::EntityRecord   parent{.name = "Rotated parent"};
+    XMStoreFloat4x4(&parent.local_basis, XMMatrixRotationY(XMConvertToRadians(30.F)));
+    scene::EntityRecord plank{.name = "Plank", .parent = level.insert(std::move(parent))};
+    XMStoreFloat4x4(&plank.local_basis, XMMatrixScaling(4.F, .5F, .6F) * XMMatrixRotationY(XMConvertToRadians(15.F)));
+    plank.components.collider = scene::ColliderComponent{};
+    level.insert(std::move(plank));
+    scene::EntityRecord sphere{.name = "Sphere", .position = {-4, 0, 0}};
+    XMStoreFloat4x4(&sphere.local_basis, XMMatrixScaling(2, 2, 2));
+    sphere.components.collider = scene::ColliderComponent{.kind = scene::ColliderComponent::Kind::Sphere, .mesh = {}};
+    level.insert(std::move(sphere));
+    physics::PhysicsWorld world(level, database);
+    constexpr XMFLOAT3    size{.12F, .12F, .12F};
+    auto const            on_plank = world.create_dynamic_box({.85F, 2, -.85F}, size);
+    auto const            off_plank = world.create_dynamic_box({.85F, 2, .85F}, size);
+    auto const            on_sphere = world.create_dynamic_box({-4, 2, 0}, size);
+    auto const            off_sphere = world.create_dynamic_box({-3.1F, 2, .9F}, size);
+    for (int tick = 0; tick < 60; ++tick) {
+        world.step(1.F / 60.F);
+    }
+    EXPECT_NEAR(world.body_position(on_plank).y, .31F, .05F);
+    EXPECT_NEAR(world.body_position(on_sphere).y, 1.06F, .05F);
+    EXPECT_LT(world.body_position(off_plank).y, -1.F);
+    EXPECT_LT(world.body_position(off_sphere).y, -1.F);
+}
+
+TEST(PhysicsWorld, FixedRuntimeOwnsContactFrictionAndConstraint) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {40, 1, 20});
+    auto replay = [&](bool batched) {
+        physics::PhysicsWorld* world = nullptr;
+        physics::BodyId        sliding{}, gripping{}, dropping{};
+        auto const             drive = [&](scene::SceneDocument&, runtime::FixedTick const& tick) {
+            if (tick.index == 1) {
+                world->set_body_velocity(sliding, {4, 0, 0});
+                world->set_body_velocity(gripping, {4, 0, 0});
+            }
+            if (tick.index == 6) {
+                // Five 20 ms steps under gravity, with a small amount of linear damping.
+                EXPECT_NEAR(world->body_velocity(dropping).y, -.981F, .02F);
+                EXPECT_NEAR(world->body_position(sliding).x, .4F, .02F);
+            }
+        };
+        runtime::LevelSimulation simulation(level, {}, {.fixed = {drive}});
+        EXPECT_EQ(simulation.physics_world(), nullptr);
+        world = &simulation.enable_physics(database);
+        EXPECT_THROW(simulation.enable_physics(database), std::logic_error);
+        sliding = world->create_dynamic_box({0, .2F, -3}, {1, .4F, 1});
+        gripping = world->create_dynamic_box({0, .2F, 0}, {1, .4F, 1});
+        world->set_body_friction(sliding, 0);
+        world->set_body_friction(gripping, 1);
+        dropping = world->create_dynamic_box({0, 2.5F, 3}, {.5F, .5F, .5F});
+        auto const second = world->create_dynamic_box({2, 2.5F, 3}, {.5F, .5F, .5F});
+        world->fix_bodies(dropping, second);
+        world->set_body_velocity(second, {1, 0, 0});
+        for (int i = 0; i < 10; ++i) {
+            if (batched) {
+                for (auto elapsed : {1ms, 79ms, 120ms}) {
+                    simulation.advance(elapsed);
+                }
+            } else {
+                for (int tick = 0; tick < 10; ++tick) {
+                    simulation.advance(20ms);
+                }
+            }
+        }
+        auto const a = world->body_position(dropping);
+        auto const b = world->body_position(second);
+        EXPECT_NEAR(a.y, .25F, .04F);
+        EXPECT_NEAR(std::hypot(a.x - b.x, a.y - b.y, a.z - b.z), 2.F, .04F);
+        EXPECT_GT(world->body_velocity(sliding).x, 3.4F);
+        EXPECT_NEAR(world->body_velocity(gripping).x, 0.F, .1F);
+        EXPECT_GT(world->body_position(sliding).x - world->body_position(gripping).x, 4.F);
+        EXPECT_EQ(simulation.level().entities().size(), 1U);
+        return std::array{a.x, a.y, b.x, b.y, world->body_position(sliding).x, world->body_position(gripping).x};
+    };
+    auto const regular = replay(false);
+    auto const uneven = replay(true);
+    EXPECT_EQ(regular, uneven);
+    EXPECT_EQ(level.entities().size(), 1U);
+
+    runtime::LevelSimulation slow(level, {.fixed_step = 101ms});
+    EXPECT_THROW(slow.enable_physics(database), std::invalid_argument);
+    EXPECT_EQ(slow.physics_world(), nullptr);
+}
+
+TEST(PhysicsWorld, RuntimeSweepLayerFilterAndTrigger) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {20, 1, 20});
+    box(level, {3, 1, 0}, {.02F, 2, 6});
+    runtime::LevelSimulation simulation(level);
+    auto&                    world = simulation.enable_physics(database);
+    auto const               trigger = world.create_trigger_box({1, 1, 0}, {.3F, 2, 5});
+    world.set_layers_collide(0, 2, false);
+    auto const solid = world.create_character({0, 0, 0});
+    auto const ghost = world.create_character({0, 0, 1}, {.layer = 2});
+    EXPECT_THROW(world.create_character({}, {.layer = 0}), std::invalid_argument);
+    EXPECT_THROW(world.create_character({}, {.layer = 16}), std::invalid_argument);
+    for (auto id : {solid, ghost}) {
+        world.set_character_velocity(id, {4, 0, 0});
+    }
+    for (int i = 0; i < 25; ++i) {
+        simulation.advance(20ms);
+    }
+    auto const events = world.take_character_trigger_events();
+    ASSERT_EQ(events.size(), 2U);
+    for (auto event : events) {
+        EXPECT_EQ(event.character, solid);
+        EXPECT_EQ(event.trigger, trigger);
+    }
+    EXPECT_TRUE(events.front().entered);
+    EXPECT_FALSE(events.back().entered);
+    // One tick covers two metres. The thin wall sits between both endpoints.
+    for (auto id : {solid, ghost}) {
+        world.set_character_velocity(id, {100, 0, 0});
+    }
+    simulation.advance(20ms);
+    EXPECT_NEAR(world.character_position(solid).x, 2.69F, .08F);
+    EXPECT_NEAR(world.character_position(ghost).x, 4.F, .05F);
+    EXPECT_TRUE(world.take_character_trigger_events().empty());
+}
+
+TEST(PhysicsWorld, WalkableSlopeAndStairThresholds) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {20, 1, 20});
+    box(level, {3, .1F, -3}, {4, .2F, 2});
+    box(level, {3, .35F, -6}, {4, .7F, 2});
+
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {1, 0, 1};
+    mesh->max = {6, 2.5F, 7};
+    mesh->vertices = {{{1, 0, 1}}, {{6, 2.5F, 1}}, {{1, 0, 7}}, {{6, 2.5F, 7}}};
+    mesh->indices = {0, 2, 1, 1, 2, 3};
+    auto const ramp =
+        database.create("Ramp", assets::StaticMeshAsset{.primitives = {{.mesh = mesh}},
+                                                        .slots = {{.name = "Surface", .material = {}, .id = {}, .source_key = {}}},
+                                                        .collision = assets::SharedCollision::MeshTriangles});
+    scene::place_asset(level, database, ramp);
+    runtime::LevelSimulation simulation(level);
+    auto&                    world = simulation.enable_physics(database);
+    auto const               low = world.create_character({0, 0, -3});
+    auto const               high = world.create_character({0, 0, -6});
+    auto const               walkable = world.create_character({0, 0, 3}, {.slope_degrees = 35.F});
+    auto const               steep = world.create_character({0, 0, 5}, {.slope_degrees = 15.F});
+    for (auto id : {low, high, walkable, steep}) {
+        world.set_character_velocity(id, {2, 0, 0});
+    }
+    for (int i = 0; i < 80; ++i) {
+        simulation.advance(20ms);
+    }
+    EXPECT_GT(world.character_position(low).x, 2.F);
+    EXPECT_NEAR(world.character_position(low).y, .2F, .08F);
+    EXPECT_LT(world.character_position(high).x, .8F);
+    EXPECT_GT(world.character_position(walkable).x, 2.F);
+    EXPECT_GT(world.character_position(walkable).y, .5F);
+    EXPECT_LT(world.character_position(steep).x, 1.1F);
+    EXPECT_LT(world.character_position(steep).y, .1F);
 }
 
 TEST(PhysicsWorld, GravityContactAndWall) {

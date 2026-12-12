@@ -4068,7 +4068,7 @@ private:
         sync_view();
     }
 
-    void play_scene() {
+    void play_scene(bool walking) {
         auto const& authoring = project_.session();
         auto const* root = authoring.find_scene(active_level_id());
         if (!root || !root->document) {
@@ -4077,7 +4077,10 @@ private:
         // Start from the authored root, including unsaved edits. A view projection can
         // already contain expanded links, hidden entities or a source-edit context.
         runtime::PlaySession session(*root->document, *authoring.database(), authoring.settings().values);
-        auto&                owner = context_window();
+        if (walking) {
+            session.enable_collision_walk();
+        }
+        auto& owner = context_window();
         owner.suspend_scene_input();
         begin_transition(context_host_);
         owner.set_enabled(false);
@@ -4120,7 +4123,8 @@ private:
                 launch_gallery_();
                 break;
             case Action::PlayScene:
-                play_scene();
+            case Action::PlaySceneWalking:
+                play_scene(event.action == Action::PlaySceneWalking);
                 break;
             case Action::AddMenu:
                 context_workspace().show_add_menu();
@@ -4766,8 +4770,7 @@ private:
             runtime.gesture.accept(std::move(*next));
             context_workspace().update_drag(level_document().record_at(index), level_dirty());
             try {
-                runtime.viewport.stage(level_document(), *project_.session().database(), level_view(),
-                                       renderer::frame_needs_ray_scene(runtime.viewport.frame()));
+                runtime.viewport.stage(level_document(), *project_.session().database(), level_view(), runtime.viewport.frame());
             } catch (std::exception const& error) {
                 context_workspace().set_status(L"Transform preview update failed. " + wide(error.what()));
                 return;

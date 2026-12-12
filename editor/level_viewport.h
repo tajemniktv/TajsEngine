@@ -27,7 +27,7 @@ public:
                  renderer::FrameOptions frame, std::filesystem::path const& shaders,
                  std::shared_ptr<renderer::RenderResources> const& resources);
     void stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
-               bool ray_queries);
+               renderer::FrameOptions const& frame);
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
     void set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                           std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision);
@@ -101,7 +101,7 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
 
 private:
-    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
+    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                  std::unique_ptr<renderer::Renderer> replacement = {});
     void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);
     [[nodiscard]] bool sky_clock_playing() const;

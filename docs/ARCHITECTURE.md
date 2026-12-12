@@ -102,6 +102,14 @@ concentrations. Import converts these inputs once using the
 Spatially varying fiber parameters, measured, mixed and subsurface BSDFs
 remain unsupported. PBRT imports use native RGB transport and sampling.
 
+PBRT `uniformgrid` media accept a scalar, non-emissive field with 1–64 cells
+per axis. Materials reference the grid in project Bulk and store the boundary's
+local-to-grid transform. The path tracer integrates piecewise-constant density
+over world-space segment lengths, including direct light connections. Density
+scales absorption and scattering together. Sampling a free flight in optical
+distance and locating its crossing cell preserves the authored phase function.
+The camera must start outside a grid. This approximation can reveal cell edges.
+
 PBRT cylindrical curves become open indexed triangle tubes. Quadratic and
 cubic Bézier and uniform B-spline spans subdivide adaptively to at most 32
 segments each. Rings have four sides for widths up to a tenth of the sampled
@@ -301,9 +309,13 @@ and geometry follow their terrain parent. Directional lighting stays global.
 Cell eviction leaves the source graph and cross-cell references intact.
 The default 32 MiB budget counts vertex and index bytes of full terrain meshes
 plus shared prop and foliage meshes once per backing mesh across admitted cells.
+With **Distant terrain proxies** enabled, the editor and Play session can spend
+remaining bytes on coarse regions in composable views. Each visual proxy combines
+one region's coarsest seam-preserving chunks and retains the terrain entity ID.
+Its props, lights and collision stay unloaded. Path reference skips proxies.
 The renderer can select lower detail and reuse live buffers across views.
 The source catalog and immutable section list remain in memory. This budget
-does not cover textures, physics allocations, derived meshes or total GPU memory.
+does not cover textures, physics allocations, renderer caches or total GPU memory.
 
 ### Play and simulation
 
@@ -327,6 +339,23 @@ Stopping destroys this World without an authoring transaction or a save.
 [Isolation tests](../tests/native/runtime/play_session.cpp) check repeated starts,
 linked edits, handle identity, history and file contents.
 
+Press **N** in Play to crossfade active multi-clip players over 250 ms.
+Both clip clocks advance on fixed ticks. Local translation, scale and morph
+weights blend linearly, rotations use spherical interpolation, and visibility,
+camera, light and material tracks switch at the midpoint. Seeking or replacing
+the source cancels the transition. [Two-bone retargeting](../engine/assets/animation_retarget.h)
+creates detached rotation tracks for explicitly mapped rigid chains with aligned
+parent frames. It preserves bone lengths and reports endpoint error at sample times.
+
+For windblown snow, place a **Particle Emitter** above the scene. The preview
+uses time zero. Prewarm fills the initial age range. During Play, the
+[particle evaluator](../engine/scene/particles.cpp) derives each local
+trajectory from a seed, spawn ordinal and fixed time. Velocity and gravity
+are local to the emitter. Particles follow its transform and pass through
+surfaces. They use a shared opaque octahedron in raster and ray views and
+do not cast shadow-map or direct shadow-ray occlusion. An emitter keeps its
+newest 256 particles. Visible emitters share 2,048 slots in document order.
+
 [Input actions](../engine/input/actions.h) map platform events to held controls
 per context. Focus loss, deactivation and rebinding clear held inputs. The
 [free-flight controller](../engine/runtime/player_controls.h) starts from the
@@ -340,7 +369,8 @@ Elapsed time feeds a fixed-step accumulator. The Play window limits each elapsed
 interval to 100 ms so a stall during window management cannot launch the camera
 across the Scene.
 
-- Each fixed step advances the sky clock and runs mutable systems in order.
+- Each fixed step advances the sky clock, runs mutable systems in order and
+  steps the optional physics world once.
   Excess time carries forward when the frame reaches its tick budget.
 - Variable systems see the resulting World read-only once per frame. Presentation
   can observe completed ticks and remaining time without changing simulation state.
@@ -349,17 +379,35 @@ across the Scene.
 
 ### Physics and navigation
 
-[PhysicsWorld](../engine/physics/physics_world.h) owns a transient Jolt scene.
-It reads collision inputs and evaluated transforms from a resolved Scene and
-owns the broadphase, shapes, bodies and cell residency. The host steps it once
-per fixed tick. Its published queries and body state are transient. Rebuild
-the snapshot when its source geometry changes.
+[PhysicsWorld](../engine/physics/physics_world.h) uses Jolt so rigid bodies,
+constraints, character sweeps and sensor events share the same collision
+shapes and cell residency. `LevelSimulation::enable_physics` creates a world
+from the resolved Scene. It uses metres, seconds and kilograms. Body and
+character handles belong to that simulation and never modify authored data.
+Recreate the simulation after editing its source collision geometry.
+
+Explicit boxes retain orientation and axis scale. Spheres use their scaled
+diameter. Shear and unequal sphere diameters fall back to enclosing world
+boxes. Triangle colliders use transformed source geometry independently of
+render detail and visibility.
+
+**Play Scene** starts in free flight. **Play Scene with Collision Walk**
+starts a capsule at the Scene camera with an eye height of 1.62 m. WASD
+moves horizontally while gravity and contacts control height. Both modes
+use the right mouse button to look.
 
 Navigation settings author a world-space bake volume and explicit exclusion
 volumes. The editor previews walkable samples from an immutable Scene snapshot.
 An explicit Bake stores its samples in the Scene, with a source key for checking
 whether the current settings and collision inputs match. Collision Walk uses a
 transient physics character controller independently of the navigation bake.
+
+The [navigation mesh](../engine/scene/navigation_mesh.h) prototype merges
+equal-height samples into convex rectangles and connects shared edges within
+step height. A transient obstacle overlay accounts for radius and headroom.
+After moving a blocker, rebuild this mesh from the same bake and replan the
+[agent](../engine/runtime/navigation_agent.h). Routes cross portal midpoints
+and favor fewer crossings. The follower is kinematic and independent of Jolt.
 
 ## From a Scene to an image
 
@@ -380,21 +428,44 @@ snapshots after evaluation so each consumer sees a consistent stage.
 
 ### Geometry
 
+The material's **Displacement steps** defaults to zero for ordinary bump
+shading. At 1–6 steps each static triangle splits into four per step.
+The renderer samples **Height map** at the transformed UV and applies
+**Bump height** in world metres. It rebuilds bounds and shading frames
+before selecting detail, so camera, shadow and reference rays see the same
+displacement. Coincident vertices within a section move together. Separate
+sections can still open seams. Unsupported meshes and requests exceeding
+262,144 triangles per section or 64 MiB of displaced geometry per view
+retain bump shading. Collision and authoring geometry remain unchanged.
+
 A positive **Static mesh LOD error** enables [per-instance selection](../engine/renderer/geometry/mesh_lod.cpp)
 for static triangle sections of at least 256 triangles. The renderer caches
 up to four simplified levels per source. Simplification locks borders and
 attribute seams and reuses original vertices. The display-pixel estimate
 accounts for placement, projection and depth variation. It is an error
 metric, not a guaranteed distance bound. Coarsening uses hysteresis.
-Reference views and near-plane crossings retain full detail. Rasterization,
-shadows and software rays share the selected mesh. Collision stays unchanged.
+Whole-mesh selection retains full detail at near-plane crossings.
+Rasterization, shadows and software rays share the selected mesh.
+
+An optional **Detail page budget** replaces whole-mesh selection for
+eligible sections of at least 1,024 triangles. Each page has a simplified
+fallback with locked shared edges. Instances share fine pages, prioritized
+by their largest visible projected error. The threshold is the configured
+LOD error or one pixel. A budget miss can exceed that target. Independent
+reference views bypass both forms of detail selection.
+
+This two-level prototype keeps the CPU source and fallback indices in
+memory. The budget counts fine-page vertices and indices, including shared
+vertices once per page. It excludes CPU source data, the fallback and GPU
+upload buffers. A residency change rebuilds the affected indexed mesh.
+Camera route reports expose requests, resident bytes and budget misses.
 
 **Mesh cluster culling** partitions eligible raster meshes into indexed
 ranges of at most 64 vertices and 124 triangles. GPU frustum or depth
 culling tests each transformed range and writes ordinary indirect draws.
 The visibility buffer keeps whole sections to preserve primitive indices.
 Exceeding the dispatch count or 64 MiB of extra instance rows falls back
-to whole-instance culling. Both geometry controls default to off.
+to whole-instance culling. All three geometry controls default to off.
 
 ### Frame planning
 

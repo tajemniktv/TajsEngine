@@ -119,6 +119,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.gpu_occlusion_culling);
         mix(o.static_mesh_lod_error_pixels);
         mix(o.mesh_cluster_culling);
+        mix(o.mesh_page_budget_kib);
         mix(o.visibility_buffer);
         mix(o.reference_samples);
         mix(o.continuous_reference);
@@ -498,7 +499,9 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
+            .terrain_cell_proxies = settings.terrain_cell_proxies,
             .mesh_cluster_culling = settings.mesh_cluster_culling,
+            .mesh_page_budget_kib = settings.mesh_page_budget_kib,
             .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
@@ -526,6 +529,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
+    auto const                                displacement = displacement_cache_.apply(world);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
     auto const&                               options = last_plan_.requested;
@@ -541,6 +545,7 @@ SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool cons
     }
     auto const stats = publish_world(std::move(world), ray_queries);
     lod_source_ = std::move(source);
+    displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     mesh_selection_ = std::move(meshes);
@@ -842,11 +847,14 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
             frame.sky_night_controls.w = std::exp2(sky.night_exposure_ev * frame.sky_night_controls.x);
         }
     }
-    // Bit zero identifies a populated ray scene. Remaining bits carry the
-    // optional mesh-light table size, bounded by the 24-bit sampler.
-    unsigned const mesh_lights = options.mesh_light_sampling && scene_.has_ray_geometry() ? scene_.prepare_mesh_lights(list) : 0U;
-    frame.path_options = {history_.path_samples(), options.reference_bounces, (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U),
-                          samples_this_frame};
+    // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
+    // and bit 31 marks the optional density lookup indexed by ray instance.
+    bool const     grids = plan.path_transport && scene_.has_ray_geometry() && scene_.has_density_fields();
+    unsigned const available_lights =
+        grids || (options.mesh_light_sampling && scene_.has_ray_geometry()) ? scene_.prepare_path_data(list) : 0U;
+    unsigned const mesh_lights = options.mesh_light_sampling ? available_lights : 0U;
+    frame.path_options = {history_.path_samples(), options.reference_bounces,
+                          (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U), samples_this_frame};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     bool const accumulate = plan.executes(Stage::Reference);
     frame.previous_view_projection = history_.previous_view();

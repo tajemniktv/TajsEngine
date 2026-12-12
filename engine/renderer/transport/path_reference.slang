@@ -12,6 +12,7 @@ import transport.path_dielectric;
 import transport.path_scattering;
 import transport.path_volume;
 import transport.path_medium;
+import transport.path_data;
 import emitters.environment;
 import emitters.lights;
 import emitters.mesh_lights;
@@ -143,7 +144,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
     const float3 primary_origin = origin;
     const float3 primary_direction = direction;
     float atmosphere_distance = -1.0;
-    const uint mesh_light_count = path_options.z >> 1u;
+    const uint mesh_light_count = (path_options.z >> 1u) & 0x1ffffffu;
     float previous_reflection_pdf = 0.0;
     float2 visible_range = float2(primary_minimum, primary_maximum);
     // Null crossings are topology traversal, not BSDF/phase events. Give them
@@ -222,14 +223,19 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             if (any(incident_medium.scattering_albedo * extinction > 0.0))
             {
                 const float channel_choice = color_channel < 0 ? path_random(random_state) : 0.0;
+                const float distance_choice = path_random(random_state);
+                const float optical = path_sample_optical_distance(extinction, channel_choice, distance_choice, color_channel);
+                // In optical distance the RGB proposal and weights are the
+                // homogeneous ones. The common density Jacobian cancels.
+                const float2 segment = density_segment(incident_medium.density_field, origin, direction, distance, optical);
                 const PathVolumeSample flight = path_sample_volume(extinction, incident_medium.scattering_albedo,
-                        distance, channel_choice, path_random(random_state), color_channel);
+                        segment.x, channel_choice, distance_choice, color_channel);
                 throughput *= flight.weight;
                 if (flight.scattered)
                 {
                     previous_reflection_pdf = 0.0;
                     ray_counter_add(11u);
-                    const float3 collision = origin + direction * flight.distance;
+                    const float3 collision = origin + direction * segment.y;
                     if (primary_leg)
                     {
                         atmosphere_distance = max(0.0, dot(collision - primary_origin, primary_direction));
@@ -266,7 +272,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             }
             else
             {
-                throughput *= path_medium_transmittance(incident_medium, distance);
+                throughput *= path_medium_transmittance(incident_medium, origin, direction, distance);
             }
         }
         if (!found)
@@ -288,7 +294,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                 break;
             }
             path_set_current_medium(media, medium_count, background,
-                    path_boundary_medium(material.pbr, hit.front_face, incident_medium));
+                    path_boundary_medium(material.pbr, hit.instance, hit.front_face, incident_medium));
             origin = hit.position + direction * bias;
             if (primary_leg)
             {
@@ -320,7 +326,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         {
             opposite_medium = inside ? (medium_count > 1u ? media[medium_count - 2u] : background) :
                     (closed && transmits ? path_material_medium(material.pbr, hit.instance, interface_ior) : incident_medium);
-            opposite_medium = path_boundary_medium(material.pbr, hit.front_face, opposite_medium);
+            opposite_medium = path_boundary_medium(material.pbr, hit.instance, hit.front_face, opposite_medium);
         }
         if (explicit_optics)
         {

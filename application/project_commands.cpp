@@ -191,6 +191,7 @@ void write_entities_list(std::filesystem::path const& source) {
         component(parts.collider.has_value(), "collider");
         component(parts.script.has_value(), "script");
         component(parts.data_layer.has_value(), "data-layer");
+        component(parts.particle_emitter.has_value(), "particle-emitter");
         component(parts.layer_membership.has_value(), "layer-membership");
         auto const* origin = scene::scene_origin(resolved, entity.id);
         auto const  instance = scene::scene_instance(opened.get<assets::SceneAsset>()->graph, resolved, entity.id);

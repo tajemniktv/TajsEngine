@@ -140,6 +140,55 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
     EXPECT_TRUE(authoring.can_redo());
 }
 
+TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop) {
+    auto       level = scene::create_default_scene(scene::Camera{.position = {0, 2, 0}, .pitch = .5F});
+    auto const add_box = [&](DirectX::XMFLOAT3 center, DirectX::XMFLOAT3 dimensions) {
+        scene::EntityRecord entity{.name = "Collider", .position = center};
+        entity.components.collider = scene::ColliderComponent{.dimensions_m = dimensions, .mesh = {}};
+        level.insert(std::move(entity));
+    };
+    add_box({0, -.5F, 0}, {20, 1, 20});
+    add_box({0, 1, 2}, {4, 2, .02F});
+    assets::AssetDatabase database;
+    {
+        PlaySession play(level, database);
+        auto const  revision = play.camera_revision();
+        auto const  scene_revision = play.scene_revision();
+        auto&       world = play.enable_physics();
+        auto const  trigger = world.create_trigger_box({0, 1, .8F}, {2, 2, .2F});
+        play.enable_collision_walk();
+        play.enable_collision_walk();
+        EXPECT_EQ(&play.enable_physics(), &world);
+        play.input({.type = core::InputType::KeyDown, .key = 'W'});
+        play.input({.type = core::InputType::KeyDown, .key = 'E'});
+        play.advance(19ms);
+        EXPECT_EQ(play.camera_revision(), revision);
+        play.advance(1ms);
+        EXPECT_NEAR(play.world().camera.position.z, .08F, .01F);
+        for (int i = 0; i < 10; ++i) {
+            play.advance(100ms);
+        }
+        EXPECT_GT(play.camera_revision(), revision);
+        EXPECT_EQ(play.scene_revision(), scene_revision);
+        EXPECT_NEAR(play.world().camera.position.z, 1.69F, .08F);
+        EXPECT_NEAR(play.world().camera.position.y, 1.62F, .08F);
+        auto const events = world.take_character_trigger_events();
+        ASSERT_EQ(events.size(), 2U);
+        EXPECT_EQ(events.front().trigger, trigger);
+        EXPECT_TRUE(events.front().entered);
+        EXPECT_FALSE(events.back().entered);
+    }
+    PlaySession flight(level, database);
+    EXPECT_FLOAT_EQ(flight.world().camera.position.z, 0.F);
+    EXPECT_FLOAT_EQ(flight.world().camera.position.y, 2.F);
+    flight.input({.type = core::InputType::KeyDown, .key = 'W'});
+    for (int i = 0; i < 10; ++i) {
+        flight.advance(100ms);
+    }
+    EXPECT_GT(flight.world().camera.position.z, 3.F);
+    EXPECT_GT(flight.world().camera.position.y, 3.F);
+}
+
 TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene) {
     scene::RenderSettings const settings{.camera_near_m = .25F, .camera_far_m = 120.F};
     PlaySession                 play(scene::SceneDocument{}, assets::AssetDatabase{}, settings);

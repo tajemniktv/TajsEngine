@@ -263,6 +263,25 @@ struct LayerMembershipComponent {
     bool operator==(LayerMembershipComponent const&) const = default;
 };
 
+struct ParticleEmitterComponent {
+    std::uint32_t seed = 17;
+    std::uint32_t rate = 12;
+    bool          prewarm = true;
+    float         lifetime_s = 3.F;
+    float         radius_m = 0.015F;
+    float         width_m = 3.F;
+    float         wind_x_mps = 0.35F;
+    float         wind_z_mps = 0.F;
+    float         scatter_mps = 0.25F;
+    float         rise_mps = -0.65F;
+    float         gravity_mps2 = 0.25F;
+    float         red = 0.85F;
+    float         green = 0.92F;
+    float         blue = 1.F;
+    float         luminance = 0.F;
+    bool operator==(ParticleEmitterComponent const&) const = default;
+};
+
 struct AnimationPlayerComponent {
     assets::AssetId source;
     std::uint32_t   clip = 0;
@@ -307,6 +326,7 @@ struct TestLinkComponent {
     X(Visibility, VisibilityComponent, visibility, "visibility", "Visibility", Hidden) \
     X(DataLayer, DataLayerComponent, data_layer, "data-layer", "Data Layer", Standard) \
     X(LayerMembership, LayerMembershipComponent, layer_membership, "layer-membership", "Layer Membership", Hidden) \
+    X(ParticleEmitter, ParticleEmitterComponent, particle_emitter, "particle-emitter", "Particle Emitter", Standard) \
     X(AnimationPlayer, AnimationPlayerComponent, animation_player, "animation-player", "Animation Player", Standard) \
     X(AnimationNode, AnimationNodeComponent, animation_node, "animation-node", "Animation Node", Standard) \
     TAJS_SCENE_TEST_TYPES(X)
@@ -337,6 +357,17 @@ template <> struct ComponentFields<DataLayerComponent> : FieldDefaults<DataLayer
 template <> struct ComponentFields<LayerMembershipComponent> : FieldDefaults<LayerMembershipComponent> {
     static constexpr auto scalar_fields() { return std::tuple{}; }
     static constexpr auto entity_fields() { return std::array{EntityField{"layer", &LayerMembershipComponent::layer}}; }
+};
+template <> struct ComponentFields<ParticleEmitterComponent> : FieldDefaults<ParticleEmitterComponent> {
+    static constexpr auto scalar_fields() {
+        using P = ParticleEmitterComponent;
+        return std::make_tuple(std::pair{"seed", &P::seed}, std::pair{"rate", &P::rate}, std::pair{"prewarm", &P::prewarm},
+                               std::pair{"lifetime_s", &P::lifetime_s}, std::pair{"radius_m", &P::radius_m},
+                               std::pair{"width_m", &P::width_m}, std::pair{"wind_x_mps", &P::wind_x_mps},
+                               std::pair{"wind_z_mps", &P::wind_z_mps}, std::pair{"scatter_mps", &P::scatter_mps},
+                               std::pair{"rise_mps", &P::rise_mps}, std::pair{"gravity_mps2", &P::gravity_mps2}, std::pair{"red", &P::red},
+                               std::pair{"green", &P::green}, std::pair{"blue", &P::blue}, std::pair{"luminance", &P::luminance});
+    }
 };
 template <> struct ComponentFields<ColliderComponent> : FieldDefaults<ColliderComponent> {
     static constexpr auto asset_fields() { return std::array{AssetField{"mesh", &ColliderComponent::mesh}}; }
@@ -583,6 +614,7 @@ DirectX::XMMATRIX forward_rotation(DirectX::FXMVECTOR forward);
 void validate_camera_clip(Camera const& camera);
 void validate_camera_clip(CameraComponent const& camera);
 void validate_light(LightKind kind, LightProperties const& light);
+void validate_particle_emitter(ParticleEmitterComponent const& emitter);
 void validate_environment(Environment const& environment);
 EntityTransforms validate_graph(EntityWorld const& document, TransformValidation validation = TransformValidation::Invertible);
 

@@ -9,7 +9,7 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/shadows/shadow_system.h"
 #include "engine/renderer/emitters/light_tree.h"
-#include "engine/renderer/emitters/mesh_lights.h"
+#include "engine/renderer/transport/path_data.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/scene/document.h"
 
@@ -324,27 +324,29 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
-    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
+    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
 
-unsigned RenderScene::prepare_mesh_lights(ID3D12GraphicsCommandList& list) {
+unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list) {
     if (mesh_light_count_) {
         return *mesh_light_count_;
     }
     auto const lights = build_mesh_lights(instances_);
     auto const count = static_cast<unsigned>(lights.size());
-    if (count != 0U) {
-        auto const bytes = std::as_bytes(std::span(lights));
+    auto const words = build_path_data(instances_, lights);
+    if (!words.empty()) {
+        auto const bytes = std::as_bytes(std::span(words));
         auto       buffer = graphics::create_buffer(graphics_.native(), bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                                    L"Emissive triangles", graphics::MemorySubsystem::RayTracing);
+                                                    L"Path emitters and media", graphics::MemorySubsystem::RayTracing);
         auto       staging = graphics_.upload(bytes);
         ID3D12Resource* resources[]{buffer.Get(), staging.Get()};
         graphics_.retain_upload_targets(resources);
         list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, bytes.size());
         graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        structured_view(graphics_.native(), buffer.Get(), count, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
-        mesh_lights_ = std::move(buffer);
+        structured_view(graphics_.native(), buffer.Get(), static_cast<unsigned>(words.size()), graphics::d3d_uint<sizeof(PathWord)>(),
+                        srvs_.cpu(path_data_srv));
+        path_data_ = std::move(buffer);
     }
     mesh_light_count_ = count;
     return count;
@@ -649,8 +651,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
     bool const advanced_changed = !std::ranges::equal(advanced_bytes, std::as_bytes(std::span(advanced_materials_)));
     bool const surfaces_changed = !std::ranges::equal(instances_, sections, same_surface);
-    bool const materials_changed =
-        advanced_changed || !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
+    bool const densities_changed = !std::ranges::equal(instances_, sections, [](auto const& a, auto const& b) {
+        return a.material.medium_inside_density == b.material.medium_inside_density &&
+               a.material.medium_outside_density == b.material.medium_outside_density;
+    });
+    bool const materials_changed = densities_changed || advanced_changed ||
+                                   !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
     bool probes_full_invalidation = materials_changed || lights_changed || environment_changed || caster_flags_changed;
@@ -707,10 +713,22 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             auto& mesh = new_meshes.at(instance.mesh.get());
             if (mesh->blas == nullptr && instance.mesh->topology == assets::MeshTopology::Triangles) {
                 auto const& source = *instance.mesh;
-                mesh->blas = build_ray_blas(source.vertices, source.indices,
-                                            source.deformation_active && source.previous_pose_valid
-                                                ? std::span<XMFLOAT3 const>(source.previous_positions)
-                                                : std::span<XMFLOAT3 const>{});
+                if (resources_.ray_geometry_mode() != RayGeometryMode::Rebuild && source.deformation_active) {
+                    if (auto const previous = source.previous_pose_source.lock()) {
+                        if (auto const prior = resources_.find_mesh(*previous); prior && prior->blas) {
+                            mesh->blas = prior->blas->try_refit(source);
+                        }
+                    }
+                }
+                if (mesh->blas) {
+                    ++stats.ray_blas_refits;
+                } else {
+                    mesh->blas = build_ray_blas(source.vertices, source.indices,
+                                                source.deformation_active && source.previous_pose_valid
+                                                    ? std::span<XMFLOAT3 const>(source.previous_positions)
+                                                    : std::span<XMFLOAT3 const>{});
+                    ++stats.ray_blas_builds;
+                }
             }
             placements.push_back(
                 {.blas = mesh->blas, .local_to_world = instance.transform, .key = instance.id, .casts_shadows = instance.casts_shadows});
@@ -801,9 +819,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     std::vector<ID3D12Resource*> retiring;
-    bool const                   invalidate_mesh_lights = mesh_light_count_ && (geometry_changed || surfaces_changed || materials_changed);
-    if (invalidate_mesh_lights && mesh_lights_) {
-        retiring.push_back(mesh_lights_.Get());
+    bool const                   invalidate_path_data = mesh_light_count_ && (geometry_changed || surfaces_changed || materials_changed);
+    if (invalidate_path_data && path_data_) {
+        retiring.push_back(path_data_.Get());
     }
     if (visibility_sources_changed) {
         retiring.push_back(visibility_geometry_->buffer.Get());
@@ -843,10 +861,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.retiring_resources(*ray_publication, retiring);
     }
     graphics_.defer_release(retiring);
-    if (invalidate_mesh_lights) {
+    if (invalidate_path_data) {
         mesh_light_count_.reset();
-        static_cast<void>(mesh_lights_.Reset());
-        structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
+        static_cast<void>(path_data_.Reset());
+        structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(PathWord)>(), srvs_.cpu(path_data_srv));
     }
     if (visibility_sources_changed) {
         visibility_geometry_.reset();
@@ -1001,6 +1019,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             }
         }
     }
+    has_density_fields_ = std::ranges::any_of(
+        sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);
     advanced_materials_ = std::move(new_advanced);

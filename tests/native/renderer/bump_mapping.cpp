@@ -18,15 +18,14 @@ namespace {
 using namespace tajs;
 using Vector = std::array<double, 3U>;
 constexpr unsigned width = 33U, height = 25U;
-constexpr auto     bump_slot =
-    static_cast<std::size_t>(assets::MaterialProperty::BumpTexture) - static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BaseColorTexture) == 39U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::MultiscatterColorTexture) == 61U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpTexture) == 62U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpScale) == 63U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::InterfaceIor) == 64U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::Hair) == 74U);
-static_assert(assets::material_property_count == 79U && assets::material_texture_count == 24U);
+static_assert(static_cast<unsigned>(assets::MaterialProperty::DisplacementSteps) == 79U);
+static_assert(assets::material_property_count == 80U && assets::material_texture_count == 24U);
 
 using tajs::test::require;
 
@@ -76,6 +75,9 @@ void verify_native(std::filesystem::path const& directory) {
                                               .transform = {.offset = {.2F, -.4F}, .scale = {2, -3}, .rotation = .7F},
                                               .sampling = {.magnification = assets::TextureFilter::Nearest}};
     database.set_material_texture(parent, "bump_texture", binding);
+    require(database.set_material_parameter(parent, "displacement_steps", "3"), "Native displacement steps must be editable.");
+    require_rejected([&] { database.set_material_parameter(parent, "displacement_steps", "1.5"); }, "Reject fractional subdivisions.");
+    require_rejected([&] { database.set_material_parameter(parent, "displacement_steps", "7"); }, "Reject unbounded subdivisions.");
     require(database.set_material_parameter(parent, "bump_scale_m", "-25 cm"), "Signed metre bump edits must be accepted.");
     auto const child = database.create("Bump override", assets::MaterialInstanceAsset{.parent = parent});
     require(database.set_material_parameter(child, "bump_scale_m", "-25 cm"), "An equal-value bump override must be authored.");
@@ -97,6 +99,7 @@ void verify_native(std::filesystem::path const& directory) {
     reopened.set_material_texture(child, "bump_texture", std::nullopt);
     reopened.set_material_parameter(child, "bump_scale_m", std::nullopt);
     auto const resolved = reopened.resolve_material(child);
+    require(resolved.displacement_steps == 3, "Displacement settings must roundtrip through native material inheritance.");
     require(resolved.bump_scale == .01F && resolved.bump_texture.image && resolved.bump_texture.texcoord == 1U &&
                 resolved.bump_texture.transform == binding.transform && resolved.bump_texture.address_u == binding.address_u &&
                 resolved.bump_texture.address_v == binding.address_v && resolved.bump_texture.sampling == binding.sampling &&

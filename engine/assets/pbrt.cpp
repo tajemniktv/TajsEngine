@@ -1,5 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/pbrt.h"
+#include "engine/assets/density_grid.h"
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
 #include "engine/platform/hdr_image.h"
@@ -327,9 +328,11 @@ struct Material {
     std::optional<Mapping> mapping;
 };
 struct Medium {
-    std::string key;
-    Point       absorption{}, scattering{};
-    float       anisotropy = 0;
+    std::string                        key;
+    Point                              absorption{}, scattering{};
+    float                              anisotropy = 0;
+    std::shared_ptr<DensityGrid const> density{};
+    Matrix                             world_to_unit = identity();
 };
 struct State {
     Matrix                          transform = identity();
@@ -591,16 +594,15 @@ void Reader::define_medium(std::string const& name, std::string const& key, Para
     if (name.empty())
         throw std::invalid_argument("PBRT: the empty medium name denotes vacuum and cannot be redefined.");
     auto const type = string(p, "type");
-    if (type != "homogeneous")
-        throw std::invalid_argument("PBRT: medium '" + type +
-                                    "' requires native spatial density-field transport; only homogeneous media are supported.");
+    if (type != "homogeneous" && type != "uniformgrid")
+        throw std::invalid_argument("PBRT: medium '" + type + "' is unsupported. Use homogeneous media or a scalar uniformgrid.");
     if (!string(p, "preset").empty())
         throw std::invalid_argument("PBRT: measured medium presets require explicit sigma_a and sigma_s coefficients before import.");
     auto const  emission = color(p, "Le", {}, pbrt_spectrum::Use::Radiance);
     float const emission_scale = bounded(scalar(p, "Lescale", 1), 0, std::numeric_limits<float>::max(), "medium emission scale");
     if (emission_scale > 0 && std::max({emission.x, emission.y, emission.z}) > 0)
         throw std::invalid_argument(
-            "PBRT: emissive homogeneous media require volume emission integration; absorption and scattering media are supported.");
+            "PBRT: emissive media require volume emission integration. Absorption and scattering media are supported.");
     float const factor = bounded(scalar(p, "scale", 1), 0, std::numeric_limits<float>::max(), "medium scale");
     Medium      result{.key = key,
                        .absorption = scale(color(p, "sigma_a", {1, 1, 1}, pbrt_spectrum::Use::Coefficient), factor),
@@ -608,11 +610,44 @@ void Reader::define_medium(std::string const& name, std::string const& key, Para
                        .anisotropy = scalar(p, "g", 0)};
     auto const  extinction = add(result.absorption, result.scattering);
     if (!(std::abs(result.anisotropy) < 1) || !std::isfinite(extinction.x) || !std::isfinite(extinction.y) || !std::isfinite(extinction.z))
-        throw std::invalid_argument("PBRT homogeneous media require finite extinction and anisotropy strictly between -1 and 1.");
+        throw std::invalid_argument("PBRT media require finite extinction and anisotropy strictly between -1 and 1.");
+    if (type == "uniformgrid") {
+        auto const* density = find(p, "density");
+        if (!density || density->type != "float" || find(p, "temperature") || find(p, "LeScale")) {
+            throw std::invalid_argument("PBRT: a spatial density-field requires non-emissive scalar float density samples.");
+        }
+        auto const dimension = [&](std::string const& axis) {
+            float const size = bounded(scalar(p, axis, 0), 1, DensityGrid::max_axis, axis);
+            if (size != std::floor(size)) {
+                throw std::invalid_argument("PBRT: density dimensions must be whole numbers.");
+            }
+            return static_cast<unsigned>(size);
+        };
+        DensityGrid::Extent const extent{dimension("nx"), dimension("ny"), dimension("nz")};
+        if (density->values.size() != extent[0] * extent[1] * extent[2]) {
+            throw std::invalid_argument("PBRT: density sample count does not match nx × ny × nz.");
+        }
+        std::vector<float> samples;
+        samples.reserve(density->values.size());
+        for (auto const& token : density->values) {
+            samples.push_back(number(token));
+        }
+        result.density = std::make_shared<DensityGrid const>(extent, std::move(samples));
+        auto const p0 = point(p, "p0", {});
+        auto const size = subtract(point(p, "p1", {1, 1, 1}), p0);
+        if (!(size.x > 0 && size.y > 0 && size.z > 0)) {
+            throw std::invalid_argument("PBRT: medium p1 must be greater than p0 on each axis.");
+        }
+        Matrix const unit_to_local{size.x, 0, 0, 0, 0, size.y, 0, 0, 0, 0, size.z, 0, p0.x, p0.y, p0.z, 1};
+        result.world_to_unit = inverse(multiply(unit_to_local, state_.transform));
+        diagnostic("PBRT uniformgrid uses piecewise-constant scalar voxels in a bounded volume. Samples vary fastest in X.");
+    }
     if (!media_.emplace(name, std::move(result)).second)
         throw std::invalid_argument("PBRT: duplicate medium name '" + name + "'.");
-    diagnostic(
-        "PBRT homogeneous media retain RGB sigma_a/sigma_s per meter and Henyey-Greenstein g on oriented inside/outside boundaries; reference path transport integrates physical travel distances.");
+    if (type == "homogeneous") {
+        diagnostic(
+            "PBRT homogeneous media retain RGB sigma_a/sigma_s per meter and Henyey-Greenstein g on oriented inside/outside boundaries. Reference path transport integrates physical travel distances.");
+    }
 }
 
 Point Reader::conductor_reflectance(Parameters const& p, std::string const& prefix) {
@@ -1624,6 +1659,21 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         surface->medium_outside_absorption = outside.absorption;
         surface->medium_outside_scattering = outside.scattering;
         surface->medium_outside_anisotropy = outside.anisotropy;
+        if (inside.density || outside.density) {
+            auto const place = [&](Medium const& medium) -> std::shared_ptr<DensityField const> {
+                if (!medium.density) {
+                    return {};
+                }
+                DensityField field{medium.density, multiply(state_.transform, medium.world_to_unit)};
+                validate_density_field(field);
+                return std::make_shared<DensityField const>(std::move(field));
+            };
+            surface->medium_inside_density = place(inside);
+            surface->medium_outside_density = place(outside);
+            // Field coordinates are relative to the shape. Sharing an authored
+            // BSDF across differently placed shapes must not alias their frames.
+            material_key += ":density:" + key;
+        }
         // A named BSDF may border different media in separate attribute scopes.
         // Length-prefix source keys so reimport cannot alias distinct pairs.
         material_key +=
@@ -1675,6 +1725,9 @@ void Reader::camera(std::string const& type, Parameters const& p) {
     camera.name = "PBRT Camera";
     camera.key = "camera";
     auto const initial_medium = medium(state_.outside_medium);
+    if (initial_medium.density) {
+        throw std::invalid_argument("PBRT: cameras inside a grid need an explicit entry boundary. Place the camera outside the grid.");
+    }
     camera.medium_absorption = initial_medium.absorption;
     camera.medium_scattering = initial_medium.scattering;
     camera.medium_anisotropy = initial_medium.anisotropy;

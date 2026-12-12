@@ -100,6 +100,13 @@ struct AnimationSystem::Impl {
         bool                animated_transform = false;
         std::optional<bool> visible;
     };
+    struct Fade {
+        std::uint32_t         clip;
+        double                time, duration;
+        double                elapsed = 0;
+        std::vector<NodePose> nodes{};
+        [[nodiscard]] float weight() const { return static_cast<float>(elapsed / duration); }
+    };
     struct Player {
         AnimationPlayerComponent                                                          authored;
         std::shared_ptr<assets::AnimationSetAsset const>                                  source;
@@ -112,6 +119,7 @@ struct AnimationSystem::Impl {
         std::vector<XMFLOAT4X4>                                                           world;
         std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash> materials;
         bool                                                                              world_ready = false;
+        std::optional<Fade>                                                               fade{};
     };
     struct Binding {
         EntityId               player = 0;
@@ -137,7 +145,7 @@ struct AnimationSystem::Impl {
     static void clamp_time(Player& player) {
         double const end = duration(player);
         player.time = std::clamp(player.time, 0.0, end);
-        if (end == 0) {
+        if (end == 0 && !player.fade) {
             player.playing = false;
         }
     }
@@ -169,6 +177,7 @@ struct AnimationSystem::Impl {
                 player.world.resize(source->nodes.size());
             }
             if (source_changed || authored_reset) {
+                player.fade.reset();
                 ++player.history_epoch;
             }
             if (authored_reset) {
@@ -247,19 +256,40 @@ struct AnimationSystem::Impl {
         std::erase_if(meshes, [&](auto const& pair) { return !graph.contains(pair.first); });
     }
 
+    static void blend_pose(NodePose const& from, NodePose& to, float weight) {
+        if (from.animated_transform || to.animated_transform) {
+            XMStoreFloat3(&to.translation, XMVectorLerp(XMLoadFloat3(&from.translation), XMLoadFloat3(&to.translation), weight));
+            XMStoreFloat3(&to.scale, XMVectorLerp(XMLoadFloat3(&from.scale), XMLoadFloat3(&to.scale), weight));
+            XMStoreFloat4(&to.rotation, XMQuaternionSlerp(XMQuaternionNormalize(XMLoadFloat4(&from.rotation)),
+                                                          XMQuaternionNormalize(XMLoadFloat4(&to.rotation)), weight));
+            to.animated_transform = true;
+        }
+        for (std::size_t i = 0; i < to.weights.size(); ++i) {
+            to.weights[i] = std::lerp(from.weights[i], to.weights[i], weight);
+        }
+        if (weight < .5F) {
+            to.visible = from.visible;
+        }
+    }
+
     void evaluate(EntityWorld& graph, assets::AssetDatabase const& database) {
         sync_players(graph, database);
         std::vector<float>                            sampled;
         std::unordered_map<EntityId, CameraComponent> cameras;
         std::unordered_map<EntityId, AnimatedLight>   lights;
         for (auto& [root, player] : players) {
-            if (!player.source->clips.empty()) {
-                auto const& clip = player.source->clips.at(player.clip);
+            auto const sample_clip = [&](std::uint32_t index_to_sample, double time, std::vector<NodePose>& nodes, bool dominant) {
+                auto const& clip = player.source->clips.at(index_to_sample);
                 for (auto const& track : clip.tracks) {
+                    // Property pointers can be discrete or constrained as a group
+                    // (e.g. camera planes). Switch those with the dominant clip.
+                    if (!dominant && track.target != AnimationTarget::Node) {
+                        continue;
+                    }
                     sampled.resize(track.components);
-                    assets::sample_animation_track(track, static_cast<float>(player.time), sampled);
+                    assets::sample_animation_track(track, static_cast<float>(time), sampled);
                     if (track.target == AnimationTarget::Node) {
-                        auto& node = player.nodes.at(track.index);
+                        auto& node = nodes.at(track.index);
                         if (track.property == "translation") {
                             node.translation = {sampled[0], sampled[1], sampled[2]};
                             node.animated_transform = true;
@@ -313,6 +343,20 @@ struct AnimationSystem::Impl {
                         }
                     }
                 }
+            };
+            if (player.fade) {
+                // Both clips start at rest so unmatched channels fade to or from
+                // the source rig's defaults instead of the previous frame.
+                auto& fade = *player.fade;
+                fade.nodes = player.nodes;
+                auto const weight = fade.weight();
+                sample_clip(fade.clip, fade.time, fade.nodes, weight < .5F);
+                sample_clip(player.clip, player.time, player.nodes, weight >= .5F);
+                for (std::size_t i = 0; i < player.nodes.size(); ++i) {
+                    blend_pose(fade.nodes[i], player.nodes[i], weight);
+                }
+            } else if (!player.source->clips.empty()) {
+                sample_clip(player.clip, player.time, player.nodes, true);
             }
             for (std::size_t index = 0; index < player.nodes.size(); ++index) {
                 auto& pose = player.nodes[index];
@@ -408,25 +452,38 @@ bool AnimationSystem::advance(float seconds) {
     bool changed = false;
     for (auto& [id, player] : impl_->players) {
         static_cast<void>(id);
-        if (!player.playing || player.authored.speed == 0 || seconds == 0) {
+        if (!player.playing || seconds == 0 || (!player.fade && player.authored.speed == 0)) {
             continue;
         }
-        double const end = Impl::duration(player);
+        auto const advance_clock = [&](double& time, double end) {
+            double const delta = static_cast<double>(seconds) * player.authored.speed;
+            time += delta;
+            if (player.authored.loop && end > 0) {
+                if (time >= end || time < 0) {
+                    ++player.history_epoch;
+                    time = std::fmod(time, end);
+                    if (time < 0) {
+                        time += end;
+                    }
+                }
+                return false;
+            }
+            time = std::clamp(time, 0.0, end);
+            return end == 0 || (delta > 0 && time == end) || (delta < 0 && time == 0);
+        };
+        if (player.fade) {
+            auto& fade = *player.fade;
+            fade.elapsed += seconds;
+            if (fade.elapsed >= fade.duration) {
+                player.fade.reset();
+            } else {
+                advance_clock(fade.time, player.source->clips.at(fade.clip).duration_seconds);
+            }
+            changed = true;
+        }
         double const previous = player.time;
-        player.time += static_cast<double>(seconds) * player.authored.speed;
-        if (player.authored.loop && end > 0) {
-            if (player.time >= end || player.time < 0) {
-                ++player.history_epoch;
-            }
-            player.time = std::fmod(player.time, end);
-            if (player.time < 0) {
-                player.time += end;
-            }
-        } else {
-            if (player.time >= end || player.time <= 0) {
-                player.playing = false;
-            }
-            Impl::clamp_time(player);
+        if (advance_clock(player.time, Impl::duration(player)) && !player.fade) {
+            player.playing = false;
         }
         changed |= player.time != previous;
     }
@@ -435,7 +492,7 @@ bool AnimationSystem::advance(float seconds) {
 
 bool AnimationSystem::playing() const {
     return std::ranges::any_of(impl_->players, [](auto const& entry) {
-        return entry.second.playing && entry.second.authored.speed != 0 && Impl::duration(entry.second) > 0;
+        return entry.second.playing && (entry.second.fade || (entry.second.authored.speed != 0 && Impl::duration(entry.second) > 0));
     });
 }
 
@@ -444,7 +501,10 @@ std::vector<AnimationPlayback> AnimationSystem::playback() const {
     result.reserve(impl_->players.size());
     for (auto const& [entity, player] : impl_->players) {
         result.push_back({entity, player.authored.source, player.clip, static_cast<float>(player.time),
-                          static_cast<float>(Impl::duration(player)), player.playing, player.authored.loop});
+                          static_cast<float>(Impl::duration(player)), player.playing, player.authored.loop, player.source->clips.size()});
+        if (auto const& fade = player.fade) {
+            result.back().transition = AnimationTransition{fade->clip, static_cast<float>(fade->duration), fade->weight()};
+        }
     }
     std::ranges::sort(result, {}, &AnimationPlayback::entity);
     return result;
@@ -452,7 +512,7 @@ std::vector<AnimationPlayback> AnimationSystem::playback() const {
 
 void AnimationSystem::play(EntityId player, bool value) {
     auto& state = impl_->players.at(player);
-    if (value && !state.playing) {
+    if (value && !state.playing && !state.fade) {
         if (state.authored.speed >= 0 && state.time >= Impl::duration(state)) {
             state.time = 0;
             ++state.history_epoch;
@@ -470,9 +530,10 @@ void AnimationSystem::seek(EntityId player, float seconds) {
         throw std::invalid_argument("Animation time must be finite and nonnegative.");
     }
     auto& state = impl_->players.at(player);
-    if (state.time != std::clamp(static_cast<double>(seconds), 0.0, Impl::duration(state))) {
+    if (state.fade || state.time != std::clamp(static_cast<double>(seconds), 0.0, Impl::duration(state))) {
         ++state.history_epoch;
     }
+    state.fade.reset();
     state.time = seconds;
     Impl::clamp_time(state);
 }
@@ -483,9 +544,32 @@ void AnimationSystem::select_clip(EntityId player, std::uint32_t clip) {
         throw std::out_of_range("Animation clip is outside the source set.");
     }
     ++state.history_epoch;
+    state.fade.reset();
     state.clip = clip;
     state.time = state.authored.speed < 0 ? Impl::duration(state) : 0;
     Impl::clamp_time(state);
+}
+
+void AnimationSystem::transition(EntityId player, std::uint32_t clip, float duration_seconds) {
+    if (!std::isfinite(duration_seconds) || duration_seconds < 0) {
+        throw std::invalid_argument("Animation transition duration must be finite and nonnegative.");
+    }
+    auto& state = impl_->players.at(player);
+    if (clip >= state.source->clips.size()) {
+        throw std::out_of_range("Animation clip is outside the source set.");
+    }
+    if (duration_seconds == 0) {
+        select_clip(player, clip);
+        play(player, true);
+        return;
+    }
+    if (state.fade) {
+        throw std::logic_error("An animation transition is already in progress.");
+    }
+    state.fade = Impl::Fade{state.clip, state.time, duration_seconds};
+    state.clip = clip;
+    state.time = state.authored.speed < 0 ? Impl::duration(state) : 0;
+    state.playing = true;
 }
 
 void AnimationSystem::reset() { impl_ = std::make_unique<Impl>(); }

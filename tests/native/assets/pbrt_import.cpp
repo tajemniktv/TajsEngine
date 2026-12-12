@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/assets/pbrt.h"
+#include "engine/assets/density_grid.h"
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
 #include "engine/assets/native_import.h"
@@ -1089,6 +1090,59 @@ TEST(AssetsPbrtImport, Curves) {
 TEST(AssetsPbrtImport, Spectra) {
     tajs::test::TestDirectory temp;
     spectra(Path(temp.path()));
+}
+
+TEST(AssetsPbrtImport, VolumeDensity) {
+    tajs::test::TestDirectory temp;
+    auto const                root = Path(temp.path());
+    auto const                file = root / "grid.pbrt";
+    write(file, R"(WorldBegin
+AttributeBegin
+  Translate 0 0 1
+  MakeNamedMedium "Fog" "string type" "uniformgrid"
+    "integer nx" 1 "integer ny" 1 "integer nz" 4 "float density" [0 2 1 3]
+    "point3 p0" [-1 -1 -1] "point3 p1" [1 1 1]
+    "rgb sigma_a" [.2 .4 .7] "rgb sigma_s" [.1 .2 .3] "float g" .4
+AttributeEnd
+Material "interface"
+MediumInterface "Fog" ""
+Shape "sphere"
+Translate 0 0 2
+Shape "sphere"
+)");
+    auto const imported = assets::load_pbrt(file);
+    ASSERT_EQ(imported.material_sources.size(), 2U);
+    auto const& front = imported.material_sources[0];
+    auto const& back = imported.material_sources[1];
+    EXPECT_NE(front.key, back.key);
+    ASSERT_TRUE(front.surface->medium_inside_density && back.surface->medium_inside_density);
+    EXPECT_EQ(front.surface->medium_inside_density->grid, back.surface->medium_inside_density->grid);
+    EXPECT_FLOAT_EQ(front.surface->medium_inside_density->local_to_unit._43, 0.F);
+    EXPECT_FLOAT_EQ(back.surface->medium_inside_density->local_to_unit._43, 1.F);
+    auto const project_file = root / "Project" / "Grid.tproject";
+    tajs::scene::create_native_project(project_file, "Bounded volume");
+    tajs::scene::NativeProject project(project_file);
+    auto                       database = project.asset_store().load_catalog();
+    auto const                 baseline = database;
+    auto const                 result =
+        assets::apply_native_import(database, assets::read_native_import(file, assets::AssetKind::Scene, true),
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    auto const* record = database.find(database.find(result.asset)->source, "material:" + front.key);
+    ASSERT_NE(record, nullptr);
+    auto const id = record->id;
+    auto       revisions = tajs::scene::project_asset_revisions(project);
+    tajs::scene::write_project_changes(project, baseline, database, revisions);
+    tajs::scene::NativeProject reopened(project_file);
+    auto const                 saved = reopened.asset_store().load_catalog().resolve_material(id);
+    ASSERT_TRUE(saved.medium_inside_density);
+    auto const& values = *saved.medium_inside_density->grid;
+    EXPECT_EQ(values.density(), (std::vector<float>{0.F, 2.F, 1.F, 3.F}));
+    EXPECT_EQ(values.majorant(), 3.F);
+    EXPECT_EQ(saved.medium_inside_anisotropy, .4F);
+    EXPECT_THROW((assets::DensityGrid({1, 1, 1}, {-1.F})), std::invalid_argument);
+    EXPECT_THROW((assets::DensityGrid({1, 1, 1}, {std::numeric_limits<float>::infinity()})), std::invalid_argument);
+    EXPECT_THROW((assets::DensityGrid({1, 1, 2}, {1})), std::invalid_argument);
+    EXPECT_THROW((assets::DensityGrid({65, 1, 1}, std::vector<float>(65))), std::invalid_argument);
 }
 
 TEST(AssetsPbrtImport, Media) {

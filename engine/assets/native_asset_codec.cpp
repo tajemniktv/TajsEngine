@@ -1,4 +1,5 @@
 #include "engine/assets/native_asset_codec.h"
+#include "engine/assets/density_grid.h"
 
 #include "engine/platform/native_file_transaction.h"
 
@@ -864,6 +865,68 @@ std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json c
     return result;
 }
 
+Json write_density(DensityField const& field, std::filesystem::path const& root) {
+    validate_density_field(field);
+    auto matrix = Json::array();
+    for (auto const& row : field.local_to_unit.m) {
+        matrix.push_back({row[0], row[1], row[2]});
+    }
+    auto const&               density = field.grid->density();
+    std::vector<std::uint8_t> bytes(density.size() * sizeof(float));
+    for (std::size_t sample = 0; sample < density.size(); ++sample) {
+        auto const bits = std::bit_cast<std::uint32_t>(density[sample]);
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            bytes[sample * 4U + byte] = static_cast<std::uint8_t>(bits >> (8U * byte));
+        }
+    }
+    return {{"dimensions", field.grid->dimensions()}, {"local_to_unit", std::move(matrix)}, {"density_f32le", publish_bulk(root, bytes)}};
+}
+
+std::shared_ptr<DensityField const> read_density(Json const& data, std::filesystem::path const& root) {
+    auto const& dimensions = read_array(data.at("dimensions"));
+    auto const& matrix = read_array(data.at("local_to_unit"));
+    if (dimensions.size() != 3 || matrix.size() != 4) {
+        throw std::invalid_argument("Invalid native density field dimensions or transform.");
+    }
+    DensityGrid::Extent extent{};
+    std::size_t         count = 1;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        extent[axis] = static_cast<unsigned>(read_unsigned(dimensions.at(axis), DensityGrid::max_axis));
+        count *= extent[axis];
+    }
+    DirectX::XMFLOAT4X4 transform{};
+    transform._44 = 1;
+    for (unsigned row = 0; row < 4; ++row) {
+        auto const& values = read_array(matrix.at(row));
+        if (values.size() != 3) {
+            throw std::invalid_argument("Invalid native density field transform.");
+        }
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            transform.m[row][axis] = read_number(values.at(axis));
+        }
+    }
+    auto const& reference = data.at("density_f32le");
+    if (!count || (!root.empty() && read_unsigned(reference.at("bytes")) != count * sizeof(float))) {
+        throw std::invalid_argument("Native density grid dimensions disagree with sample storage.");
+    }
+    auto const bytes = load_bulk(root, reference);
+    if (bytes.size() != count * sizeof(float)) {
+        throw std::invalid_argument("Invalid native density grid sample count.");
+    }
+    std::vector<float> density(count);
+    for (std::size_t sample = 0; sample < count; ++sample) {
+        std::uint32_t bits = 0;
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            bits |= static_cast<std::uint32_t>(bytes[sample * 4U + byte]) << (8U * byte);
+        }
+        density[sample] = std::bit_cast<float>(bits);
+    }
+    auto field =
+        std::make_shared<DensityField const>(DensityField{std::make_shared<DensityGrid const>(extent, std::move(density)), transform});
+    validate_density_field(*field);
+    return field;
+}
+
 AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metadata, std::filesystem::path const& root) {
     switch (metadata.kind) {
         case AssetKind::StaticMesh:
@@ -875,7 +938,14 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
             if (payload.value("shading_model", std::string("pbr")) != "pbr") {
                 throw std::runtime_error("Unknown shading model.");
             }
-            return read_material(payload.at("parameters"), present);
+            auto material = read_material(payload.at("parameters"), present);
+            if (auto const inside = payload.find("inside_density"); inside != payload.end()) {
+                material.surface.medium_inside_density = read_density(*inside, root);
+            }
+            if (auto const outside = payload.find("outside_density"); outside != payload.end()) {
+                material.surface.medium_outside_density = read_density(*outside, root);
+            }
+            return material;
         }
         case AssetKind::MaterialInstance: {
             MaterialMask present;
@@ -933,7 +1003,14 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
                 if (asset.shading_model != ShadingModel::PhysicallyBased) {
                     throw std::runtime_error("Unknown shading model.");
                 }
-                return {{"shading_model", "pbr"}, {"parameters", write_material(asset, all_material_properties, false)}};
+                Json result{{"shading_model", "pbr"}, {"parameters", write_material(asset, all_material_properties, false)}};
+                if (asset.surface.medium_inside_density) {
+                    result["inside_density"] = write_density(*asset.surface.medium_inside_density, project_root);
+                }
+                if (asset.surface.medium_outside_density) {
+                    result["outside_density"] = write_density(*asset.surface.medium_outside_density, project_root);
+                }
+                return result;
             } else if constexpr (std::is_same_v<T, MaterialInstanceAsset>) {
                 return {{"parent", asset_id_string(asset.parent)}, {"overrides", write_material(asset.overrides, asset.overridden, true)}};
             } else if constexpr (std::is_same_v<T, Texture2DAsset>) {

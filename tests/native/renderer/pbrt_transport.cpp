@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "engine/assets/density_grid.h"
 #include "tests/support/render_fixture.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/graphics/resources/resource.h"
@@ -432,6 +433,62 @@ void camera_medium(renderer::Renderer& viewer) {
             "An unbounded camera medium must scatter a finite local light with no ray geometry published.");
 }
 } // namespace
+
+TEST(RendererPbrtTransportGpu, BoundedDensityField) {
+    graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());
+    renderer::Renderer viewer(device, tajs::test::shader_assets());
+    viewer.resize(extent, extent);
+    auto world = base_world();
+    world.environment.encoded = white_environment();
+    auto const              white = reference(viewer, world);
+    assets::SurfaceMaterial medium;
+    medium.null_interface = medium.medium_interface = true;
+    medium.medium_inside_absorption = {.2F, .4F, .7F};
+    // Both instances map world [-1,+1] in Z onto the unit grid, using
+    // different local transforms. Four half-metre cells, optical length 3.
+    auto const grid = std::make_shared<assets::DensityGrid const>(assets::DensityGrid::Extent{1, 1, 4}, std::vector<float>{0, 2, 1, 3});
+    auto const field = [&](float offset) {
+        return std::make_shared<assets::DensityField const>(
+            assets::DensityField{grid, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, .5F, 0, .5F, .5F, offset, 1}});
+    };
+    auto const set_faces = [&] {
+        medium.medium_inside_density = field(0);
+        auto entry = slab_face(1, -1, false, medium);
+        medium.medium_inside_density = field(1);
+        world.sections = {entry, slab_face(2, 1, true, medium)};
+    };
+    set_faces();
+    Rgb expected;
+    for (unsigned c = 0; c < 3; ++c) {
+        expected[c] = white[c] * std::exp(-3 * std::array{.2, .4, .7}[c]);
+    }
+    expect(reference(viewer, world), expected, .00002, "Grid absorption must integrate all cells along the camera segment");
+    // Only the density frame changes. A stale upload or stale history would
+    // keep the previous result. The grid now lies entirely beyond the slab.
+    world.sections[0].material.medium_inside_density = field(-2);
+    expect(reference(viewer, world), white, .00002, "Space outside a bounded density field must remain vacuum");
+    set_faces();
+    world.environment.encoded.reset();
+    world.environment.strength = 0;
+    world.lights.front().properties.intensity = 10;
+    assets::SurfaceMaterial diffuse;
+    diffuse.base_color = {1, 1, 1};
+    diffuse.specular_factor = 0;
+    world.sections.push_back(slab_face(3, 2, false, diffuse));
+    for (unsigned c = 0; c < 3; ++c) {
+        expected[c] = 10 / pi * std::exp(-6 * std::array{.2, .4, .7}[c]);
+    }
+    expect(reference(viewer, world), expected, .0001, "The return connection must integrate the same grid in the opposite direction");
+    world.lights.front().properties.intensity = 1;
+    medium.medium_inside_absorption = {.2F, .2F, .2F};
+    medium.medium_inside_scattering = {.3F, .3F, .3F};
+    medium.medium_inside_anisotropy = .4F;
+    set_faces();
+    double const phase = .6 / (1.4 * 1.4 * 4 * pi);
+    double const integral = .3 * (1 - std::exp(-3.0)) * phase;
+    expect(reference(viewer, world, 512, 1), {integral, integral, integral}, .0005,
+           "Grid free-flight inversion must match single scattering in optical coordinates, including HG phase");
+}
 
 TEST(RendererPbrtTransportGpu, Contracts) {
     graphics::Device device(tajs::test::use_warp(), tajs::test::validation());

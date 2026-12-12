@@ -46,6 +46,27 @@ inline constexpr std::array static_mesh_properties{
                        .default_value = true},
 };
 
+struct ParticleProperty {
+    std::string_view key;
+    std::string_view label;
+    float ParticleEmitterComponent::* field;
+    bool                              distance = false;
+};
+inline constexpr std::array particle_properties{
+    ParticleProperty{"particles.lifetime_s", "Lifetime (s)", &ParticleEmitterComponent::lifetime_s},
+    ParticleProperty{"particles.radius_m", "Radius", &ParticleEmitterComponent::radius_m, true},
+    ParticleProperty{"particles.width_m", "Spawn width", &ParticleEmitterComponent::width_m, true},
+    ParticleProperty{"particles.wind_x_mps", "Wind X (m/s)", &ParticleEmitterComponent::wind_x_mps},
+    ParticleProperty{"particles.wind_z_mps", "Wind Z (m/s)", &ParticleEmitterComponent::wind_z_mps},
+    ParticleProperty{"particles.scatter_mps", "Scatter (m/s)", &ParticleEmitterComponent::scatter_mps},
+    ParticleProperty{"particles.rise_mps", "Velocity Y (m/s)", &ParticleEmitterComponent::rise_mps},
+    ParticleProperty{"particles.gravity_mps2", "Gravity (m/s²)", &ParticleEmitterComponent::gravity_mps2},
+    ParticleProperty{"particles.red", "Red", &ParticleEmitterComponent::red},
+    ParticleProperty{"particles.green", "Green", &ParticleEmitterComponent::green},
+    ParticleProperty{"particles.blue", "Blue", &ParticleEmitterComponent::blue},
+    ParticleProperty{"particles.luminance", "Emission (cd/m²)", &ParticleEmitterComponent::luminance},
+};
+
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit);
 bool apply_property_edits(EntityWorld& document, std::span<PropertyEdit const> edits);
 bool set_entity_name(EntityWorld& document, EntityId entity, std::string_view name);
@@ -66,7 +87,8 @@ enum class EntityTemplate {
     Cone,
     Capsule,
     Terrain,
-    DataLayer
+    DataLayer,
+    ParticleEmitter
 };
 
 struct EntityTemplateDescriptor {
@@ -104,6 +126,7 @@ inline constexpr std::array entity_template_descriptors{
     primitive_entity_template(EntityTemplate::Capsule, assets::PrimitiveKind::Capsule),
     component_entity_template(EntityTemplate::Terrain, ComponentKind::Terrain),
     component_entity_template(EntityTemplate::DataLayer, ComponentKind::DataLayer),
+    component_entity_template(EntityTemplate::ParticleEmitter, ComponentKind::ParticleEmitter),
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);

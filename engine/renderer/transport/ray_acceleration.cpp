@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -30,6 +31,36 @@ std::uint32_t pack_normal(XMFLOAT3 const normal) {
     }
     auto const encode = [](float const value) { return static_cast<std::uint16_t>(std::lround(value * 32'767.0F)); };
     return static_cast<std::uint32_t>(encode(x)) | (static_cast<std::uint32_t>(encode(y)) << 16);
+}
+
+RayGeometryTriangle pack_triangle(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
+                                  std::span<XMFLOAT3 const> previous_positions, std::uint32_t index) {
+    auto const  triangle = indices.subspan(static_cast<std::size_t>(index) * 3U, 3U);
+    auto const& a = vertices[triangle[0U]];
+    auto const& b = vertices[triangle[1U]];
+    auto const& c = vertices[triangle[2U]];
+    return {.a = a.position,
+            .source_triangle = index,
+            .b = b.position,
+            .normal_a = pack_normal(a.normal),
+            .c = c.position,
+            .normal_b = pack_normal(b.normal),
+            .uv0_a = a.uv,
+            .uv0_b = b.uv,
+            .uv0_c = c.uv,
+            .uv1_a = a.uv1,
+            .uv1_b = b.uv1,
+            .uv1_c = c.uv1,
+            .normal_c = pack_normal(c.normal),
+            .color_a = a.color,
+            .color_b = b.color,
+            .color_c = c.color,
+            .previous_a = previous_positions.empty() ? a.position : previous_positions[triangle[0U]],
+            .previous_b = previous_positions.empty() ? b.position : previous_positions[triangle[1U]],
+            .previous_c = previous_positions.empty() ? c.position : previous_positions[triangle[2U]],
+            .tangent_a = pack_ray_tangent(a.tangent),
+            .tangent_b = pack_ray_tangent(b.tangent),
+            .tangent_c = pack_ray_tangent(c.tangent)};
 }
 
 constexpr bool leaf(RayBvhNode const& node) { return (node.right_or_count & ray_bvh_leaf_flag) != 0U; }
@@ -327,32 +358,51 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
     result->nodes_ = std::move(tree.nodes);
     result->triangles_.reserve(triangle_count);
     for (auto const index : tree.leaf_order) {
-        auto const  triangle = indices.subspan(static_cast<std::size_t>(index) * 3U, 3U);
-        auto const& a = vertices[triangle[0U]];
-        auto const& b = vertices[triangle[1U]];
-        auto const& c = vertices[triangle[2U]];
-        result->triangles_.push_back({.a = a.position,
-                                      .source_triangle = index,
-                                      .b = b.position,
-                                      .normal_a = pack_normal(a.normal),
-                                      .c = c.position,
-                                      .normal_b = pack_normal(b.normal),
-                                      .uv0_a = a.uv,
-                                      .uv0_b = b.uv,
-                                      .uv0_c = c.uv,
-                                      .uv1_a = a.uv1,
-                                      .uv1_b = b.uv1,
-                                      .uv1_c = c.uv1,
-                                      .normal_c = pack_normal(c.normal),
-                                      .color_a = a.color,
-                                      .color_b = b.color,
-                                      .color_c = c.color,
-                                      .previous_a = previous_positions.empty() ? a.position : previous_positions[triangle[0U]],
-                                      .previous_b = previous_positions.empty() ? b.position : previous_positions[triangle[1U]],
-                                      .previous_c = previous_positions.empty() ? c.position : previous_positions[triangle[2U]],
-                                      .tangent_a = pack_ray_tangent(a.tangent),
-                                      .tangent_b = pack_ray_tangent(b.tangent),
-                                      .tangent_c = pack_ray_tangent(c.tangent)});
+        result->triangles_.push_back(pack_triangle(vertices, indices, previous_positions, index));
+    }
+    return result;
+}
+
+std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose) const {
+    auto const previous = pose.previous_pose_source.lock();
+    if (!previous || !pose.deformation_active || !pose.previous_pose_valid || refits_ >= max_refits || nodes_.empty() ||
+        pose.topology != assets::MeshTopology::Triangles || previous->topology != pose.topology ||
+        pose.vertices.size() != previous->vertices.size() || pose.previous_positions.size() != pose.vertices.size() ||
+        pose.indices.size() != triangles_.size() * 3U || previous->indices != pose.indices) {
+        return {};
+    }
+    if (!std::ranges::all_of(pose.previous_positions, [](auto point) { return finite(point); }) ||
+        !std::ranges::all_of(pose.indices,
+                             [&](auto index) { return index < pose.vertices.size() && finite(pose.vertices[index].position); })) {
+        throw std::invalid_argument("Invalid vertices for a ray mesh refit.");
+    }
+
+    // Keep leaf ownership and source triangle IDs. Repack all attributes, including
+    // previous positions and tangents, without modifying an older view's atlas.
+    auto result = std::make_shared<RayBlas>();
+    result->refits_ = refits_ + 1U;
+    result->nodes_ = nodes_;
+    result->triangles_.reserve(triangles_.size());
+    for (auto const& triangle : triangles_) {
+        result->triangles_.push_back(pack_triangle(pose.vertices, pose.indices, pose.previous_positions, triangle.source_triangle));
+    }
+    // The builder emits preorder, so reversed iteration completes children first.
+    for (auto& node : std::views::reverse(result->nodes_)) {
+        Bounds bounds;
+        if (leaf(node)) {
+            auto const count = node.right_or_count & ~ray_bvh_leaf_flag;
+            for (auto const& triangle : result->triangles().subspan(node.left_or_first, count)) {
+                bounds.extend(triangle.a, triangle.a);
+                bounds.extend(triangle.b, triangle.b);
+                bounds.extend(triangle.c, triangle.c);
+            }
+        } else {
+            auto const& left = result->nodes_[node.left_or_first];
+            auto const& right = result->nodes_[node.right_or_count];
+            bounds.extend(left.minimum, left.maximum);
+            bounds.extend(right.minimum, right.maximum);
+        }
+        set_bounds(node, bounds);
     }
     return result;
 }
@@ -402,7 +452,12 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         !std::ranges::all_of(inputs, [&](auto const& input) { return !input.blas || (geometry && geometry->contains(*input.blas)); })) {
         throw std::invalid_argument("A ray instance references a mesh outside the packed geometry.");
     }
-    if (!topology_changed) {
+    // A replacement pose needs fresh atlas offsets even when the same TLAS leaves
+    // can be kept. Rebuild the TLAS with any periodic full mesh rebuild.
+    bool const refittable = !topology_changed || std::ranges::equal(inputs, sources_, [](auto const& next, auto const& prior) {
+        return next.key == prior.key && (next.blas == prior.blas || (next.key && prior.blas && next.blas && next.blas->refit_count() != 0));
+    });
+    if (refittable) {
         struct Change {
             std::size_t      instance;
             PreparedInstance prepared;
@@ -412,7 +467,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         for (std::size_t index = 0U; index < inputs.size(); ++index) {
             if (!inputs[index].blas)
                 continue;
-            if (!same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
+            if (inputs[index].blas != sources_[index].blas ||
+                !same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
                 changes.push_back({.instance = index, .prepared = prepare_instance(inputs[index], geometry->root(*inputs[index].blas))});
             }
             if (inputs[index].casts_shadows != sources_[index].casts_shadows) {
@@ -452,7 +508,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         for (auto const& entry : changes) {
             set_bounds(tlas_nodes_[tlas_leaves_[entry.instance]], entry.prepared.bounds);
             instances_[entry.instance] = entry.prepared.record;
-            sources_[entry.instance].local_to_world = inputs[entry.instance].local_to_world;
+            sources_[entry.instance] = inputs[entry.instance];
         }
         // The tree is in preorder, so a changed child always precedes its parent in this update.
         for (auto const index : parents) {

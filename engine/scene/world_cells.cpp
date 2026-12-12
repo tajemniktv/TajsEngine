@@ -231,6 +231,9 @@ WorldCellSelection WorldCellIndex::select(DirectX::XMFLOAT3 focus, std::size_t b
         }
         if (required > budget_bytes - result.resident_bytes) {
             result.excluded.insert(cell->members.begin(), cell->members.end());
+            if (distance > 0) {
+                result.distant_cells.push_back(cell->id);
+            }
         } else {
             result.resident_bytes += required;
             result.terrain_bytes += cell->terrain_bytes;

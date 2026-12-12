@@ -24,6 +24,7 @@ add_library(tajs_engine STATIC
         assets/engine_content.cpp
         assets/animation_asset.cpp
         assets/animation_codec.cpp
+        assets/animation_retarget.cpp
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
         assets/blend.cpp
@@ -33,9 +34,12 @@ add_library(tajs_engine STATIC
         assets/fbx.cpp
         assets/fbx_animation.cpp
         assets/material_edit.cpp
+        assets/material_graph.cpp
         assets/material_animation.cpp
         assets/mesh_deformation.cpp
+        assets/density_grid.cpp
         assets/mesh_detail.cpp
+        assets/mesh_displacement.cpp
         assets/native_import.cpp
         assets/obj.cpp
         assets/pbrt.cpp
@@ -106,6 +110,7 @@ add_library(tajs_engine STATIC
         renderer/emitters/lights.cpp
         renderer/emitters/light_tree.cpp
         renderer/emitters/mesh_lights.cpp
+        renderer/transport/path_data.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
         renderer/frame/frame_pipelines.cpp
@@ -118,6 +123,8 @@ add_library(tajs_engine STATIC
         renderer/geometry/render_scene.cpp
         renderer/geometry/terrain_lod.cpp
         renderer/geometry/mesh_lod.cpp
+        renderer/geometry/mesh_pages.cpp
+        renderer/geometry/mesh_displacement.cpp
         renderer/materials/material_textures.cpp
         renderer/postprocess/eye_adaptation.cpp
         renderer/reconstruction/view_history.cpp
@@ -133,20 +140,24 @@ add_library(tajs_engine STATIC
         input/actions.cpp
         runtime/level_simulation.cpp
         runtime/play_session.cpp
+        runtime/navigation_agent.cpp
         runtime/player_controls.cpp
         scene/authoring.cpp
         scene/component_edit.cpp
         scene/components.cpp
         scene/scene_instances.cpp
         scene/world_cells.cpp
+        scene/terrain_proxy.cpp
         scene/terrain_regions.cpp
         scene/document.cpp
         scene/document_validation.cpp
+        scene/particles.cpp
         scene/render_world.cpp
         scene/sky_bake_queue.cpp
         scene/animation.cpp
         scene/material_variants.cpp
         scene/navigation.cpp
+        scene/navigation_mesh.cpp
         scene/procedural_authoring.cpp
         project/native_project.cpp
         project/content_files.cpp

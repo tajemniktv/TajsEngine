@@ -1,5 +1,6 @@
 module mesh_lights;
 
+import transport.path_data;
 import transport.ray_query;
 import transport.ray_surface;
 import transport.path_scattering;
@@ -14,11 +15,25 @@ struct MeshLight
     float cdf;
 };
 
-StructuredBuffer<MeshLight> emitter_table : register(t1);
+MeshLight load_mesh_light(uint index)
+{
+    const uint start = transport_words[0].x + index * 3u;
+    const uint4 a = transport_words[start];
+    const uint4 b = transport_words[start + 1u];
+    const uint4 c = transport_words[start + 2u];
+    MeshLight light;
+    light.origin = asfloat(a.xyz);
+    light.instance = a.w;
+    light.edge_ab = asfloat(b.xyz);
+    light.source_triangle = b.w;
+    light.edge_ac = asfloat(c.xyz);
+    light.cdf = asfloat(c.w);
+    return light;
+}
 
 float mesh_light_pdf(uint index, MeshLight light, float distance, float3 direction)
 {
-    const float mass = light.cdf - (index == 0 ? 0.0 : emitter_table[max(index, 1u) - 1u].cdf);
+    const float mass = light.cdf - (index == 0 ? 0.0 : load_mesh_light(max(index, 1u) - 1u).cdf);
     // dOmega = abs(n.w) dA / distance². The cross product already includes
     // twice the triangle's transformed area, even under nonuniform scaling.
     const float projected = abs(dot(cross(light.edge_ab, light.edge_ac), direction));
@@ -40,7 +55,7 @@ public float continuation_emission_weight(uint count, RayHit hit, float3 directi
     while (first < end)
     {
         const uint mid = (first + end) / 2;
-        const MeshLight light = emitter_table[mid];
+        const MeshLight light = load_mesh_light(mid);
         if (light.instance < hit.instance || (light.instance == hit.instance && light.source_triangle < hit.source_triangle))
         {
             first = mid + 1;
@@ -52,7 +67,7 @@ public float continuation_emission_weight(uint count, RayHit hit, float3 directi
     }
     if (first < count)
     {
-        const MeshLight light = emitter_table[first];
+        const MeshLight light = load_mesh_light(first);
         if (light.instance == hit.instance && light.source_triangle == hit.source_triangle)
         {
             return power_weight(bsdf_pdf, mesh_light_pdf(first, light, hit.distance, direction));
@@ -69,7 +84,7 @@ public float3 mesh_direct_lighting(uint count, float3 origin, RaySurfaceMaterial
     while (first < end)
     {
         const uint mid = (first + end) / 2;
-        if (emitter_table[mid].cdf <= sample_value.x)
+        if (load_mesh_light(mid).cdf <= sample_value.x)
         {
             first = mid + 1;
         }
@@ -78,7 +93,7 @@ public float3 mesh_direct_lighting(uint count, float3 origin, RaySurfaceMaterial
             end = mid;
         }
     }
-    const MeshLight light = emitter_table[first];
+    const MeshLight light = load_mesh_light(first);
     const float root = sqrt(sample_value.y);
     const float3 offset = (light.origin - origin) + root * lerp(light.edge_ab, light.edge_ac, sample_value.z);
     const float distance = length(offset);

@@ -2,12 +2,16 @@
 #include "tests/support/environment.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
+#include "engine/runtime/navigation_agent.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/navigation.h"
 #include "engine/scene/document.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace {
@@ -63,11 +67,23 @@ TEST(SceneNavigation, TerrainCaveSeam) {
     auto const                      cut = scene::bake_navigation(level, database, settings);
     EXPECT_EQ(cut.sample_count(), 512U);
     EXPECT_TRUE(cut.path(start, goal).empty());
+    EXPECT_TRUE(scene::NavigationMesh(cut).path(start, goal).empty());
     EXPECT_TRUE(cut.path(start, {.125F, 0.F, -1.125F}).empty());
 
     scene::place_asset(level, database, floor_id);
     auto const obstructed = box(level, {.125F, .75F, 1.375F}, {1.F, 1.5F, .75F});
     auto const connected = scene::bake_navigation(level, database, settings);
+    auto const corridor = scene::NavigationMesh(connected).path(start, goal);
+    ASSERT_FALSE(corridor.empty());
+    EXPECT_FLOAT_EQ(corridor.front().y, start.y);
+    EXPECT_FLOAT_EQ(corridor.back().y, goal.y);
+    for (std::size_t i = 1; i < corridor.size(); ++i) {
+        if (corridor[i].y != corridor[i - 1].y) {
+            EXPECT_FLOAT_EQ(corridor[i].x, corridor[i - 1].x);
+            EXPECT_FLOAT_EQ(corridor[i].z, corridor[i - 1].z);
+            EXPECT_LE(std::abs(corridor[i].y - corridor[i - 1].y), settings.step_m);
+        }
+    }
     auto const route = connected.path(start, goal);
     ASSERT_FALSE(route.empty());
     EXPECT_FLOAT_EQ(route.front().z, start.z);
@@ -94,7 +110,9 @@ TEST(SceneNavigation, TerrainCaveSeam) {
 
     auto steep_step = settings;
     steep_step.step_m = .05F;
-    EXPECT_TRUE(scene::bake_navigation(level, database, steep_step).path(start, goal).empty());
+    auto const steep = scene::bake_navigation(level, database, steep_step);
+    EXPECT_TRUE(steep.path(start, goal).empty());
+    EXPECT_TRUE(scene::NavigationMesh(steep).path(start, goal).empty());
     constexpr XMFLOAT3 low_roof{0, 1.2F, -3};
     box(level, low_roof, {4.5F, .2F, 1.F});
     EXPECT_TRUE(scene::bake_navigation(level, database, settings).path(start, goal).empty());
@@ -127,6 +145,60 @@ TEST(SceneNavigation, ThinObstaclesAndDisabledSharedCollision) {
     EXPECT_FALSE(route().empty()) << "A vertical surface above the agent leaves the lower floor walkable.";
 }
 
+TEST(SceneNavigation, ObstacleOverlayReplansOneAgentWithoutRebaking) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::place_asset(level, database, collision_mesh(database, "Floor", floor_mesh()));
+    level.navigation = scene::NavigationSettings{.bounds = {{-2, -1, -6}, {2, 3, 0}}};
+    auto const                  surface = scene::ensure_navigation(level, database);
+    auto const                  key = level.navigation->bake->source_key;
+    constexpr XMFLOAT3          start{-1.125F, -.15F, -3.125F}, goal{1.125F, -.15F, -3.125F};
+    scene::NavigationMesh const clear(surface);
+    ASSERT_EQ(surface.sample_count(), 384U);
+    ASSERT_EQ(clear.polygons().size(), 1U);
+    EXPECT_EQ(surface.path(start, goal).size(), 10U);
+    EXPECT_EQ(clear.path(start, goal).size(), 2U);
+    EXPECT_TRUE(clear.path({-3, 0, -3}, goal).empty());
+    EXPECT_TRUE(clear.path({0, 3, -3}, goal).empty());
+    runtime::NavigationAgent agent(start);
+    ASSERT_TRUE(agent.plan(clear, goal));
+    agent.advance(100ms, 2.F);
+    auto const stopped = agent.position();
+    EXPECT_FLOAT_EQ(stopped.x, start.x + .2F);
+
+    std::array                  obstacles{scene::Bounds{{-.2F, -1, -6}, {.2F, 1, 0}}};
+    scene::NavigationMesh const closed(surface, obstacles);
+    EXPECT_FALSE(agent.plan(closed, goal));
+    agent.advance(2s, 2.F);
+    EXPECT_FLOAT_EQ(agent.position().x, stopped.x);
+    EXPECT_FALSE(agent.arrived());
+    auto const barrier = box(level, {0, 0, -3}, {.4F, 2, 6});
+    EXPECT_TRUE(scene::bake_navigation(level, database, *level.navigation).path(start, goal).empty());
+    scene::remove_entity(level, barrier);
+    obstacles.front() = {{-.2F, -1, -3.6F}, {.2F, 1, -2.4F}};
+    scene::NavigationMesh const detour(surface, obstacles);
+    EXPECT_GT(detour.blocked_samples(), 0U);
+    EXPECT_EQ(detour.polygons().size(), 4U);
+    EXPECT_TRUE(detour.path({0, 0, -3}, goal).empty());
+    ASSERT_TRUE(agent.plan(detour, goal));
+    for (unsigned step = 0; step < 300U && !agent.arrived(); ++step) {
+        agent.advance(20ms, 2.F);
+        auto const point = agent.position();
+        EXPECT_TRUE(std::abs(point.x) >= .5F || std::abs(point.z + 3.F) >= .9F);
+    }
+    EXPECT_TRUE(agent.arrived());
+    EXPECT_FLOAT_EQ(agent.position().x, goal.x);
+    EXPECT_FLOAT_EQ(agent.position().z, goal.z);
+    EXPECT_THROW(agent.advance(-1ms, 1.F), std::invalid_argument);
+    obstacles.front() = {{-.2F, 2, -6}, {.2F, 3, 0}};
+    EXPECT_EQ(scene::NavigationMesh(surface, obstacles).blocked_samples(), 0U);
+    obstacles.front().max.y = 1;
+    EXPECT_THROW((void)scene::NavigationMesh(surface, obstacles), std::invalid_argument);
+    EXPECT_EQ(level.navigation->bake->source_key, key);
+    EXPECT_EQ(surface.path(start, goal).size(), 10U);
+}
+
 TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
     assets::AssetDatabase database;
     auto                  level = scene::create_default_scene();
@@ -150,6 +222,13 @@ TEST(SceneNavigation, AuthoredExclusionRoundTripAndRebake) {
     EXPECT_FALSE(scene::ensure_navigation(restored, database).path(start, goal).empty());
     EXPECT_NE(restored.navigation->bake->source_key, old_key);
     auto const obstacle = box(restored, {0, .75F, -3.F}, {.2F, 1.5F, 6.F});
+    EXPECT_TRUE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    auto const layer = scene::create_entity(restored, database, scene::EntityTemplate::DataLayer, {});
+    ASSERT_TRUE(scene::assign_data_layer(restored, obstacle, layer));
+    ASSERT_TRUE(scene::set_layer_active(restored, layer, false));
+    EXPECT_FALSE(scene::current_navigation(restored, database));
+    EXPECT_FALSE(scene::ensure_navigation(restored, database).path(start, goal).empty());
+    ASSERT_TRUE(scene::set_layer_active(restored, layer, true));
     EXPECT_TRUE(scene::ensure_navigation(restored, database).path(start, goal).empty());
     scene::remove_entity(restored, obstacle);
     EXPECT_FALSE(scene::ensure_navigation(restored, database).path(start, goal).empty());

@@ -1075,6 +1075,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     bool const hair = authored.surface.hair;
     auto const section_for = [hair](unsigned const index) -> std::optional<unsigned> {
         auto const property = static_cast<MaterialProperty>(index);
+        if (property == MaterialProperty::DisplacementSteps) {
+            return hair ? std::nullopt : std::optional{0U};
+        }
         if (property >= MaterialProperty::Hair) {
             return hair && property != MaterialProperty::Hair ? std::optional{4U} : std::nullopt;
         }
@@ -1734,6 +1737,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 } else if (property_id == MaterialProperty::Opacity) {
                     coverage_hint = editable ? L"Multiplies base-color alpha for blending or masking."
                                              : L"Enable Alpha blending or set a Mask cutoff to use opacity.";
+                } else if (property_id == MaterialProperty::DisplacementSteps) {
+                    coverage_hint = L"Subdivide static triangles and move them using Height map and Bump height. "
+                                    L"Use 0 for bump shading or 1–6 steps. Oversized meshes keep bump shading.";
                 } else if (property_id == MaterialProperty::InterfaceIor) {
                     coverage_hint =
                         L"Inside IOR divided by outside IOR. The outward geometric normal points outside. Zero uses the standard material optics.";

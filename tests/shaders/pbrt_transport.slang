@@ -148,7 +148,8 @@ void PbrtTransportMath(uint3 thread : SV_DispatchThreadID)
     else if (index < 12u)
     {
         const PathMedium medium = path_homogeneous_medium(float3(0.2, 0.0, 0.4), 0.0, 0.0);
-        value = float4(path_medium_transmittance(medium, index == 10u ? 2.0 : 3.402823466e38), 1.0);
+        value = float4(path_medium_transmittance(medium, float3(0.0), float3(0.0, 0.0, 1.0),
+                index == 10u ? 2.0 : 3.402823466e38), 1.0);
     }
     else if (index < 14u)
     {

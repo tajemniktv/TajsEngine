@@ -245,6 +245,41 @@ bool edit_environment_source_property(EntityWorld& document, PropertyEdit const&
 } // namespace
 
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
+    if (edit.property.starts_with("particles.")) {
+        auto const&                    current = document.get<ParticleEmitterComponent>(edit.entity);
+        auto                           staged = current;
+        ParticleEmitterComponent const defaults;
+        if (edit.property == "particles.seed" || edit.property == "particles.rate") {
+            auto const member = edit.property == "particles.seed" ? &ParticleEmitterComponent::seed : &ParticleEmitterComponent::rate;
+            staged.*member = defaults.*member;
+            if (edit.value) {
+                auto const& value = *edit.value;
+                auto const [end, error] = std::from_chars(value.data(), value.data() + value.size(), staged.*member);
+                if (error != std::errc{} || end != value.data() + value.size()) {
+                    throw std::invalid_argument("Enter a nonnegative whole number.");
+                }
+            }
+        } else if (edit.property == "particles.prewarm") {
+            if (edit.value && *edit.value != "true" && *edit.value != "false") {
+                throw std::invalid_argument("Prewarm must be true or false.");
+            }
+            staged.prewarm = edit.value ? *edit.value == "true" : defaults.prewarm;
+        } else {
+            auto const field = std::ranges::find(particle_properties, edit.property, &ParticleProperty::key);
+            if (field == particle_properties.end()) {
+                throw std::invalid_argument("Unknown particle property.");
+            }
+            staged.*field->field = !edit.value       ? defaults.*field->field
+                                   : field->distance ? parse_distance_meters(*edit.value)
+                                                     : parse_finite_number(*edit.value);
+        }
+        validate_particle_emitter(staged);
+        if (current == staged) {
+            return false;
+        }
+        document.set(edit.entity, staged);
+        return true;
+    }
     if (edit.property == "layer.active") {
         if (edit.value && *edit.value != "true" && *edit.value != "false") {
             throw std::invalid_argument("Layer activation must be true or false.");

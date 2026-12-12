@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace tajs::runtime {
 // Owns a disposable live ECS world and presentation state on the calling thread.
@@ -19,6 +20,11 @@ public:
     PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {});
 
     void advance(std::chrono::nanoseconds elapsed);
+    // Both calls reuse the live session's fixed-step physics world.
+    physics::PhysicsWorld& enable_physics();
+    void enable_collision_walk();
+    void transition_animation(scene::EntityId player, std::uint32_t clip, float duration_seconds);
+    [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     void input(core::InputEvent const& event) { controls_.input(event); }
     [[nodiscard]] PlayerControls& controls() { return controls_; }
     [[nodiscard]] PlayerControls const& controls() const { return controls_; }
@@ -31,16 +37,22 @@ public:
     [[nodiscard]] std::uint64_t camera_revision() const { return camera_revision_; }
 
 private:
-    assets::AssetDatabase const    database_;
-    scene::RenderSettings const    settings_;
-    scene::AnimationSystem         animation_;
-    scene::SkyBakeQueue            sky_bake_;
-    PlayerControls                 controls_;
-    LevelSimulation                simulation_;
-    scene::RenderWorldSnapshot     world_;
-    std::optional<scene::SkyClock> requested_clock_;
-    std::uint64_t                  scene_revision_ = 1;
-    std::uint64_t                  camera_revision_ = 1;
-    bool                           animation_changed_ = false;
+    void step_camera(std::chrono::nanoseconds elapsed);
+
+    assets::AssetDatabase const         database_;
+    scene::RenderSettings const         settings_;
+    scene::AnimationSystem              animation_;
+    scene::SkyBakeQueue                 sky_bake_;
+    PlayerControls                      controls_;
+    LevelSimulation                     simulation_;
+    scene::RenderWorldSnapshot          world_;
+    std::optional<scene::SkyClock>      requested_clock_;
+    std::uint64_t                       scene_revision_ = 1;
+    std::uint64_t                       camera_revision_ = 1;
+    std::chrono::nanoseconds            particle_time_{};
+    bool                                particles_active_ = false;
+    bool                                simulation_changed_ = false;
+    std::optional<physics::CharacterId> walking_character_;
+    bool                                walking_advanced_ = false;
 };
 } // namespace tajs::runtime

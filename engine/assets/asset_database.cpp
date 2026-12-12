@@ -3,6 +3,7 @@
 #include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
+#include "engine/assets/material_graph.h"
 
 #include <algorithm>
 #include <cmath>
@@ -972,10 +973,17 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
     if (is_material_texture(property)) {
         throw std::invalid_argument("Select an asset binding to edit this texture property.");
     }
+    auto const evaluate = [&](std::string_view text) {
+        auto const first = text.find_first_not_of(" \t\n\r");
+        if (first != std::string_view::npos && text[first] == '{') {
+            return evaluate_material_graph(resolve_material(id), property, text);
+        }
+        return parse_material_parameter(property, text);
+    };
     auto const& record = require(id);
     if (auto const* material = record.get<MaterialAsset>()) {
         auto       replacement = *material;
-        auto const next = value ? parse_material_parameter(property, *value) : material_property_value(SurfaceMaterial{}, property);
+        auto const next = value ? evaluate(*value) : material_property_value(SurfaceMaterial{}, property);
         if (!material_detail::set_value(replacement.surface, property, next)) {
             return false;
         }
@@ -983,7 +991,7 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
     } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
         auto replacement = *instance;
         if (value) {
-            auto const next = parse_material_parameter(property, *value);
+            auto const next = evaluate(*value);
             if (bool const changed = material_detail::set_value(replacement.overrides.surface, property, next);
                 !changed && replacement.overridden.test(slot)) {
                 return false;

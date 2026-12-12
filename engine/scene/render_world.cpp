@@ -1,12 +1,14 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/world_cells.h"
+#include "engine/scene/terrain_proxy.h"
 
 #include "engine/assets/material_edit.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/scene/animation.h"
+#include "engine/scene/particles.h"
 #include "engine/scene/sky_bake_queue.h"
 
 #include <algorithm>
@@ -22,6 +24,7 @@ struct RenderCellSource {
     WorldCellIndex                          index;
     std::vector<EvaluatedStaticMeshSection> sections;
     std::vector<EvaluatedLight>             lights;
+    TerrainProxyIndex                       proxies;
 };
 std::span<EvaluatedStaticMeshSection const> render_cell_sections(RenderCellSource const& source) { return source.sections; }
 
@@ -32,12 +35,29 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
     auto const            selection = world.cell_source->index.select(focus, budget_bytes);
     std::vector<EntityId> excluded(selection.excluded.begin(), selection.excluded.end());
     std::ranges::sort(excluded);
+    std::vector<EntityId> proxies;
+    std::size_t           proxy_bytes = 0;
+    float                 proxy_error = 0;
+    auto const&           candidates = world.cell_source->proxies;
+    if (world.terrain_cell_proxies && selection.resident_cells != 0) {
+        for (auto id : selection.distant_cells) {
+            auto const it = candidates.find(id);
+            if (it != candidates.end() && it->second.bytes() <= budget_bytes - selection.resident_bytes - proxy_bytes) {
+                proxies.push_back(id);
+                proxy_bytes += it->second.bytes();
+                proxy_error = std::max(proxy_error, it->second.maximum_error_m);
+            }
+        }
+        std::ranges::sort(proxies);
+    }
     auto const publish_usage = [&] {
         world.resident_terrain_bytes = selection.terrain_bytes;
-        world.resident_cell_bytes = selection.resident_bytes;
+        world.resident_cell_bytes = selection.resident_bytes + proxy_bytes;
         world.resident_cell_count = selection.resident_cells;
+        world.resident_proxy_bytes = proxy_bytes;
+        world.proxy_maximum_error_m = proxy_error;
     };
-    if (excluded == world.excluded_cells) {
+    if (excluded == world.excluded_cells && proxies == world.proxy_cells) {
         publish_usage();
         return false;
     }
@@ -47,6 +67,9 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
             next.push_back(section);
         }
     }
+    for (auto id : proxies) {
+        next.push_back(build_terrain_proxy(candidates.at(id), world.cell_source->sections));
+    }
     auto lights = world.cell_source->lights;
     // Directional lights drive the scene-wide sky even when parented to a region.
     std::erase_if(lights, [&](auto const& light) { return light.kind != LightKind::Directional && !selection.contains(light.entity); });
@@ -54,6 +77,7 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
     world.sections = std::move(next);
     world.lights = std::move(lights);
     world.excluded_cells = std::move(excluded);
+    world.proxy_cells = std::move(proxies);
     return true;
 }
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus) {
@@ -359,7 +383,7 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
 
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
-                   assets::AssetDatabase const& database, AnimationSystem* animation) {
+                   assets::AssetDatabase const& database, AnimationSystem* animation, std::chrono::nanoseconds particle_time = {}) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
     world.lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
@@ -389,6 +413,24 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
         }
         extract_light(world, entity, component, transforms, transforms.index(entity).value());
     });
+    // Admit particles in document order so sparse-pool churn cannot change
+    // which emitters receive the remaining world budget.
+    if (document.registry().count<ParticleEmitterComponent>()) {
+        std::size_t remaining = particle_world_limit;
+        for (auto const entity : document.entities()) {
+            if (!remaining) {
+                break;
+            }
+            auto const* emitter = document.try_get<ParticleEmitterComponent>(entity);
+            if (emitter && emitter->rate && entity_visible(document, entity)) {
+                auto const placement = transforms.world(transforms.index(entity).value());
+                for (auto& particle : evaluate_particles(entity, *emitter, placement, particle_time, remaining)) {
+                    add_section(world, std::move(particle));
+                    --remaining;
+                }
+            }
+        }
+    }
     // Sparse pools swap rows on removal. Publication order must remain independent
     // of that history: instance diffs and the local-shadow budget use stable ordering.
     auto const section_order = [&](EvaluatedStaticMeshSection const& section) {
@@ -535,7 +577,8 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
 } // namespace
 
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
-                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view) {
+                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view,
+                                         std::chrono::nanoseconds particle_time) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
     if (needs_scene_resolution(authored)) {
@@ -567,7 +610,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     if (world.camera_entity) {
         world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, view.clipping);
     }
-    extract_graph(world, document, transforms, database, animation);
+    extract_graph(world, document, transforms, database, animation, particle_time);
     extract_foliage(world, document, transforms, database);
     auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     auto const& environment = scene_environment(document);
@@ -578,7 +621,9 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
         apply_celestial_lights(world, document.active_sun);
     }
     if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
-        world.cell_source = std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections, world.lights});
+        auto proxies = index_terrain_proxies(cells, world.sections);
+        world.cell_source =
+            std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections, world.lights, std::move(proxies)});
         stream_render_cells(world, world.camera.position);
     }
     return world;

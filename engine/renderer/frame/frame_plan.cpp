@@ -333,6 +333,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         // independent camera rays and unfiltered accumulated radiance.
         requested.software_primary = true;
         requested.static_mesh_lod_error_pixels = 0;
+        requested.mesh_page_budget_kib = 0;
         requested.visibility_buffer = false;
         requested.path_transport = true;
         requested.reference_denoise = false;

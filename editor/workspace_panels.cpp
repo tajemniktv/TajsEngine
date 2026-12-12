@@ -1640,6 +1640,22 @@ void Workspace::State::build_details(Item& root, Box b) {
             case AnimationNode:
                 inspect(8U, inspect_animation_node, false);
                 break;
+            case ParticleEmitter:
+                if (section("details.disclosure.particle-emitter", L"Particle Emitter", &descriptor)) {
+                    auto const& emitter = *parts.particle_emitter;
+                    setting_field("particles.seed", L"Seed", std::to_wstring(emitter.seed));
+                    setting_field("particles.rate", L"Particles/s", std::to_wstring(emitter.rate));
+                    choice_field("particles.prewarm", L"Prewarm", emitter.prewarm ? "true" : "false", {{"true", L"On"}, {"false", L"Off"}});
+                    for (auto const& field : scene::particle_properties) {
+                        auto const value = emitter.*field.field;
+                        if (field.distance) {
+                            setting_field(std::string(field.key), wide(field.label), value);
+                        } else {
+                            setting_field(std::string(field.key), wide(field.label), number(value));
+                        }
+                    }
+                }
+                break;
             case DataLayer:
                 if (section("details.disclosure.data-layer", L"Data Layer", &descriptor)) {
                     bool const active = parts.data_layer->active;

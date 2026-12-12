@@ -12,6 +12,7 @@
 #include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 #include "engine/renderer/postprocess/eye_adaptation.h"
@@ -103,6 +104,7 @@ public:
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
+    MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
     LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }
     void set_diagnostic_context(RenderDiagnosticContext value) noexcept { diagnostic_context_ = value; }
     void collect_diagnostics();
@@ -160,6 +162,8 @@ private:
     TerrainLodStatus                          terrain_lod_status_{};
     MeshLodCache                              mesh_cache_;
     MeshLodSelection                          mesh_selection_;
+    MeshDisplacementCache                     displacement_cache_;
+    MeshDisplacementStatus                    displacement_status_;
     bool                                      lod_ray_queries_ = false;
 
     struct FrameSlot {

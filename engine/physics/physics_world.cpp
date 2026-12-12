@@ -19,6 +19,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include <algorithm>
 #include <array>
@@ -34,7 +35,7 @@ namespace tajs::physics {
 namespace {
 using namespace JPH;
 using namespace DirectX;
-constexpr ObjectLayer static_layer = 0, moving_layer = 1;
+constexpr ObjectLayer static_layer = 0;
 class Layers final : public BroadPhaseLayerInterface {
 public:
     uint GetNumBroadPhaseLayers() const override { return 2; }
@@ -211,10 +212,10 @@ struct PhysicsWorld::Impl {
             api.DestroyBody(body);
         }
     }
-    void add(scene::EntityId id, RefConst<Shape> shape, RVec3Arg position) {
+    void add(scene::EntityId id, RefConst<Shape> shape, RVec3Arg position, QuatArg rotation = Quat::sIdentity()) {
         auto& list = statics.at(id);
         list.reserve(list.size() + 1U);
-        BodyCreationSettings settings(shape, position, Quat::sIdentity(), EMotionType::Static, static_layer);
+        BodyCreationSettings settings(shape, position, rotation, EMotionType::Static, static_layer);
         auto                 body = system.GetBodyInterface().CreateAndAddBody(settings, EActivation::DontActivate);
         if (body.IsInvalid())
             throw std::runtime_error("Physics body capacity exceeded.");
@@ -226,6 +227,45 @@ struct PhysicsWorld::Impl {
         if (half.GetX() <= 0 || half.GetY() <= 0 || half.GetZ() <= 0)
             return;
         add(id, box_shape(half), (vector(bounds.min) + vector(bounds.max)) * .5F);
+    }
+    void primitive(scene::EntityId id, scene::ColliderComponent const& collider, FXMMATRIX matrix) {
+        auto const size = collider.dimensions_m;
+        // Jolt's rigid transform requires orthogonal axes. A parent can introduce
+        // shear through nonuniform scale, in which case retain the enclosing box.
+        auto const fallback = [&] {
+            box(id, world_bounds({{-.5F * size.x, -.5F * size.y, -.5F * size.z}, {.5F * size.x, .5F * size.y, .5F * size.z}}, matrix));
+        };
+        auto const sx = XMVectorGetX(XMVector3Length(matrix.r[0]));
+        auto const sy = XMVectorGetX(XMVector3Length(matrix.r[1]));
+        auto const sz = XMVectorGetX(XMVector3Length(matrix.r[2]));
+        if (!(sx > 0 && sy > 0 && sz > 0) || !finite({sx, sy, sz})) {
+            return fallback();
+        }
+        auto            x = matrix.r[0] / sx;
+        auto const      y = matrix.r[1] / sy;
+        auto const      z = matrix.r[2] / sz;
+        constexpr float tolerance = 1.e-5F;
+        if (std::abs(XMVectorGetX(XMVector3Dot(x, y))) > tolerance || std::abs(XMVectorGetX(XMVector3Dot(y, z))) > tolerance ||
+            std::abs(XMVectorGetX(XMVector3Dot(z, x))) > tolerance) {
+            return fallback();
+        }
+        auto const half = Vec3(size.x * sx, size.y * sy, size.z * sz) * .5F;
+        auto const center = vector(world_point({}, matrix));
+        if (collider.kind == scene::ColliderComponent::Kind::Sphere) {
+            float const radius = half.ReduceMax();
+            if (!(radius > 0) || !std::isfinite(radius) || radius - half.ReduceMin() > radius * tolerance) {
+                return fallback();
+            }
+            add(id, new SphereShape(radius), center);
+            return;
+        }
+        // The centered box is symmetric under reflection through its local axes.
+        if (XMVectorGetX(XMVector3Dot(XMVector3Cross(x, y), z)) < 0) {
+            x = -x;
+        }
+        XMFLOAT4 rotation;
+        XMStoreFloat4(&rotation, XMQuaternionNormalize(XMQuaternionRotationMatrix(XMMATRIX(x, y, z, XMVectorSet(0, 0, 0, 1)))));
+        add(id, box_shape(half), center, Quat(rotation.x, rotation.y, rotation.z, rotation.w));
     }
     void mesh(scene::EntityId id, assets::MeshAsset const& mesh, FXMMATRIX matrix) {
         if (mesh.topology != assets::MeshTopology::Triangles)
@@ -259,8 +299,7 @@ struct PhysicsWorld::Impl {
             return;
         auto matrix = transforms.world(transforms.index(id).value());
         if (collider && collider->kind != scene::ColliderComponent::Kind::Mesh) {
-            auto s = collider->dimensions_m;
-            box(id, world_bounds({{-.5F * s.x, -.5F * s.y, -.5F * s.z}, {.5F * s.x, .5F * s.y, .5F * s.z}}, matrix));
+            primitive(id, *collider, matrix);
             return;
         }
         auto const* record = collider ? database.find(collider->mesh) : nullptr;
@@ -342,8 +381,9 @@ void PhysicsWorld::set_layers_collide(CollisionLayer a, CollisionLayer b, bool e
         p.system.GetBodyInterface().InvalidateContactCache(body);
 }
 CharacterId PhysicsWorld::create_character(XMFLOAT3 foot, CharacterSettings settings) {
-    if (!finite(foot) || !(settings.radius_m > 0) || !(settings.height_m > settings.radius_m * 2) ||
-        !(settings.step_m >= 0 && settings.step_m <= settings.height_m) || !(settings.slope_degrees >= 0 && settings.slope_degrees < 85))
+    if (!finite(foot) || settings.layer == 0 || settings.layer >= 16 || !std::isfinite(settings.height_m) || !(settings.radius_m > 0) ||
+        !(settings.height_m > settings.radius_m * 2) || !(settings.step_m >= 0 && settings.step_m <= settings.height_m) ||
+        !(settings.slope_degrees >= 0 && settings.slope_degrees < 85))
         throw std::invalid_argument("Invalid character settings.");
     CharacterVirtualSettings cs;
     cs.mMaxSlopeAngle = DegreesToRadians(settings.slope_degrees);
@@ -399,6 +439,21 @@ BodyId PhysicsWorld::create_dynamic_box(XMFLOAT3 center, XMFLOAT3 dimensions, fl
         throw;
     }
     return static_cast<BodyId>(p.bodies.size() - 1);
+}
+void PhysicsWorld::set_body_velocity(BodyId id, XMFLOAT3 velocity) {
+    if (!finite(velocity)) {
+        throw std::invalid_argument("Invalid body velocity.");
+    }
+    impl_->system.GetBodyInterface().SetLinearVelocity(impl_->bodies.at(id), vector(velocity));
+}
+void PhysicsWorld::set_body_friction(BodyId id, float coefficient) {
+    if (!std::isfinite(coefficient) || coefficient < 0) {
+        throw std::invalid_argument("Invalid body friction.");
+    }
+    impl_->system.GetBodyInterface().SetFriction(impl_->bodies.at(id), coefficient);
+}
+XMFLOAT3 PhysicsWorld::body_velocity(BodyId id) const {
+    return point(impl_->system.GetBodyInterface().GetLinearVelocity(impl_->bodies.at(id)));
 }
 XMFLOAT3 PhysicsWorld::body_position(BodyId id) const { return point(impl_->system.GetBodyInterface().GetPosition(impl_->bodies.at(id))); }
 void PhysicsWorld::fix_bodies(BodyId first, BodyId second) {
@@ -460,8 +515,9 @@ void PhysicsWorld::step(float seconds) {
         CharacterVirtual::ExtendedUpdateSettings update;
         update.mWalkStairsStepUp = Vec3(0, character.settings.step_m, 0);
         update.mStickToFloorStepDown = Vec3(0, -character.settings.step_m, 0);
-        c.ExtendedUpdate(seconds, gravity, update, p.system.GetDefaultBroadPhaseLayerFilter(moving_layer),
-                         p.system.GetDefaultLayerFilter(moving_layer), {}, {}, p.allocator);
+        auto const layer = character.settings.layer;
+        c.ExtendedUpdate(seconds, gravity, update, p.system.GetDefaultBroadPhaseLayerFilter(layer), p.system.GetDefaultLayerFilter(layer),
+                         {}, {}, p.allocator);
     }
     if (p.system.Update(seconds, 1, &p.allocator, &p.jobs) != EPhysicsUpdateError::None)
         throw std::runtime_error("Physics update capacity exceeded.");

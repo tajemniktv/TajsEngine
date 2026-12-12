@@ -9,6 +9,12 @@
 namespace tajs::editor {
 using namespace DirectX;
 
+namespace {
+bool terrain_proxies(renderer::FrameOptions const& frame) {
+    return frame.terrain_cell_proxies && !renderer::frame_uses_path_transport(frame);
+}
+} // namespace
+
 scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
     scene::Camera camera{.yaw = 0.4F, .pitch = -0.2F};
     auto const    minimum = XMLoadFloat3(&bounds.min);
@@ -58,7 +64,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding) {
         replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding);
     }
-    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame), std::move(replacement));
+    publish(std::move(staged), std::move(world), frame, std::move(replacement));
     frame_ = frame;
     if (failed_ || camera_cut) {
         renderer_->reset_surface_history();
@@ -66,12 +72,13 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     failed_ = false;
 }
 
-void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
+void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                             std::unique_ptr<renderer::Renderer> replacement) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
+    world.terrain_cell_proxies = terrain_proxies(frame);
     scene::stream_render_cells(world, world.camera.position);
     auto& renderer = replacement ? *replacement : *renderer_;
-    renderer.set_world(world, ray_queries);
+    renderer.set_world(world, renderer::frame_needs_ray_scene(frame));
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
@@ -85,14 +92,14 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
 }
 
 void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
-                          bool ray_queries) {
+                          renderer::FrameOptions const& frame) {
     TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
     auto staged = viewport_scene(document, view.hidden, view.preview_camera);
     auto world = extract_base_world(staged.document(document), database, view);
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
-    publish(std::move(staged), std::move(world), ray_queries);
+    publish(std::move(staged), std::move(world), frame);
 }
 
 void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {
@@ -161,6 +168,7 @@ void LevelViewport::set_edit_preview(scene::SceneDocument const& document, asset
     auto const  clock = edit_preview_clock(visible);
     auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr, {.entity = 0U});
     preview.camera = world_.camera;
+    preview.terrain_cell_proxies = terrain_proxies(frame_);
     scene::stream_render_cells(preview, preview.camera.position);
     set_drag_world(&preview, revision);
 }
@@ -178,7 +186,7 @@ void LevelViewport::set_visibility(scene::SceneDocument const& document, assets:
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
-    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame_));
+    publish(std::move(staged), std::move(world), frame_);
     view.hidden = std::move(hidden);
     camera_moved();
 }
@@ -188,6 +196,8 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
         scene::RenderWorldSnapshot staged;
         staged.cell_source = world_.cell_source;
         staged.excluded_cells = world_.excluded_cells;
+        staged.terrain_cell_proxies = world_.terrain_cell_proxies;
+        staged.proxy_cells = world_.proxy_cells;
         bool const changed = scene::stream_render_cells(staged, next.position);
         if (changed || next.near_distance_m != view.camera.near_distance_m) {
             if (!changed) {
@@ -231,7 +241,7 @@ void LevelViewport::tick_animation(graphics::Device const& device, scene::SceneD
     }
     animation_pending_ |= sky_bake_->ready();
     if (animation_pending_ && device.submission_complete(submission_)) {
-        stage(document, database, view, renderer::frame_needs_ray_scene(frame_));
+        stage(document, database, view, frame_);
     }
 }
 
@@ -266,8 +276,9 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     }
     auto frame = frame_;
     frame.output = selected_output;
-    if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
-        stage(document, database, view, true);
+    if ((renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) ||
+        terrain_proxies(frame) != terrain_proxies(frame_)) {
+        stage(document, database, view, frame);
     }
     frame_ = frame;
     view.output = ordinary_output;

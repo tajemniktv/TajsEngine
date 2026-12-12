@@ -455,6 +455,25 @@ void validate_camera_clip(CameraComponent const& camera) {
     }
 }
 
+void validate_particle_emitter(ParticleEmitterComponent const& emitter) {
+    auto const in_range = [](float value, float minimum, float maximum) { return value >= minimum && value <= maximum; };
+    if (emitter.rate > 4096 || !in_range(emitter.lifetime_s, 0.001F, 120.F)) {
+        throw std::invalid_argument("Enter 0–4096 particles per second and a lifetime from 0.001 to 120 seconds.");
+    }
+    if (!in_range(emitter.radius_m, 0.0001F, 100.F) || !in_range(emitter.width_m, 0.F, 10000.F)) {
+        throw std::invalid_argument("Particle radius must be 0.1 mm to 100 m and emitter width 0 to 10 km.");
+    }
+    if (!in_range(emitter.wind_x_mps, -1000.F, 1000.F) || !in_range(emitter.wind_z_mps, -1000.F, 1000.F) ||
+        !in_range(emitter.scatter_mps, 0.F, 1000.F) || !in_range(emitter.rise_mps, -1000.F, 1000.F) ||
+        !in_range(emitter.gravity_mps2, -1000.F, 1000.F)) {
+        throw std::invalid_argument("Keep particle speeds and acceleration within ±1000 and scatter nonnegative.");
+    }
+    if (!in_range(emitter.red, 0.F, 1.F) || !in_range(emitter.green, 0.F, 1.F) || !in_range(emitter.blue, 0.F, 1.F) ||
+        !in_range(emitter.luminance, 0.F, 1000000.F)) {
+        throw std::invalid_argument("Particle color channels must be 0–1 and emission 0–1000000 cd/m².");
+    }
+}
+
 void validate_light(LightKind const kind, LightProperties const& light) {
     if (kind == LightKind::Directional) {
         validate_directional_light(light);
@@ -674,6 +693,7 @@ void validate_value(ScriptComponent const& script) {
 }
 void validate_value(VisibilityComponent const&) {}
 void validate_value(DataLayerComponent const&) {}
+void validate_value(ParticleEmitterComponent const& emitter) { validate_particle_emitter(emitter); }
 void validate_value(LayerMembershipComponent const&) {}
 #ifdef TAJS_SCENE_TEST_COMPONENT
 void validate_value(TestLinkComponent const& link) {

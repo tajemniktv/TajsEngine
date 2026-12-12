@@ -87,6 +87,7 @@ enum class MaterialProperty {
     HairBetaM,
     HairBetaN,
     HairAlphaDegrees,
+    DisplacementSteps,
     Count
 };
 

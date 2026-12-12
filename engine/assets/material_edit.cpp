@@ -1,4 +1,5 @@
 #include "engine/assets/material_edit.h"
+#include "engine/assets/density_grid.h"
 #include "engine/core/units.h"
 
 #include <cmath>
@@ -97,6 +98,7 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::hair_beta_m,
     &SurfaceMaterial::hair_beta_n,
     &SurfaceMaterial::hair_alpha_degrees,
+    &SurfaceMaterial::displacement_steps,
 };
 
 template <typename T> bool equal(T const& left, T const& right) { return left == right; }
@@ -143,6 +145,11 @@ void validate(float const amount, MaterialProperty const property) {
                 throw std::invalid_argument("Hair roughness must be between 0.01 and 1.");
             }
             return;
+        case MaterialPropertyRange::SubdivisionSteps:
+            if (amount < 0 || amount > 6 || std::floor(amount) != amount) {
+                throw std::invalid_argument("Displacement steps must be a whole number between 0 and 6.");
+            }
+            return;
         case MaterialPropertyRange::HairCuticleTilt:
             if (amount < -90.F || amount > 90.F) {
                 throw std::invalid_argument("Hair cuticle tilt must be between -90 and 90 degrees.");
@@ -183,6 +190,12 @@ DirectX::XMFLOAT3 color(std::string_view value) {
 } // namespace
 
 void validate_material_parameters(SurfaceMaterial const& material) {
+    if (material.medium_inside_density) {
+        validate_density_field(*material.medium_inside_density);
+    }
+    if (material.medium_outside_density) {
+        validate_density_field(*material.medium_outside_density);
+    }
     auto const finite_sum = [](XMFLOAT3 a, XMFLOAT3 b) {
         return std::isfinite(a.x + b.x) && std::isfinite(a.y + b.y) && std::isfinite(a.z + b.z);
     };

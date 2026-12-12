@@ -119,6 +119,7 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
                   {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
                   {"mesh_cluster_culling", frame.mesh_cluster_culling},
+                  {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
                   {"visibility_buffer", frame.visibility_buffer},
                   {"reference_samples", frame.reference_samples},
                   {"continuous_reference", frame.continuous_reference},

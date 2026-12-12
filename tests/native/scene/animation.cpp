@@ -1,10 +1,12 @@
 #include "tests/support/environment.h"
 #include "engine/assets/animation_asset.h"
 #include "engine/assets/animation_codec.h"
+#include "engine/assets/animation_retarget.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/native_import.h"
 #include "engine/entity_graph/native_graph.h"
+#include "engine/runtime/play_session.h"
 #include "engine/scene/animation.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/scene_instances.h"
@@ -13,6 +15,7 @@
 #include "thirdparty/nlohmann/json.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -195,6 +198,164 @@ XMFLOAT3 world_vertex(EvaluatedStaticMeshSection const& section) {
     XMFLOAT3 result;
     XMStoreFloat3(&result, XMVector3TransformCoord(XMLoadFloat3(&section.mesh->vertices[0].position), XMLoadFloat4x4(&section.transform)));
     return result;
+}
+
+TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
+    using namespace std::chrono_literals;
+    AssetDatabase database;
+    auto          source = rig();
+    AnimationClip lift{.name = "Lift", .key = "Lift", .duration_seconds = 2};
+    lift.tracks.push_back({.target = AnimationTarget::Node,
+                           .index = 1,
+                           .property = "translation",
+                           .components = 3,
+                           .times = {0, 2},
+                           .values = {0, 0, 0, 0, 8, 0}});
+    lift.tracks.push_back({.target = AnimationTarget::Node,
+                           .index = 1,
+                           .property = "rotation",
+                           .components = 4,
+                           .times = {0, 2},
+                           .values = {0, 0, 1, 0, 0, 0, 1, 0}});
+    source.clips.push_back(lift);
+    auto const animation = database.create("Animation", source);
+    auto const mesh =
+        database.create("Mesh", StaticMeshAsset{.primitives = {{.mesh = triangle()}}, .slots = {{.name = "Default", .material = {}}}});
+    SceneDocument   authored;
+    auto const      placed = place_rig(authored, animation, mesh, 10);
+    AnimationSystem system;
+    auto const      sample = [&] { return world_vertex(section(extract_render_world(authored, database, &system), placed.mesh)); };
+    near(sample(), {10, 0, 0}, "Start at bind pose.");
+    ASSERT_TRUE(system.advance(.5F));
+    auto const before = sample();
+    EXPECT_THROW(system.transition(placed.root, 1, -.1F), std::invalid_argument);
+    EXPECT_THROW(system.transition(placed.root, 2, 1.F), std::out_of_range);
+    system.transition(placed.root, 1, 1.F);
+    near(sample(), before, "Weight zero must preserve the outgoing pose.");
+    EXPECT_THROW(system.transition(placed.root, 0, 1.F), std::logic_error);
+    ASSERT_TRUE(system.advance(.5F));
+    auto const half = sample();
+    // At halfway, the outgoing joint is at (2,0), incoming at (0,2). The
+    // remaining .25 morph offset rotates 90 degrees around Z into positive Y.
+    near(half, {11, 1.25F, 0}, "Sample both clips before blending rotation, translation and unmatched morph channels.");
+    system.play(placed.root, false);
+    EXPECT_FALSE(system.advance(.5F));
+    near(sample(), half, "Pausing must freeze both clocks.");
+    system.play(placed.root, true);
+    ASSERT_TRUE(system.advance(.5F));
+    near(sample(), {10, 4, 0}, "Complete on the destination clock.");
+    EXPECT_FALSE(system.playback().front().transition);
+    system.transition(placed.root, 0, 0);
+    system.seek(placed.root, .5F);
+    system.transition(placed.root, 1, 1.F);
+    for (unsigned i = 0; i < 4U; ++i) {
+        ASSERT_TRUE(system.advance(.125F));
+        static_cast<void>(sample());
+    }
+    near(sample(), half, "Frame subdivision cannot affect the pose.");
+    system.seek(placed.root, 0);
+    EXPECT_FALSE(system.playback().front().transition);
+
+    runtime::PlaySession play(authored, database);
+    auto const           revision = play.scene_revision();
+    play.input({.type = core::InputType::KeyDown, .key = 'N'});
+    play.input({.type = core::InputType::KeyUp, .key = 'N'});
+    play.advance(100ms);
+    auto const state = play.animation_playback();
+    ASSERT_EQ(state.size(), 1U);
+    ASSERT_TRUE(state.front().transition);
+    EXPECT_EQ(state.front().clip, 1U);
+    EXPECT_EQ(state.front().transition->from_clip, 0U);
+    EXPECT_FLOAT_EQ(state.front().transition->duration_seconds, .25F);
+    EXPECT_NEAR(state.front().transition->weight, .4F, .0001F);
+    EXPECT_GT(play.scene_revision(), revision);
+    EXPECT_GT(world_vertex(section(play.world(), placed.mesh)).y, 0.F);
+    play.advance(100ms);
+    play.advance(100ms);
+    EXPECT_FALSE(play.animation_playback().front().transition);
+    near(world_vertex(section(play.world(), placed.mesh)), {10, 1.2F, 0}, "Fixed ticks must reach the advancing destination.");
+    EXPECT_EQ(authored.get<AnimationPlayerComponent>(placed.root).clip, 0U);
+    EXPECT_EQ(play.level().get<AnimationPlayerComponent>(placed.root).clip, 0U);
+    EXPECT_EQ(database.find(animation)->get<AnimationSetAsset>()->clips[1].tracks[0].values, lift.tracks[0].values);
+}
+
+TEST(SceneAnimation, TwoBoneRetargetAndReachLimits) {
+    auto const rig_with_arm = [](TwoBoneChain chain, XMFLOAT3 upper, XMFLOAT3 lower) {
+        AnimationSetAsset rig_data;
+        rig_data.nodes.resize(3);
+        auto& root = rig_data.nodes[chain.root];
+        auto& elbow = rig_data.nodes[chain.middle];
+        auto& hand = rig_data.nodes[chain.end];
+        root.name = "Shoulder";
+        elbow.name = "Elbow";
+        hand.name = "Hand";
+        elbow.parent = chain.root;
+        hand.parent = chain.middle;
+        elbow.translation = upper;
+        hand.translation = lower;
+        elbow.local_transform = store(XMMatrixTranslationFromVector(XMLoadFloat3(&upper)));
+        hand.local_transform = store(XMMatrixTranslationFromVector(XMLoadFloat3(&lower)));
+        auto const inverse_elbow = XMMatrixTranslationFromVector(XMVectorNegate(XMLoadFloat3(&upper)));
+        auto const inverse_hand = inverse_elbow * XMMatrixTranslationFromVector(XMVectorNegate(XMLoadFloat3(&lower)));
+        rig_data.skins.push_back({.name = "Arm",
+                                  .joints = {chain.root, chain.middle, chain.end},
+                                  .inverse_bind_matrices = {store(XMMatrixIdentity()), store(inverse_elbow), store(inverse_hand)}});
+        return rig_data;
+    };
+    constexpr TwoBoneChain from{0, 1, 2}, to{2, 0, 1};
+    auto                   source = rig_with_arm(from, {1, 0, 0}, {1, 0, 0});
+    auto                   target = rig_with_arm(to, {0, 1.25F, 0}, {0, .75F, 0});
+    AnimationClip          bend{.name = "Bend", .key = "arm/bend", .duration_seconds = 1};
+    bend.tracks.push_back({.target = AnimationTarget::Node,
+                           .index = from.middle,
+                           .property = "rotation",
+                           .components = 4,
+                           .times = {0, 1},
+                           .values = {0, 0, 0, 1, 0, 0, .70710678F, .70710678F}});
+    source.clips.push_back(bend);
+    auto const authored_source = encode_animation_asset(source);
+    auto const authored_target = encode_animation_asset(target);
+    auto const transferred = retarget_two_bone_clip(source, 0, from, target, to);
+    EXPECT_GT(transferred.maximum_copied_error_m, 2.F);
+    EXPECT_LT(transferred.maximum_solved_error_m, .0001F);
+    ASSERT_EQ(transferred.clip.tracks.size(), 2U);
+    EXPECT_EQ(transferred.clip.tracks.front().index, to.root);
+    EXPECT_EQ(transferred.clip.tracks.back().index, to.middle);
+    EXPECT_EQ(transferred.clip.tracks.front().times.size(), 31U);
+    auto preview = target;
+    preview.clips.push_back(transferred.clip);
+    validate_animation_set(preview);
+    // Sample the detached tracks through the engine's pose evaluator.
+    AssetDatabase database;
+    auto const    id = database.create("Preview", preview);
+    EntityWorld   graph;
+    auto const    player = graph.insert({.name = "Player", .components = {.animation_player = AnimationPlayerComponent{.source = id}}});
+    auto          bind = [&](EntityId parent, std::uint32_t node) {
+        auto const& rest = preview.nodes[node];
+        return graph.insert({.name = rest.name,
+                             .position = rest.translation,
+                             .parent = parent,
+                             .components = {.animation_node = AnimationNodeComponent{.index = node}}});
+    };
+    auto const      hand = bind(bind(bind(player, to.root), to.middle), to.end);
+    AnimationSystem animation;
+    auto            initial = graph;
+    animation.evaluate(initial, database);
+    animation.seek(player, 1.F);
+    auto evaluated = graph;
+    animation.evaluate(evaluated, database);
+    EntityTransforms transforms(evaluated);
+    near(transforms.position(*transforms.index(hand)), {1, 1, 0}, "Different bone axes and lengths must reproduce the source endpoint.");
+    auto const extended = solve_two_bone_ik(target, to, {0, -4, 0}, {0, 1, 0});
+    near(extended.end_offset, {0, -2, 0}, "Antiparallel goals clamp to full extension.");
+    auto const folded = solve_two_bone_ik(source, from, {}, {0, 1, 0});
+    near(folded.end_offset, {}, "Equal bones can fold all the way to their root.");
+    auto const close = solve_two_bone_ik(target, to, {.1F, 0, 0}, {0, 1, 0});
+    near(close.end_offset, {.5F, 0, 0}, "A shorter forearm leaves an inner reach limit.");
+    EXPECT_THROW((void)solve_two_bone_ik(target, from, {}, {}), std::invalid_argument);
+    EXPECT_THROW((void)retarget_two_bone_clip(source, 0, from, target, to, 0), std::invalid_argument);
+    EXPECT_EQ(encode_animation_asset(source), authored_source);
+    EXPECT_EQ(encode_animation_asset(target), authored_target);
 }
 
 void playback_and_codec(std::filesystem::path const& directory) {

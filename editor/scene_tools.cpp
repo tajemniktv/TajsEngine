@@ -388,7 +388,7 @@ scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Ca
                  section.mesh->topology == assets::MeshTopology::Triangles
                      ? section_hit(ray, section, coverage)
                      : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height),
-                 section.foliage_owner ? std::nullopt : std::optional{section.primitive});
+                 section.foliage_owner || section.static_mesh_lod != 0 ? std::nullopt : std::optional{section.primitive});
     }
     for (auto const& light : world.lights) {
         if (!markers || targets || light.entity == 0U) {

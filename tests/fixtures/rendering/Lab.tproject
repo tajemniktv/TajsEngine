@@ -64,6 +64,7 @@
     "low_light_desaturation": 0.75,
     "mesh_light_sampling": false,
     "mesh_cluster_culling": false,
+    "mesh_page_budget_kib": 0,
     "paged_local_shadows": false,
     "path_continuous": false,
     "path_denoise": false,
@@ -84,7 +85,8 @@
     "shadow_method": "ray_traced",
     "ssil_radius_m": 3.0,
     "ssil_strength": 1.0,
-    "static_mesh_lod_error_pixels": 0.0
+    "static_mesh_lod_error_pixels": 0.0,
+    "terrain_cell_proxies": false
   },
   "schema_version": 4,
   "startup_scene": "c6296998-8f79-4b65-a14a-8852b2eb4957"

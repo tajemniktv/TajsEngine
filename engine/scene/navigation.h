@@ -21,6 +21,7 @@ public:
     [[nodiscard]] std::vector<DirectX::XMFLOAT3> sample_positions(std::size_t limit) const;
 
 private:
+    friend class NavigationMesh;
     friend NavigationSurface bake_navigation(SceneDocument const&, assets::AssetDatabase const&, NavigationSettings const&,
                                              std::stop_token);
     friend NavigationSurface ensure_navigation(SceneDocument&, assets::AssetDatabase const&, std::stop_token);

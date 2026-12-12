@@ -1,8 +1,10 @@
 #include "tests/support/environment.h"
+#include "engine/assets/mesh_detail.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/scene_instances.h"
+#include "engine/scene/terrain_proxy.h"
 #include "engine/scene/world_cells.h"
 
 #include <algorithm>
@@ -137,5 +139,68 @@ TEST(SceneWorldLayers, CellTransitionsRetainCrossCellIdentityAndChargeSharedGeom
     EXPECT_FALSE(select_world_cells(level, database, {}).contains(east));
     ASSERT_TRUE(set_layer_active(level, west, true));
     EXPECT_EQ(extract_render_world(level, database).resident_cell_bytes, both);
+}
+
+TEST(SceneWorldLayers, DistantTerrainProxiesUseSpareBudgetAndRestoreOriginalChunks) {
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    assets::TerrainSource source;
+    source.chunk_cells = 32U;
+    assets::StaticMeshAsset terrain{.slots = {{.name = "Ground", .material = {}}}};
+    assets::rebuild_terrain_geometry(terrain, source);
+    auto const west = place_asset(level, database, database.create("Ground", terrain));
+    auto const east = add_terrain_region(level, database, west, 1, 0);
+    auto const index = index_world_cells(level, database);
+    auto       world = extract_render_world(level, database);
+    auto const full = world;
+    ASSERT_EQ(full.sections.size(), 8U);
+    ASSERT_EQ(index.cells.size(), 2U);
+    auto const products = index_terrain_proxies(index, world.sections);
+    ASSERT_EQ(products.size(), 2U);
+    auto const coarse = products.at(east).bytes();
+    auto const fine = index.cells.front().bytes;
+    ASSERT_EQ(coarse, products.at(west).bytes());
+    ASSERT_GT(coarse, 0U);
+    ASSERT_LT(coarse, fine);
+    auto const budget = fine + coarse;
+    ASSERT_TRUE(stream_render_cells(world, {}, budget));
+    EXPECT_TRUE(world.proxy_cells.empty());
+    EXPECT_EQ(world.sections.size(), 4U);
+    world.terrain_cell_proxies = true;
+    for (auto near_cell : {west, east, west}) {
+        auto const              distant = near_cell == west ? east : west;
+        DirectX::XMFLOAT3 const focus{near_cell == west ? 0.F : source.width_m, 1, 0};
+        ASSERT_TRUE(stream_render_cells(world, focus, budget));
+        ASSERT_EQ(world.proxy_cells, std::vector<EntityId>{distant});
+        EXPECT_TRUE(std::ranges::contains(world.excluded_cells, distant));
+        EXPECT_EQ(world.resident_cell_count, 1U);
+        EXPECT_EQ(world.resident_cell_bytes, budget);
+        EXPECT_EQ(world.resident_proxy_bytes, coarse);
+        EXPECT_EQ(world.proxy_maximum_error_m, 0.F);
+        ASSERT_EQ(world.sections.size(), 5U);
+        auto const& proxy = world.sections.back();
+        ASSERT_EQ(proxy.id, distant);
+        EXPECT_EQ(proxy.static_mesh_lod, 1U);
+        EXPECT_FALSE(proxy.terrain_lods);
+        EXPECT_EQ(assets::mesh_geometry_bytes(*proxy.mesh), coarse);
+        EXPECT_LT(proxy.mesh->indices.size(), source.columns * source.rows * 6U);
+        auto const  original = render_cell_sections(*world.cell_source);
+        auto const& chunks = products.at(distant).sections;
+        ASSERT_EQ(chunks.size(), 4U);
+        for (std::size_t i = 0; i < chunks.size(); ++i) {
+            EXPECT_EQ(original[chunks[i]].id, distant);
+            EXPECT_EQ(original[chunks[i]].primitive, i);
+        }
+        EXPECT_FALSE(stream_render_cells(world, focus, budget));
+    }
+    ASSERT_TRUE(stream_render_cells(world, {}, budget - 1U));
+    EXPECT_EQ(world.resident_cell_bytes, fine);
+    EXPECT_TRUE(world.proxy_cells.empty());
+    ASSERT_TRUE(stream_render_cells(world, {}, full.resident_cell_bytes));
+    ASSERT_EQ(world.sections.size(), full.sections.size());
+    for (std::size_t i = 0; i < full.sections.size(); ++i) {
+        EXPECT_EQ(world.sections[i].mesh, full.sections[i].mesh);
+        EXPECT_EQ(world.sections[i].primitive, full.sections[i].primitive);
+    }
 }
 } // namespace

@@ -2,6 +2,8 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/geometry/mesh_lod.h"
+#include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/scene/document.h"
 
 #include <filesystem>
@@ -36,15 +38,17 @@ struct CaptureOptions {
 };
 
 struct RouteSample {
-    std::uint64_t         frame_id;
-    std::uint64_t         submission_id;
-    std::uint64_t         settings_identity;
-    std::uint32_t         adapter_luid_low, adapter_luid_high;
-    double                draw_wait_ms;
-    double                cpu_record_ms;
-    std::optional<double> gpu_ms;
-    unsigned              terrain_chunks;
-    std::uint64_t         terrain_triangles;
+    std::uint64_t                    frame_id;
+    std::uint64_t                    submission_id;
+    std::uint64_t                    settings_identity;
+    std::uint32_t                    adapter_luid_low, adapter_luid_high;
+    double                           draw_wait_ms;
+    double                           cpu_record_ms;
+    std::optional<double>            gpu_ms;
+    unsigned                         terrain_chunks;
+    std::uint64_t                    terrain_triangles;
+    renderer::MeshLodStatus          mesh_lod{};
+    renderer::MeshDisplacementStatus displacement{};
 };
 
 struct FrameReport {

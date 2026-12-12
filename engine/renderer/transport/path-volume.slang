@@ -34,12 +34,18 @@ public float3 path_scattering_albedo(float3 multiscatter_color, float strength, 
 // RGB-channel mixture distance sampling. Both collision and surface survival
 // divide by the actual mixture density, preserving colored extinction. An
 // already selected dispersion band uses that band's conditional distribution.
+public float path_sample_optical_distance(float3 extinction, float channel_choice, float distance_choice, int active_channel)
+{
+    const uint channel = active_channel >= 0 ? uint(active_channel) : min(uint(channel_choice * 3.0), 2u);
+    return extinction[channel] > 0.0 ?
+            -log(max(1.0 - distance_choice, 5.96046448e-8)) / extinction[channel] : 3.402823466e38;
+}
+
 public PathVolumeSample path_sample_volume(float3 extinction, float3 scattering_albedo,
         float maximum, float channel_choice, float distance_choice, int active_channel = -1)
 {
     const uint channel = active_channel >= 0 ? uint(active_channel) : min(uint(channel_choice * 3.0), 2u);
-    const float sampled = extinction[channel] > 0.0 ?
-            -log(max(1.0 - distance_choice, 5.96046448e-8)) / extinction[channel] : 3.402823466e38;
+    const float sampled = path_sample_optical_distance(extinction, channel_choice, distance_choice, active_channel);
     PathVolumeSample result;
     result.scattered = sampled < maximum;
     result.distance = min(sampled, maximum);

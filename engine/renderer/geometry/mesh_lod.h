@@ -2,19 +2,21 @@
 
 #include "engine/assets/mesh_detail.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/geometry/mesh_pages.h"
 #include "engine/scene/render_world.h"
 
 #include <unordered_map>
 
 namespace tajs::renderer {
 struct MeshLodStatus {
-    std::size_t eligible_sections = 0;
-    std::size_t coarsened_sections = 0;
-    std::size_t source_triangles = 0;
-    std::size_t rendered_triangles = 0;
-    std::size_t derived_bytes = 0;
-    std::size_t cluster_instances = 0;
-    double      maximum_error_pixels = 0;
+    MeshPageStatus paging;
+    std::size_t    eligible_sections = 0;
+    std::size_t    coarsened_sections = 0;
+    std::size_t    source_triangles = 0;
+    std::size_t    rendered_triangles = 0;
+    std::size_t    derived_bytes = 0;
+    std::size_t    cluster_instances = 0;
+    double         maximum_error_pixels = 0;
 };
 
 struct MeshChoice {
@@ -34,6 +36,7 @@ struct MeshLodSelection {
 };
 
 bool needs_mesh_lods(FrameOptions const& options);
+bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section);
 void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices);
 
 class MeshLodCache {
@@ -49,5 +52,6 @@ private:
         bool                                                      seen = false;
     };
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
+    MeshPageCache                                       pages_;
 };
 } // namespace tajs::renderer

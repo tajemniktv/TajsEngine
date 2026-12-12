@@ -2,6 +2,7 @@
 
 #include "engine/scene/components.h"
 
+#include <chrono>
 #include <span>
 
 namespace tajs::assets {
@@ -95,10 +96,15 @@ struct RenderWorldSnapshot {
     Bounds                                  bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
     std::shared_ptr<RenderCellSource const> cell_source{};
     std::vector<EntityId>                   excluded_cells{};
-    std::size_t                             resident_terrain_bytes = 0;
-    std::size_t                             resident_cell_bytes = 0;
-    std::size_t                             resident_cell_count = 0;
-    EntityId                                camera_entity = 0;
+    // Proxies are visual only. Their owners remain excluded for physics and shadow coverage.
+    bool                  terrain_cell_proxies = false;
+    std::vector<EntityId> proxy_cells{};
+    std::size_t           resident_proxy_bytes = 0;
+    float                 proxy_maximum_error_m = 0;
+    std::size_t           resident_terrain_bytes = 0;
+    std::size_t           resident_cell_bytes = 0;
+    std::size_t           resident_cell_count = 0;
+    EntityId              camera_entity = 0;
 };
 
 struct CameraViewSelection {
@@ -112,7 +118,8 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
 RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
-                                         SkyClock const* playback_clock = nullptr, CameraViewSelection view = {});
+                                         SkyClock const* playback_clock = nullptr, CameraViewSelection view = {},
+                                         std::chrono::nanoseconds particle_time = {});
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

@@ -13,16 +13,17 @@ class AssetDatabase;
 }
 
 namespace tajs::physics {
+using CollisionLayer = std::uint8_t;
 struct CharacterSettings {
-    float radius_m = .3F;
-    float height_m = 1.8F;
-    float step_m = .3F;
-    float slope_degrees = 45.F;
+    float          radius_m = .3F;
+    float          height_m = 1.8F;
+    float          step_m = .3F;
+    float          slope_degrees = 45.F;
+    CollisionLayer layer = 1;
 };
 using CharacterId = std::uint32_t;
 using BodyId = std::uint32_t;
 using TriggerId = std::uint32_t;
-using CollisionLayer = std::uint8_t;
 struct TriggerEvent {
     TriggerId trigger;
     BodyId    body;
@@ -54,6 +55,9 @@ public:
     [[nodiscard]] DirectX::XMFLOAT3 character_position(CharacterId character) const;
     [[nodiscard]] bool character_grounded(CharacterId character) const;
     BodyId create_dynamic_box(DirectX::XMFLOAT3 center, DirectX::XMFLOAT3 dimensions_m, float mass_kg = 1.F, CollisionLayer layer = 1);
+    void set_body_velocity(BodyId body, DirectX::XMFLOAT3 velocity_mps);
+    void set_body_friction(BodyId body, float coefficient);
+    [[nodiscard]] DirectX::XMFLOAT3 body_velocity(BodyId body) const;
     [[nodiscard]] DirectX::XMFLOAT3 body_position(BodyId body) const;
     void fix_bodies(BodyId first, BodyId second);
     TriggerId create_trigger_box(DirectX::XMFLOAT3 center, DirectX::XMFLOAT3 dimensions_m);

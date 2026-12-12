@@ -2,19 +2,29 @@
 
 #include "engine/assets/asset_database.h"
 
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace tajs::scene {
+struct AnimationTransition {
+    std::uint32_t from_clip = 0;
+    float         duration_seconds = 0;
+    float         weight = 0; // Destination weight.
+};
+
 struct AnimationPlayback {
-    EntityId        entity = 0;
-    assets::AssetId source;
-    std::uint32_t   clip = 0;
-    float           time_seconds = 0;
-    float           duration_seconds = 0;
-    bool            playing = false;
-    bool            loop = true;
+    EntityId                           entity = 0;
+    assets::AssetId                    source;
+    std::uint32_t                      clip = 0;
+    float                              time_seconds = 0;
+    float                              duration_seconds = 0;
+    bool                               playing = false;
+    bool                               loop = true;
+    std::size_t                        clip_count = 0;
+    std::optional<AnimationTransition> transition{};
 };
 
 // Transient state for one scene/view. evaluate() only modifies a resolved copy
@@ -35,6 +45,9 @@ public:
     void play(EntityId player, bool value);
     void seek(EntityId player, float seconds);
     void select_clip(EntityId player, std::uint32_t clip);
+    // Starts playback of the destination. Both clips advance during a fade.
+    // Seek or select_clip cancels the fade. A second fade must wait for completion.
+    void transition(EntityId player, std::uint32_t clip, float duration_seconds);
     void reset();
 
     [[nodiscard]] std::shared_ptr<assets::MeshAsset const> mesh(EntityId entity, unsigned primitive,

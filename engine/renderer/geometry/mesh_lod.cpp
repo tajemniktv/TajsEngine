@@ -8,7 +8,14 @@
 
 namespace tajs::renderer {
 bool needs_mesh_lods(FrameOptions const& options) {
-    return options.output != Output::PathReference && (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options));
+    return options.output != Output::PathReference &&
+           (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options) || options.mesh_page_budget_kib > 0);
+}
+
+bool mesh_lod_candidate(scene::EvaluatedStaticMeshSection const& section) {
+    return section.mesh && !section.terrain_lods && section.static_mesh_lod == 0 && !section.material.hair &&
+           !section.material.medium_interface && !section.material.null_interface && !section.material.alpha_blend &&
+           section.material.transmission <= 0 && assets::static_mesh_candidate(*section.mesh);
 }
 
 MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
@@ -16,6 +23,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     MeshLodSelection result;
     if (!needs_mesh_lods(options)) {
         entries_.clear();
+        pages_ = {};
         return result;
     }
     for (auto& pair : entries_) {
@@ -23,11 +31,10 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
+    pages_.select(world, camera, width, height, options, result);
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
-        if (!section.mesh || section.terrain_lods || section.static_mesh_lod != 0 || section.material.hair ||
-            section.material.medium_interface || section.material.null_interface || section.material.alpha_blend ||
-            section.material.transmission > 0 || !assets::static_mesh_candidate(*section.mesh)) {
+        if (result.choices[index].mesh || !mesh_lod_candidate(section)) {
             continue;
         }
         ++status.eligible_sections;

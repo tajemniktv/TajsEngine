@@ -139,10 +139,27 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     if (auto const& sample = report.route_sample) {
         out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
                            "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
-                           "\"terrain_chunks\": {}, \"terrain_triangles\": {}}},\n         ",
+                           "\"terrain_chunks\": {}, \"terrain_triangles\": {}, ",
                            sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
                            sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
                            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        auto const& lod = sample->mesh_lod;
+        auto const& pages = lod.paging;
+        auto const& displacement = sample->displacement;
+        out << std::format("\"mesh_lod\": {{\"eligible_sections\": {}, \"coarsened_sections\": {}, \"source_triangles\": {}, "
+                           "\"rendered_triangles\": {}, \"derived_bytes\": {}, \"cluster_instances\": {}, \"maximum_error_pixels\": {}}}, ",
+                           lod.eligible_sections, lod.coarsened_sections, lod.source_triangles, lod.rendered_triangles, lod.derived_bytes,
+                           lod.cluster_instances,
+                           std::isfinite(lod.maximum_error_pixels) ? std::format("{}", lod.maximum_error_pixels) : "null");
+        out << std::format("\"detail_pages\": {{\"pages\": {}, \"requested\": {}, \"resident\": {}, \"over_budget\": {}, "
+                           "\"resident_bytes\": {}, \"fallback_index_bytes\": {}, \"loads\": {}}}, ",
+                           pages.pages, pages.requested, pages.resident, pages.over_budget, pages.resident_bytes, pages.fallback_bytes,
+                           pages.loads);
+        out << std::format("\"displacement\": {{\"requested_sections\": {}, \"displaced_sections\": {}, \"source_triangles\": {}, "
+                           "\"displaced_triangles\": {}, \"derived_bytes\": {}}}",
+                           displacement.requested_sections, displacement.displaced_sections, displacement.source_triangles,
+                           displacement.displaced_triangles, displacement.derived_bytes);
+        out << "},\n         ";
     }
     out << std::format(
         "\"output\": {}, \"technique\": {},\n"

@@ -113,6 +113,46 @@ TEST(RendererMeshLod, ClusterCoverage) {
     require(end == source->indices.size(), "Cluster coverage has holes.");
 }
 
+TEST(RendererMeshLod, BoundedSharedDetailPages) {
+    auto world = test::world();
+    auto row = test::section(1);
+    auto mesh = std::make_shared<assets::MeshAsset>(*grid());
+    for (auto& vertex : mesh->vertices) {
+        vertex.position.z = .125F * (1 + std::sin(vertex.position.x * 2) * std::cos(vertex.position.y * 2));
+    }
+    row.mesh = mesh;
+    row.bounds = test::bounds(row);
+    world.sections = {row, row};
+    world.sections.back().id = 2;
+    world.camera.position = {0, 0, -25};
+    renderer::MeshLodCache cache;
+    renderer::FrameOptions options;
+    options.static_mesh_lod_error_pixels = .001F;
+    options.mesh_page_budget_kib = 32;
+    auto        selection = cache.select(world, world.camera, 640, 480, options);
+    auto const& pages = selection.status.paging;
+    require(pages.pages > 1 && pages.requested > 1 && pages.resident > 0 && pages.resident_bytes <= 32 * 1024 && pages.over_budget > 0 &&
+                pages.requested == pages.resident + pages.over_budget && pages.loads == pages.resident,
+            "A small budget must select fine pages while keeping fallback geometry for denied requests.");
+    require(selection.status.coarsened_sections == 2 && selection.choices[0].mesh == selection.choices[1].mesh &&
+                selection.choices[0].mesh->indices.size() < mesh->indices.size(),
+            "Instances must share one selected representation and report coarse geometry.");
+    auto stable = cache.select(world, world.camera, 640, 480, options, selection.choices);
+    require(stable.choices == selection.choices && stable.status.paging.loads == 0,
+            "Identical views must not reload or republish stable pages.");
+    options.mesh_page_budget_kib = 1024;
+    auto full = cache.select(world, world.camera, 640, 480, options, stable.choices);
+    require(full.status.paging.over_budget == 0 && full.status.paging.resident > pages.resident &&
+                full.choices.front().mesh->indices.size() > selection.choices.front().mesh->indices.size(),
+            "Increasing the page budget must resolve visible requests.");
+    world.camera.position = {0, 0, 25};
+    auto hidden = cache.select(world, world.camera, 640, 480, options, full.choices);
+    require(hidden.status.paging.resident == 0 && hidden.choices.front().mesh && !hidden.choices.front().mesh->indices.empty(),
+            "Off-screen geometry must retain its coarse fallback for shadows and rays.");
+    options.output = renderer::Output::PathReference;
+    require(cache.select(world, world.camera, 640, 480, options).choices.empty(), "Reference bypasses the residency budget.");
+}
+
 TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     graphics::Device   device(test::use_warp(), test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
@@ -141,6 +181,12 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     viewer.draw(world.camera, options);
     require(!viewer.frame_plan().effective.mesh_cluster_culling && viewer.capture_surface_ids().pixels == baseline,
             "Visibility resolve must retain whole-mesh primitive indices.");
+    options.visibility_buffer = false;
+    options.mesh_page_budget_kib = 1;
+    viewer.draw(world.camera, options);
+    require(viewer.mesh_lods().paging.pages > 0 && viewer.mesh_lods().paging.resident == 0 &&
+                viewer.capture_surface_ids().pixels == baseline,
+            "Mixed-resolution page boundaries must leave no visible holes.");
     device.wait_idle();
 }
 } // namespace

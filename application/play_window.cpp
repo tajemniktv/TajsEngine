@@ -26,7 +26,10 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     std::bitset<button_count> captured_buttons;
     platform::Window          window(nullptr, owner, SIZE{960, 540});
     window.set_quit_on_destroy(false);
-    auto const title = owner ? L"TajsEngine - Play" : L"TajsPlayer";
+    auto const can_blend = owner && std::ranges::any_of(session.animation_playback(), [&](auto const& player) {
+                               return player.clip_count > 1 && scene::entity_layer_active(session.level(), player.entity);
+                           });
+    auto const title = can_blend ? L"TajsEngine - Play  |  N  Next animation" : owner ? L"TajsEngine - Play" : L"TajsPlayer";
     window.title(std::wstring(title) + L" - Preparing scene");
     window.set_handler([&closed](UINT const message, WPARAM, LPARAM) -> std::optional<LRESULT> {
         if (message == WM_CLOSE) {

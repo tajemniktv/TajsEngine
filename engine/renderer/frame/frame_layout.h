@@ -82,8 +82,8 @@ constexpr unsigned path_denoise_srv = temporal_depth_srv + 2;
 constexpr unsigned screen_diffuse_response_srv = path_denoise_srv + 2;
 constexpr unsigned fsr_output_srv = screen_diffuse_response_srv + 1;
 constexpr unsigned eye_adaptation_srv = fsr_output_srv + 1;
-constexpr unsigned mesh_lights_srv = eye_adaptation_srv + 1;
-constexpr unsigned material_texture_srv = mesh_lights_srv + 1;
+constexpr unsigned path_data_srv = eye_adaptation_srv + 1;
+constexpr unsigned material_texture_srv = path_data_srv + 1;
 constexpr unsigned pass_constant_count = 16;
 constexpr auto     sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 

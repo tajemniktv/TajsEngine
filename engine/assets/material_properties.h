@@ -20,6 +20,7 @@ enum class MaterialPropertyRange {
     OpenSignedUnit,
     HairRoughness,
     HairCuticleTilt,
+    SubdivisionSteps,
     NotNumeric
 };
 
@@ -176,6 +177,7 @@ inline constexpr auto material_properties = [] {
         MaterialPropertyMetadata{.name = "hair_beta_m", .label = L"Longitudinal roughness", .range = HairRoughness},
         MaterialPropertyMetadata{.name = "hair_beta_n", .label = L"Azimuthal roughness", .range = HairRoughness},
         MaterialPropertyMetadata{.name = "hair_alpha_degrees", .label = L"Cuticle tilt", .unit = Degrees, .range = HairCuticleTilt},
+        MaterialPropertyMetadata{.name = "displacement_steps", .label = L"Displacement steps", .range = SubdivisionSteps},
     };
 }();
 static_assert(material_properties.size() == material_property_count);

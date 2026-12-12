@@ -1,10 +1,12 @@
 #pragma once
 
+#include "engine/physics/physics_world.h"
 #include "engine/scene/document.h"
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -42,7 +44,11 @@ public:
 
     [[nodiscard]] scene::SceneDocument const& level() const { return level_; }
 
-    // Runs the sky clock, then fixed systems in order per step, then variable systems in order once per frame.
+    // Install once between frames. The world and its transient body handles live until the simulation ends.
+    physics::PhysicsWorld& enable_physics(assets::AssetDatabase const& database, DirectX::XMFLOAT3 focus = {});
+    [[nodiscard]] physics::PhysicsWorld* physics_world() { return physics_.get(); }
+
+    // Each fixed step runs the sky clock, fixed systems, then optional physics. Variable systems run once per frame.
     // Excess fixed time carries forward. A system exception faults this simulation because writes may be partial.
     void advance(std::chrono::nanoseconds elapsed);
 
@@ -56,13 +62,14 @@ private:
 
     void advance_sky(FixedTick const& tick);
 
-    scene::SceneDocument       level_;
-    TickSchedule               schedule_;
-    TickSystems                systems_;
-    std::optional<SkyPlayback> sky_;
-    std::chrono::nanoseconds   pending_{};
-    std::uint64_t              completed_ticks_ = 0;
-    bool                       advancing_ = false;
-    bool                       faulted_ = false;
+    scene::SceneDocument                   level_;
+    TickSchedule                           schedule_;
+    TickSystems                            systems_;
+    std::unique_ptr<physics::PhysicsWorld> physics_;
+    std::optional<SkyPlayback>             sky_;
+    std::chrono::nanoseconds               pending_{};
+    std::uint64_t                          completed_ticks_ = 0;
+    bool                                   advancing_ = false;
+    bool                                   faulted_ = false;
 };
 } // namespace tajs::runtime

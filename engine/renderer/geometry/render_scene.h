@@ -45,7 +45,8 @@ public:
                 unsigned material_capacity);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
     void prepare_visibility(ID3D12GraphicsCommandList& list);
-    [[nodiscard]] unsigned prepare_mesh_lights(ID3D12GraphicsCommandList& list);
+    [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
+    [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list);
     PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
         return culling_.poll_pipeline(worker, required, wait);
     }
@@ -107,8 +108,9 @@ private:
                       PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
                       GeometryDrawCounts* recorded_draws = nullptr) const;
     std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>                                    mesh_lights_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    path_data_;
     std::optional<unsigned>                                                   mesh_light_count_;
+    bool                                                                      has_density_fields_ = false;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
     NonTriangleTopologies                                                     nontriangles_;

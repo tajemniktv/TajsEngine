@@ -21,6 +21,17 @@ LevelSimulation::LevelSimulation(scene::SceneDocument level, TickSchedule schedu
     }
 }
 
+physics::PhysicsWorld& LevelSimulation::enable_physics(assets::AssetDatabase const& database, DirectX::XMFLOAT3 focus) {
+    if (advancing_ || faulted_ || physics_) {
+        throw std::logic_error("Physics can only be enabled once, between frames of a live simulation.");
+    }
+    if (schedule_.fixed_step > std::chrono::milliseconds{100}) {
+        throw std::invalid_argument("Physics requires a fixed step of at most 100 ms.");
+    }
+    physics_ = std::make_unique<physics::PhysicsWorld>(level_, database, focus);
+    return *physics_;
+}
+
 void LevelSimulation::advance(std::chrono::nanoseconds elapsed) {
     if (advancing_ || faulted_) {
         throw std::logic_error("Cannot advance a running or faulted simulation.");
@@ -43,6 +54,9 @@ void LevelSimulation::advance(std::chrono::nanoseconds elapsed) {
             advance_sky(tick);
             for (auto const& fixed_system : systems_.fixed) {
                 fixed_system(level_, tick);
+            }
+            if (physics_) {
+                physics_->step(std::chrono::duration<float>(tick.step).count());
             }
             pending_ -= tick.step;
             completed_ticks_ = tick.index;

@@ -65,12 +65,17 @@ class RayBlas {
 public:
     [[nodiscard]] std::span<RayBvhNode const> nodes() const { return nodes_; }
     [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+    // Called on the immutable BLAS of the previous pose. A null result requests a rebuild.
+    [[nodiscard]] std::shared_ptr<RayBlas const> try_refit(assets::MeshAsset const& pose) const;
+    [[nodiscard]] unsigned refit_count() const { return refits_; }
+    static constexpr unsigned max_refits = 16;
 
 private:
     friend std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const>, std::span<std::uint32_t const>,
                                                          std::span<DirectX::XMFLOAT3 const>);
     std::vector<RayBvhNode>               nodes_;
     std::vector<RayGeometryTriangle>      triangles_;
+    unsigned                              refits_ = 0;
 };
 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,

@@ -290,6 +290,7 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::CancelCapture:
             return capture_pending;
         case Action::PlayScene:
+        case Action::PlaySceneWalking:
             return level && !assets_busy && !capture_pending;
         case Action::SaveAs:
         case Action::NewSceneViewport:
@@ -358,6 +359,7 @@ void Workspace::State::send(Event event) {
         case Action::RedockDocument:
         case Action::NewSceneViewport:
         case Action::PlayScene:
+        case Action::PlaySceneWalking:
         case Action::Close:
         case Action::NewScene:
         case Action::OpenFile:
@@ -1102,7 +1104,7 @@ void Workspace::State::build_viewport(Item& root) {
                 L"Frame selection", selection >= 0);
     if (play_width > 0.F) {
         icon_button(bottom, {69.F, 3.F, play_width, 29.F}, Action::PlayScene, Icon::Play, L"Play Scene",
-                    L"Play this Scene in a new window. Press Esc to stop");
+                    L"Play this Scene. Press N to blend to the next animation clip or Esc to stop.");
     }
     auto& mode = button(bottom, "viewport.mode", {70.F + play_width, 3.F, controls_width - 73.F - play_width, 29.F},
                         sculpt ? L"Terrain"
@@ -2304,9 +2306,9 @@ void Workspace::show_open_menu() {
     if (save != L"Save All") {
         items.push_back(entry(Action::SaveAll));
     }
-    items.insert(items.end(),
-                 {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                  entry(Action::ProjectSettings), entry(Action::PlayScene), entry(Action::NewSceneViewport), entry(Action::UiGallery)});
+    items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
+                               entry(Action::ProjectSettings), entry(Action::PlayScene), entry(Action::PlaySceneWalking),
+                               entry(Action::NewSceneViewport), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {

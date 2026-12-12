@@ -208,7 +208,7 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     unsigned const next = path_frames_ % 2U;
     auto&          target = *path_history_[next].Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
-    list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(mesh_lights_srv));
+    list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_data_srv));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     XMFLOAT4X4 matrix{};

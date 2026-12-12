@@ -5,6 +5,7 @@ import materials.pbr;
 import materials.material_sampling;
 import transport.path_dielectric;
 import transport.path_volume;
+import transport.path_data;
 import transport.ray_query;
 import transport.ray_surface;
 import emitters.lights;
@@ -32,6 +33,7 @@ public struct PathMedium
     public float phase_g;
     public float3 extinction;
     public bool explicit_extinction;
+    public uint density_field;
 };
 
 public PathMedium path_air()
@@ -73,8 +75,9 @@ public float3 path_medium_extinction(PathMedium medium)
             path_volume_extinction(medium.attenuation_color, medium.attenuation_distance);
 }
 
-public float3 path_medium_transmittance(PathMedium medium, float distance)
+public float3 path_medium_transmittance(PathMedium medium, float3 origin, float3 direction, float maximum)
 {
+    const float distance = density_segment(medium.density_field, origin, direction, maximum, medium_infinity).x;
     if (medium.explicit_extinction)
     {
         // Zero extinction remains one even for a ray extending to infinity.
@@ -107,7 +110,7 @@ public void path_set_current_medium(inout PathMedium media[path_medium_capacity]
 
 // Named participating media do not prescribe refractive indices. Keep any
 // surrounding glTF optical stack identity while replacing the density field.
-public PathMedium path_boundary_medium(PbrSurface material, bool inside, PathMedium current)
+public PathMedium path_boundary_medium(PbrSurface material, uint instance, bool inside, PathMedium current)
 {
     if (!material.medium_interface)
     {
@@ -118,6 +121,7 @@ public PathMedium path_boundary_medium(PbrSurface material, bool inside, PathMed
             path_homogeneous_medium(material.medium_outside_absorption,
             material.medium_outside_scattering, material.medium_outside_anisotropy);
     result.ior = current.ior;
+    result.density_field = boundary_density_field(instance, inside);
     result.instance = current.instance;
     result.entered_optically = current.entered_optically;
     return result;
@@ -156,7 +160,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         }
         const PathMedium current = path_current_medium(stack, count, background);
         const float distance = found ? hit.distance : remaining;
-        weight *= path_medium_transmittance(current, distance);
+        weight *= path_medium_transmittance(current, origin, direction, distance);
         if (!any(weight > 0.0))
         {
             return 0.0;
@@ -181,7 +185,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 current.ior == destination_ior;
         if (material.null_interface)
         {
-            path_set_current_medium(stack, count, background, path_boundary_medium(material, hit.front_face, current));
+            path_set_current_medium(stack, count, background, path_boundary_medium(material, hit.instance, hit.front_face, current));
         }
         else if (!material.unlit && transmission > 0.0 && straight_interface && material.iridescence == 0.0)
         {
@@ -212,7 +216,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 }
             }
             path_set_current_medium(stack, count, background,
-                    path_boundary_medium(material, hit.front_face, path_current_medium(stack, count, background)));
+                    path_boundary_medium(material, hit.instance, hit.front_face, path_current_medium(stack, count, background)));
         }
         else if (closed || (shadows && ray_instances[hit.instance].casts_shadows != 0u))
         {

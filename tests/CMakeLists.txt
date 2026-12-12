@@ -21,6 +21,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/gltf_import.cpp
     native/assets/image_based_environment_math.cpp
     native/assets/material_parameters.cpp
+    native/assets/material_graph.cpp
     native/assets/native_asset_database.cpp
     native/assets/native_store.cpp
     native/assets/obj_import.cpp
@@ -88,6 +89,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/view_layers.cpp
     native/renderer/visibility_pipeline.cpp
     native/renderer/mesh_lod.cpp
+    native/renderer/mesh_displacement.cpp
     native/renderer/volume_sampling.cpp
     native/runtime/level_simulation.cpp
     native/runtime/play_session.cpp
@@ -110,6 +112,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/terrain_lod.cpp
     native/scene/outdoor.cpp
     native/scene/world_layers.cpp
+    native/scene/particles.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp
 )

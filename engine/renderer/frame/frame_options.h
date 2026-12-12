@@ -116,7 +116,9 @@ struct FrameOptions {
     bool                     gpu_frustum_culling = true;
     bool                     gpu_occlusion_culling = false;
     float                    static_mesh_lod_error_pixels = 0;
+    bool                     terrain_cell_proxies = false;
     bool                     mesh_cluster_culling = false;
+    unsigned                 mesh_page_budget_kib = 0;
     bool                     visibility_buffer = false;
     unsigned                 reference_samples = scene::RenderSettings::default_path_samples;
     bool                     continuous_reference = false;
@@ -181,6 +183,8 @@ struct SceneUploadStats {
     bool        ray_tlas_rebuilt = false;
     bool        ray_blas_uploaded = false;
     bool        ray_tlas_refitted = false;
+    unsigned    ray_blas_refits = 0;
+    unsigned    ray_blas_builds = 0;
 };
 
 struct PassTimings {

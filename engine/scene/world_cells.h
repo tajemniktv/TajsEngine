@@ -16,6 +16,7 @@ assets::AssetId save_terrain_asset(EntityWorld const& graph, assets::AssetDataba
 
 struct WorldCellSelection {
     std::unordered_set<EntityId> excluded{};
+    std::vector<EntityId>        distant_cells{}; // Nonresident regions outside the focus, nearest first.
     std::size_t                  resident_bytes = 0;
     std::size_t                  terrain_bytes = 0;
     std::size_t                  resident_cells = 0;

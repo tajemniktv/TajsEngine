@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace tajs::assets {
+struct DensityField;
 struct ImageAsset {
     std::vector<std::uint8_t> encoded;
 };
@@ -115,9 +116,11 @@ struct SurfaceMaterial {
     float             scatter = 0;
     DirectX::XMFLOAT3 multiscatter_color{1, 1, 1};
     float             scatter_anisotropy = 0;
-    // Signed metres per unit of the linear height map's red channel. This changes
-    // shading normals only; it does not move vertices or change silhouettes.
+    // Signed metres per unit of the linear height map's red channel. By
+    // default this affects only shading. Each optional step splits triangles
+    // into four before displacing vertices on supported static meshes.
     float bump_scale = 1;
+    float displacement_steps = 0;
 
     // An explicit oriented optical interface uses the ratio eta_inside /
     // eta_outside, which may be below one. Zero keeps the existing glTF IOR /
@@ -128,12 +131,14 @@ struct SurfaceMaterial {
     bool  medium_interface = false;
     // Homogeneous RGB absorption and scattering coefficients in inverse metres.
     // The authored geometric normal points from the inside toward the outside.
-    DirectX::XMFLOAT3 medium_inside_absorption{};
-    DirectX::XMFLOAT3 medium_inside_scattering{};
-    float             medium_inside_anisotropy = 0;
-    DirectX::XMFLOAT3 medium_outside_absorption{};
-    DirectX::XMFLOAT3 medium_outside_scattering{};
-    float             medium_outside_anisotropy = 0;
+    DirectX::XMFLOAT3                   medium_inside_absorption{};
+    DirectX::XMFLOAT3                   medium_inside_scattering{};
+    float                               medium_inside_anisotropy = 0;
+    DirectX::XMFLOAT3                   medium_outside_absorption{};
+    DirectX::XMFLOAT3                   medium_outside_scattering{};
+    float                               medium_outside_anisotropy = 0;
+    std::shared_ptr<DensityField const> medium_inside_density{};
+    std::shared_ptr<DensityField const> medium_outside_density{};
 
     bool hair = false;
     // RGB absorption in inverse strand radii. Default: PBRT's 1.3 eumelanin.

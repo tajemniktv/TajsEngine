@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -222,3 +223,58 @@ void run() {
 } // namespace
 
 TEST(SceneRayAcceleration, BoundsAndRayQueries) { run(); }
+
+TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
+    auto fixture = make_mesh(17);
+    auto previous = std::make_shared<tajs::assets::MeshAsset>();
+    previous->vertices = fixture.vertices;
+    previous->indices = fixture.indices;
+    auto const original = build_ray_blas(previous->vertices, previous->indices);
+    auto       pose = *previous;
+    pose.deformation_active = true;
+    pose.previous_pose_valid = true;
+    pose.previous_pose_source = previous;
+    for (auto& vertex : pose.vertices) {
+        pose.previous_positions.push_back(vertex.position);
+        vertex.position.x = -vertex.position.x + .4F * vertex.position.y;
+        vertex.position.z += 2.F;
+        vertex.normal = {0, 0, -1};
+        vertex.tangent = {1, 0, 0, -1};
+        vertex.color = {.75F, .25F, .125F, .5F};
+    }
+
+    auto refitted = original->try_refit(pose);
+    ASSERT_TRUE(refitted);
+    EXPECT_EQ(refitted->refit_count(), 1U);
+    EXPECT_EQ(original->refit_count(), 0U);
+    EXPECT_LT(original->nodes().front().maximum.z, refitted->nodes().front().minimum.z);
+    auto const rebuilt = build_ray_blas(pose.vertices, pose.indices, pose.previous_positions);
+    ASSERT_EQ(refitted->triangles().size(), rebuilt->triangles().size());
+    for (auto const& triangle : refitted->triangles()) {
+        auto const counterpart = std::ranges::find(rebuilt->triangles(), triangle.source_triangle, &RayGeometryTriangle::source_triangle);
+        ASSERT_NE(counterpart, rebuilt->triangles().end());
+        EXPECT_EQ(std::memcmp(&triangle, &*counterpart, sizeof(triangle)), 0);
+    }
+    fixture.vertices = pose.vertices;
+    auto const       transform = store(XMMatrixScaling(-1, 2, .5F));
+    std::array const worlds{WorldFixture{&fixture, transform}};
+    for (auto const& blas : {refitted, rebuilt}) {
+        RayAcceleration acceleration;
+        std::array      instances{RayInstanceInput{original, transform, 15U}};
+        ASSERT_TRUE(acceleration.set_instances(instances).tlas_rebuilt);
+        instances.front().blas = blas;
+        auto const update = acceleration.set_instances(instances);
+        EXPECT_EQ(update.tlas_refitted, blas == refitted);
+        EXPECT_EQ(update.tlas_rebuilt, blas == rebuilt);
+        EXPECT_FALSE(acceleration.set_instances(instances).instances_changed);
+        check_geometry(acceleration, worlds);
+    }
+    std::swap(pose.indices[0], pose.indices[1]);
+    EXPECT_FALSE(original->try_refit(pose));
+    std::swap(pose.indices[0], pose.indices[1]);
+    for (unsigned generation = 1; generation < RayBlas::max_refits; ++generation) {
+        refitted = refitted->try_refit(pose);
+        ASSERT_TRUE(refitted);
+    }
+    EXPECT_FALSE(refitted->try_refit(pose));
+}
