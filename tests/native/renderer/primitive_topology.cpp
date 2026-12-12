@@ -173,16 +173,15 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
 } // namespace
 
 TEST(RendererPrimitiveTopologyGpu, Contracts) {
-    bool             warp = tajs::test::use_warp();
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     verify(device, tajs::test::shader_assets());
     std::cout << "Native point/line roundtrip, raster coverage, VisBuffer/software primary, sparse rays, material and motion passed.\n";
 }
 
 TEST(RendererPrimitiveTopologyGpu, ReusePreparedViewsAndAddTopologiesOnDemand) {
     using State = renderer::PipelinePreparation::State;
-    graphics::Device device(test::use_warp(), test::validation(graphics::ValidationMode::Api));
+    graphics::Device device(test::validation(graphics::ValidationMode::Api));
     auto             worker = std::make_shared<renderer::FramePipelineWorker>();
     auto             resources = std::make_shared<renderer::RenderResources>(device, worker);
     auto const       shaders = test::shader_assets();

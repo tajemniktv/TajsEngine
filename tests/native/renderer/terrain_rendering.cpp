@@ -193,9 +193,8 @@ void run(graphics::Device& device, std::filesystem::path const& shaders) {
 } // namespace
 
 TEST(RendererTerrainGpu, Contracts) {
-    bool             warp = tajs::test::use_warp();
     auto             validation = tajs::test::validation();
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     run(device, tajs::test::shader_assets());
     device.wait_idle();
 }

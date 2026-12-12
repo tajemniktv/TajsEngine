@@ -29,7 +29,7 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def workflow(exe, run, warp):
+def workflow(exe, run):
     profile = dict(os.environ, LOCALAPPDATA=str(run / "profile"))
     source = run / "FirstSaveTriangle.obj"
     source.write_text("o FirstSaveTriangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
@@ -88,7 +88,7 @@ def workflow(exe, run, warp):
         return [entity for entity in read(level)["payload"]["graph"]["entities"] if entity.get("scene_instance", {}).get("source") == asset]
 
     with trace.open("wb") as stream:
-        process = subprocess.Popen([exe, *(["--warp"] if warp else []), "--ui-script", script], env=profile, stdout=stream,
+        process = subprocess.Popen([exe, "--ui-script", script], env=profile, stdout=stream,
                                    stderr=subprocess.STDOUT)
         try:
             def observed(label):
@@ -137,14 +137,13 @@ def workflow(exe, run, warp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--warp", action="store_true")
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-first-save-"))
     if args.artifacts:
         run.mkdir(parents=True)
     print(f"Artifacts: {run}", flush=True)
-    workflow(args.exe, run, args.warp)
+    workflow(args.exe, run)
 
 
 if __name__ == "__main__":

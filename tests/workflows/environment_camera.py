@@ -19,9 +19,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--artifacts", type=Path)
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-environment-camera-"))
     if args.artifacts:
@@ -44,11 +41,10 @@ def main():
     def execute(phase, steps):
         script = run / f"{phase}.tsv"
         script.write_text("\n".join(steps) + "\n", encoding="utf-8")
-        trace = invoke(phase, "--open", project, *gpu, "--ui-script", script)
+        trace = invoke(phase, "--open", project, "--ui-script", script)
         assert any(json.loads(line)["op"] == "complete" for line in trace.read_text(encoding="utf-8").splitlines()
                    if line.startswith('{"op":')), trace
 
-    gpu = [] if args.hardware else ["--warp"]
     invoke("init", "--project", project, "--init-project", "Camera and environment")
     invoke("defaults", "--project", project, "--set-render-setting", "camera_near_m", "0.35",
            "--set-render-setting", "camera_far_m", "520")
@@ -102,7 +98,7 @@ def main():
     assert set(project.parent.rglob("*.tasset")) == before_assets
 
     report = run / "capture.json"
-    invoke("capture", "--open", project, *gpu, "--capture-dir", run / "capture", "--capture-report", report,
+    invoke("capture", "--open", project, "--capture-dir", run / "capture", "--capture-report", report,
            "--capture-camera", str(camera), "--size", "128x72", "--output", "lighting")
     captured = load_json(report)["scenes"][0]["captures"][0]["camera"]
     assert captured["entity"] == camera and captured["projection"] == "orthographic", captured

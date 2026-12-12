@@ -201,10 +201,7 @@ void check_frame(Renderer& view, scene::EvaluatedStaticMeshSection const& sheet,
 }
 
 TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "Ray update comparison requires hardware.";
-    }
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2 || !device.timestamp_frequency() ||
         !graphics::graphics_diagnostics_options().gpu_timestamps || device.diagnostics_status().gpu_validation) {
         GTEST_SKIP() << "Requires tier 2 bindings and GPU timestamps without GPU validation instrumentation.";

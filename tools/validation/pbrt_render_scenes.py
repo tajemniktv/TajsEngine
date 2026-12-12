@@ -161,7 +161,7 @@ def run_scene(source, index, args):
             raise ValueError("Capture preparation changed imported native entities or assets")
         capture = folder / "Capture"
         report_path = capture / "capture.json"
-        flags = (["--warp"] if args.backend == "warp" else []) + (["--validate"] if args.validate else [])
+        flags = ["--validate"] if args.validate else []
         run("capture", "--open", level, "--capture-dir", capture, "--capture-report", report_path,
             "--size", "x".join(map(str, args.size)), "--path-samples", args.samples, "--path-bounces", args.bounces,
             "--timings", *flags)
@@ -183,7 +183,6 @@ def main():
     parser.add_argument("--size", default="160x90")
     parser.add_argument("--samples", type=int, default=64, metavar="1..4096")
     parser.add_argument("--bounces", type=int, choices=range(1, 9), default=8)
-    parser.add_argument("--backend", choices=("hardware", "warp"), default="hardware")
     parser.add_argument("--validate", action="store_true", help="Request D3D12 GPU validation for captures")
     parser.add_argument("--timeout", type=float, default=240, help="Seconds per CLI operation")
     args = parser.parse_args()
@@ -200,7 +199,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     report = {"schema_version": 1, "created_utc": datetime.now(timezone.utc).isoformat(),
               "executable": {"path": str(args.exe), "sha256": digest(args.exe)}, "corpus": str(args.corpus),
-              "backend": args.backend, "gpu_validation": args.validate,
+              "backend": "hardware", "gpu_validation": args.validate,
               "acceptance": "Native imported-camera render smoke and finite HDR output; no PBRT renderer equivalence is claimed.",
               "limitations": "RGB native transport, native depth limit and continuation-sampled emissive/environment lighting; finite-sample noise is expected.",
               "results": []}

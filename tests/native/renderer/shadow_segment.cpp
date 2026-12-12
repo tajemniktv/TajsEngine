@@ -89,7 +89,7 @@ TEST(RendererShadowSegment, BoundsAndCoarseGeometry) {
 
 TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) {
     using namespace std::chrono_literals;
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     auto             resources = std::make_shared<RenderResources>(device);
     auto             settings = scene::RenderSettings{.ray_build_method = scene::RayBuildMethod::BinnedSah,
                                                       .ray_traversal = scene::RayTraversalMethod::Wide4,
@@ -178,7 +178,7 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
 }
 
 TEST(RendererShadowSegmentHardware, PublicationLifetime) {
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Unprepared);
     auto world = test::world();

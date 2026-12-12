@@ -157,7 +157,7 @@ int wmain(int argc, wchar_t** argv) {
             ~Shutdown() { counters.close(); }
             tajs::graphics::GpuCounters& counters;
         } shutdown{counters};
-        device.emplace(false, tajs::graphics::ValidationMode::Default);
+        device.emplace(tajs::graphics::ValidationMode::Default);
         counters.open(device->native());
         report["gpa_version"] = counters.version();
         auto luid = device->native().GetAdapterLuid();

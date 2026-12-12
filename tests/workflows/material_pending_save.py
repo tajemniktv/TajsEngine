@@ -10,9 +10,6 @@ import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-adapter_options = parser.add_mutually_exclusive_group()
-adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
 parser.add_argument("--artifacts", type=Path, help="Write a new artifact directory instead of using the system temp folder.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-editor-audit-"))
@@ -33,7 +30,7 @@ def execute(case, project, phase, steps):
     output = case / f"{phase}.jsonl"
     env = dict(os.environ, LOCALAPPDATA=str(case / f"profile-{phase}"))
     with output.open("wb") as log:
-        result = subprocess.run([args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
+        result = subprocess.run([args.exe, "--open", project, "--ui-script", script],
                                 env=env, stdout=log, stderr=subprocess.STDOUT, timeout=70)
     if result.returncode:
         print(output.read_text(encoding="utf-8", errors="replace")[-4500:])

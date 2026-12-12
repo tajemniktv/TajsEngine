@@ -50,7 +50,7 @@ std::array<double, 3> receiver_energy(Renderer& viewer, scene::RenderWorldSnapsh
 }
 
 TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(64, 48);
     auto world = corner();
@@ -121,7 +121,7 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
 }
 
 TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(96, 64);
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};

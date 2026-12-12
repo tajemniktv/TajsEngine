@@ -10,12 +10,9 @@
 #include <system_error>
 
 namespace tajs::application {
-void launch_ui_gallery(bool warp, bool validation) {
+void launch_ui_gallery(bool validation) {
     auto const executable = executable_path();
     auto       arguments = L"\"" + executable.wstring() + L"\" --ui-gallery";
-    if (warp) {
-        arguments += L" --warp";
-    }
     if (validation) {
         arguments += L" --validate";
     }
@@ -32,27 +29,24 @@ void launch_ui_gallery(bool warp, bool validation) {
 
 int run_ui_gallery_command(int argc, wchar_t** argv) {
     std::filesystem::path script;
-    bool                  warp = false;
     bool                  validation = false;
     bool                  starting = false;
     try {
         for (int i = 1; i < argc; ++i) {
             std::wstring_view const arg = argv[i];
-            if (arg == L"--warp") {
-                warp = true;
-            } else if (arg == L"--validate") {
+            if (arg == L"--validate") {
                 validation = true;
             } else if (arg == L"--ui-script" && i + 1 < argc) {
                 script = argv[++i];
             } else if (arg == L"--help") {
-                std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--warp] [--validate]\n";
+                std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--validate]\n";
                 return 0;
             } else {
                 throw std::invalid_argument("Run TajsEngine --ui-gallery --help for the supported options.");
             }
         }
         starting = true;
-        editor::run_ui_gallery(runtime_assets(), warp, validation, script);
+        editor::run_ui_gallery(runtime_assets(), validation, script);
         return 0;
     } catch (std::exception const& error) {
         std::cerr << "TajsUI Gallery: " << error.what() << '\n';

@@ -154,7 +154,7 @@ TEST(RendererMeshLod, BoundedSharedDetailPages) {
 }
 
 TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(129, 97);
     auto world = test::world();

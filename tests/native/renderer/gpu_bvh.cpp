@@ -170,7 +170,7 @@ void check_partition_tree(graphics::Device& device, PackedRayGeometry const& atl
 }
 
 TEST(RendererGpuBvhGpu, MedianAndSahPreserveEveryPartitionAcrossRefit) {
-    graphics::Device    device(test::use_warp(), test::validation());
+    graphics::Device    device(test::validation());
     GpuBvhBuilder const builder(device, test::shader_assets());
     auto const          single = build_mesh(*make_mesh(1));
     auto const          source = make_mesh(8193);
@@ -198,7 +198,7 @@ TEST(RendererGpuBvhGpu, MedianAndSahPreserveEveryPartitionAcrossRefit) {
 }
 
 TEST(RendererGpuBvhGpu, MixedAtlasRefitRetainsLeafOrderAndMatchesCpu) {
-    graphics::Device        device(test::use_warp(), test::validation());
+    graphics::Device        device(test::validation());
     GpuBvhBuilder const     builder(device, test::shader_assets());
     auto const              single = build_mesh(*make_mesh(1));
     auto const              source = make_mesh(33);
@@ -244,7 +244,7 @@ TEST(RendererGpuBvhGpu, MixedAtlasRefitRetainsLeafOrderAndMatchesCpu) {
 }
 
 TEST(RendererGpuBvhGpu, EqualKeysAtGroupLimitUseStableTriangleOrder) {
-    graphics::Device        device(test::use_warp(), test::validation());
+    graphics::Device        device(test::validation());
     GpuBvhBuilder const     builder(device, test::shader_assets());
     auto const              mesh = build_mesh(*make_mesh(4096, true));
     PackedRayGeometry const atlas(std::array{mesh});
@@ -263,7 +263,7 @@ TEST(RendererGpuBvhGpu, EqualKeysAtGroupLimitUseStableTriangleOrder) {
     }
 }
 TEST(RendererGpuBvhGpu, MultipleGroupsKeepDistinctMeshRootsAcrossRefit) {
-    graphics::Device        device(test::use_warp(), test::validation());
+    graphics::Device        device(test::validation());
     GpuBvhBuilder const     builder(device, test::shader_assets());
     auto const              source = make_mesh(8193);
     auto const              large = build_mesh(*source);

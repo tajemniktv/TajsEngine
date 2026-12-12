@@ -276,10 +276,9 @@ void verify_rendering(graphics::Device& device, std::filesystem::path const& sha
 
 TEST(RendererBumpMappingGpu, Contracts) {
     tajs::test::TestDirectory temp;
-    bool                      warp = tajs::test::use_warp();
     auto                      validation = tajs::test::validation();
     verify_native(temp.path());
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     verify_rendering(device, tajs::test::shader_assets());
     device.wait_idle();
     std::cout << "Native bump inheritance, signed physical heights, UV transforms and raster/VisBuffer/ray normals passed.\n";

@@ -436,7 +436,7 @@ void camera_medium(renderer::Renderer& viewer) {
 } // namespace
 
 TEST(RendererPbrtTransportGpu, MeasuredAbsorption) {
-    graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device   device(tajs::test::validation());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
     auto world = base_world();
@@ -476,7 +476,7 @@ TEST(RendererPbrtTransportGpu, MeasuredAbsorption) {
 }
 
 TEST(RendererPbrtTransportGpu, BoundedDensityField) {
-    graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device   device(tajs::test::validation());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
     auto world = base_world();
@@ -532,7 +532,7 @@ TEST(RendererPbrtTransportGpu, BoundedDensityField) {
 }
 
 TEST(RendererPbrtTransportGpu, Contracts) {
-    graphics::Device device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device device(tajs::test::validation());
     interface_math(device, tajs::test::shader_assets());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);

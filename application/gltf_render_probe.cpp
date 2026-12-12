@@ -101,7 +101,7 @@ int tajs::application::run_gltf_render_probe(int argc, wchar_t** argv) {
         } com;
         assets::set_derived_data_options({.directory = fs::absolute(read_path(manifest.at("derived_cache")))});
         auto const       startup = Clock::now();
-        graphics::Device device(false, manifest.value("gpu_validation", false));
+        graphics::Device device(manifest.value("gpu_validation", false));
         auto const       backend = hardware_details(device);
         write_json(directory / "backend.json", backend);
         state("startup", "renderer");

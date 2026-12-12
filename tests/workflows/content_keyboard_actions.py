@@ -18,9 +18,6 @@ def focused(widget):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     args = parser.parse_args()
     run = Path(tempfile.mkdtemp(prefix="tajs-content-keyboard-"))
     print(f"Artifacts: {run}", flush=True)
@@ -105,7 +102,7 @@ def main():
         "assert\tstatus.save\tlabel\tSaved",
     ]
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
-    output = execute("editor", "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script)
+    output = execute("editor", "--open", project, "--ui-script", script)
     events = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.startswith('{"op":')]
     assert any(event["op"] == "complete" for event in events), output
     assert not level_file.exists(), "Rename did not relocate the old Level file"

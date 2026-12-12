@@ -474,11 +474,10 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
 } // namespace
 
 TEST(RendererVisibilityPipelineGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
     auto validation = tajs::test::validation();
     diagnostic_directory = tajs::test::runtime_options().diagnostics;
     verify_packed_geometry();
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     verify_modes(device, tajs::test::shader_assets());
     device.wait_idle();
     std::cout << "Visibility identities, gradients, motion and conservative current-depth culling passed.\n";

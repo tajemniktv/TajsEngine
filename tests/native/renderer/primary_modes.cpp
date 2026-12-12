@@ -149,9 +149,8 @@ void verify_modes(renderer::Renderer& renderer) {
 } // namespace
 
 TEST(RendererPrimaryModesGpu, Contracts) {
-    bool               warp = tajs::test::use_warp();
     auto               validation = tajs::test::validation();
-    graphics::Device   device(warp, validation);
+    graphics::Device   device(validation);
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(width, height);
     verify_modes(renderer);

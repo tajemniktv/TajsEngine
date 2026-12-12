@@ -43,7 +43,7 @@ template <class Work> void run_with_gpu_held(graphics::Device& device, Work work
     require(status == std::future_status::ready, "Scene publication drained a queue with free submission slots.");
 }
 
-void run(const std::filesystem::path& assets_dir, bool warp, graphics::ValidationMode validation) {
+void run(const std::filesystem::path& assets_dir, graphics::ValidationMode validation) {
     auto document = test::open_source_world(test::lab_directory / "Sources" / "Textured.gltf");
     require(document.sections.size() == 2 && document.sections[0].mesh, "Resource fixture must have shared textured geometry.");
     auto alternate = document.sections[0].material.metallic_roughness_texture.image;
@@ -51,7 +51,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, graphics::Validatio
             "Resource fixture must contain a second image for typed view replacement.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     bool             overflow_rejected = false;
     try {
         graphics::GpuTimestamps timestamps(device, std::numeric_limits<unsigned>::max());
@@ -280,9 +280,8 @@ void run(const std::filesystem::path& assets_dir, bool warp, graphics::Validatio
 } // namespace
 
 TEST(GraphicsResourceLifetimesGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
     auto validation = tajs::test::validation();
-    run(tajs::test::shader_assets(), warp, validation);
+    run(tajs::test::shader_assets(), validation);
 }
 
 TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
@@ -297,7 +296,7 @@ TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     options.gpu_timestamps = false;
     graphics::configure_graphics_diagnostics(options);
 
-    graphics::Device                                          device(test::use_warp(), test::validation());
+    graphics::Device                                          device(test::validation());
     auto const                                                initial = device.gpu_memory_snapshot();
     constexpr unsigned                                        count = 16U;
     constexpr std::uint64_t                                   size = 4U * 1024U * 1024U;
@@ -317,7 +316,7 @@ TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
 
     // A second engine owner of the same native D3D12 device must observe the same ledger.
     {
-        graphics::Device second(test::use_warp(), test::validation());
+        graphics::Device second(test::validation());
         auto const       sample = second.gpu_memory_snapshot();
         EXPECT_EQ(sample.total.allocated_bytes, initial.total.allocated_bytes + allocated);
     }
@@ -365,7 +364,7 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
     using graphics::MemorySubsystem;
     auto const       opened = scene::open_scene(test::lab_level("NativeTextured.tscene"));
     auto const       world = scene::extract_render_world(opened.document, opened.assets);
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     // Warm the device-owned timestamp readbacks before measuring scene ownership.
     for (unsigned slot = 0; slot < graphics::CommandQueue::slot_count; ++slot) {
         device.begin();

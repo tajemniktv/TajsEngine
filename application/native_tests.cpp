@@ -14,10 +14,6 @@ int tajs::application::run_native_tests(int argc, wchar_t** argv) {
         std::wstring_view const flag(argv[i]);
         if (flag == L"--test") {
             continue;
-        } else if (flag == L"--test-warp") {
-            options.hardware = false;
-        } else if (flag == L"--test-hardware") {
-            options.hardware = true;
         } else if (flag == L"--test-validation=api") {
             options.validation = test::RuntimeOptions::Validation::Api;
         } else if (flag == L"--test-validation=gpu") {

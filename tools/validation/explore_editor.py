@@ -94,10 +94,9 @@ def guarded_drag(action):
 
 
 class Exploration:
-    def __init__(self, exe, directory, warp, driver):
+    def __init__(self, exe, directory, driver):
         self.exe = exe
         self.directory = directory
-        self.warp = ["--warp"] if warp else []
         self.driver = driver
         self.project = directory / "Project" / "Exploration.tproject"
         self.level = self.project.parent / "Content" / "Scenes" / "Main.tscene"
@@ -118,12 +117,12 @@ class Exploration:
                        env=self.env, stdout=subprocess.DEVNULL, check=True, timeout=30)
         self.record(input={"exe": str(self.exe), "exe_sha256": digest(self.exe), "source_sha256": digest(self.source),
                            "project": str(self.project), "initial_level_sha256": digest(self.level),
-                           "profile": self.env["LOCALAPPDATA"], "driver": self.driver, "backend": self.warp or "hardware",
+                           "profile": self.env["LOCALAPPDATA"], "driver": self.driver, "backend": "hardware",
                            "monitor_count": user32.GetSystemMetrics(80)})
 
     def launch(self, name):
         with (self.directory / f"{name}.log").open("wb") as file:
-            self.process = subprocess.Popen([self.exe, "--open", self.project, *self.warp], env=self.env,
+            self.process = subprocess.Popen([self.exe, "--open", self.project], env=self.env,
                                             stdout=file, stderr=subprocess.STDOUT)
         pid = self.process.pid
         self.main = wait_for(lambda: next(iter(windows(pid, EDITOR)), None), "reopened editor window")
@@ -399,7 +398,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=engine_executable)
     parser.add_argument("--artifacts", type=lambda value: Path(value).resolve(), required=True, help="New evidence directory")
-    parser.add_argument("--warp", action="store_true")
     parser.add_argument("--driver", choices=["uia", "native", "both"], default="both")
     args = parser.parse_args()
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
@@ -411,7 +409,7 @@ def main():
     for driver in ("uia", "native") if args.driver == "both" else (args.driver,):
         directory = args.artifacts / driver
         directory.mkdir()
-        run = Exploration(args.exe, directory, args.warp, driver)
+        run = Exploration(args.exe, directory, driver)
         try:
             run.run()
             results.append(f"- **{driver}** passed import, placement, edit, save, reopen, float, redock, and keyboard focus. "

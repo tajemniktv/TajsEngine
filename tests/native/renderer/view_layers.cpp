@@ -320,9 +320,8 @@ void verify_fogged_transmission(renderer::Renderer& renderer) {
 } // namespace
 
 TEST(RendererViewLayersGpu, Contracts) {
-    bool               warp = tajs::test::use_warp();
     auto               validation = tajs::test::validation();
-    graphics::Device   device(warp, validation);
+    graphics::Device   device(validation);
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(width, height);
     verify_ordered_layers(renderer);

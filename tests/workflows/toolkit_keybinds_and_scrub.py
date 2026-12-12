@@ -15,7 +15,6 @@ def step(*fields):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--warp", action="store_true")
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-toolkit-"))
@@ -41,7 +40,7 @@ def main():
         output = run / f"{name}.jsonl"
         with output.open("wb") as stream:
             result = subprocess.run(
-                [args.exe, "--open", project, *(["--warp"] if args.warp else []), "--ui-script", script],
+                [args.exe, "--open", project, "--ui-script", script],
                 env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90,
             )
         text = output.read_text(encoding="utf-8", errors="replace")

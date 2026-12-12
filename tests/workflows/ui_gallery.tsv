@@ -1,4 +1,4 @@
-# Run through the project-free Gallery host with the WARP adapter.
+# Run through the project-free Gallery host.
 assert	gallery.heading	label	Coverage
 assert	gallery.covers.docking	role	label
 click	gallery.coverage.actions

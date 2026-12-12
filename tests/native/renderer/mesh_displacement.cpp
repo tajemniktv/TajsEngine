@@ -72,7 +72,7 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
 }
 
 TEST(RendererMeshDisplacementGpu, RayAndRasterAgreeWithShiftedPlane) {
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(113, 97);
     auto world = test::world();

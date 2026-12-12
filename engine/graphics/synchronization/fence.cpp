@@ -47,7 +47,7 @@ void Fence::wait(std::uint64_t const value) {
         check(set_event, "Set fence completion event");
     }
 
-    // A slow submission (in particular WARP compiling a shader on first use)
+    // A slow submission, including a driver compiling a shader on first use,
     // still owns its resources. Unwinding on a wall-clock timeout lets those
     // resources die while the queue is reading them. Only a completed fence
     // or an actual device failure establishes the end of that lifetime.

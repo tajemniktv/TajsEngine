@@ -4,23 +4,9 @@ add_test(NAME renderer.hardware_capture
 set_tests_properties(renderer.hardware_capture PROPERTIES
     LABELS "workflow;renderer;gpu;hardware;offscreen;expensive" RESOURCE_LOCK graphics_device TIMEOUT 900)
 
-# Keep software device checks separate from the hardware qualification suite.
-foreach(case IN ITEMS RendererTextureSamplingGpu.BoundedDescriptors GraphicsRuntimeDiagnosticsGpu.RecordingRetainsOwner)
-    add_test(NAME warp.${case} COMMAND TajsEngine --test --test-in-process --test-warp "--gtest_filter=${case}" --gtest_repeat=1)
-    set_tests_properties(warp.${case} PROPERTIES
-        LABELS "workflow;graphics;gpu;warp;smoke;offscreen;small" RESOURCE_LOCK graphics_device TIMEOUT 180
-        FAIL_REGULAR_EXPRESSION "Running 0 tests")
-endforeach()
-
-if(TAJS_PACKAGED_WARP)
-    add_test(NAME graphics.shader_model_6_8
-        COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>" "-DWARP_VERSION=${TAJS_WARP_VERSION}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/packaged_warp.cmake")
-else()
-    add_test(NAME graphics.shader_model_6_8 COMMAND TajsEngine --graphics-info --warp)
-endif()
+add_test(NAME graphics.shader_model_6_8 COMMAND TajsEngine --graphics-info)
 set_tests_properties(graphics.shader_model_6_8 PROPERTIES
-    LABELS "workflow;graphics;gpu;warp;smoke;offscreen;small" RESOURCE_LOCK graphics_device TIMEOUT 60)
+    LABELS "workflow;graphics;gpu;hardware;smoke;offscreen;small" RESOURCE_LOCK graphics_device TIMEOUT 60)
 
 add_test(NAME scene.property_authoring
     COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"

@@ -228,9 +228,8 @@ void verify_selection_overlay(renderer::Renderer& renderer) {
 } // namespace
 
 TEST(RendererReconstructionGpu, Contracts) {
-    bool               warp = tajs::test::use_warp();
-    bool               validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    graphics::Device   device(warp, validate);
+    auto const         validate = tajs::test::validation();
+    graphics::Device   device(validate);
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(width, height);
     verify_reflections(renderer);

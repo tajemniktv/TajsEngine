@@ -103,10 +103,7 @@ double median(Series values) {
 }
 
 TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "Wave timing requires a hardware adapter.";
-    }
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (!device.capabilities().wave_operations || !device.timestamp_frequency() ||
         !graphics::graphics_diagnostics_options().gpu_timestamps) {
         GTEST_SKIP() << "Wave operations and direct queue timestamps are required.";
@@ -162,10 +159,7 @@ TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
 }
 
 TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "Geometry cost requires a hardware adapter.";
-    }
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
         GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";
     }

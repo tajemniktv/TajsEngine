@@ -577,9 +577,9 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     require_receiver_shadow(diffuse_on, diffuse_off, ids, "Diffuse environment contribution on the terrain");
 }
 
-void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp) {
+void verify_multiple_directionals(renderer::FrameOptions const& frame) {
     using namespace DirectX;
-    graphics::Device   device(warp, test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(width, height);
     assets::AssetDatabase assets;
@@ -690,9 +690,8 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp
 } // namespace
 
 TEST(RendererLightVisibilityGpu, Contracts) {
-    bool             warp = tajs::test::use_warp();
     auto             validation = tajs::test::validation();
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     {
         renderer::Renderer viewer(device, tajs::test::shader_assets());
         viewer.resize(width, height);
@@ -709,7 +708,7 @@ TEST(RendererLightVisibilityGpu, DirectionalLightsForward) {
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
     frame.technique = renderer::Technique::Filtered;
-    verify_multiple_directionals(frame, test::use_warp());
+    verify_multiple_directionals(frame);
 }
 
 TEST(RendererLightVisibilityHardware, DirectionalLightsVisibilityBuffer) {
@@ -717,11 +716,11 @@ TEST(RendererLightVisibilityHardware, DirectionalLightsVisibilityBuffer) {
     frame.ambient_occlusion = false;
     frame.technique = renderer::Technique::Filtered;
     frame.visibility_buffer = true;
-    verify_multiple_directionals(frame, false);
+    verify_multiple_directionals(frame);
 }
 
 TEST(RendererLightVisibilityHardware, HeightfieldAndGlobalControls) {
-    graphics::Device   device(false, test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer renderer(device, test::shader_assets());
     renderer.resize(width, height);
     verify_terrain_shadows_and_global_controls(renderer);
@@ -745,7 +744,7 @@ TEST(RendererShadowPages, ConservativeProjection) {
 
 TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     using namespace renderer;
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
         GTEST_SKIP() << "Local shadow cost comparison requires direct queue GPU timestamps.";
     }
@@ -871,7 +870,7 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
 
 TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
     using namespace renderer;
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(width, height);
     auto world = test::world();
@@ -943,5 +942,5 @@ TEST(RendererLightVisibilityGpu, DirectionalLightsPathReference) {
     frame.output = renderer::Output::PathReference;
     frame.ambient_occlusion = false;
     frame.reference_bounces = frame.reference_samples = 1U;
-    verify_multiple_directionals(frame, test::use_warp());
+    verify_multiple_directionals(frame);
 }

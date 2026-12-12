@@ -82,8 +82,8 @@ class Device {
 public:
     static constexpr DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-    Device(bool warp, bool validation);
-    Device(bool warp, ValidationMode validation);
+    explicit Device(bool validation);
+    explicit Device(ValidationMode validation);
     ~Device();
     Device(Device const&) = delete;
     Device& operator=(Device const&) = delete;
@@ -92,8 +92,6 @@ public:
     HRESULT check_feature_support(D3D12_FEATURE feature, void* data, UINT size) const;
     DeviceCapabilities const& capabilities() const { return capabilities_; }
     DeviceDiagnosticsStatus const& diagnostics_status() const { return diagnostics_status_; }
-    // Empty for hardware devices. Reports a packaged runtime only when its module is verified.
-    [[nodiscard]] std::string_view warp_runtime() const { return warp_runtime_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     [[nodiscard]] GpuMemorySnapshot gpu_memory_snapshot() const;
@@ -149,7 +147,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device16>                                       device_;
     DeviceCapabilities                                                           capabilities_;
     DeviceDiagnosticsStatus                                                      diagnostics_status_;
-    std::string_view                                                             warp_runtime_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;

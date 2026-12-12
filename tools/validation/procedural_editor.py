@@ -49,9 +49,6 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated project, UI scripts and traces.")
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-procedural-ui-"))
@@ -73,7 +70,7 @@ def main():
         script = run / f"{name}.tsv"
         script.write_text("\n".join(steps) + "\n", encoding="utf-8")
         output = run / f"{name}.jsonl"
-        command = [str(args.exe), "--open", str(project), *([] if args.hardware else ["--warp"]), "--ui-script", str(script)]
+        command = [str(args.exe), "--open", str(project), "--ui-script", str(script)]
         start = time.monotonic()
         with output.open("wb") as log:
             completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=240,
@@ -370,7 +367,7 @@ def main():
     ])
     assert level_path.read_bytes() == foliage_bytes and terrain_path.read_bytes() == painted_bytes
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
-              "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": args.hardware,
+              "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": True,
               "project": str(project), "phases": phases,
               "terrain": {"id": terrain_saved["id"], "chunks": 12, "source": source,
                           "changed_samples": sum(height != 0 for height in heights), "height_range": [min(heights), max(heights)],

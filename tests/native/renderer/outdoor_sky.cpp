@@ -215,7 +215,7 @@ void verify_night_background(renderer::Renderer& renderer, scene::RenderWorldSna
 TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
     test::TestDirectory evidence;
     OutdoorFixture      fixture;
-    graphics::Device    device(test::use_warp(), test::validation());
+    graphics::Device    device(test::validation());
     renderer::Renderer  renderer(device, test::shader_assets());
     renderer.resize(192, 120);
     for (bool path : {false, true}) {

@@ -451,7 +451,7 @@ void counter_overflow(Device& device, std::filesystem::path const& assets) {
 TEST(GraphicsRuntimeDiagnosticsGpu, RecordingRetainsOwner) {
     if (tajs::test::execute_in_fresh_process())
         return;
-    Device                 device(tajs::test::use_warp(), tajs::test::validation());
+    Device                 device(tajs::test::validation());
     graphics::CommandQueue queue(device.native());
     auto                   owner = std::make_shared<int>(17);
     std::weak_ptr<int>     weak = owner;
@@ -483,8 +483,7 @@ TEST(GraphicsRuntimeDiagnosticsGpu, RecordingRetainsOwner) {
 TEST(GraphicsRuntimeDiagnosticsGpu, Contracts) {
     if (tajs::test::execute_in_fresh_process())
         return;
-    bool hardware = !tajs::test::use_warp();
-    bool gpu_validation = tajs::test::validation() == graphics::ValidationMode::Gpu;
+    auto const validation = tajs::test::validation(graphics::ValidationMode::Api);
     static_cast<void>(platform::diagnostics::install_native_clock());
     diagnostics::Settings settings;
     settings.event_capacity = 65536;
@@ -494,7 +493,7 @@ TEST(GraphicsRuntimeDiagnosticsGpu, Contracts) {
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
     static_assert(!std::is_copy_constructible_v<graphics::GpuStageEvents>);
     static_assert(!std::is_move_constructible_v<graphics::GpuStageEvents>);
-    Device                      device(!hardware, gpu_validation ? graphics::ValidationMode::Gpu : graphics::ValidationMode::Api);
+    Device                      device(validation);
     std::filesystem::path const assets = tajs::test::shader_assets();
     timestamp_contract(device);
     submission_contract(device);
@@ -506,6 +505,6 @@ TEST(GraphicsRuntimeDiagnosticsGpu, Contracts) {
             ray_equivalence(device, assets, binding, optical);
     counter_overflow(device, assets);
     device.wait_idle();
-    std::cout << "GPU diagnostics runtime contracts passed; adapter=" << (hardware ? "hardware" : "warp")
-              << " api_validation=1 gpu_validation=" << gpu_validation << '\n';
+    std::cout << "GPU diagnostics runtime contracts passed; adapter=hardware"
+              << " api_validation=1 gpu_validation=" << (validation == graphics::ValidationMode::Gpu) << '\n';
 }

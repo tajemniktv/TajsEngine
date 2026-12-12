@@ -35,7 +35,7 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
             std::filesystem::copy_file(entry, directory.path() / filename);
     }
 
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     auto             worker = std::make_shared<renderer::FramePipelineWorker>();
     auto             resources = std::make_shared<renderer::RenderResources>(device, worker);
     auto             original = std::make_unique<renderer::Renderer>(device, directory.path(), resources);

@@ -95,7 +95,7 @@ void authored_components() {
 }
 
 void orthographic_occlusion(std::filesystem::path const& shaders) {
-    graphics::Device   device(test::use_warp(), graphics::ValidationMode::Api);
+    graphics::Device   device(graphics::ValidationMode::Api);
     renderer::Renderer view(device, shaders);
     view.resize(128, 96);
     auto world = test::world();

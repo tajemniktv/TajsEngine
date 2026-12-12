@@ -150,9 +150,8 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders, std:
 
 TEST(RendererHdrAssetsGpu, Contracts) {
     tajs::test::TestDirectory temp;
-    bool                      warp = tajs::test::use_warp();
     auto                      validation = tajs::test::validation(graphics::ValidationMode::Api);
-    graphics::Device          device(warp, validation);
+    graphics::Device          device(validation);
     verify(device, tajs::test::shader_assets(), temp.path());
     std::cout
         << "HDR texture/environment import, offline native reopen, numeric heightmaps, float raster/path uploads, and fallback environment strength passed.\n";

@@ -342,7 +342,7 @@ TEST(RendererRayTraversal, BackgroundAtlasPreservesTraversalAndSplitTriangleByte
 }
 
 TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     auto             resources = std::make_shared<RenderResources>(device);
     auto             world = test::world();
     world.camera.position = {0, 0, -5};
@@ -543,7 +543,7 @@ auto dispatch(graphics::Device& device, ID3D12RootSignature& root, RayBlas const
 }
 
 TEST(RendererRayTraversalGpu, MatchedQueries) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     auto const       mesh = layered_mesh();
     auto const       queries = make_queries();
     auto const       root = traversal_root(device);
@@ -665,10 +665,7 @@ auto measure_queries(graphics::Device& device, ID3D12RootSignature& root, RayBla
 }
 
 TEST(RendererRayTraversalGpu, MatchedQueryCost) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "Traversal cost requires a hardware adapter.";
-    }
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps ||
         device.diagnostics_status().gpu_validation) {
         GTEST_SKIP() << "Traversal cost requires GPU timestamps without GPU validation instrumentation.";

@@ -13,13 +13,12 @@ from .source_state import capture_source_state
 
 
 class CoverageTests(unittest.TestCase):
-    def test_warp_requires_explicit_selection(self):
-        for labels in ([], ["native"], ["offscreen"], ["hardware"], ["cpu"]):
-            command = native_testing.ctest_command(Path("build"), labels)
-            self.assertEqual(command[command.index("-LE") + 1], "^warp$")
-        smoke = native_testing.ctest_command(Path("build"), ["warp"])
-        self.assertNotIn("-LE", smoke)
-        self.assertEqual(smoke[smoke.index("-L") + 1], "^warp$")
+    def test_ctest_labels_select_cpu_or_hardware_explicitly(self):
+        for label in ("cpu", "hardware", "offscreen"):
+            command = native_testing.ctest_command(Path("build"), ["native", label])
+            self.assertIn("^native$", command)
+            self.assertIn(f"^{label}$", command)
+        self.assertNotIn("-L", native_testing.ctest_command(Path("build"), []))
 
     def test_discovery_rejects_empty_selection(self):
         with self.assertRaisesRegex(ValueError, "selected zero tests"):

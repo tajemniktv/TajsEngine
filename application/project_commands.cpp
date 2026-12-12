@@ -521,8 +521,7 @@ bool run_project_command(Options const& options) {
     auto const& capture = options.capture;
     bool const  capture_options = has_capture_options(capture);
     bool const  rendering = capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
-                            !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.warp ||
-                            capture.validation;
+                            !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.validation;
     bool const  scripted = !options.ui_script.empty();
     bool const  importing = !options.import_asset.empty() || options.import_target.has_value();
     if ((!importing &&

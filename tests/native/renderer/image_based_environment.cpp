@@ -135,10 +135,10 @@ core::LinearImage constant(unsigned width, unsigned height, DirectX::XMFLOAT3 co
     return image;
 }
 
-void gpu(std::filesystem::path const& shaders, bool hardware, graphics::ValidationMode validation) {
-    std::cout << "[IBL] Creating " << (hardware ? "hardware" : "WARP") << " device with "
+void gpu(std::filesystem::path const& shaders, graphics::ValidationMode validation) {
+    std::cout << "[IBL] Creating hardware device with "
               << (validation == graphics::ValidationMode::Gpu ? "GPU validation" : "API debug layer") << std::endl;
-    graphics::Device device(!hardware, validation);
+    graphics::Device device(validation);
     std::cout << "[IBL] Uploading exact authored mip chain" << std::endl;
     std::array mips{constant(16, 8, {2, 0, 0}), constant(8, 4, {0, 0, 70000})};
     auto       exact = graphics::upload_hdr_texture_mips(device, mips, L"Authored roughness validation");
@@ -212,5 +212,5 @@ TEST(RendererImageBasedEnvironment, NativeRoundtrip) {
 }
 
 TEST(RendererImageBasedEnvironmentGpu, MipUploadAndDiffuseLighting) {
-    gpu(tajs::test::shader_assets(), !tajs::test::use_warp(), tajs::test::validation(graphics::ValidationMode::Api));
+    gpu(tajs::test::shader_assets(), tajs::test::validation(graphics::ValidationMode::Api));
 }

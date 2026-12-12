@@ -270,14 +270,14 @@ void check_placement_shadows(renderer::Renderer& viewer, const scene::RenderWorl
             "Path Reference direct lighting should skip noncasting placements for shadow queries.");
 }
 
-void run(const std::filesystem::path& assets, bool warp, bool validate) {
+void run(const std::filesystem::path& assets, graphics::ValidationMode validate) {
     const auto  level = scene::open_scene(test::lab_level("Cornell.tscene"));
     const auto  doc = scene::extract_render_world(level.document, level.assets);
     const auto& settings = level.render_settings;
     require(doc.lights.size() == 2 && scene::is_local_light(doc.lights.front().kind) && scene::is_local_light(doc.lights.back().kind),
             "Cornell fixture must exercise both local light kinds.");
 
-    graphics::Device device(warp, validate);
+    graphics::Device device(validate);
     check_probe_grid_validation(device);
     check_local_shadow_budget(device);
     check_nonblocking_submissions(device);
@@ -331,7 +331,6 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 } // namespace
 
 TEST(RendererLocalLightingGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
-    bool validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    run(tajs::test::shader_assets(), warp, validate);
+    auto const validate = tajs::test::validation();
+    run(tajs::test::shader_assets(), validate);
 }

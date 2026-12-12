@@ -29,7 +29,7 @@ void size_window(platform::Window const& window, LONG width, LONG height) {
 }
 
 int verify(std::filesystem::path const& shaders) {
-    graphics::Device    device(false, graphics::ValidationMode::Api);
+    graphics::Device    device(graphics::ValidationMode::Api);
     ui::D3D12Compositor compositor(device, shaders);
     platform::Window    window(nullptr);
     window.title(L"TajsEngine frame-generation validation");

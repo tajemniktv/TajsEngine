@@ -416,10 +416,9 @@ void verify_materials(renderer::Renderer& viewer) {
 } // namespace
 
 TEST(RendererMaterialExtensionsGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
     auto validation = tajs::test::validation();
     progress("device creation");
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     progress("renderer construction");
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     progress("resize");

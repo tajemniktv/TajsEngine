@@ -10,8 +10,6 @@
 
 namespace tajs::test {
 
-inline bool use_warp() { return !runtime_options().hardware; }
-
 inline graphics::ValidationMode validation(graphics::ValidationMode preset = graphics::ValidationMode::Default) {
     switch (runtime_options().validation) {
         case RuntimeOptions::Validation::Api:

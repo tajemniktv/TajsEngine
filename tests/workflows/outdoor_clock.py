@@ -35,9 +35,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--artifacts", type=Path, help="Create a directory for the project, UI traces, and report.")
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     args = parser.parse_args()
     run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-outdoor-clock-"))
     if args.artifacts:
@@ -59,7 +56,7 @@ def main():
         script = run / f"{name}.tsv"
         script.write_text("\n".join(steps) + "\n", encoding="utf-8")
         trace = run / f"{name}.jsonl"
-        command = [str(args.exe), "--open", str(project), *([] if args.hardware else ["--warp"]), "--ui-script", str(script)]
+        command = [str(args.exe), "--open", str(project), "--ui-script", str(script)]
         started = time.monotonic()
         with trace.open("wb") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=120,
@@ -170,7 +167,7 @@ def main():
     ])
     endpoint = saved_clock()
     assert endpoint["date"] == 21001231 and 23.999 < endpoint["hours"] < 24 and not endpoint["playing"], endpoint
-    (run / "report.json").write_text(json.dumps({"exe_sha256": sha256(args.exe), "warp": not args.hardware,
+    (run / "report.json").write_text(json.dumps({"exe_sha256": sha256(args.exe), "backend": "hardware",
                                                 "level_sha256": sha256(level), "clock": native,
                                                 "endpoint_clock": endpoint, "phases": phases}, indent=2) + "\n")
 

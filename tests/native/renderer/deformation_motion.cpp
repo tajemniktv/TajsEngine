@@ -239,7 +239,7 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
 } // namespace
 
 TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2) {
         GTEST_SKIP() << "Split ray geometry requires resource binding tier 2.";
     }
@@ -248,7 +248,7 @@ TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
 }
 
 TEST(RendererDeformationMotionGpu, GpuNodeBuildAndRefit) {
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     verify_motion(device, test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Bounded, false, true);
     verify_motion(device, test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Automatic, true,
                   true);
@@ -256,9 +256,7 @@ TEST(RendererDeformationMotionGpu, GpuNodeBuildAndRefit) {
 }
 
 TEST(RendererDeformationMotionGpu, Contracts) {
-    bool             warp = tajs::test::use_warp();
-    bool             validation = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    graphics::Device device(warp, validation);
+    graphics::Device device(tajs::test::validation());
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Rebuild);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations);

@@ -126,11 +126,9 @@ graphics::Device& compositor_device(graphics::Device& device, StartupProgress co
 
 class Editor {
 public:
-    Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-           bool const ambient_occlusion, bool scripted, std::function<void()> launch_gallery, PlayWindow play_window,
-           StartupProgress const& startup)
-        : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
-          utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
+    Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
+           bool scripted, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress const& startup)
+        : shader_assets_(assets), graphics_(validation), windows_(graphics_), utilization_(graphics_.native().GetAdapterLuid()),
           render_resources_(std::make_shared<RenderResources>(graphics_, scripted ? nullptr : std::make_shared<FramePipelineWorker>())),
           compositor_(compositor_device(graphics_, startup), assets), thumbnails_(assets, render_resources_),
           diagnostics_(graphics_, diagnostics_capture_root(), assets), no_ao_override_(!ambient_occlusion), remember_projects_(!scripted),
@@ -4929,14 +4927,12 @@ private:
 };
 } // namespace
 
-void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery, PlayWindow play_window,
-         StartupProgress startup) {
+void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
+         std::filesystem::path const& ui_script, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress startup) {
     if (startup) {
         startup(StartupStage::GraphicsDevice);
     }
-    Editor(assets, scene, warp, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), std::move(play_window),
-           startup)
+    Editor(assets, scene, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), std::move(play_window), startup)
         .run(ui_script, startup);
 }
 } // namespace tajs::editor

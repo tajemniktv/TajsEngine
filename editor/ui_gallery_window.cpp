@@ -110,8 +110,8 @@ public:
 
 class GallerySession {
 public:
-    GallerySession(std::filesystem::path const& shaders, bool warp, bool validation, bool scripted)
-        : device_(warp, validation), compositor_(device_, shaders), texture_(make_sample_texture(device_)),
+    GallerySession(std::filesystem::path const& shaders, bool validation, bool scripted)
+        : device_(validation), compositor_(device_, shaders), texture_(make_sample_texture(device_)),
           main_(device_, L"TajsUI Gallery", [this] { closed_ = true; }), scripted_(scripted) {
         ui::register_gallery_examples(main_.gallery, {.image = sample_texture,
                                                       .panel = panel_,
@@ -256,7 +256,7 @@ private:
 };
 } // namespace
 
-void run_ui_gallery(std::filesystem::path const& shaders, bool warp, bool validation, std::filesystem::path const& script_path) {
-    GallerySession(shaders, warp, validation, !script_path.empty()).run(script_path);
+void run_ui_gallery(std::filesystem::path const& shaders, bool validation, std::filesystem::path const& script_path) {
+    GallerySession(shaders, validation, !script_path.empty()).run(script_path);
 }
 } // namespace tajs::editor

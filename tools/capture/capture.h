@@ -17,7 +17,6 @@ struct CaptureOptions {
     std::filesystem::path input;
     std::filesystem::path capture_directory;
     std::filesystem::path report_path{};
-    bool                  warp = false;
     bool                  validation = false;
     bool                  ambient_occlusion = true;
     bool                  screen_reflections = false;

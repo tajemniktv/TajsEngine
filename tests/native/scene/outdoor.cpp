@@ -449,7 +449,7 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     test::TestDirectory evidence;
     Hillside            sample;
     auto                world = extract_render_world(sample.level, sample.db);
-    graphics::Device    device(false, test::validation());
+    graphics::Device    device(test::validation());
     auto                resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer  viewer(device, test::shader_assets(), resources);
     viewer.resize(640, 360);

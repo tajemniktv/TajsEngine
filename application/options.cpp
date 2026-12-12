@@ -265,8 +265,6 @@ Options parse_options(int argc, wchar_t** argv) {
             options.graphics_info = true;
         } else if (flag == L"--all-scenes") {
             capture.all_scenes = true;
-        } else if (flag == L"--warp") {
-            capture.warp = true;
         } else if (flag == L"--validate") {
             capture.validation = true;
         } else if (flag == L"--no-ao") {
@@ -338,8 +336,8 @@ bool has_capture_options(capture::CaptureOptions const& capture) {
 
 void write_usage() {
     std::cout << "TajsEngine  (project launcher)\n";
-    std::cout << "TajsEngine --editor [--open FILE] [--warp] [--validate]\n";
-    std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--warp] [--validate]\n";
+    std::cout << "TajsEngine --editor [--open FILE] [--validate]\n";
+    std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--validate]\n";
     std::cout << "TajsEngine --diagnostics {inspect|compare|export|recover} ...\n"
               << "TajsEngine --diagnostics-probe NEW_SESSION_DIRECTORY\n"
               << "TajsEngine --diagnostics-probe --overhead {control|native|tracy} [cpu_scope_pair|cpu_scope_and_frame]\n"
@@ -347,11 +345,11 @@ void write_usage() {
               << "TajsEngine --gltf-runtime-probe PROJECT COMPOSITION_ID REPORT\n"
               << "TajsEngine --gltf-render-probe MANIFEST\n";
 #if defined(TAJS_WITH_NATIVE_TESTS)
-    std::cout << "TajsEngine --test [--gtest_list_tests | --gtest_filter=PATTERN] [--test-hardware | --test-warp] "
+    std::cout << "TajsEngine --test [--gtest_list_tests | --gtest_filter=PATTERN] "
                  "[--test-validation=api|gpu] [--test-artifacts DIRECTORY]\n";
 #endif
     std::cout
-        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+        << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "Camera motion: --camera-route FILE.json --capture-report FILE --output lighting --technique NAME "
                  "(one draw per [x_m,y_m,z_m,yaw_rad,pitch_rad] pose, final image only)\n";
@@ -367,7 +365,7 @@ void write_usage() {
     std::cout << "TajsEngine --open FILE.tscene --detach-instance ENTITY --save-scene FILE.tscene\n";
     std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
     std::cout << "TajsEngine --list-setting-schema\n";
-    std::cout << "TajsEngine --graphics-info [--warp] [--validate]\n";
+    std::cout << "TajsEngine --graphics-info [--validate]\n";
     std::cout << "TajsEngine --diagnostics-info | --diagnostics-ags-info ABSOLUTE_DLL_PATH\n";
     std::cout << "TajsEngine --diagnostics-compare SESSION_A SESSION_B\n";
     std::cout
@@ -388,7 +386,7 @@ void write_usage() {
     std::cout << "TajsEngine --project FILE.tproject --find-references ASSET_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --set-render-setting KEY VALUE [--reset-render-setting KEY]\n";
     std::cout << "TajsEngine --project FILE.tproject --place-asset ID [--open FILE.tscene] --save-scene FILE.tscene\n";
-    std::cout << "TajsEngine --ui-script FILE [--open FILE] [--warp] [--validate]\n";
+    std::cout << "TajsEngine --ui-script FILE [--open FILE] [--validate]\n";
     std::cout << "Open a .tproject or .tscene. Import glTF, GLB, OBJ, or FBX as project assets. Save Scenes in a project content root.\n";
 }
 

@@ -54,7 +54,6 @@ def workflow(args, root):
     env = dict(os.environ, LOCALAPPDATA=str(root / "profile"))
     capture = root / "session"
     samples = "2"
-    adapter = [] if args.hardware else ["--warp"]
 
     def cli(*command):
         subprocess.run([args.exe, *command], env=env, check=True, timeout=60, stdout=setup, stderr=subprocess.STDOUT)
@@ -89,7 +88,7 @@ def workflow(args, root):
     cursor = cursor_position()
     width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     with (root / "editor.log").open("wb") as log:
-        process = subprocess.Popen([args.exe, "--open", project, *adapter, "--diagnostics-session", capture],
+        process = subprocess.Popen([args.exe, "--open", project, "--diagnostics-session", capture],
                                    stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
             hosts = lambda: windows(process.pid, "TajsEngineEditor")
@@ -259,9 +258,6 @@ def workflow(args, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda path: Path(path).resolve(strict=True))
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     root = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-multi-viewport-"))

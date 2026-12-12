@@ -255,7 +255,7 @@ TEST(SceneClothSolverGpu, PinnedPanels) {
     auto const            rest = world.cloth_poses();
     std::vector<Frame>    cpu(ticks + 1), gpu(ticks + 1);
     gpu[0] = cpu[0] = initial_frame(rest);
-    graphics::Device device(test::use_warp(), test::validation());
+    graphics::Device device(test::validation());
     double const     gpu_us = run_gpu(device, gpu);
     double const     cpu_us = time_projection<scalar_edge>(cpu);
     double const     jolt_us = time_cpu([&](unsigned) { world.step(tick_seconds); });
@@ -301,8 +301,7 @@ TEST(SceneClothSolverGpu, PinnedPanels) {
     std::cout << std::format("Cloth 8x9x9, 500 ticks at 20 ms, last 484 mean us/tick: scalar PBD {:.3f}, {} queue PBD {:.3f}, "
                              "Jolt world step {:.3f}. Peak PBD CPU/GPU error {:.6f} m, edge strain {:.6f}, final peak hem error "
                              "PBD {:.6f} m, Jolt {:.6f} m.\n",
-                             cpu_us, test::use_warp() ? "WARP" : "hardware", gpu_us, jolt_us, error, stretch, equilibrium_error,
-                             jolt_error);
+                             cpu_us, "hardware", gpu_us, jolt_us, error, stretch, equilibrium_error, jolt_error);
     // Allow FP32 integration drift of 4% of one 25 cm edge over 4000 substeps.
     EXPECT_LT(error, .01F);
     // Same physical budgets as SceneCloth, applied across all winds and hem vertices.

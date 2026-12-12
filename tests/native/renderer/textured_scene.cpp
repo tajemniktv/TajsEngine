@@ -266,7 +266,7 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
     }
 }
 
-void run(const std::filesystem::path& assets, bool warp, bool validate) {
+void run(const std::filesystem::path& assets, graphics::ValidationMode validate) {
     auto imported = capture::open_source_model(test::lab_directory / "Sources" / "Textured.gltf");
     auto document = scene::extract_render_world(imported.document, imported.assets);
     require(document.sections.size() == 2 && document.sections[0].mesh && document.sections[0].mesh == document.sections[1].mesh,
@@ -274,7 +274,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     document.camera = {};
     document.camera.position = {0, 0, -6};
 
-    graphics::Device   device(warp, validate);
+    graphics::Device   device(validate);
     auto const         resources = std::make_shared<renderer::RenderResources>(device);
     renderer::Renderer viewer(device, assets, resources);
     viewer.resize(width, height);
@@ -415,7 +415,6 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 } // namespace
 
 TEST(RendererTexturedSceneGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
-    bool validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    run(tajs::test::shader_assets(), warp, validate);
+    auto const validate = tajs::test::validation();
+    run(tajs::test::shader_assets(), validate);
 }

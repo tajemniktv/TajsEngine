@@ -65,7 +65,6 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
         {
             .input = test::lab_level("Fixture.tscene"),
             .capture_directory = output,
-            .warp = test::use_warp(),
             .gpu_frustum_culling = false,
             .linear_capture = true,
             .publish_ray_scene = false,
@@ -186,7 +185,6 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
     auto const         report = capture::capture_batch({.input = test::lab_level("Cornell.tscene"),
                                                         .capture_directory = temp.path(),
                                                         .report_path = temp.path() / "capture.json",
-                                                        .warp = test::use_warp(),
                                                         .linear_capture = true,
                                                         .width = 64,
                                                         .height = 36,

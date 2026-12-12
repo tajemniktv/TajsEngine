@@ -50,8 +50,8 @@ void check_motion(std::array<float, 4> value, float x, float y, float depth) {
             "Surface motion must match the previous camera and object projection of the same raster point.");
 }
 
-void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    graphics::Device   device(warp, validate);
+void run(const std::filesystem::path& assets, graphics::ValidationMode validate) {
+    graphics::Device   device(validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     auto document = test::world();
@@ -213,7 +213,6 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 } // namespace
 
 TEST(RendererMotionSurfaceGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
-    bool validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    run(tajs::test::shader_assets(), warp, validate);
+    auto const validate = tajs::test::validation();
+    run(tajs::test::shader_assets(), validate);
 }

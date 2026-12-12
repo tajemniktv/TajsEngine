@@ -467,9 +467,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--output", type=Path)
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     parser.add_argument("--adlx", action="store_true", help="Enable isolated-project ADLX telemetry at a requested 500 ms interval")
     parser.add_argument("--timeout", type=float, default=240)
     parser.add_argument("--plan-only", action="store_true", help="Print the workflow without files or processes")
@@ -488,7 +485,7 @@ def main():
     project = root / "Project" / "Diagnostics.tproject"
     environment = dict(os.environ, LOCALAPPDATA=str(root / "Profile"), TAJSENGINE_DERIVED_DATA=str(root / "DerivedData"))
     report = {"schema_version": 1, "status": "running", "exe": str(executable), "exe_sha256": digest(executable),
-              "backend": "hardware" if args.hardware else "warp", "adlx_requested": args.adlx,
+              "backend": "hardware", "adlx_requested": args.adlx,
               "performance_benchmark": False, "runs": []}
 
     def run(name, *arguments):
@@ -518,7 +515,7 @@ def main():
         before = json.loads(project.read_bytes())
         script = root / "workflow.tsv"
         script.write_text(workflow(fixture["id"], args.adlx, screenshot_acks), encoding="utf-8")
-        command = [str(executable), "--open", str(project), *([] if args.hardware else ["--warp"]), "--ui-script", str(script)]
+        command = [str(executable), "--open", str(project), "--ui-script", str(script)]
         events, images = run_editor(command, environment, root / "editor.log", screenshots, screenshot_acks, args.timeout, report)
         report.update(events=events, screenshots=images, command=command, script_sha256=digest(script))
         saved = json.loads(project.read_bytes())

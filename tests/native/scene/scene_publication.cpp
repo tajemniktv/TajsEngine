@@ -44,7 +44,7 @@ void check_roundtrip() {
     require(scene::allocate_entity_id(restored) > unused, "Reopening should retain the next available entity ID.");
 }
 
-void run(const std::filesystem::path& assets, bool validate) {
+void run(const std::filesystem::path& assets, graphics::ValidationMode validate) {
     constexpr unsigned width = 320;
     constexpr unsigned height = 180;
     scene::Camera      camera;
@@ -65,7 +65,7 @@ void run(const std::filesystem::path& assets, bool validate) {
     scene::set_material_slot(document, left, slot, left_material);
     scene::set_material_slot(document, right, slot, right_material);
 
-    graphics::Device   device(test::use_warp(), validate);
+    graphics::Device   device(validate);
     renderer::Renderer renderer(device, assets);
     renderer.resize(width, height);
     const auto initial = renderer.set_world(scene::extract_render_world(document, library), true);
@@ -114,6 +114,4 @@ void run(const std::filesystem::path& assets, bool validate) {
 
 TEST(ScenePublication, PreservesAuthoredIdentity) { check_roundtrip(); }
 
-TEST(ScenePublicationGpu, PublishesEditedWorld) {
-    run(tajs::test::shader_assets(), tajs::test::validation() == tajs::graphics::ValidationMode::Gpu);
-}
+TEST(ScenePublicationGpu, PublishesEditedWorld) { run(tajs::test::shader_assets(), tajs::test::validation()); }

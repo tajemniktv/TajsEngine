@@ -19,7 +19,7 @@ using PlayWindow = std::function<void(runtime::PlayPreview&, std::shared_ptr<ren
 enum class StartupStage { GraphicsDevice, EditorGraphics, OpeningProject, Ready };
 using StartupProgress = std::function<void(StartupStage)>;
 
-void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool warp, bool validation, bool ambient_occlusion,
+void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool validation, bool ambient_occlusion,
          std::filesystem::path const& ui_script, std::function<void()> launch_gallery, PlayWindow play_window,
          StartupProgress startup = {});
 } // namespace tajs::editor

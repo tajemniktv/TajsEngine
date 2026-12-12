@@ -389,8 +389,8 @@ void verify_lab_material_check(renderer::Renderer& viewer) {
     check_pixel(capture, 66, height / 2, {1.0f, 1.0f, 1.0f});
 }
 
-void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    graphics::Device   device(warp, validate);
+void run(const std::filesystem::path& assets, graphics::ValidationMode validate) {
+    graphics::Device   device(validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
 
@@ -471,7 +471,6 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 } // namespace
 
 TEST(RendererReferencePathGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
-    bool validate = tajs::test::validation() == graphics::ValidationMode::Gpu;
-    run(tajs::test::shader_assets(), warp, validate);
+    auto const validate = tajs::test::validation();
+    run(tajs::test::shader_assets(), validate);
 }

@@ -8,9 +8,7 @@
 #include <d3d12sdklayers.h>
 
 #include <algorithm>
-#include <array>
 #include <bit>
-#include <filesystem>
 #include <format>
 #include <stdexcept>
 
@@ -25,50 +23,7 @@ namespace tajs::graphics {
 namespace {
 using Microsoft::WRL::ComPtr;
 
-HMODULE load_packaged_warp() {
-#ifdef TAJS_WARP_VERSION
-    // Keep the DLL loaded for the process lifetime, including subsequent devices.
-    static auto const module = []() -> HMODULE {
-        std::array<wchar_t, 32768> executable{};
-        auto const                 length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (length == 0 || length >= executable.size()) {
-            core::log(core::LogLevel::Warning, "d3d12", "Cannot locate the packaged WARP runtime. Trying Windows WARP.");
-            return nullptr;
-        }
-        auto const path = std::filesystem::path(executable.data()).parent_path() / L"WARP" / L"d3d10warp.dll";
-        auto const dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!dll) {
-            core::log_format(core::LogLevel::Warning, "d3d12",
-                             "Cannot load packaged WARP " TAJS_WARP_VERSION " (Windows error {}). Trying Windows WARP.", GetLastError());
-        }
-        return dll;
-    }();
-    return module;
-#else
-    return nullptr;
-#endif
-}
-
-std::string_view identify_warp(HMODULE packaged) {
-    std::array<wchar_t, 32768> system{};
-    auto const                 length = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
-    if (length == 0 || length >= system.size()) {
-        return "unverified";
-    }
-    auto const path = std::filesystem::path(system.data()) / L"d3d10warp.dll";
-    if (GetModuleHandleW(path.c_str())) {
-        return packaged ? "unverified (both DLLs loaded)" : "Windows";
-    }
-#ifdef TAJS_WARP_VERSION
-    if (packaged) {
-        return "NuGet " TAJS_WARP_VERSION;
-    }
-#endif
-    return "unverified";
-}
-
-DeviceCapabilities read_capabilities(Device const& device) {
-    DeviceCapabilities result;
+D3D_SHADER_MODEL supported_shader_model(Device const& device) {
     // Older runtimes reject a newer enum value, rather than returning their maximum.
     for (auto const requested : {D3D_SHADER_MODEL_6_10, D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8}) {
         D3D12_FEATURE_DATA_SHADER_MODEL model{.HighestShaderModel = requested};
@@ -77,14 +32,14 @@ DeviceCapabilities read_capabilities(Device const& device) {
             continue;
         }
         check(status, "Query shader model");
-        result.shader_model = model.HighestShaderModel;
-        break;
+        return model.HighestShaderModel;
     }
-    if (result.shader_model < D3D_SHADER_MODEL_6_8) {
-        throw std::runtime_error(
-            std::format("TajsRenderer requires Shader Model 6.8; this adapter reports {}.{}. Update its graphics driver or use --warp.",
-                        static_cast<unsigned>(result.shader_model) >> 4U, static_cast<unsigned>(result.shader_model) & 15U));
-    }
+    return D3D_SHADER_MODEL_5_1;
+}
+
+DeviceCapabilities read_capabilities(Device const& device, D3D_SHADER_MODEL shader_model) {
+    DeviceCapabilities result;
+    result.shader_model = shader_model;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     check(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS, &options, d3d_uint<sizeof(options)>()), "Query resource binding tier");
     result.resource_binding = options.ResourceBindingTier;
@@ -158,11 +113,10 @@ void warm_validation_pipeline(ID3D12Device& device, ID3D12PipelineState& pipelin
     check(list->Close(), "Close validation command list");
 }
 
-Device::Device(bool const warp, bool const validation) : Device(warp, validation ? ValidationMode::Gpu : ValidationMode::Default) {}
+Device::Device(bool const validation) : Device(validation ? ValidationMode::Gpu : ValidationMode::Default) {}
 
-Device::Device(bool const warp, ValidationMode const validation) {
+Device::Device(ValidationMode const validation) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Device.Create", diagnostics::Category::Startup);
-    auto const packaged_warp = warp ? load_packaged_warp() : nullptr;
     diagnostics_status_.requested = graphics_diagnostics_options();
     bool const validate_gpu = validation == ValidationMode::Gpu || diagnostics_status_.requested.gpu_validation;
     bool const validate_api = validation != ValidationMode::Default || diagnostics_status_.requested.api_validation || validate_gpu;
@@ -192,30 +146,44 @@ Device::Device(bool const warp, ValidationMode const validation) {
     }
 
     check(CreateDXGIFactory2(0U, IID_PPV_ARGS(&factory_)), "Create DXGI factory");
-    ComPtr<IDXGIAdapter> warp_adapter;
-    if (warp) {
-        check(factory_->EnumWarpAdapter(IID_PPV_ARGS(&warp_adapter)), "Find WARP adapter");
+    D3D_SHADER_MODEL shader_model = D3D_SHADER_MODEL_5_1;
+    // Keep DXGI's default adapter order. Ignore software entries even on
+    // systems that expose a software adapter in the normal enumeration.
+    for (UINT index = 0;; ++index) {
+        ComPtr<IDXGIAdapter1> candidate;
+        auto const            status = factory_->EnumAdapters1(index, &candidate);
+        if (status == DXGI_ERROR_NOT_FOUND) {
+            throw std::runtime_error("TajsEngine requires a hardware adapter with Direct3D 12 and Shader Model 6.8.");
+        }
+        check(status, "Enumerate graphics adapters");
+        DXGI_ADAPTER_DESC1 desc{};
+        check(candidate->GetDesc1(&desc), "Query graphics adapter");
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0U) {
+            continue;
+        }
+        HRESULT const created = D3D12CreateDevice(candidate.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_));
+        if (created == DXGI_ERROR_UNSUPPORTED) {
+            continue;
+        }
+        check(created, "Create D3D12 device");
+        shader_model = supported_shader_model(*this);
+        if (shader_model < D3D_SHADER_MODEL_6_8) {
+            core::log_format(core::LogLevel::Info, "d3d12", "Skipping adapter {} with Shader Model {}.{} (requires 6.8)", index,
+                             static_cast<unsigned>(shader_model) >> 4U, static_cast<unsigned>(shader_model) & 15U);
+            device_.Reset();
+            continue;
+        }
+        check(candidate.As(&adapter_), "Query D3D12 adapter");
+        break;
     }
-    check(D3D12CreateDevice(warp_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
-          warp ? "Create WARP device" : "Create D3D12 device");
     check(initialize_resource_accounting(*device_.Get()), "Initialize GPU memory accounting");
-    if (warp) {
-        warp_runtime_ = identify_warp(packaged_warp);
-        core::log_format(core::LogLevel::Info, "d3d12", "WARP runtime: {}", warp_runtime_);
-    }
-    capabilities_ = read_capabilities(*this);
-    HRESULT const adapter_result =
-        warp ? warp_adapter.As(&adapter_) : factory_->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
-    if (FAILED(adapter_result)) {
-        core::log_format(core::LogLevel::Warning, "d3d12", "Adapter details unavailable (HRESULT 0x{:08X}).",
-                         static_cast<unsigned>(adapter_result));
-    }
+    capabilities_ = read_capabilities(*this, shader_model);
     if (validate_api) {
         check(device_.As(&info_), "Get D3D12 debug messages");
     }
 
     static_cast<void>(commands_.emplace(*device_.Get()));
-    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | debug layer {} | GPU validation {}", warp ? "WARP" : "Hardware",
+    core::log_format(core::LogLevel::Info, "d3d12", "Hardware device ready | debug layer {} | GPU validation {}",
                      debug_layer ? "on" : "off", validate_gpu ? "on" : "off");
     core::log_format(core::LogLevel::Info, "d3d12",
                      "Agility SDK {} | Shader Model {}.{} (compiled 6.8) | binding tier {} | waves {} ({}-{} lanes) | DXR {} | mesh {}",

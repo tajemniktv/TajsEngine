@@ -18,7 +18,7 @@ constexpr unsigned width = 96, height = 80;
 using tajs::test::require;
 
 void verify(std::filesystem::path const& shaders) {
-    graphics::Device                                      device(test::use_warp(), graphics::ValidationMode::Api);
+    graphics::Device                                      device(graphics::ValidationMode::Api);
     ui::D3D12Compositor                                   compositor(device, shaders);
     graphics::DescriptorHeap                              rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6);
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 6> targets;

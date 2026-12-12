@@ -58,7 +58,6 @@ python tools/tajs.py test --list --environment cpu
 python tools/tajs.py test --subsystem scene --environment cpu
 python tools/tajs.py validate --profile cpu
 python tools/tajs.py test --environment hardware
-python tools/tajs.py test --environment warp
 ```
 
 Renderer qualification, native storage captures and interactive editor
@@ -66,13 +65,8 @@ workflows use hardware. Run the hardware suite on a machine with a supported
 GPU and an interactive desktop. Use `--environment offscreen` for the
 hardware checks that can run without a desktop.
 
-The development CLI excludes WARP from ordinary runs, including the full
-profile. The optional WARP suite checks Shader Model 6.8, bounded texture
-descriptors and diagnostic recording ownership. The Windows validation
-workflow offers the same checks through its manual `warp_smoke` input.
-For individual diagnostics, use `--warp` with the application or
-`--test-warp` with a filtered native test. Hardware is the default.
-
+Rendering requires a hardware adapter with Direct3D 12 and Shader Model 6.8.
+CPU tests and native test discovery do not initialize the graphics device.
 
 Use `--filter` with a CTest name regex to narrow a failure. Check the labels and
 skip reason when a case needs graphics hardware or an interactive desktop.
@@ -102,15 +96,14 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 ```powershell
 & $exe --open .\tests\fixtures\rendering\Lab.tproject --list-entities
 & $exe --graphics-info
-& $exe --graphics-info --warp
 & $exe --ui-gallery
 ```
 
 - **Project data** — List entities before creating a graphics device. Open a specific
   `.tscene` to distinguish a startup selection problem from a Scene loading failure.
-- **Device or driver** — Compare the hardware and WARP capability reports. Add
-  `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
-  Graphics Tools if the debug layer is unavailable. WARP can be much slower.
+- **Device or driver** — Check the adapter and Shader Model with `--graphics-info`.
+  Add `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
+  Graphics Tools if the debug layer is unavailable.
   Run validation from the Development build tree, which includes the matching
   debug layer. For quick player checks use `TajsPlayer --open FILE.tproject --validate=api`.
   Plain `--validate` also enables GPU validation. The driver can spend minutes

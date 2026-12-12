@@ -105,9 +105,8 @@ void verify_reconstruction(renderer::Renderer& renderer) {
 } // namespace
 
 TEST(RendererPathReconstructionGpu, Contracts) {
-    bool               warp = tajs::test::use_warp();
     auto               validation = tajs::test::validation();
-    graphics::Device   device(warp, validation);
+    graphics::Device   device(validation);
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(41, 31);
     verify_reconstruction(renderer);
@@ -115,7 +114,7 @@ TEST(RendererPathReconstructionGpu, Contracts) {
 }
 
 TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer view(device, test::shader_assets());
     constexpr unsigned width = 151U, height = 113U;
     view.resize(width, height);

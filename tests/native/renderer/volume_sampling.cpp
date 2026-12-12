@@ -157,6 +157,6 @@ void run(Device& device, std::filesystem::path const& assets) {
 } // namespace
 
 TEST(RendererVolumeSamplingGpu, Contracts) {
-    Device device(tajs::test::use_warp(), tajs::test::validation());
+    Device device(tajs::test::validation());
     run(device, tajs::test::shader_assets());
 }

@@ -159,12 +159,12 @@ void verify(Device& device, std::filesystem::path const& shaders) {
 } // namespace
 
 TEST(GraphicsDescriptorPublicationGpu, CopiesAndVisibility) {
-    Device device(tajs::test::use_warp(), tajs::test::validation(ValidationMode::Gpu));
+    Device device(tajs::test::validation(ValidationMode::Gpu));
     verify(device, tajs::test::shader_assets());
 }
 
 TEST(GraphicsDescriptorPublicationHardware, Tier4Copies) {
-    Device device(false, tajs::test::validation(ValidationMode::Gpu));
+    Device device(tajs::test::validation(ValidationMode::Gpu));
     if (!device.capabilities().gpu_descriptor_copy)
         GTEST_SKIP() << "This adapter does not expose resource binding Tier 4 plus enhanced barriers.";
     verify(device, tajs::test::shader_assets());

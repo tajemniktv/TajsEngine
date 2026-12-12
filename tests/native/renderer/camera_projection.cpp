@@ -255,9 +255,8 @@ void history(graphics::Device& device) {
 } // namespace
 
 TEST(RendererCameraProjectionGpu, Contracts) {
-    bool             hardware = !tajs::test::use_warp();
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);
-    graphics::Device device(!hardware, validation);
+    graphics::Device device(validation);
     history(device);
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(width, height);

@@ -334,7 +334,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         // Keep GPU validation state local to each level, as in a standalone validation run.
         if (!graphics || options.validation) {
             renderer.reset();
-            graphics.emplace(options.warp, options.validation);
+            graphics.emplace(options.validation);
         }
         if (!renderer || renderer->descriptor_binding() != opened.render_settings.descriptor_binding ||
             renderer->ray_geometry_mode() != opened.render_settings.ray_geometry_mode ||

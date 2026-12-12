@@ -147,8 +147,7 @@ TEST(RendererFsrUpscalingGpu, Contracts) {
     if (!graphics::FsrApi::instance().available()) {
         GTEST_SKIP() << graphics::FsrApi::instance().error();
     }
-    bool             warp = tajs::test::use_warp();
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);
-    graphics::Device device(warp, validation);
+    graphics::Device device(validation);
     verify(device, tajs::test::shader_assets());
 }

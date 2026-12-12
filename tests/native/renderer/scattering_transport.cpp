@@ -232,7 +232,7 @@ void verify_volume(renderer::Renderer& viewer) {
 } // namespace
 
 TEST(RendererScatteringTransportGpu, Contracts) {
-    graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device   device(tajs::test::validation());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
     verify_surface_models(viewer);

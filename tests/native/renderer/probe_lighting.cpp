@@ -128,8 +128,8 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     check_full("A warm environment edit must match a fresh renderer.");
 }
 
-void run(std::filesystem::path const& assets, bool const warp, graphics::ValidationMode const validation) {
-    graphics::Device   device(warp, validation);
+void run(std::filesystem::path const& assets, graphics::ValidationMode const validation) {
+    graphics::Device   device(validation);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     auto world = fixture();
@@ -200,7 +200,6 @@ void run(std::filesystem::path const& assets, bool const warp, graphics::Validat
 } // namespace
 
 TEST(RendererProbeLightingGpu, Contracts) {
-    bool warp = tajs::test::use_warp();
     auto validation = tajs::test::validation();
-    run(tajs::test::shader_assets(), warp, validation);
+    run(tajs::test::shader_assets(), validation);
 }

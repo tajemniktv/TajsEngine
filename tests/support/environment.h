@@ -10,8 +10,6 @@ namespace tajs::test {
 
 struct RuntimeOptions {
     enum class Validation { Preset, Api, Gpu };
-
-    bool                  hardware = true;
     bool                  isolated = false;
     Validation            validation = Validation::Preset;
     std::filesystem::path artifacts;

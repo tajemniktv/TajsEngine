@@ -20,14 +20,13 @@
 
 namespace {
 using tajs::graphics::ValidationMode;
-constexpr std::string_view usage = "Usage: TajsPlayer --open PROJECT.tproject [--frames N] [--warp] [--validate[=api|gpu]]\n"
+constexpr std::string_view usage = "Usage: TajsPlayer --open PROJECT.tproject [--frames N] [--validate[=api|gpu]]\n"
                                    "  --validate=api  Check D3D12 API usage.\n"
                                    "  --validate      Also validate GPU access. First use can take minutes (same as --validate=gpu).\n";
 
 struct PlayerOptions {
     std::filesystem::path project;
     unsigned              frame_limit = 0;
-    bool                  warp = false;
     ValidationMode        validation = ValidationMode::Default;
 };
 
@@ -57,8 +56,6 @@ PlayerOptions parse_options(int const argc, wchar_t** argv) {
             options.project = argv[++i];
         } else if (arg == L"--frames" && options.frame_limit == 0 && i + 1 < argc) {
             options.frame_limit = parse_frame_limit(argv[++i]);
-        } else if (arg == L"--warp" && !options.warp) {
-            options.warp = true;
         } else if (arg == L"--validate=api" && options.validation == ValidationMode::Default) {
             options.validation = ValidationMode::Api;
         } else if ((arg == L"--validate" || arg == L"--validate=gpu") && options.validation == ValidationMode::Default) {
@@ -92,7 +89,7 @@ int wmain(int const argc, wchar_t** argv) {
         tajs::assets::initialize_derived_data_preferences();
         auto const                 opened = tajs::scene::open_scene(options.project);
         tajs::runtime::PlaySession session(opened.document, opened.assets, opened.render_settings);
-        tajs::graphics::Device     device(options.warp, options.validation);
+        tajs::graphics::Device     device(options.validation);
         auto const                 resources =
             std::make_shared<tajs::renderer::RenderResources>(device, std::make_shared<tajs::renderer::FramePipelineWorker>());
         tajs::runtime::PlayPreview preview(session);

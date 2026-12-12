@@ -180,7 +180,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
 } // namespace
 
 TEST(RendererAtmosphereViewGpu, MetricOpticalDepth) {
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer view(device, test::shader_assets());
     view.resize(21, 21);
     for (bool const path : {false, true}) {
@@ -192,7 +192,7 @@ TEST(RendererAtmosphereViewGpu, MetricOpticalDepth) {
 }
 
 TEST(RendererAtmosphereViewHardware, PrimaryProviderParity) {
-    graphics::Device   device(false, test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer view(device, test::shader_assets());
     view.resize(21U, 21U);
     check_primary_provider_parity(view, false, false);

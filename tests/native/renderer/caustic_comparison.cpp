@@ -121,9 +121,6 @@ double report(char const* name, std::array<Trial, trials> const& runs, Image con
 }
 
 TEST(RendererCausticComparisonGpu, ClosedSlab) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "The elapsed-time comparison requires hardware.";
-    }
     auto const world = slab_world();
     Image      target{};
     for (unsigned batch = 0; batch < target_batches; ++batch) {
@@ -139,7 +136,7 @@ TEST(RendererCausticComparisonGpu, ClosedSlab) {
         ASSERT_NEAR(value, exact, .03);
     }
     ASSERT_NEAR(target_mean, exact, .005);
-    graphics::Device   device(false, test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(side, side);
     renderer::FrameOptions frame;

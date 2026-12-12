@@ -251,7 +251,6 @@ def main():
                         help="Staged or installed TajsEngine.exe")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex" / "temp" / "benchmarks",
                         help="Parent directory for uniquely named runs")
-    parser.add_argument("--backend", choices=("hardware", "warp"), default="hardware")
     parser.add_argument("--validate", action="store_true", help="Enable D3D12 validation for correctness runs")
     parser.add_argument("--reference-level", type=Path,
                         default=ROOT / "tests" / "fixtures" / "rendering" / "Content" / "Levels" / "Cornell.tscene",
@@ -278,15 +277,13 @@ def main():
     scale = args.scale_scene.resolve() if args.scale_scene else None
     if scale and (not scale.is_file() or scale.suffix.lower() not in (".tscene", ".gltf", ".glb")):
         parser.error("--scale-scene must be an existing .tscene, .gltf, or .glb file.")
-    flags = ["--warp"] if args.backend == "warp" else []
-    if args.validate:
-        flags.append("--validate")
+    flags = ["--validate"] if args.validate else []
     args.out.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix=f"lab-{args.backend}-", dir=args.out.resolve()))
+    output = Path(tempfile.mkdtemp(prefix="lab-hardware-", dir=args.out.resolve()))
     build = build_fingerprint(exe, assets)
     scenes = {scene: sha256(scene) for scene in [cornell, scale] if scene is not None}
     report = {
-        "schema_version": 2, "utc": datetime.now(timezone.utc).isoformat(), "backend": args.backend,
+        "schema_version": 2, "utc": datetime.now(timezone.utc).isoformat(), "backend": "hardware",
         "d3d12_validation": args.validate, "executable": str(exe), **build,
         "timing_scope": "Fresh process per capture. GPU intervals are for the final frame and exclude initialization and readback.",
         "warmup_pairs": args.warmups if scale else 0, "measured_pairs": args.trials if scale else 0,

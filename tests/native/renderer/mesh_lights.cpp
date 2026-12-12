@@ -79,7 +79,7 @@ struct Estimate {
 
 TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibility) {
     using enum scene::DirectLightSampling;
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(48, 48);
     auto                   world = test::direct_light::two_banks();
@@ -130,7 +130,7 @@ TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibilit
 }
 
 TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
-    graphics::Device   device(test::use_warp(), test::validation());
+    graphics::Device   device(test::validation());
     renderer::Renderer viewer(device, test::shader_assets());
     viewer.resize(64, 64);
     scene::RenderWorldSnapshot world;

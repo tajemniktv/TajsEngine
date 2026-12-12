@@ -203,15 +203,12 @@ int write_graphics_info(Options const& options, int argc, wchar_t** argv) {
     auto const& capture = options.capture;
     for (int index = 1; index < argc; ++index) {
         std::wstring_view const flag(argv[index]);
-        if (flag != L"--graphics-info" && flag != L"--warp" && flag != L"--validate") {
-            throw std::invalid_argument("--graphics-info accepts only --warp and --validate.");
+        if (flag != L"--graphics-info" && flag != L"--validate") {
+            throw std::invalid_argument("--graphics-info accepts only --validate.");
         }
     }
-    tajs::graphics::Device device(capture.warp, capture.validation);
-    if (capture.warp) {
-        std::cout << "WARP runtime: " << device.warp_runtime() << '\n';
-    }
-    auto const& caps = device.capabilities();
+    tajs::graphics::Device device(capture.validation);
+    auto const&            caps = device.capabilities();
     std::cout << std::format("Agility SDK {}\nShader Model {}.{} (renderer target 6.8)\nResource binding tier {}\n"
                              "Wave operations: {} ({}-{} lanes)\nNative 16-bit arithmetic: {}\n"
                              "Enhanced barriers: {}\nDXR tier: {}\nMesh shader tier: {}\n",

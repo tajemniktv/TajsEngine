@@ -59,9 +59,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New isolated artifact directory")
-    adapter_options = parser.add_mutually_exclusive_group()
-    adapter_options.add_argument("--hardware", action="store_true", default=True, help="Use the default hardware adapter.")
-    adapter_options.add_argument("--warp", dest="hardware", action="store_false", help="Use WARP for diagnostics.")
     parser.add_argument("--timeout", type=float, default=160)
     args = parser.parse_args()
     args.exe = args.exe.resolve(strict=True)
@@ -73,7 +70,7 @@ def main():
     environment = dict(os.environ, LOCALAPPDATA=str(args.output / "Profile"),
                        TAJSENGINE_DERIVED_DATA=str(args.output / "DerivedData"))
     report = {"status": "running", "exe": str(args.exe), "exe_sha256": sha(args.exe),
-              "backend": "hardware" if args.hardware else "warp", "sessions": []}
+              "backend": "hardware", "sessions": []}
 
     def run(name, *arguments):
         log = args.output / f"{name}.log"
@@ -92,7 +89,7 @@ def main():
     def editor(name, steps):
         script = args.output / f"{name}.tsv"
         script.write_text("\n".join(steps) + "\n", encoding="utf-8")
-        log = run(name, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script)
+        log = run(name, "--open", project, "--ui-script", script)
         events = [json.loads(line) for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
                   if line.startswith('{"op":')]
         if not any(event["op"] == "complete" for event in events):

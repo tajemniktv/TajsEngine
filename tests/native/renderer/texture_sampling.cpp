@@ -248,13 +248,13 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
 } // namespace
 
 TEST(RendererTextureSamplingGpu, BoundedDescriptors) {
-    graphics::Device device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device device(tajs::test::validation());
     auto const       data = fixture();
     verify(device, tajs::test::shader_assets(), data, false);
 }
 
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
-    graphics::Device device(tajs::test::use_warp(), tajs::test::validation());
+    graphics::Device device(tajs::test::validation());
     if (!device.capabilities().direct_heap_indexing)
         GTEST_SKIP() << "This adapter does not expose direct heap indexing.";
     verify(device, tajs::test::shader_assets(), fixture(), true);

@@ -69,10 +69,7 @@ struct Measurement {
 };
 
 TEST(RendererDirectLightHardware, MatchedGpuBudget) {
-    if (test::use_warp()) {
-        GTEST_SKIP() << "The direct-light cost study needs a hardware adapter.";
-    }
-    graphics::Device device(false, test::validation());
+    graphics::Device device(test::validation());
     if (!device.timestamp_frequency()) {
         GTEST_SKIP() << "The direct-light cost study needs GPU timestamps.";
     }
