@@ -103,11 +103,50 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                                                   frame.gpu.calibration.gpu_frequency, frame.gpu.calibration.cpu_frequency,
                                                   frame.gpu.calibration.collection_begin_ns, frame.gpu.calibration.collection_end_ns)
                                     : L"Not recorded · GPU and CPU timelines are not overlaid");
+    auto const& uploads = frame.workload.uploads;
     row(rows, L"Submitted scene",
-        std::format(L"{} instances · {} meshes · {} lights", frame.workload.instances, frame.workload.meshes, frame.workload.lights));
-    row(rows, L"Scene uploads",
-        std::format(L"{} meshes · {} textures · {} instance bytes", frame.workload.mesh_uploads, frame.workload.texture_uploads,
-                    frame.workload.instance_upload_bytes));
+        std::format(L"{} instances · {} meshes · {} lights", frame.workload.instances, uploads.meshes_in_use, frame.workload.lights));
+    row(rows, L"Last scene upload",
+        std::format(L"{} meshes · {} textures · {} instance bytes", uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes));
+    if (uploads.ray_blas_pending || uploads.ray_atlas_meshes || renderer::frame_needs_ray_scene(frame.plan.requested)) {
+        auto const& options = frame.plan.effective;
+        auto const& build = options.ray_build;
+        heading(rows, L"Software rays", uploads.ray_blas_pending ? L"Waiting for complete geometry" : L"Last scene publication");
+        row(rows, L"Mesh BVHs",
+            std::format(L"{} · {} · {}", wide(scene::ray_build_labels.at(static_cast<unsigned>(build.build))),
+                        wide(scene::ray_traversal_labels.at(static_cast<unsigned>(build.traversal))),
+                        build.asynchronous ? L"Background" : L"Synchronous"));
+        row(rows, L"Triangle attributes",
+            build.split_triangles                            ? L"Separate buffers"
+            : frame.plan.requested.ray_build.split_triangles ? L"Interleaved · requires extended bindings"
+                                                             : L"Interleaved",
+            build.split_triangles != frame.plan.requested.ray_build.split_triangles);
+        auto const requested = frame.plan.requested.ray_geometry_mode;
+        auto const effective = options.ray_geometry_mode;
+        auto const label = wide(scene::ray_geometry_labels.at(static_cast<unsigned>(effective)));
+        row(rows, L"Animated geometry",
+            requested == effective
+                ? label
+                : std::format(L"{} requested · {} effective", wide(scene::ray_geometry_labels.at(static_cast<unsigned>(requested))), label),
+            requested != effective);
+        row(rows, L"Mesh updates",
+            std::format(L"{} built ({} background) · {} refit · {} pending", uploads.ray_blas_builds, uploads.ray_blas_background,
+                        uploads.ray_blas_refits, uploads.ray_blas_pending));
+        if (uploads.ray_atlas_meshes) {
+            auto const update = uploads.ray_tlas_quality_rebuilt ? L"Cost threshold reached"
+                                : uploads.ray_tlas_rebuilt       ? L"Rebuilt"
+                                : uploads.ray_tlas_refitted      ? L"Refit"
+                                                                 : L"Reused";
+            row(rows, L"Instance hierarchy",
+                std::format(L"{} · {}", wide(scene::ray_build_labels.at(static_cast<unsigned>(build.instance_build))), update));
+            row(rows, L"Bound atlas meshes",
+                std::format(L"{} selected layout · {} single leaf · {} binary fallback",
+                            uploads.ray_atlas_meshes - uploads.ray_atlas_single_leaves - uploads.ray_atlas_binary_fallbacks,
+                            uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks));
+            row(rows, L"Atlas data",
+                std::format(L"{} nodes · {} triangles", bytes(uploads.ray_atlas_node_bytes), bytes(uploads.ray_atlas_triangle_bytes)));
+        }
+    }
 }
 void overview(Readouts& rows, DiagnosticsView const& state) {
     auto const* snapshot = state.snapshot();

@@ -211,9 +211,10 @@ int wmain(int argc, wchar_t** argv) {
             std::string expected;
             counters.begin();
             for (unsigned pass = 0; pass < passes; ++pass) {
-                tajs::renderer::Renderer renderer(*device, options.assets, {}, opened.render_settings.descriptor_binding);
+                tajs::renderer::Renderer renderer(*device, options.assets, {}, frame.descriptor_binding,
+                                                  tajs::renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
                 renderer.resize(options.width, options.height);
-                renderer.set_world(world, true);
+                auto const uploads = renderer.set_world(world, true);
                 renderer.prepare(camera, frame);
                 auto& list = device->begin();
                 counters.begin_sample(list, pass);
@@ -222,6 +223,24 @@ int wmain(int argc, wchar_t** argv) {
                 device->submit(true);
                 if (!renderer.frame_plan().available()) {
                     throw std::runtime_error("Selected path workload is unavailable");
+                }
+                auto const& effective = renderer.frame_plan().effective;
+                auto const& rays = effective.ray_build;
+                Json const  layout{{"mesh_builder", tajs::scene::ray_build_names.at(static_cast<unsigned>(rays.build))},
+                                   {"instance_builder", tajs::scene::ray_build_names.at(static_cast<unsigned>(rays.instance_build))},
+                                   {"traversal", tajs::scene::ray_traversal_names.at(static_cast<unsigned>(rays.traversal))},
+                                   {"split_ray_triangles", rays.split_triangles},
+                                   {"split_poses", effective.ray_geometry_mode == tajs::scene::RayGeometryMode::SplitDeformations},
+                                   {"async_software_blas", rays.asynchronous},
+                                   {"atlas_meshes", uploads.ray_atlas_meshes},
+                                   {"single_leaves", uploads.ray_atlas_single_leaves},
+                                   {"binary_fallbacks", uploads.ray_atlas_binary_fallbacks},
+                                   {"atlas_node_bytes", uploads.ray_atlas_node_bytes},
+                                   {"atlas_triangle_bytes", uploads.ray_atlas_triangle_bytes}};
+                if (pass == 0) {
+                    report["workload"]["effective_ray_layout"] = layout;
+                } else if (report.at("workload").at("effective_ray_layout") != layout) {
+                    throw std::runtime_error("Ray layouts differ between counter passes");
                 }
                 auto image = renderer.capture_linear(frame.output);
                 auto bytes = std::span(reinterpret_cast<std::uint8_t const*>(image.pixels.data()), image.pixels.size() * sizeof(float));

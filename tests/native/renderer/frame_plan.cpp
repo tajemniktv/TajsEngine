@@ -677,7 +677,7 @@ TEST(RendererFramePlan, EyeAdaptation) {
 TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoices) {
     using namespace tajs;
     auto settings = scene::decode_render_settings(
-        R"({"ray_build_method":"binned_sah","ray_traversal":"wide4","ray_geometry_mode":"split_deformations","async_software_blas":true})");
+        R"({"ray_build_method":"binned_sah","ray_traversal":"wide4","ray_geometry_mode":"split_deformations","async_software_blas":true,"ray_instance_builder":"morton","ray_instance_rebuild_percent":50})");
     EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
     auto inactive = [&](std::string_view key) { return !scene::render_setting_inactive_reason(settings, key).empty(); };
     EXPECT_TRUE(inactive("ray_build_method"));
@@ -712,6 +712,8 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
                         EXPECT_EQ(plan.effective.ray_geometry_mode, scene::RayGeometryMode::Refit);
                         EXPECT_EQ(plan.effective.ray_build.asynchronous, frame_allows_background_rays(frame));
                         EXPECT_EQ(plan.effective.ray_build.build, scene::RayBuildMethod::BinnedSah);
+                        EXPECT_EQ(plan.effective.ray_build.instance_build, scene::RayBuildMethod::Morton);
+                        EXPECT_EQ(plan.effective.ray_build.instance_rebuild_ratio(), 1.5F);
                         EXPECT_EQ(plan.effective.ray_build.traversal, scene::RayTraversalMethod::Wide4);
                         if (pending) {
                             EXPECT_TRUE(plan.available());
@@ -730,6 +732,49 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
             }
         }
     }
+}
+
+TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
+    using namespace tajs;
+    scene::RenderSettings settings;
+    settings.reflections_enabled = true;
+    settings.reflection_method = scene::ReflectionMethod::RayTraced;
+    settings.descriptor_binding = scene::DescriptorBinding::Bounded;
+    settings.split_ray_triangles = true;
+    settings.async_software_blas = true;
+    settings.terrain_cell_proxies = true;
+    EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "split_ray_triangles").empty());
+    FrameAvailability limits{.ray_scene = RaySceneStatus::Unavailable, .has_instances = true, .ray_build_pending = true};
+    auto              plan = make_frame_plan(frame_options(settings), limits);
+    verify_dependencies(plan);
+    ASSERT_TRUE(plan.available());
+    EXPECT_TRUE(plan.requested.ray_build.split_triangles);
+    EXPECT_FALSE(plan.effective.ray_build.split_triangles);
+    EXPECT_TRUE(plan.requested.screen_reflections);
+    EXPECT_FALSE(plan.effective.screen_reflections);
+    EXPECT_EQ(plan.reflections.fallback, FrameFallback::RayBuildPending);
+    EXPECT_FALSE(plan.composite_reflections);
+
+    settings.reflection_method = scene::ReflectionMethod::ScreenSpaceWithRayFallback;
+    plan = make_frame_plan(frame_options(settings), limits);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.effective.screen_reflections);
+    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    settings.descriptor_binding = scene::DescriptorBinding::Automatic;
+    settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    settings.lighting_transport = scene::LightingTransport::Path;
+    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "split_ray_triangles").empty());
+    limits.ray_scene = RaySceneStatus::Populated;
+    limits.ray_build_pending = false;
+    limits.ray_build = settings.ray_build();
+    plan = make_frame_plan(frame_options(settings), limits);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.requested.terrain_cell_proxies);
+    EXPECT_FALSE(plan.effective.terrain_cell_proxies);
+    EXPECT_TRUE(plan.requested.gpu_frustum_culling);
+    EXPECT_FALSE(plan.effective.gpu_frustum_culling);
+    EXPECT_TRUE(plan.effective.ray_build.split_triangles);
+    EXPECT_FALSE(plan.effective.ray_build.asynchronous);
 }
 
 TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {

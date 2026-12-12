@@ -139,6 +139,15 @@ For a path-traced reference specify `--path-samples` and optionally `--path-boun
 That mode selects its own technique and output. Use `--linear` for comparisons before
 display exposure. Keep the report with the output so the workload can be identified.
 
+Use `--open FILE.tproject --list-render-settings` to see authored values,
+defaults, changes and project-level reasons a setting is inactive. Use
+`--list-setting-schema` for valid keys, units and choices. The capture report
+records requested and effective options for the actual view and adapter.
+For BVH experiments check the bound atlas mesh counts, binary fallbacks and
+node bytes under `uploads`. A shared atlas can include other views' meshes.
+Offline capture waits for complete ray geometry, so it cannot measure
+interactive background build latency.
+
 ```powershell
 python tools/tajs.py benchmark lab --exe $exe --reference-level $level --out .codex/temp/docs-bench
 ```

@@ -119,6 +119,7 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
                   {"wave_culling", frame.wave_culling},
                   {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
+                  {"terrain_cell_proxies", frame.terrain_cell_proxies},
                   {"mesh_cluster_culling", frame.mesh_cluster_culling},
                   {"mesh_page_budget_kib", frame.mesh_page_budget_kib},
                   {"visibility_buffer", frame.visibility_buffer},
@@ -147,6 +148,9 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"descriptor_binding", static_cast<unsigned>(frame.descriptor_binding)},
                   {"ray_geometry_mode", static_cast<unsigned>(frame.ray_geometry_mode)},
                   {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.build))},
+                  {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.instance_build))},
+                  {"ray_instance_rebuild_percent", frame.ray_build.instance_rebuild_percent},
+                  {"split_ray_triangles", frame.ray_build.split_triangles},
                   {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(frame.ray_build.traversal))},
                   {"async_software_blas", frame.ray_build.asynchronous}};
     return settings.dump();

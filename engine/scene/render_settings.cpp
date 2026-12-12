@@ -35,14 +35,11 @@ template <class T> Choices choices() {
         return {names, labels};
     } else if constexpr (std::is_same_v<T, RayGeometryMode>) {
         static constexpr std::array names{"rebuild"sv, "refit"sv, "split_deformations"sv};
-        static constexpr std::array labels{"Rebuild"sv, "Refit"sv, "Refit and split animated meshes"sv};
-        return {names, labels};
+        return {names, ray_geometry_labels};
     } else if constexpr (std::is_same_v<T, RayBuildMethod>) {
-        static constexpr std::array labels{"Median split"sv, "Binned SAH"sv, "Morton order"sv};
-        return {ray_build_names, labels};
+        return {ray_build_names, ray_build_labels};
     } else if constexpr (std::is_same_v<T, RayTraversalMethod>) {
-        static constexpr std::array labels{"Binary"sv, "Stackless"sv, "Wide (4 children)"sv};
-        return {ray_traversal_names, labels};
+        return {ray_traversal_names, ray_traversal_labels};
     } else if constexpr (std::is_same_v<T, LightingTransport>) {
         static constexpr std::array names{"composable"sv, "path"sv};
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
@@ -251,7 +248,7 @@ std::array const schema{
         Group::Implementation),
     field<&Settings::ray_traversal>(
         "ray_traversal", "Mesh BVH traversal",
-        "Binary visits the nearer child first. Stackless uses escape links. Wide tests up to four children per branch.",
+        "Binary visits nearer nodes first. Stackless uses escape links. Wide groups four children. Compressed groups eight with conservative bounds and binary fallback.",
         Group::Implementation),
     field<&Settings::async_software_blas>(
         "async_software_blas", "Build mesh BVHs in background",
@@ -260,6 +257,18 @@ std::array const schema{
     field<&Settings::ray_geometry_mode>(
         "ray_geometry_mode", "Animated ray geometry",
         "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers when extended descriptors are available.",
+        Group::Implementation),
+    field<&Settings::ray_instance_builder>(
+        "ray_instance_builder", "Instance BVH builder",
+        "Builds the top-level tree of mesh placements independently of each mesh's internal tree. Movement refits changed branches.",
+        Group::Implementation),
+    field<&Settings::ray_instance_rebuild_percent>(
+        "ray_instance_rebuild_percent", "Instance rebuild threshold",
+        "Rebuild after a refit raises the estimated traversal cost by this percentage over the last build. Zero keeps refitting.",
+        Group::Implementation, "%", core::SettingRange{0, 1000}),
+    field<&Settings::split_ray_triangles>(
+        "split_ray_triangles", "Separate ray triangle attributes",
+        "Keep intersection vertices and shading attributes in separate buffers. Requires extended bindings. Animated meshes in a separate atlas already use this layout.",
         Group::Implementation),
     field<&Settings::descriptor_binding>(
         "descriptor_binding", "Descriptor binding",
@@ -361,6 +370,8 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
+            if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
+                return "Select automatic descriptor binding.";
             break;
         case Group::Camera:
             break;

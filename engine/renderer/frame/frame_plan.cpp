@@ -187,6 +187,9 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.ray_ambient_occlusion = plan.occlusion.effective == Provider::RayTracedOcclusion;
     plan.effective.hybrid_reflections = plan.reflections.effective == Provider::HybridReflections;
     plan.effective.ray_reflections = plan.reflections.effective == Provider::RayTracedReflections;
+    if (requested.output == Output::Lighting) {
+        plan.effective.screen_reflections = plan.composite_reflections;
+    }
     plan.effective.diffuse_probes = needs.lighting && plan.uses_probes;
     plan.effective.screen_space_diffuse = plan.diffuse.effective == Provider::ScreenSpaceDiffuse;
 }
@@ -354,6 +357,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
+    plan.effective.terrain_cell_proxies = requested.terrain_cell_proxies && !plan.path_transport;
     plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && requested.reference_bounces >= 2U;
     plan.effective.spectral_absorption = plan.path_transport && requested.spectral_absorption;
     plan.effective.direct_light_sampling = plan.path_transport ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
@@ -431,6 +435,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
+    plan.effective.gpu_frustum_culling = culling;
     plan.effective.wave_culling =
         requested.wave_culling && availability.wave_operations && (culling || plan.effective.gpu_occlusion_culling);
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);

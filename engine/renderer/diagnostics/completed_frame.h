@@ -21,12 +21,9 @@ struct RenderDiagnosticContext {
 };
 
 struct RenderWorkload {
-    std::uint64_t instances = 0;
-    std::uint64_t lights = 0;
-    std::uint64_t meshes = 0;
-    std::uint64_t mesh_uploads = 0;
-    std::uint64_t texture_uploads = 0;
-    std::uint64_t instance_upload_bytes = 0;
+    std::uint64_t    instances = 0;
+    std::uint64_t    lights = 0;
+    SceneUploadStats uploads;
     // Recorded commands include indirect draws that may produce zero instances.
     std::uint64_t lighting_triangle_draws = 0;
     std::uint64_t lighting_line_draws = 0;

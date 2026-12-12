@@ -123,6 +123,7 @@ struct RayAccelerationUpdate {
     bool tlas_rebuilt = false;
     bool tlas_refitted = false;
     bool instances_changed = false;
+    bool quality_rebuilt = false;
 };
 
 struct RayQuery {
@@ -146,8 +147,11 @@ struct RayHit {
 class RayAcceleration {
 public:
     // The GPU path supplies the device atlas. Standalone CPU queries pack just the referenced meshes.
+    // A ratio of zero disables quality rebuilds. Otherwise compare normalized
+    // traversal cost to the last full TLAS build, with a threshold of at least one.
     RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {},
-                                        std::shared_ptr<PackedRayGeometry const> poses = {});
+                                        std::shared_ptr<PackedRayGeometry const> poses = {},
+                                        scene::RayBuildMethod tlas_method = scene::RayBuildMethod::Median, float rebuild_ratio = 0.F);
 
     [[nodiscard]] std::span<RayBvhNode const> blas_nodes(bool deformed = false) const {
         auto const& atlas = deformed ? poses_ : geometry_;
@@ -174,11 +178,20 @@ public:
 private:
     [[nodiscard]] std::optional<RayHit> trace(RayQuery const& ray, bool first_hit, HitFilter const* accept = nullptr) const;
 
+    struct TlasNodeInfo {
+        double        subtree_cost = 0.0;
+        std::uint32_t parent = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t refit_slot = 0;
+    };
+
     std::vector<RayInstanceInput>            sources_;
     std::shared_ptr<PackedRayGeometry const> geometry_;
     std::shared_ptr<PackedRayGeometry const> poses_;
     std::vector<RayBvhNode>                  tlas_nodes_;
     std::vector<RayGpuInstance>              instances_;
-    std::vector<std::uint32_t>               tlas_parents_, tlas_leaves_;
+    std::vector<TlasNodeInfo>                tlas_info_;
+    std::vector<std::uint32_t>               tlas_leaves_;
+    scene::RayBuildMethod                    tlas_method_ = scene::RayBuildMethod::Median;
+    double                                   tlas_build_cost_ = 0.0;
 };
 } // namespace tajs::renderer

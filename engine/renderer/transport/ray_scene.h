@@ -18,6 +18,7 @@ public:
     struct Publication {
         std::array<std::optional<unsigned>, 3>   counts;
         std::vector<std::byte>                   materials;
+        std::vector<RayGpuInstance>              remapped_instances;
         std::shared_ptr<RenderRayGeometry const> geometry;
         std::shared_ptr<RenderRayGeometry const> poses;
     };

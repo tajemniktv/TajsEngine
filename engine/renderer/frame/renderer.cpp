@@ -149,6 +149,9 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_build.build);
         mix(o.ray_build.traversal);
         mix(o.ray_build.asynchronous);
+        mix(o.ray_build.instance_build);
+        mix(o.ray_build.instance_rebuild_percent);
+        mix(o.ray_build.split_triangles);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
                                &plan.reconstruction}) {
@@ -666,7 +669,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
     auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                            : scene_.has_ray_geometry() ? RaySceneStatus::Populated
                                                        : RaySceneStatus::Empty;
-    auto       build = scene_.ray_build();
+    auto       build = scene_.effective_ray_build();
     build.asynchronous &= defer_rays_;
     return {.ray_scene = ray_scene,
             .has_instances = scene_.has_instances(),
@@ -1141,10 +1144,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     last_plan_ = plan;
     recorded->workload = {.instances = scene_.instance_count(),
                           .lights = scene_.light_count(),
-                          .meshes = scene_upload_stats_.meshes_in_use,
-                          .mesh_uploads = scene_upload_stats_.mesh_uploads,
-                          .texture_uploads = scene_upload_stats_.texture_uploads,
-                          .instance_upload_bytes = scene_upload_stats_.instance_bytes,
+                          .uploads = scene_upload_stats_,
                           .lighting_triangle_draws = lighting_draws_.geometry.triangles,
                           .lighting_line_draws = lighting_draws_.geometry.lines,
                           .lighting_point_draws = lighting_draws_.geometry.points,

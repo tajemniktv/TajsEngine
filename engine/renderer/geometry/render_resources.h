@@ -62,11 +62,16 @@ struct RenderEnvironment {
 enum class RayAtlasKind { Unified, Static, Deformed };
 
 struct RenderRayGeometry {
-    RayAtlasKind                             kind;
-    scene::RayTraversalMethod                traversal;
-    std::shared_ptr<PackedRayGeometry const> atlas;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   attributes;
+    RayAtlasKind              kind;
+    scene::RayTraversalMethod traversal;
+    unsigned                  single_leaves;
+    unsigned                  binary_fallbacks;
+    unsigned                  node_count;
+    // Keyed by the original CPU root. Empty for layouts retaining all offsets.
+    std::unordered_map<std::uint32_t, std::uint32_t> gpu_roots;
+    std::shared_ptr<PackedRayGeometry const>         atlas;
+    Microsoft::WRL::ComPtr<ID3D12Resource>           triangles, nodes;
+    Microsoft::WRL::ComPtr<ID3D12Resource>           attributes;
 };
 
 struct RenderVisibilityGeometry {

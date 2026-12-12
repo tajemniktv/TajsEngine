@@ -41,7 +41,7 @@ bool visit_leaf(RaySegment ray, RayBvhNode node, bool any_hit, inout Result resu
     const uint end = node.left_or_first + (node.right_or_count & ~leaf_flag);
     for (uint index = node.left_or_first; index < end; ++index)
     {
-        const RayTriangleVertices vertices = ray_vertices(index, false);
+        const RayTriangleVertices vertices = ray_vertices(index, 0u);
         float distance;
         float2 uv;
         bool front;
@@ -65,8 +65,8 @@ uint ordered_pair(RaySegment ray, RayBvhNode node, float maximum, out RayWork fi
 {
     first.node = node.left_or_first;
     second.node = node.right_or_count;
-    bool left = ray_intersects_bounds(ray, ray_blas_node(first.node, false), maximum, first.entry);
-    bool right = ray_intersects_bounds(ray, ray_blas_node(second.node, false), maximum, second.entry);
+    bool left = ray_intersects_bounds(ray, ray_blas_node(first.node, 0u), maximum, first.entry);
+    bool right = ray_intersects_bounds(ray, ray_blas_node(second.node, 0u), maximum, second.entry);
     if (right && (!left || second.entry < first.entry))
     {
         RayWork tmp = first;
@@ -84,7 +84,7 @@ bool walk_parents(RaySegment ray, uint root, bool any_hit, inout Result result)
     [loop] while (cursor != stop)
     {
         const uint parent = parents[cursor];
-        const RayBvhNode node = ray_blas_node(cursor, false);
+        const RayBvhNode node = ray_blas_node(cursor, 0u);
         ++result.visits;
         uint next = parent;
         if ((node.right_or_count & leaf_flag) != 0u)
@@ -125,7 +125,7 @@ void walk_short(RaySegment ray, RayWork root, bool any_hit, inout Result result)
         {
             continue;
         }
-        const RayBvhNode node = ray_blas_node(work.node, false);
+        const RayBvhNode node = ray_blas_node(work.node, 0u);
         ++result.visits;
         if ((node.right_or_count & leaf_flag) != 0u)
         {
@@ -159,14 +159,14 @@ void walk_short(RaySegment ray, RayWork root, bool any_hit, inout Result result)
 
 void expand_child(RaySegment ray, RayWork child, float maximum, inout uint pending, inout RayWork stack[32])
 {
-    const RayBvhNode node = ray_blas_node(child.node, false);
+    const RayBvhNode node = ray_blas_node(child.node, 0u);
     if ((node.right_or_count & leaf_flag) != 0u)
     {
         stack[pending++] = child;
     }
     else
     {
-        ray_queue_children(ray, node, ray_blas_node(node.left_or_first, false), ray_blas_node(node.right_or_count, false),
+        ray_queue_children(ray, node, ray_blas_node(node.left_or_first, 0u), ray_blas_node(node.right_or_count, 0u),
                 maximum, pending, stack);
     }
 }
@@ -183,7 +183,7 @@ void walk_stack(RaySegment ray, RayWork root, bool wide, bool any_hit, inout Res
         {
             continue;
         }
-        const RayBvhNode node = ray_blas_node(work.node, false);
+        const RayBvhNode node = ray_blas_node(work.node, 0u);
         ++result.visits;
         if ((node.right_or_count & leaf_flag) != 0u)
         {
@@ -203,7 +203,7 @@ void walk_stack(RaySegment ray, RayWork root, bool wide, bool any_hit, inout Res
             continue;
         }
         const uint base = pending;
-        ray_queue_children(ray, node, ray_blas_node(node.left_or_first, false), ray_blas_node(node.right_or_count, false),
+        ray_queue_children(ray, node, ray_blas_node(node.left_or_first, 0u), ray_blas_node(node.right_or_count, 0u),
                 result.distance, pending, stack);
         // Collapse two binary levels on demand without changing either atlas.
         if (wide && pending > base)
@@ -278,7 +278,7 @@ void ValidateRayTraversal(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIn
     result.distance = query.maximum;
     RayWork root;
     root.node = 0u;
-    if (ray_intersects_bounds(ray, ray_blas_node(0u, false), query.maximum, root.entry))
+    if (ray_intersects_bounds(ray, ray_blas_node(0u, 0u), query.maximum, root.entry))
     {
         if (id.y == short_stack)
         {

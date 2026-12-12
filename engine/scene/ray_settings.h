@@ -5,14 +5,25 @@
 
 namespace tajs::scene {
 enum class RayBuildMethod { Median, BinnedSah, Morton };
-enum class RayTraversalMethod { Binary, Stackless, Wide4 };
+enum class RayTraversalMethod { Binary, Stackless, Wide4, Compressed8 };
 inline constexpr std::array<std::string_view, 3> ray_build_names{"median", "binned_sah", "morton"};
-inline constexpr std::array<std::string_view, 3> ray_traversal_names{"binary", "stackless", "wide4"};
+inline constexpr std::array<std::string_view, 4> ray_traversal_names{"binary", "stackless", "wide4", "compressed8"};
+inline constexpr std::array<std::string_view, 3> ray_build_labels{"Median split", "Binned SAH", "Morton order"};
+inline constexpr std::array<std::string_view, 4> ray_traversal_labels{"Binary", "Stackless", "Wide (4 children)",
+                                                                      "Compressed (8 children)"};
+inline constexpr std::array<std::string_view, 3> ray_geometry_labels{"Rebuild", "Refit", "Refit and split animated meshes"};
 
 struct RayBuildSettings {
     RayBuildMethod     build = RayBuildMethod::Median;
     RayTraversalMethod traversal = RayTraversalMethod::Binary;
     bool               asynchronous = false;
+    RayBuildMethod     instance_build = RayBuildMethod::Median;
+    unsigned           instance_rebuild_percent = 0;
+    bool               split_triangles = false;
+
+    [[nodiscard]] float instance_rebuild_ratio() const {
+        return instance_rebuild_percent == 0 ? 0.F : 1.F + static_cast<float>(instance_rebuild_percent) * .01F;
+    }
 
     bool operator==(RayBuildSettings const&) const = default;
 };

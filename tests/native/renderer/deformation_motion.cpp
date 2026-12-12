@@ -122,12 +122,13 @@ void verify_shared_atlases(graphics::Device& device, std::filesystem::path const
 }
 
 void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, scene::RayGeometryMode mode,
-                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic) {
-    auto               resources = std::make_shared<renderer::RenderResources>(device);
-    constexpr auto     lifetime = renderer::RendererLifetime::WaitForIdle;
-    renderer::Renderer direct(device, shader_assets, resources, binding, lifetime, mode),
-        visibility(device, shader_assets, resources, binding, lifetime, mode),
-        software(device, shader_assets, resources, binding, lifetime, mode);
+                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic, bool split_attributes = false) {
+    auto                          resources = std::make_shared<renderer::RenderResources>(device);
+    constexpr auto                lifetime = renderer::RendererLifetime::WaitForIdle;
+    scene::RayBuildSettings const build{.split_triangles = split_attributes};
+    renderer::Renderer            direct(device, shader_assets, resources, binding, lifetime, mode, build),
+        visibility(device, shader_assets, resources, binding, lifetime, mode, build),
+        software(device, shader_assets, resources, binding, lifetime, mode, build);
     std::array                             views{&direct, &visibility, &software};
     std::array<renderer::FrameOptions, 3U> options{};
     for (auto& frame : options) {
@@ -135,6 +136,7 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         frame.ambient_occlusion = false;
         frame.gpu_frustum_culling = false;
         frame.ray_geometry_mode = mode;
+        frame.ray_build = build;
         frame.descriptor_binding = binding;
     }
     options[1].visibility_buffer = true;
@@ -177,6 +179,9 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         EXPECT_EQ(update.ray_deformed_triangles, split ? 2U : 0U);
         EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
+        EXPECT_EQ(views[i]->frame_plan().effective.ray_build.split_triangles,
+                  split_attributes && binding == scene::DescriptorBinding::Automatic &&
+                      device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2);
         EXPECT_EQ(views[i]->frame_plan().effective.ray_geometry_mode,
                   !split && mode == scene::RayGeometryMode::SplitDeformations ? scene::RayGeometryMode::Refit : mode);
         check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);
@@ -241,6 +246,8 @@ TEST(RendererDeformationMotionGpu, Contracts) {
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations);
     verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Automatic, true);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded, true);
     device.wait_idle();
     std::cout << "Raster, visibility and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
 }

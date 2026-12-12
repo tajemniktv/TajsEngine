@@ -70,6 +70,9 @@ struct RenderSettings {
     RayBuildMethod         ray_build_method = RayBuildMethod::Median;
     RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
     bool                   async_software_blas = false;
+    RayBuildMethod         ray_instance_builder = RayBuildMethod::Median;
+    unsigned               ray_instance_rebuild_percent = 0;
+    bool                   split_ray_triangles = false;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
     bool                   wave_culling = true;
@@ -119,7 +122,10 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
-    [[nodiscard]] RayBuildSettings ray_build() const { return {ray_build_method, ray_traversal, async_software_blas}; }
+    [[nodiscard]] RayBuildSettings ray_build() const {
+        return {ray_build_method,   ray_traversal, async_software_blas, ray_instance_builder, ray_instance_rebuild_percent,
+                split_ray_triangles};
+    }
 
     bool operator==(RenderSettings const&) const = default;
 };

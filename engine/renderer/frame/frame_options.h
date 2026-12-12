@@ -188,10 +188,17 @@ struct SceneUploadStats {
     bool        ray_tlas_rebuilt = false;
     bool        ray_blas_uploaded = false;
     bool        ray_tlas_refitted = false;
+    bool        ray_tlas_quality_rebuilt = false;
     unsigned    ray_blas_refits = 0;
     unsigned    ray_blas_builds = 0;
     unsigned    ray_blas_background = 0;
     unsigned    ray_blas_pending = 0;
+    // Bound atlases may also contain meshes shared with another view.
+    unsigned    ray_atlas_meshes = 0;
+    unsigned    ray_atlas_single_leaves = 0;
+    unsigned    ray_atlas_binary_fallbacks = 0;
+    std::size_t ray_atlas_node_bytes = 0;
+    std::size_t ray_atlas_triangle_bytes = 0;
     bool        ray_static_atlas_uploaded = false;
     bool        ray_deformed_atlas_uploaded = false;
     std::size_t ray_deformed_triangles = 0;

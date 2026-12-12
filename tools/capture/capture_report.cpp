@@ -180,6 +180,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"hybrid_shadow_distance_m\": {},\n"
         "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
+        "         \"ray_instance_builder\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
+        "         \"ray_instance_rebuild_percent\": {{\"requested\": {}, \"effective\": {}}},\n"
+        "         \"split_ray_triangles\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_traversal\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"async_software_blas\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"wave_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
@@ -201,6 +204,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.build)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.build)),
+        scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.instance_build)),
+        scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.instance_build)),
+        plan.requested.ray_build.instance_rebuild_percent, plan.effective.ray_build.instance_rebuild_percent,
+        plan.requested.ray_build.split_triangles, plan.effective.ray_build.split_triangles,
         scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
         scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)), plan.requested.ray_build.asynchronous,
         plan.effective.ray_build.asynchronous, plan.requested.wave_culling, plan.effective.wave_culling,
@@ -273,11 +280,18 @@ void write_scene(std::ostream& out, const SceneReport& report) {
     out << "      }}";
     out << std::format(",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
                        "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {},\n"
+                       "                 \"ray_tlas_quality_rebuilt\": {},\n"
                        "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
+                       "                 \"ray_blas_background\": {}, \"ray_blas_pending\": {}, \"ray_atlas_meshes\": {},\n"
+                       "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
+                       "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
                        "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
                        uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,
-                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted, uploads.ray_blas_builds, uploads.ray_blas_refits,
-                       uploads.ray_deformed_triangles, uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
+                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds,
+                       uploads.ray_blas_refits, uploads.ray_deformed_triangles, uploads.ray_blas_background, uploads.ray_blas_pending,
+                       uploads.ray_atlas_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks,
+                       uploads.ray_atlas_node_bytes, uploads.ray_atlas_triangle_bytes, uploads.ray_static_atlas_uploaded,
+                       uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format("     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"
                        "                         \"reusable_allocations\": {}, \"reuses\": {},\n"

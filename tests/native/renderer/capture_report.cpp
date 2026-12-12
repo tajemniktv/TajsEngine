@@ -117,7 +117,14 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     auto const serialized = tajs::document_json::Json::parse(std::ifstream(output / "capture.json"));
     EXPECT_EQ(serialized.at("schema_version"), 1);
     EXPECT_EQ(serialized.at("status"), "success");
-    auto const&   scene_report = serialized.at("scenes").at(0);
+    auto const& scene_report = serialized.at("scenes").at(0);
+    auto const& uploads = scene_report.at("uploads");
+    EXPECT_EQ(uploads.at("ray_blas_pending"), 0U);
+    EXPECT_EQ(uploads.at("ray_blas_background"), 0U);
+    EXPECT_EQ(uploads.at("ray_atlas_binary_fallbacks"), 0U);
+    EXPECT_EQ(uploads.at("ray_atlas_meshes"), report.scenes.at(0).uploads.ray_atlas_meshes);
+    EXPECT_EQ(uploads.at("ray_atlas_node_bytes"), report.scenes.at(0).uploads.ray_atlas_node_bytes);
+    EXPECT_EQ(uploads.at("ray_atlas_triangle_bytes"), report.scenes.at(0).uploads.ray_atlas_triangle_bytes);
     auto const&   memory = scene_report.at("gpu_committed_resources");
     auto const&   total = memory.at("total");
     auto const&   subsystems = memory.at("subsystems");
@@ -143,6 +150,9 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     }
     auto const& captured = scene_report.at("captures").at(0);
     EXPECT_EQ(captured.at("ray_build_method").at("effective"), "median");
+    EXPECT_EQ(captured.at("ray_instance_builder").at("effective"), "median");
+    EXPECT_EQ(captured.at("ray_instance_rebuild_percent").at("effective"), 0U);
+    EXPECT_EQ(captured.at("split_ray_triangles").at("effective"), false);
     EXPECT_EQ(captured.at("ray_traversal").at("effective"), "binary");
     EXPECT_EQ(captured.at("async_software_blas").at("requested"), false);
     EXPECT_EQ(captured.at("async_software_blas").at("effective"), false);

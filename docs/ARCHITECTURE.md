@@ -609,6 +609,36 @@ frustum and depth culling. Turning it off forces scalar compaction. A device
 without wave operations also uses the scalar path. The effective setting is
 false when neither pass runs.
 
+### Software ray geometry
+
+The renderer builds one mesh hierarchy (BLAS) per immutable source and builder.
+The top-level hierarchy (TLAS) indexes placements. Either builder can use a
+median split, 16-bin surface area heuristic or Morton order. Stable instance and
+source triangle IDs break equal-distance ties. The CPU keeps binary hierarchies
+for queries. GPU traversal can use the binary tree, stackless escape links,
+four-child groups or eight-child groups with conservative byte bounds.
+Wide uploads compact the node stream and remap placement roots. Triangle offsets
+stay fixed. A mesh that cannot be encoded conservatively in its original space
+keeps its binary tree. A single leaf needs no traversal.
+
+Rigid movement refits changed TLAS branches. A nonzero **Instance rebuild
+threshold** permits a fresh build when the estimated cost rises by the given
+percentage over the last full build. Animated mesh refits require matching
+topology and a valid previous pose. They rebuild after the refit limit or when
+estimated traversal cost more than doubles. Separate pose buffers keep rigid
+geometry resident across animation updates. The optional split triangle layout
+separates the 48-byte intersection record from 148 bytes of shading attributes.
+Bounded descriptors keep ordinary interleaved geometry and support refitting.
+
+Background builds are opt-in. Two workers per render resource pool consume
+immutable rigid mesh sources, bounded to 256 outstanding sources and 16 MiB of
+vertex and index data. A single larger source can run by itself. Interactive
+composable lighting can use fallback providers until all required meshes are
+ready. The render thread packs the current placements, publishes a complete
+scene and invalidates affected histories. Software primary visibility, path
+lighting and captures require complete geometry. Worker jobs own no GPU
+resources, editor documents or live instance transforms.
+
 ### Frame planning
 
 The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested output,

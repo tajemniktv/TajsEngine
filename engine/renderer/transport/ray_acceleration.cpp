@@ -19,6 +19,12 @@ constexpr unsigned blas_leaf_size = 4U;
 constexpr auto     no_node = std::numeric_limits<std::uint32_t>::max();
 constexpr auto     infinity = std::numeric_limits<float>::infinity();
 
+void validate_build_method(scene::RayBuildMethod method) {
+    if (method != scene::RayBuildMethod::Median && method != scene::RayBuildMethod::BinnedSah && method != scene::RayBuildMethod::Morton) {
+        throw std::invalid_argument("Unknown ray acceleration build method.");
+    }
+}
+
 std::uint32_t pack_normal(XMFLOAT3 const normal) {
     float const scale = std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
     if (!(scale > 0.0F) || !std::isfinite(scale)) {
@@ -476,9 +482,7 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> const vertices,
                                               std::span<std::uint32_t const> const      indices,
                                               std::span<XMFLOAT3 const> const previous_positions, scene::RayBuildMethod const method) {
-    if (method != scene::RayBuildMethod::Median && method != scene::RayBuildMethod::BinnedSah && method != scene::RayBuildMethod::Morton) {
-        throw std::invalid_argument("Unknown ray mesh build method.");
-    }
+    validate_build_method(method);
     if (indices.empty() || indices.size() % 3U != 0U) {
         throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
     }
@@ -589,7 +593,12 @@ PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> co
 
 RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput const>        inputs,
                                                      std::shared_ptr<PackedRayGeometry const> geometry,
-                                                     std::shared_ptr<PackedRayGeometry const> poses) {
+                                                     std::shared_ptr<PackedRayGeometry const> poses, scene::RayBuildMethod tlas_method,
+                                                     float rebuild_ratio) {
+    validate_build_method(tlas_method);
+    if (!std::isfinite(rebuild_ratio) || (rebuild_ratio != 0.F && rebuild_ratio < 1.F)) {
+        throw std::invalid_argument("A TLAS rebuild ratio must be zero or a finite value of at least one.");
+    }
     if (inputs.size() >= ray_bvh_leaf_flag / 2U) {
         throw std::length_error("The instance stream exceeds the ray acceleration index range.");
     }
@@ -633,7 +642,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     bool const refittable = !topology_changed || std::ranges::equal(inputs, sources_, [](auto const& next, auto const& prior) {
         return next.key == prior.key && (next.blas == prior.blas || (next.key && prior.blas && next.blas && next.blas->refit_count() != 0));
     });
-    if (refittable) {
+    bool       quality_rebuilt = false;
+    if (refittable && tlas_method == tlas_method_) {
         struct Change {
             std::size_t      instance;
             PreparedInstance prepared;
@@ -666,39 +676,69 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
                 instances_[index].casts_shadows = inputs[index].casts_shadows ? 1U : 0U;
             }
         };
-        if (changes.empty()) {
-            publish_instance_fields();
-            return {.blas_changed = geometry_changed, .instances_changed = geometry_changed || !shadow_changes.empty()};
-        }
-
-        enum class RefitState : std::uint8_t { Clean, Dirty };
-        std::vector<RefitState>    states(tlas_nodes_.size(), RefitState::Clean);
+        // Stage just the dirty paths. Validate the reverse mapping on lookup so
+        // old slots never require clearing, even if a rebuild or allocation fails.
+        struct PendingNode {
+            std::uint32_t index;
+            RayBvhNode    node;
+            double        subtree_cost;
+        };
+        std::vector<PendingNode>   pending;
         std::vector<std::uint32_t> parents;
+        auto const                 staged = [&](std::uint32_t index) {
+            auto const slot = tlas_info_[index].refit_slot;
+            return slot < pending.size() && pending[slot].index == index;
+        };
+        auto const latest = [&](std::uint32_t index) {
+            auto const& info = tlas_info_[index];
+            return staged(index) ? pending[info.refit_slot] : PendingNode{index, tlas_nodes_[index], info.subtree_cost};
+        };
+        auto const stage = [&](std::uint32_t index) -> PendingNode& {
+            tlas_info_[index].refit_slot = static_cast<std::uint32_t>(pending.size());
+            return pending.emplace_back(PendingNode{index, tlas_nodes_[index], 0.0});
+        };
         for (auto const& entry : changes) {
-            auto parent = tlas_parents_[tlas_leaves_[entry.instance]];
-            while (parent != no_node && states[parent] == RefitState::Clean) {
-                states[parent] = RefitState::Dirty;
+            auto const index = tlas_leaves_[entry.instance];
+            auto&      update = stage(index);
+            set_bounds(update.node, entry.prepared.bounds);
+            update.subtree_cost = node_cost(update.node);
+            auto parent = tlas_info_[index].parent;
+            while (parent != no_node && !staged(parent)) {
+                stage(parent);
                 parents.push_back(parent);
-                parent = tlas_parents_[parent];
+                parent = tlas_info_[parent].parent;
             }
         }
         std::ranges::sort(parents, std::greater{});
-        for (auto const& entry : changes) {
-            set_bounds(tlas_nodes_[tlas_leaves_[entry.instance]], entry.prepared.bounds);
-            instances_[entry.instance] = entry.prepared.record;
-            sources_[entry.instance] = inputs[entry.instance];
-        }
-        // The tree is in preorder, so a changed child always precedes its parent in this update.
+        // Children precede their parents in reverse preorder. Recomputing each
+        // sum from its two children avoids accumulating area deltas over time.
         for (auto const index : parents) {
-            auto&       node = tlas_nodes_[index];
-            auto const& left = tlas_nodes_[node.left_or_first];
-            auto const& right = tlas_nodes_[node.right_or_count];
-            Bounds      bounds{.low = left.minimum, .high = left.maximum};
-            bounds.extend(right.minimum, right.maximum);
-            set_bounds(node, bounds);
+            auto&      update = pending[tlas_info_[index].refit_slot];
+            auto const left = latest(update.node.left_or_first);
+            auto const right = latest(update.node.right_or_count);
+            Bounds     bounds{.low = left.node.minimum, .high = left.node.maximum};
+            bounds.extend(right.node.minimum, right.node.maximum);
+            set_bounds(update.node, bounds);
+            update.subtree_cost = node_cost(update.node) + left.subtree_cost + right.subtree_cost;
         }
-        publish_instance_fields();
-        return {.blas_changed = geometry_changed, .tlas_refitted = true, .instances_changed = true};
+        if (rebuild_ratio > 0.F && tlas_nodes_.size() > 1U) {
+            auto const root = latest(0U);
+            quality_rebuilt = normalized_cost(root.subtree_cost, root.node) > rebuild_ratio * tlas_build_cost_;
+        }
+        if (!quality_rebuilt) {
+            for (auto const& update : pending) {
+                tlas_nodes_[update.index] = update.node;
+                tlas_info_[update.index].subtree_cost = update.subtree_cost;
+            }
+            for (auto const& entry : changes) {
+                instances_[entry.instance] = entry.prepared.record;
+                sources_[entry.instance] = inputs[entry.instance];
+            }
+            publish_instance_fields();
+            return {.blas_changed = geometry_changed,
+                    .tlas_refitted = !changes.empty(),
+                    .instances_changed = geometry_changed || !changes.empty() || !shadow_changes.empty()};
+        }
     }
 
     std::vector<RayGpuInstance> next_instances(inputs.size());
@@ -711,16 +751,22 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         next_instances[index] = prepared.record;
         items.push_back({.bounds = prepared.bounds, .center = prepared.bounds.center(), .index = static_cast<std::uint32_t>(index)});
     }
-    auto                       tree = build_tree(items, 1U, scene::RayBuildMethod::Median);
-    std::vector                next_parents(tree.nodes.size(), no_node);
+    auto                       tree = build_tree(items, 1U, tlas_method);
+    std::vector<TlasNodeInfo>  next_info(tree.nodes.size());
     std::vector<std::uint32_t> next_leaves(inputs.size(), no_node);
-    for (std::uint32_t index = 0U; index < tree.nodes.size(); ++index) {
-        if (auto& node = tree.nodes[index]; leaf(node)) {
+    for (auto remaining = tree.nodes.size(); remaining != 0U; --remaining) {
+        auto const index = static_cast<std::uint32_t>(remaining - 1U);
+        auto&      node = tree.nodes[index];
+        auto&      info = next_info[index];
+        info.subtree_cost = node_cost(node);
+        if (leaf(node)) {
             node.left_or_first = tree.leaf_order[node.left_or_first];
             next_leaves[node.left_or_first] = index;
         } else {
-            next_parents[node.left_or_first] = index;
-            next_parents[node.right_or_count] = index;
+            auto& left = next_info[node.left_or_first];
+            auto& right = next_info[node.right_or_count];
+            left.parent = right.parent = index;
+            info.subtree_cost = info.subtree_cost + left.subtree_cost + right.subtree_cost;
         }
     }
     std::vector next_sources(inputs.begin(), inputs.end());
@@ -729,9 +775,11 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     sources_ = std::move(next_sources);
     instances_ = std::move(next_instances);
     tlas_nodes_ = std::move(tree.nodes);
-    tlas_parents_ = std::move(next_parents);
+    tlas_info_ = std::move(next_info);
     tlas_leaves_ = std::move(next_leaves);
-    return {.blas_changed = geometry_changed, .tlas_rebuilt = true, .instances_changed = true};
+    tlas_method_ = tlas_method;
+    tlas_build_cost_ = tlas_nodes_.empty() ? 0.0 : normalized_cost(tlas_info_.front().subtree_cost, tlas_nodes_.front());
+    return {.blas_changed = geometry_changed, .tlas_rebuilt = true, .instances_changed = true, .quality_rebuilt = quality_rebuilt};
 }
 
 bool RayQuery::may_intersect(XMFLOAT3 const minimum_corner, XMFLOAT3 const maximum_corner) const {

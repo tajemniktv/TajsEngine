@@ -353,7 +353,9 @@ void LevelViewport::camera_moved() {
 
 std::vector<std::uint8_t> LevelViewport::capture(SIZE extent, scene::Camera const& camera) {
     resize(extent);
-    renderer_->draw(camera, frame_);
+    auto capture = frame_;
+    capture.ray_build.asynchronous = false;
+    renderer_->draw(camera, capture);
     invalidate_overlay();
     return renderer_->capture();
 }

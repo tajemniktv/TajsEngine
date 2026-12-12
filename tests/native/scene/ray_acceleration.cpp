@@ -514,3 +514,100 @@ TEST(SceneRayAcceleration, RefitAcceptsUniformScaleButRejectsSevereOverlap) {
         check_tree(*rebuilt, count);
     }
 }
+
+TEST(SceneRayAcceleration, TlasBuilderSwitchRepartitionsOnlyInstances) {
+    auto const                       mesh = make_mesh(1);
+    auto const                       blas = build_ray_blas(mesh.vertices, mesh.indices);
+    std::array<RayInstanceInput, 13> inputs{};
+    // Keep an empty material row at the front. TLAS leaves must point to the
+    // original instance slots, independent of the order used for construction.
+    for (unsigned i = 0U; i < 12U; ++i) {
+        float const x = i == 11U ? 100.0F : 2.0F * static_cast<float>(i);
+        float const z = i % 4U == 0U ? 1.0F : 0.0F;
+        inputs[i + 1U] = {blas, store(XMMatrixTranslation(x, 0, z)), i + 1U};
+    }
+    RayAcceleration acceleration;
+    for (auto method : {RayBuildMethod::Median, RayBuildMethod::BinnedSah, RayBuildMethod::Morton, RayBuildMethod::Median}) {
+        SCOPED_TRACE(static_cast<int>(method));
+        auto const previous = acceleration.blas_nodes().data();
+        auto const update = acceleration.set_instances(inputs, {}, {}, method, 1.F);
+        EXPECT_TRUE(update.tlas_rebuilt);
+        EXPECT_FALSE(update.quality_rebuilt);
+        EXPECT_FALSE(update.tlas_refitted);
+        if (previous) {
+            EXPECT_FALSE(update.blas_changed);
+            EXPECT_EQ(acceleration.blas_nodes().data(), previous);
+        }
+        auto const nodes = acceleration.tlas_nodes();
+        ASSERT_EQ(nodes.size(), 23U);
+        // The last subtree of a preorder binary tree with n leaves has 2n-1
+        // nodes. SAH isolates the distant outlier, Morton the three elevated rows.
+        auto const right_count = (nodes.size() - nodes.front().right_or_count + 1U) / 2U;
+        EXPECT_EQ(right_count, method == RayBuildMethod::Median ? 6U : (method == RayBuildMethod::BinnedSah ? 1U : 3U));
+        for (unsigned row = 1U; row < inputs.size(); ++row) {
+            float const x = inputs[row].local_to_world._41 - 2.75F;
+            auto const  hit = acceleration.trace_nearest({{x, -.75F, -2}, {0, 0, 1}});
+            ASSERT_TRUE(hit);
+            EXPECT_EQ(hit->instance, row);
+        }
+        EXPECT_FALSE(acceleration.set_instances(inputs, {}, {}, method, 1.F).instances_changed);
+    }
+    EXPECT_THROW(acceleration.set_instances(inputs, {}, {}, RayBuildMethod::Morton, .5F), std::invalid_argument);
+    EXPECT_FALSE(acceleration.set_instances(inputs).instances_changed);
+}
+
+TEST(SceneRayAcceleration, SparseTlasQualityRebuildUsesLastFullBuild) {
+    auto const                       mesh = make_mesh(1);
+    auto const                       blas = build_ray_blas(mesh.vertices, mesh.indices);
+    std::array<RayInstanceInput, 64> strip{};
+    for (unsigned i = 0U; i < strip.size(); ++i) {
+        strip[i] = {blas, store(XMMatrixTranslation(4.F * static_cast<float>(i), 0, 0)), i + 1U};
+    }
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        RayAcceleration acceleration;
+        auto            inputs = strip;
+        auto const      publish = [&](float ratio) { return acceleration.set_instances(inputs, {}, {}, method, ratio); };
+        ASSERT_TRUE(publish(1.25F).tlas_rebuilt);
+        auto const* atlas = acceleration.blas_nodes().data();
+        // Alternate disjoint dirty paths. Reusing an old pending slot would
+        // combine stale bounds with the new leaf or skip one of its ancestors.
+        for (unsigned row : {1U, 48U, 12U, 55U, 1U}) {
+            inputs[row].local_to_world._41 += .25F;
+            auto const update = publish(1.25F);
+            EXPECT_TRUE(update.tlas_refitted);
+            EXPECT_FALSE(update.quality_rebuilt);
+            auto const hit = acceleration.trace_nearest({{inputs[row].local_to_world._41 - 2.75F, -.75F, -2}, {0, 0, 1}});
+            ASSERT_TRUE(hit);
+            EXPECT_EQ(hit->instance, row);
+        }
+        // Swap only two placements. Both old paths now span most of the strip.
+        std::swap(inputs[1].local_to_world, inputs[62].local_to_world);
+        auto const disabled = publish(0.F);
+        EXPECT_TRUE(disabled.tlas_refitted);
+        EXPECT_FALSE(disabled.tlas_rebuilt);
+        EXPECT_FALSE(disabled.quality_rebuilt);
+        EXPECT_FALSE(publish(0.F).instances_changed);
+        auto const enabled = publish(1.25F);
+        EXPECT_TRUE(enabled.tlas_rebuilt);
+        EXPECT_TRUE(enabled.quality_rebuilt);
+        EXPECT_FALSE(enabled.tlas_refitted);
+        EXPECT_FALSE(publish(1.F).instances_changed);
+        std::swap(inputs[1].local_to_world, inputs[62].local_to_world);
+        auto const direct = publish(1.25F);
+        EXPECT_TRUE(direct.tlas_rebuilt);
+        EXPECT_TRUE(direct.quality_rebuilt);
+        EXPECT_FALSE(direct.tlas_refitted);
+        EXPECT_FALSE(direct.blas_changed);
+        EXPECT_EQ(acceleration.blas_nodes().data(), atlas);
+        EXPECT_FALSE(publish(1.F).instances_changed);
+        for (unsigned row = 0U; row < inputs.size(); ++row) {
+            auto const hit = acceleration.trace_nearest({{inputs[row].local_to_world._41 - 2.75F, -.75F, -2}, {0, 0, 1}});
+            ASSERT_TRUE(hit);
+            EXPECT_EQ(hit->instance, row);
+        }
+        acceleration.set_instances({}, {}, {}, method, 1.F);
+        EXPECT_FALSE(acceleration.set_instances({}, {}, {}, method, 1.F).instances_changed);
+        EXPECT_TRUE(acceleration.tlas_nodes().empty());
+    }
+}
