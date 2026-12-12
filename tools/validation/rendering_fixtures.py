@@ -102,6 +102,19 @@ def check_camera(camera, camera_id, fixture):
         raise ValueError(f"Unexpected capture camera {camera}")
 
 
+def imported_scene(project, log):
+    ids = re.findall(r"^imported\t([0-9a-f-]+)\r?$", log.read_text(encoding="utf-8"), re.MULTILINE)
+    if len(ids) != 1:
+        raise ValueError("Expected exactly one imported Scene ID")
+    # Imports are grouped by source. Reopen the returned asset, independent
+    # of display names, folder layout and the project's startup Scene.
+    matches = [(path, scene) for path in (project.parent / "Content").rglob("*.tscene")
+               if (scene := json.loads(path.read_bytes()))["id"] == ids[0]]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one native Scene for {ids[0]}, found {len(matches)}")
+    return matches[0]
+
+
 def run_fixture(name, args):
     fixture = FIXTURES[name]
     source = SOURCES / f"{name}.pbrt"
@@ -109,7 +122,6 @@ def run_fixture(name, args):
     folder.mkdir()
     environment = dict(os.environ, LOCALAPPDATA=str(folder / "Profile"))
     project = folder / "Project" / "Fixture.tproject"
-    scene_path = project.parent / "Content" / "Scenes" / f"{name}.tscene"
     source_hash = digest(source)
     record = {"source": str(source), "source_sha256": source_hash, "steps": {}, "status": "failed"}
 
@@ -124,10 +136,10 @@ def run_fixture(name, args):
     try:
         run("initialize", "--project", project, "--init-project", name)
         imported = run("import", "--project", project, "--import-asset", source, "--managed-source")
-        scene = json.loads(scene_path.read_bytes())
+        scene_path, scene = imported_scene(project, imported)
         native_source = scene["source"]
-        if (scene["kind"] != "scene" or f"imported\t{scene['id']}" not in imported.read_text(encoding="utf-8").splitlines()
-                or native_source["importer"] != "pbrt" or digest(project.parent / native_source["path"]) != source_hash):
+        if (scene["kind"] != "scene" or native_source["importer"] != "pbrt"
+                or digest(project.parent / native_source["path"]) != source_hash):
             raise ValueError("Import did not produce the native Scene and a matching managed source")
         loaded = entities(run("reopen", "--open", scene_path, "--list-entities"))
         camera, = (row for row in loaded if "camera" in row["components"].split(","))
