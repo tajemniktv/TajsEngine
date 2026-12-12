@@ -82,6 +82,19 @@ the affected editor interaction as well as the renderer.
 See `python tools/tajs.py test --help` for selection options and `python tools/tajs.py --help`
 for sanitizer, coverage and cleanup commands.
 
+## Check a saved project
+
+Use **Play Scene** in the editor to test drafts. To check that the saved startup
+Scene runs without editor services, launch the development host from the build tree.
+
+```powershell
+.\cmake-build-clang-development\TajsPlayer.exe --open .\tests\fixtures\rendering\Lab.tproject
+```
+
+`TajsPlayer` reads the project and its assets directly. It shares the editor's
+Play controls and accepts `--frames N` for a bounded run. Installing the engine
+does not package a project for distribution.
+
 ## Diagnose a problem
 
 With `$exe` set to the Development executable above, isolate the failing layer.

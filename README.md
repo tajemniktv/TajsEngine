@@ -1,9 +1,9 @@
 # Taj's Engine
 
-TajsEngine is a personal Windows x64 engine and editor for real-time rendering experiments.
-Build a Scene, play it, inspect how the renderer produces an image, then capture the
-same Scene offscreen. The editor, standalone player and capture tools share one
-Direct3D 12 engine.
+TajsEngine is a personal Windows x64 game engine and editor built on Direct3D 12.
+Author a Scene in the editor, try unsaved changes with Play-in-Editor, then stop
+and keep editing. Inspect how the renderer produces an image or capture the same
+Scene offscreen.
 
 The engine is in active development with no public release planned. Native project,
 Scene and asset formats can change between revisions. Keep a backup of projects you care about.
@@ -75,16 +75,13 @@ active Scene in a separate window with its current unsaved edits, including edit
 to linked Scenes. Editing pauses until you press **Esc** or close the Play window.
 Stopping discards the runtime changes.
 
-To play the saved startup Scene independently of the editor, run
-
-```powershell
-.\cmake-build-clang-development\TajsPlayer.exe --open .\tests\fixtures\rendering\Lab.tproject
-```
-
-Both modes start at the Scene camera, or at the origin if there is no camera.
+Play starts at the Scene camera, or at the origin if there is no camera.
 Drag with the right mouse button to look around. Fly with **WASD**, move down
 and up with **Q/E**, and hold **Shift** to move faster. Free flight has no
 collision. Play uses project render settings with frame generation disabled.
+
+Developers can also [check a saved project outside the editor](docs/DEVELOPMENT.md#check-a-saved-project).
+Exporting a standalone game from the editor is not yet supported.
 
 ## Working on the engine
 

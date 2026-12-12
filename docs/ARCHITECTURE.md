@@ -292,14 +292,19 @@ selects cells, Assets supplies payloads, and Renderer chooses visible detail.
 
 ### Play and simulation
 
-The [standalone player](../application/player_main.cpp) loads the saved startup
-Scene and its dependency closure. The editor passes the active authored root,
-draft catalog and draft project settings to the same
+Play-in-Editor runs in the editor process. The editor passes the active authored
+root, draft catalog and draft project settings to an engine
 [PlaySession](../engine/runtime/play_session.h). A viewport's hidden entities,
 camera preview and source-edit projection stay in the editor. The editor pauses
 all workspace windows while the [Play window](../application/play_window.cpp)
-borrows its graphics device. The player creates its own device and links only
-the shared runtime host and engine.
+borrows its graphics device.
+
+The [development host](../application/player_main.cpp) checks the saved startup
+Scene without editor services. It creates its own graphics device and uses the
+same PlaySession and Play window. Keep simulation and input semantics in the
+engine so a game exported from the editor can use them too. Export will need to
+package the game's content and runtime dependencies. The development host
+currently requires a project path.
 
 Scene instantiation gives the root and every linked placement one shared World
 with a fresh identity. The session owns its animation and sky evaluation state.
