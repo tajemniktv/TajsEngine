@@ -22,6 +22,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/image_based_environment_math.cpp
     native/assets/material_parameters.cpp
     native/assets/material_graph.cpp
+    native/assets/mesh_detail.cpp
     native/assets/native_asset_database.cpp
     native/assets/native_store.cpp
     native/assets/obj_import.cpp

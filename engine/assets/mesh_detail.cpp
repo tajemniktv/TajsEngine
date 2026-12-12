@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace tajs::assets {
 namespace {
@@ -123,31 +124,89 @@ StaticMeshLods build_static_mesh_lods(std::shared_ptr<MeshAsset const> source) {
 }
 
 namespace {
-std::vector<MeshCluster> partition(std::shared_ptr<MeshAsset const> const& source, unsigned max_vertices, unsigned max_triangles,
-                                   std::vector<unsigned>& indices) {
-    auto const                   count = source->indices.size();
-    std::vector<meshopt_Meshlet> groups(meshopt_buildMeshletsBound(count, max_vertices, max_triangles));
-    std::vector<unsigned>        vertices(count);
-    std::vector<unsigned char>   corners(count);
-    groups.resize(meshopt_buildMeshlets(groups.data(), vertices.data(), corners.data(), source->indices.data(), count,
-                                        &source->vertices.front().position.x, source->vertices.size(), sizeof(MeshVertex), max_vertices,
-                                        max_triangles, 0.F));
+struct Triangle {
+    std::array<float, 3> center;
+    unsigned             first;
+};
+
+std::size_t spatial_split(std::span<Triangle> triangles) {
+    auto lo = triangles.front().center;
+    auto hi = lo;
+    for (auto const& triangle : triangles) {
+        for (unsigned i = 0; i < 3; ++i) {
+            lo[i] = std::min(lo[i], triangle.center[i]);
+            hi[i] = std::max(hi[i], triangle.center[i]);
+        }
+    }
+    // A midpoint split keeps regular tessellations aligned with cell boundaries.
+    // Use double for spans and sums even when the source spans the full float range.
+    auto       extent = [&](unsigned i) { return double(hi[i]) - lo[i]; };
+    auto const axis = std::ranges::max(std::array{0U, 1U, 2U}, {}, extent);
+    if (lo[axis] == hi[axis]) {
+        return triangles.size() / 2;
+    }
+    double const midpoint = (double(lo[axis]) + hi[axis]) * .5;
+    auto const   right = std::ranges::partition(triangles, [&](Triangle const& t) { return t.center[axis] < midpoint; });
+    auto const   left = triangles.size() - right.size();
+    if (std::min(left, right.size()) >= triangles.size() / 8) {
+        return left;
+    }
+    // Bound recursion depth even for exponentially spaced centers and isolated outliers.
+    std::ranges::sort(triangles, {}, [&](Triangle const& t) { return std::pair{t.center[axis], t.first}; });
+    return triangles.size() / 2;
+}
+
+std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices, unsigned max_triangles, std::vector<unsigned>& indices) {
+    std::vector<Triangle> triangles;
+    triangles.reserve(mesh.indices.size() / 3);
+    for (unsigned i = 0; i < mesh.indices.size(); i += 3) {
+        auto const& a = mesh.vertices[mesh.indices[i]].position;
+        auto const& b = mesh.vertices[mesh.indices[i + 1]].position;
+        auto const& c = mesh.vertices[mesh.indices[i + 2]].position;
+        auto        center = [](double x, double y, double z) { return static_cast<float>((x + y + z) / 3.); };
+        triangles.push_back({{center(a.x, b.x, c.x), center(a.y, b.y, c.y), center(a.z, b.z, c.z)}, i});
+    }
+
     std::vector<MeshCluster> result;
-    result.reserve(groups.size());
-    indices.reserve(count);
-    for (auto const& group : groups) {
-        auto const  first = static_cast<unsigned>(indices.size());
-        auto const& origin = source->vertices[vertices[group.vertex_offset]].position;
-        MeshCluster cluster{origin, origin, first, 3 * group.triangle_count, group.vertex_count};
-        for (unsigned i = 0; i < cluster.index_count; ++i) {
-            unsigned const index = vertices[group.vertex_offset + corners[group.triangle_offset + i]];
-            auto const&    p = source->vertices[index].position;
-            cluster.min = {std::min(cluster.min.x, p.x), std::min(cluster.min.y, p.y), std::min(cluster.min.z, p.z)};
-            cluster.max = {std::max(cluster.max.x, p.x), std::max(cluster.max.y, p.y), std::max(cluster.max.z, p.z)};
-            indices.push_back(index);
+    indices.reserve(mesh.indices.size());
+    // Count distinct source indices, including attribute seams. Each attempted
+    // group gets a fresh stamp, so even a high-valence fan needs no adjacency scan.
+    std::vector<unsigned> seen(mesh.vertices.size());
+    unsigned              stamp = 0;
+    auto                  emit = [&](std::span<Triangle const> group) {
+        ++stamp;
+        auto const& origin = mesh.vertices[mesh.indices[group.front().first]].position;
+        MeshCluster cluster{origin, origin, static_cast<unsigned>(indices.size()), static_cast<unsigned>(group.size() * 3), 0};
+        for (auto const& triangle : group) {
+            for (auto index : std::span(mesh.indices).subspan(triangle.first, 3)) {
+                if (seen[index] == stamp) {
+                    continue;
+                }
+                seen[index] = stamp;
+                if (++cluster.vertex_count > max_vertices) {
+                    return false;
+                }
+                auto const& p = mesh.vertices[index].position;
+                cluster.min = {std::min(cluster.min.x, p.x), std::min(cluster.min.y, p.y), std::min(cluster.min.z, p.z)};
+                cluster.max = {std::max(cluster.max.x, p.x), std::max(cluster.max.y, p.y), std::max(cluster.max.z, p.z)};
+            }
+        }
+        for (auto const& triangle : group) {
+            auto const corners = std::span(mesh.indices).subspan(triangle.first, 3);
+            indices.insert(indices.end(), corners.begin(), corners.end());
         }
         result.push_back(cluster);
-    }
+        return true;
+    };
+    auto split = [&](auto&& self, std::span<Triangle> group) -> void {
+        if (group.size() <= max_triangles && emit(group)) {
+            return;
+        }
+        auto const boundary = spatial_split(group);
+        self(self, group.first(boundary));
+        self(self, group.subspan(boundary));
+    };
+    split(split, triangles);
     return result;
 }
 } // namespace
@@ -158,7 +217,7 @@ ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source) {
         return {.mesh = std::move(source), .clusters = {}};
     }
     std::vector<unsigned> indices;
-    auto                  clusters = partition(source, 64U, 124U, indices);
+    auto                  clusters = partition(*source, 64U, 124U, indices);
     return {compact(*source, indices), std::move(clusters)};
 }
 
@@ -174,7 +233,7 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
         hierarchy.source = std::move(welded);
     }
     auto const&        mesh = *hierarchy.source;
-    auto const         groups = partition(hierarchy.source, 256U, 512U, hierarchy.fine_indices);
+    auto const         groups = partition(mesh, 256U, 512U, hierarchy.fine_indices);
     auto               locks = lock_seams(mesh);
     constexpr unsigned none = std::numeric_limits<unsigned>::max();
     // A vertex that belongs to multiple pages must never be contracted,

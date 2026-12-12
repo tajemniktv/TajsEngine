@@ -1,7 +1,6 @@
 # Pinned asset processing targets. Upstream copies and hashes: thirdparty/asset-codecs.lock.json.
 set(tajs_codec_root "${CMAKE_CURRENT_LIST_DIR}/../thirdparty")
 add_library(tajs_meshopt_decoder STATIC
-    "${tajs_codec_root}/meshoptimizer/src/clusterizer.cpp"
     "${tajs_codec_root}/meshoptimizer/src/indexcodec.cpp"
     "${tajs_codec_root}/meshoptimizer/src/simplifier.cpp"
     "${tajs_codec_root}/meshoptimizer/src/vertexcodec.cpp"

@@ -1,0 +1,118 @@
+#include "tests/support/environment.h"
+#include "engine/assets/mesh_pages.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <limits>
+#include <set>
+
+namespace {
+using namespace tajs::assets;
+
+using VertexBits = std::array<unsigned, 18>;
+using Face = std::array<VertexBits, 3>;
+
+// Compare the complete oriented triangle multiset across index compaction.
+std::vector<Face> faces(MeshAsset const& mesh, std::span<unsigned const> indices) {
+    std::vector<Face> result;
+    for (std::size_t i = 0; i < indices.size(); i += 3) {
+        Face face;
+        for (unsigned j = 0; j < 3; ++j) {
+            face[j] = std::bit_cast<VertexBits>(mesh.vertices.at(indices[i + j]));
+        }
+        result.push_back(face);
+    }
+    std::ranges::sort(result);
+    return result;
+}
+
+void check_range(MeshAsset const& mesh, std::span<unsigned const> indices, MeshCluster const& range, unsigned& next, unsigned max_vertices,
+                 unsigned max_triangles) {
+    ASSERT_EQ(range.first_index, next);
+    ASSERT_GT(range.index_count, 0U);
+    ASSERT_EQ(range.index_count % 3, 0U);
+    ASSERT_LE(range.index_count, 3 * max_triangles);
+    next += range.index_count;
+    ASSERT_LE(next, indices.size());
+    std::set<unsigned> vertices;
+    for (auto index : indices.subspan(range.first_index, range.index_count)) {
+        vertices.insert(index);
+        auto const& p = mesh.vertices.at(index).position;
+        EXPECT_TRUE(range.min.x <= p.x && p.x <= range.max.x);
+        EXPECT_TRUE(range.min.y <= p.y && p.y <= range.max.y);
+        EXPECT_TRUE(range.min.z <= p.z && p.z <= range.max.z);
+    }
+    EXPECT_EQ(range.vertex_count, vertices.size());
+    EXPECT_LE(range.vertex_count, max_vertices);
+}
+
+TEST(AssetsMeshDetail, CoincidentFanRetainsSeamsWindingAndDegenerateFaces) {
+    auto source = std::make_shared<MeshAsset>();
+    for (unsigned i = 0; i < 1026; ++i) {
+        source->vertices.push_back({.uv = {float(i), 0}});
+    }
+    for (unsigned i = 1; i <= 1024; ++i) {
+        source->indices.insert(source->indices.end(), {0, i, i + 1});
+    }
+    for (unsigned i = 0; i < 512; ++i) {
+        source->indices.insert(source->indices.end(), {0, 2, 1, 0, 0, 0});
+    }
+    // Two extreme outliers force the skewed split path and exercise wide centroid sums.
+    source->min.x = -std::numeric_limits<float>::max();
+    source->max.x = std::numeric_limits<float>::max();
+    source->vertices.push_back({.position = source->min});
+    source->vertices.push_back({.position = source->max});
+    source->indices.insert(source->indices.end(), {1026, 1026, 1026, 1027, 1027, 1027});
+    auto const first = build_mesh_clusters(source);
+    auto const second = build_mesh_clusters(source);
+    ASSERT_EQ(first.mesh->indices.size(), source->indices.size());
+    EXPECT_EQ(faces(*source, source->indices), faces(*first.mesh, first.mesh->indices));
+    EXPECT_EQ(first.mesh->indices, second.mesh->indices);
+    ASSERT_EQ(first.mesh->vertices.size(), second.mesh->vertices.size());
+    for (std::size_t i = 0; i < first.mesh->vertices.size(); ++i) {
+        EXPECT_EQ(std::bit_cast<VertexBits>(first.mesh->vertices[i]), std::bit_cast<VertexBits>(second.mesh->vertices[i]));
+    }
+    ASSERT_EQ(first.clusters.size(), second.clusters.size());
+    unsigned next = 0;
+    for (std::size_t i = 0; i < first.clusters.size(); ++i) {
+        auto const& range = first.clusters[i];
+        EXPECT_EQ(range.index_count, second.clusters[i].index_count);
+        check_range(*first.mesh, first.mesh->indices, range, next, 64, 124);
+    }
+    EXPECT_EQ(next, source->indices.size());
+}
+
+TEST(AssetsMeshDetail, InterleavedGridsStaySpatiallySeparateInClustersAndPages) {
+    auto source = std::make_shared<MeshAsset>();
+    source->max = {116, 16, 0};
+    for (unsigned y = 0; y <= 16; ++y) {
+        for (unsigned x = 0; x <= 16; ++x) {
+            for (unsigned offset : {0U, 100U}) {
+                auto const i = static_cast<unsigned>(source->vertices.size());
+                source->vertices.push_back({.position = {float(x + offset), float(y), 0}});
+                if (x != 0 && y != 0) {
+                    source->indices.insert(source->indices.end(), {i - 36, i - 34, i, i, i - 2, i - 36});
+                }
+            }
+        }
+    }
+    auto const clustered = build_mesh_clusters(source);
+    auto const pages = build_mesh_pages(source);
+    unsigned   next = 0;
+    for (auto const& range : clustered.clusters) {
+        check_range(*clustered.mesh, clustered.mesh->indices, range, next, 64, 124);
+        EXPECT_LE(range.max.x - range.min.x, 16.F);
+        EXPECT_LT(range.vertex_count, range.index_count);
+    }
+    EXPECT_EQ(next, source->indices.size());
+    next = 0;
+    for (auto const& page : pages.pages) {
+        check_range(*pages.source, pages.fine_indices, page.bounds, next, 256, 512);
+        EXPECT_LE(page.bounds.max.x - page.bounds.min.x, 16.F);
+    }
+    ASSERT_EQ(next, source->indices.size());
+    ASSERT_EQ(next, pages.fine_indices.size());
+    EXPECT_EQ(faces(*source, source->indices), faces(*pages.source, pages.fine_indices));
+}
+} // namespace
