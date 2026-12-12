@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 
 from pbrt_render_scenes import check_artifacts, entities
 from pbrt_scenes import catalog, digest, execute
@@ -102,6 +103,77 @@ def check_camera(camera, camera_id, fixture):
         raise ValueError(f"Unexpected capture camera {camera}")
 
 
+def penumbra_radiance(x, y):
+    """Direct radiance on the diffuse z=0 plane of reference/Penumbra.pbrt."""
+    # The parallel source at z=-4 contributes cos(theta)^2 / distance^2.
+    # This corner primitive has mixed derivative 16 / (16 + u² + v²)².
+    def corner(u, v):
+        a, b = math.hypot(4, u), math.hypot(4, v)
+        return .5 * (u / a * math.atan(v / a) + v / b * math.atan(u / b))
+
+    def rectangle(left, right, bottom, top):
+        if right <= left or top <= bottom:
+            return 0.
+        return (corner(right - x, top - y) - corner(left - x, top - y)
+                - corner(right - x, bottom - y) + corner(left - x, bottom - y))
+
+    # Project the halfway blocker onto the light: source = 2*blocker - receiver.
+    # Both blocker and emitter have zero reflectance, so there is no later bounce.
+    full = rectangle(-5, -4, -1.2, 1.2)
+    blocked = rectangle(max(-5, -5 - x), min(-4, -3 - x), max(-1.2, -1.6 - y), min(1.2, 1.6 - y))
+    return WHITE[0] * FIXTURES["Penumbra"]["emission"] * max(0., full - blocked) / math.pi
+
+
+def penumbra_comparison(capture):
+    fixture = FIXTURES["Penumbra"]
+    width, height = fixture["size"]
+    samples = capture["samples_per_pixel"]
+    frame, = json.loads(Path(capture["capture_report"]).read_bytes())["scenes"][0]["captures"]
+    if frame["mesh_light_sampling"] or frame["path_sequence"] != "pixel_sample_hash_v1":
+        raise ValueError("Penumbra noise bounds require cosine continuation and the pixel_sample_hash_v1 sequence")
+    # check_artifacts has already checked the PFM dimensions, scale, size and finiteness.
+    with Path(capture["linear"]).open("rb") as pfm:
+        for _ in range(3):
+            pfm.readline()
+        pixels = list(struct.iter_unpack("<fff", pfm.read()))
+
+    # PFM rows start at the bottom. The checked orthographic camera looks
+    # along +Z with +X right and +Y up. Leave 5 cm around each shadow edge.
+    eye_x, eye_y, _ = fixture["eye"]
+    dx, dy = (span / count for span, count in zip(fixture["window"], fixture["size"]))
+    rows = [(j, eye_y + (j + .5 - height / 2) * dy) for j in range(height)]
+    rows = [(j, y) for j, y in rows if abs(y) < .35]
+    regions = {}
+    hit = WHITE[0] * fixture["emission"]
+    for name, left, right in (("lit_left", -1.4, -1.05), ("penumbra_left", -.95, -.05),
+                              ("umbra", .05, .95), ("penumbra_right", 1.05, 1.95), ("lit_right", 2.05, 2.6)):
+        observed, reference = [], []
+        for i in range(width):
+            x = eye_x + (i + .5 - width / 2) * dx
+            if left < x < right:
+                for j, y in rows:
+                    observed.append(pixels[j * width + i])
+                    reference.append(penumbra_radiance(x, y))
+        count = len(reference)
+        expected = math.fsum(reference) / count
+        actual = [math.fsum(channel) / count for channel in zip(*observed)]
+        # A cosine sample returns either zero or albedo * Le. With the v1
+        # hash, swapping row and one-based sample repeats a seed, and all
+        # diagonal pairs in a column coincide. Allow perfect correlation
+        # within each group (R-1 transposes and one R-fold seed per row).
+        inflation = 1 + 2 * (len(rows) - 1) / samples
+        variance = math.fsum(value * (hit - value) for value in reference)
+        noise = math.sqrt(inflation * variance / samples) / count
+        # Five modeled standard errors plus a small absolute allowance for
+        # pixel-center quadrature and ray offsets. Umbra pixels have no noise.
+        tolerance = 1e-6 if name == "umbra" else 5 * noise + 1e-4
+        error = max(max(rgb) for rgb in observed) if name == "umbra" else max(abs(c - expected) for c in actual)
+        regions[name] = {"x_m": [left, right], "pixels": count, "reference_mean": expected, "actual_mean_rgb": actual,
+                         "modeled_standard_error": noise, "tolerance": tolerance, "error": error, "passed": error <= tolerance}
+    return {"quantity": "linear radiance", "absolute_y_max_m": .35, "samples_per_pixel": samples,
+            "metric": "max channel mean error, peak channel leakage in umbra", "regions": regions}
+
+
 def imported_scene(project, log):
     ids = re.findall(r"^imported\t([0-9a-f-]+)\r?$", log.read_text(encoding="utf-8"), re.MULTILINE)
     if len(ids) != 1:
@@ -162,6 +234,11 @@ def run_fixture(name, args):
             record["exact_linear_replay"] = first["linear_sha256"] == replay["linear_sha256"]
             if not record["exact_linear_replay"]:
                 raise ValueError("Path Reference PFM replay changed bytes")
+            if name == "Penumbra":
+                comparison = record["analytic_comparison"] = penumbra_comparison(first)
+                failed = [region for region, row in comparison["regions"].items() if not row["passed"]]
+                if failed:
+                    raise ValueError(f"Penumbra radiance outside analytic tolerance in {', '.join(failed)}")
         if digest(source) != source_hash or digest(scene_path) != record["native_scene"]["sha256"]:
             raise ValueError("Fixture input changed during validation")
         record["status"] = "passed"
