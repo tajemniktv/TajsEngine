@@ -1,0 +1,164 @@
+#include "engine/runtime/play_session.h"
+
+#include "engine/project/project_authoring_session.h"
+#include "engine/scene/scene_instances.h"
+#include "tests/support/environment.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace tajs::runtime {
+namespace {
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+
+std::map<fs::path, std::string> project_files(fs::path const& root) {
+    std::map<fs::path, std::string> files;
+    for (auto const& entry : fs::recursive_directory_iterator(root)) {
+        if (entry.is_regular_file()) {
+            std::ifstream input(entry.path(), std::ios::binary);
+            if (!input) {
+                throw std::runtime_error("Cannot read test project file " + entry.path().string());
+            }
+            files.emplace(entry.path().lexically_relative(root), std::string(std::istreambuf_iterator<char>(input), {}));
+        }
+    }
+    return files;
+}
+
+TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop) {
+    test::TestDirectory   directory;
+    auto const            project_path = directory.path() / L"Play.tproject";
+    assets::AssetDatabase catalog;
+    scene::SceneDocument  source;
+    scene::EntityRecord   sky{.name = "Sky", .id = scene::allocate_entity_id(source)};
+    sky.components.environment = scene::Environment{.texture = {},
+                                                    .sky_clock = scene::SkyClock{.minutes_per_second = 60.F, .playing = true},
+                                                    .source = scene::EnvironmentSource::ProceduralAtmosphere,
+                                                    .procedural_sky = {.width = 32, .height = 16, .multiple_scattering = false}};
+    source.active_environment = source.insert(std::move(sky));
+    scene::EntityRecord lamp{.name = "Lamp", .id = scene::allocate_entity_id(source)};
+    lamp.components.light = scene::LightComponent{};
+    auto const source_lamp = source.insert(std::move(lamp));
+    auto const source_sky = source.active_environment;
+    auto const source_id = catalog.create("Linked Scene", assets::SceneAsset{std::move(source)});
+
+    auto       root = scene::create_default_scene();
+    auto const camera = root.active_camera;
+    auto const placement = scene::place_scene_instance(root, catalog, source_id);
+    auto const projected = scene::resolve_scene_instances(root, catalog);
+    auto const sky_origin = std::ranges::find_if(projected.origins, [&](scene::SceneEntityOrigin const& origin) {
+        return origin.instance == placement && projected.graph.has<scene::Environment>(origin.entity);
+    });
+    auto const lamp_origin = std::ranges::find_if(projected.origins, [&](scene::SceneEntityOrigin const& origin) {
+        return origin.instance == placement && projected.graph.has<scene::LightComponent>(origin.entity);
+    });
+    ASSERT_NE(sky_origin, projected.origins.end());
+    ASSERT_NE(lamp_origin, projected.origins.end());
+    auto const linked_sky = sky_origin->entity;
+    auto const linked_lamp = lamp_origin->entity;
+    root.active_environment = linked_sky;
+    auto const root_id = catalog.create("Startup", assets::SceneAsset{std::move(root)});
+
+    scene::ProjectAuthoringSession authoring;
+    authoring.reset(scene::NativeProject::create(project_path, "Play", catalog, root_id));
+    ASSERT_EQ(authoring.open_scene(authoring.project()->startup_scene()), root_id);
+    auto const* source_entry = authoring.project()->asset_store().find(source_id);
+    ASSERT_NE(source_entry, nullptr);
+    ASSERT_EQ(authoring.open_scene(source_entry->path), source_id);
+    auto root_draft = *authoring.find_scene(root_id)->document;
+    root_draft.patch<scene::TransformComponent>(camera, [](auto& transform) { transform.position.x = 5.F; });
+    authoring.commit({.scene = root_id, .document = std::move(root_draft)});
+    auto source_draft = *authoring.find_scene(source_id)->document;
+    source_draft.patch<scene::Environment>(source_sky, [](auto& environment) { environment.sky_clock->hours = 8.F; });
+    source_draft.patch<scene::LightComponent>(source_lamp, [](auto& light) { light.properties.intensity = 240.F; });
+    authoring.commit({.scene = source_id, .document = std::move(source_draft)});
+
+    auto const authored_root = authoring.find_scene(root_id)->document;
+    auto const authored_source = authoring.find_scene(source_id)->document;
+    auto const draft_catalog = authoring.database();
+    auto const authored_clock = authored_source->get<scene::Environment>(source_sky).sky_clock.value();
+    auto const authored_camera = authored_root->handle(camera);
+    auto const authored_actions = authoring.unsaved_actions();
+    auto const saved_files = project_files(directory.path());
+    ASSERT_FALSE(saved_files.empty());
+    ASSERT_TRUE(authoring.dirty({scene::DocumentKind::Scene, root_id}));
+    ASSERT_TRUE(authoring.dirty({scene::DocumentKind::Scene, source_id}));
+
+    ecs::Entity previous_live_camera;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        {
+            PlaySession play(*authored_root, *draft_catalog, authoring.settings().values);
+            auto const& live = play.level();
+            auto const  live_camera = live.handle(camera);
+            auto const  live_sky = live.handle(linked_sky);
+            auto const  live_lamp = live.handle(linked_lamp);
+            ASSERT_TRUE(live_camera && live_sky && live_lamp);
+            EXPECT_EQ(live_camera.world, live_sky.world);
+            EXPECT_EQ(live_camera.world, live_lamp.world);
+            EXPECT_FALSE(live.registry().valid(authored_camera));
+            EXPECT_FALSE(live.registry().valid(previous_live_camera));
+            EXPECT_FALSE(authored_root->registry().valid(live_camera));
+            previous_live_camera = live_camera;
+            EXPECT_EQ(live.registry().count<scene::LinkedSceneInstance>(), 0U);
+            EXPECT_EQ(live.active_environment, linked_sky);
+            EXPECT_EQ(live.get<scene::Environment>(linked_sky).sky_clock, authored_clock);
+            EXPECT_FLOAT_EQ(play.world().camera.position.x, 5.F);
+            ASSERT_TRUE(play.world().environment.celestial);
+            EXPECT_FLOAT_EQ(play.world().environment.celestial->hours, authored_clock.hours);
+            auto const light = std::ranges::find(play.world().lights, linked_lamp, &scene::EvaluatedLight::entity);
+            ASSERT_NE(light, play.world().lights.end());
+            EXPECT_FLOAT_EQ(light->properties.intensity, 240.F);
+
+            play.input({.type = core::InputType::KeyDown, .key = 'W'});
+            play.advance(20ms);
+            EXPECT_GT(play.world().camera.position.z, 0.F);
+            EXPECT_FLOAT_EQ(live.get<scene::Environment>(linked_sky).sky_clock->hours, 8.02F);
+        }
+
+        EXPECT_EQ(authoring.database(), draft_catalog);
+        EXPECT_EQ(authoring.find_scene(root_id)->document, authored_root);
+        EXPECT_EQ(authoring.find_scene(source_id)->document, authored_source);
+        EXPECT_EQ(authored_source->get<scene::Environment>(source_sky).sky_clock, authored_clock);
+        EXPECT_FLOAT_EQ(authored_root->get<scene::TransformComponent>(camera).position.z, 0.F);
+        EXPECT_TRUE(authoring.dirty({scene::DocumentKind::Scene, root_id}));
+        EXPECT_TRUE(authoring.dirty({scene::DocumentKind::Scene, source_id}));
+        EXPECT_EQ(authoring.unsaved_actions(), authored_actions);
+        EXPECT_EQ(project_files(directory.path()), saved_files);
+    }
+
+    ASSERT_TRUE(authoring.can_undo());
+    authoring.restore(scene::HistoryDirection::Undo);
+    EXPECT_TRUE(authoring.dirty({scene::DocumentKind::Scene, root_id}));
+    EXPECT_FALSE(authoring.dirty({scene::DocumentKind::Scene, source_id}));
+    EXPECT_TRUE(authoring.can_redo());
+}
+
+TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene) {
+    scene::RenderSettings const settings{.camera_near_m = .25F, .camera_far_m = 120.F};
+    PlaySession                 play(scene::SceneDocument{}, assets::AssetDatabase{}, settings);
+    auto const                  revision = play.scene_revision();
+    auto const                  camera_revision = play.camera_revision();
+    EXPECT_EQ(play.world().camera_entity, 0U);
+    EXPECT_EQ(play.settings(), settings);
+    EXPECT_FLOAT_EQ(play.world().camera.near_distance_m, settings.camera_near_m);
+    EXPECT_FLOAT_EQ(play.world().camera.far_distance_m, settings.camera_far_m);
+
+    play.controls().set_bindings({.forward = std::uint32_t{'I'}});
+    play.input({.type = core::InputType::KeyDown, .key = 'I'});
+    play.advance(10ms);
+    EXPECT_FLOAT_EQ(play.world().camera.position.z, 0.F);
+    EXPECT_EQ(play.camera_revision(), camera_revision);
+    play.advance(10ms);
+    EXPECT_GT(play.world().camera.position.z, 0.F);
+    EXPECT_GT(play.camera_revision(), camera_revision);
+    EXPECT_EQ(play.scene_revision(), revision);
+}
+} // namespace
+} // namespace tajs::runtime

@@ -519,22 +519,14 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     environment.encoded =
         assets::procedural_sky_environment(*sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
 }
-
-bool needs_resolution(EntityWorld const& world) { return !world.scene_projection && world.registry().count<LinkedSceneInstance>() != 0; }
-}
+} // namespace
 
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
                                          SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
-    if (needs_resolution(authored)) {
-        resolved = authored;
-        auto linked = resolve_scene_instances(authored, database);
-        static_cast<EntityWorld&>(*resolved) = std::move(linked.graph);
-        resolved->foliage.insert(resolved->foliage.end(), linked.foliage.begin(), linked.foliage.end());
-        resolved->active_camera = authored.active_camera;
-        resolved->active_environment = authored.active_environment;
-        resolved->active_sun = authored.active_sun;
+    if (needs_scene_resolution(authored)) {
+        resolved = instantiate_scene(authored, database);
     }
     AnimationSystem local_animation;
     if ((resolved ? *resolved : authored).registry().count<AnimationPlayerComponent>() != 0U) {
@@ -582,7 +574,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
 RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Graph", tajs::diagnostics::Category::Scene);
     std::optional<EntityWorld> resolved;
-    if (needs_resolution(authored)) {
+    if (needs_scene_resolution(authored)) {
         resolved = resolve_scene_instances(authored, database).graph;
     }
     AnimationSystem local_animation;

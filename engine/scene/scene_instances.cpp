@@ -255,6 +255,25 @@ ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::Ass
     return Resolver(database).graph(graph);
 }
 
+bool needs_scene_resolution(EntityWorld const& world) {
+    return !world.scene_projection && world.registry().count<LinkedSceneInstance>() != 0;
+}
+
+SceneDocument instantiate_scene(SceneDocument const& root, assets::AssetDatabase const& database) {
+    if (!needs_scene_resolution(root)) {
+        return root;
+    }
+    auto          linked = resolve_scene_instances(root, database);
+    SceneDocument live(std::move(linked.graph));
+    live.active_camera = root.active_camera;
+    live.active_environment = root.active_environment;
+    live.active_sun = root.active_sun;
+    live.navigation = root.navigation;
+    live.foliage = root.foliage;
+    live.foliage.insert(live.foliage.end(), linked.foliage.begin(), linked.foliage.end());
+    return live;
+}
+
 SceneEntityOrigin const* scene_origin(ResolvedSceneGraph const& graph, EntityId entity) {
     auto const found = std::ranges::find(graph.origins, entity, &SceneEntityOrigin::entity);
     return found == graph.origins.end() ? nullptr : &*found;

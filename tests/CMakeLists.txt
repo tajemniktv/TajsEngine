@@ -51,6 +51,7 @@ add_library(tajs_native_tests OBJECT
     native/graphics/descriptor_publication.cpp
     native/graphics/graphics_runtime_diagnostics.cpp
     native/graphics/resource_lifetimes.cpp
+    native/input/actions.cpp
     native/renderer/atmosphere_view.cpp
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
@@ -85,6 +86,8 @@ add_library(tajs_native_tests OBJECT
     native/renderer/visibility_pipeline.cpp
     native/renderer/volume_sampling.cpp
     native/runtime/level_simulation.cpp
+    native/runtime/play_session.cpp
+    native/runtime/player_controls.cpp
     native/scene/animation.cpp
     native/scene/camera_environment.cpp
     native/scene/composition_instances.cpp

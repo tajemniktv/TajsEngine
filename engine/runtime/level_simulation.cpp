@@ -1,4 +1,5 @@
 #include "engine/runtime/level_simulation.h"
+#include "engine/scene/scene_instances.h"
 
 #include <algorithm>
 #include <limits>
@@ -15,7 +16,7 @@ LevelSimulation::LevelSimulation(scene::SceneDocument level, TickSchedule schedu
     if (std::ranges::any_of(systems_.fixed, empty_callback) || std::ranges::any_of(systems_.variable, empty_callback)) {
         throw std::invalid_argument("Runtime tick system callbacks cannot be empty.");
     }
-    if (!level_.scene_projection && level_.registry().count<scene::LinkedSceneInstance>() != 0) {
+    if (scene::needs_scene_resolution(level_)) {
         throw std::invalid_argument("Runtime needs a Level with linked entities already resolved.");
     }
 }

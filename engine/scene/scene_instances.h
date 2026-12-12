@@ -22,6 +22,9 @@ struct ResolvedSceneGraph {
 // Resolves source definitions and sparse overrides without modifying any authored document.
 // Source cycles, missing references and identity collisions are explicit errors.
 ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::AssetDatabase const& database);
+// Create one independent World, preserving Scene selectors and combining root and linked foliage.
+SceneDocument instantiate_scene(SceneDocument const& root, assets::AssetDatabase const& database);
+bool needs_scene_resolution(EntityWorld const& world);
 SceneEntityOrigin const* scene_origin(ResolvedSceneGraph const& graph, EntityId entity);
 EntityId scene_instance(EntityWorld const& authored, ResolvedSceneGraph const& resolved, EntityId entity);
 
