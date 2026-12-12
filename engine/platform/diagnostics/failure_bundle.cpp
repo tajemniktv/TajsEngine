@@ -3,9 +3,56 @@
 #include "engine/platform/diagnostics/process_metrics.h"
 
 #include <algorithm>
+#include <format>
+#include <span>
 
 namespace tajs::platform::diagnostics {
-bool write_failure_bundle(std::filesystem::path const& directory, std::string_view error) noexcept {
+namespace {
+using namespace tajs::diagnostics;
+
+std::string describe_scene(FrameSummary const& frame) {
+    auto result = std::format("frame {} | {}x{} | {}", frame.id, frame.width, frame.height, text_view(frame.label));
+    if (frame.sample_end > frame.sample_begin) {
+        result += std::format(" | samples [{}, {})", frame.sample_begin, frame.sample_end);
+    }
+    if (frame.gpu_status == Status::Valid) {
+        result += std::format(" | GPU {:.2f} ms", frame.gpu_elapsed_ms);
+    }
+    return result;
+}
+
+std::string recent_scene_error(std::span<FrameSummary const> frames) {
+    FrameSummary const* failed = nullptr;
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        auto const& frame = *it;
+        if (frame.kind != FrameKind::Scene || frame.generated || frame.reused_image) {
+            continue;
+        }
+        if (!failed) {
+            if (frame.status == Status::Error || frame.gpu_status == Status::Error) {
+                failed = &frame;
+            }
+            continue;
+        }
+
+        // Interleaved views, composition and no-progress redraws are not
+        // earlier samples of the same workload. Readback can also lag submission.
+        bool const valid_gpu =
+            frame.gpu_status == Status::Valid || frame.gpu_status == Status::NotRecorded || frame.gpu_status == Status::Unsupported;
+        if (frame.view_id != failed->view_id || frame.renderer_id != failed->renderer_id ||
+            frame.project_generation != failed->project_generation || frame.begin > failed->begin ||
+            text_view(frame.label) != text_view(failed->label) || frame.status != Status::Valid || !valid_gpu ||
+            (failed->sample_end > failed->sample_begin && frame.sample_end <= frame.sample_begin)) {
+            continue;
+        }
+        return std::format("Last scene error: {}\nPrevious valid scene: {}", describe_scene(*failed), describe_scene(frame));
+    }
+    return failed ? std::format("Last scene error: {}", describe_scene(*failed)) : std::string{};
+}
+} // namespace
+
+FailureBundle write_failure_bundle(std::filesystem::path const& directory, std::string_view error, bool include_scene_context) noexcept {
+    FailureBundle result;
     try {
         auto event = tajs::diagnostics::make_event(tajs::diagnostics::EventKind::Diagnostic, tajs::diagnostics::Category::Device,
                                                    "Application.Failure", error);
@@ -62,10 +109,17 @@ bool write_failure_bundle(std::filesystem::path const& directory, std::string_vi
         }
         for (auto const& value : data.frames)
             data.begin = std::min(data.begin, value.begin);
+        if (include_scene_context) {
+            result.scene_context = recent_scene_error(data.frames);
+            if (!result.scene_context.empty()) {
+                data.manifest.metadata["recent_scene_error"] = result.scene_context;
+            }
+        }
         tajs::diagnostics::export_session(data, directory);
-        return true;
+        result.session_file = directory / "session.json";
     } catch (...) {
-        return false;
+        // Preserve the original exception even if diagnostics could not be saved.
     }
+    return result;
 }
 } // namespace tajs::platform::diagnostics

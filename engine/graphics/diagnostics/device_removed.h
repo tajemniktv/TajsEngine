@@ -3,7 +3,24 @@
 #include <d3d12.h>
 #include "engine/graphics/diagnostics/options.h"
 
+#include <stdexcept>
+#include <string_view>
+
 namespace tajs::graphics {
+// Keep GetDeviceRemovedReason separate from any secondary DRED query failures.
+class DeviceRemovedError final : public std::runtime_error {
+public:
+    DeviceRemovedError(HRESULT reason, std::string_view operation, std::string_view details = {});
+    [[nodiscard]] HRESULT reason() const noexcept { return reason_; }
+    [[nodiscard]] std::string_view summary() const noexcept {
+        std::string_view const report(what());
+        return report.substr(0, report.find('\n'));
+    }
+
+private:
+    HRESULT reason_;
+};
+
 // Call before device creation. Absence of DRED is supported on older runtimes.
 void enable_device_removed_diagnostics();
 void enable_device_removed_diagnostics(DeviceDiagnosticsStatus& status);

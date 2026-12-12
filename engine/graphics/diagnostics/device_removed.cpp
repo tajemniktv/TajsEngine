@@ -2,9 +2,12 @@
 #include "engine/core/log.h"
 #include "engine/core/diagnostics/diagnostics.h"
 
+#include <dxgi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstring>
+#include <cwchar>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -14,18 +17,43 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr unsigned breadcrumb_history_capacity = 65'536U;
 
-std::string label(wchar_t const* wide, char const* narrow = nullptr) {
-    if (wide != nullptr && *wide != L'\0') {
-        constexpr UINT utf8_code_page = static_cast<UINT>(CP_UTF8);
-        if (int const bytes = WideCharToMultiByte(utf8_code_page, 0U, wide, -1, nullptr, 0, nullptr, nullptr); bytes > 0) {
-            std::string result(static_cast<std::size_t>(bytes), '\0');
-            if (WideCharToMultiByte(utf8_code_page, 0U, wide, -1, result.data(), bytes, nullptr, nullptr) == bytes) {
-                result.pop_back();
-                return result;
-            }
-        }
+std::string_view removal_reason(HRESULT reason) {
+    switch (reason) {
+        case DXGI_ERROR_DEVICE_HUNG:
+            return "DXGI_ERROR_DEVICE_HUNG";
+        case DXGI_ERROR_DEVICE_RESET:
+            return "DXGI_ERROR_DEVICE_RESET";
+        case DXGI_ERROR_DEVICE_REMOVED:
+            return "DXGI_ERROR_DEVICE_REMOVED";
+        case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+            return "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
+        case DXGI_ERROR_INVALID_CALL:
+            return "DXGI_ERROR_INVALID_CALL";
+        case E_OUTOFMEMORY:
+            return "E_OUTOFMEMORY";
+        default:
+            return "Unknown removal reason";
     }
-    return narrow != nullptr && *narrow != '\0' ? narrow : "unnamed";
+}
+
+std::string label(wchar_t const* wide, char const* narrow = nullptr) {
+    // Limit driver-supplied names before conversion. Invalid UTF-8 in a
+    // narrow name must not prevent the entire session from serializing.
+    constexpr int limit = 128;
+    wchar_t       converted[limit]{};
+    int           count = 0;
+    if (wide && *wide) {
+        count = static_cast<int>(wcsnlen_s(wide, limit));
+    } else if (narrow && *narrow) {
+        count = MultiByteToWideChar(CP_UTF8, 0, narrow, static_cast<int>(strnlen_s(narrow, limit)), converted, limit);
+        wide = converted;
+    }
+    if (!count) {
+        return "unnamed";
+    }
+    char       utf8[limit * 3]{};
+    auto const bytes = WideCharToMultiByte(CP_UTF8, 0, wide, count, utf8, sizeof(utf8), nullptr, nullptr);
+    return bytes ? std::string(utf8, static_cast<std::size_t>(bytes)) : "unnamed";
 }
 
 template <typename Node> void append_breadcrumbs(std::string& report, Node const* head) {
@@ -101,6 +129,11 @@ void append_details(std::string& report, HRESULT const breadcrumb_status, Breadc
 }
 } // namespace
 
+DeviceRemovedError::DeviceRemovedError(HRESULT reason, std::string_view operation, std::string_view details)
+    : std::runtime_error(std::format("{}: Graphics device removed. {} (HRESULT 0x{:08X}).{}", operation, removal_reason(reason),
+                                     static_cast<unsigned>(reason), details)),
+      reason_(reason) {}
+
 void enable_device_removed_diagnostics() {
     DeviceDiagnosticsStatus status{.requested = graphics_diagnostics_options()};
     enable_device_removed_diagnostics(status);
@@ -129,14 +162,14 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
     if (SUCCEEDED(reason)) {
         return;
     }
-    std::string report = std::format("{}: Graphics device removed (HRESULT 0x{:08X}).", operation, static_cast<unsigned>(reason));
+    std::string                              details;
     ComPtr<ID3D12DeviceRemovedExtendedData1> modern;
     if (SUCCEEDED(device.QueryInterface(IID_PPV_ARGS(&modern)))) {
         D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs{};
         D3D12_DRED_PAGE_FAULT_OUTPUT1       fault{};
         auto const                          breadcrumb_status = modern->GetAutoBreadcrumbsOutput1(&breadcrumbs);
         auto const                          fault_status = modern->GetPageFaultAllocationOutput1(&fault);
-        append_details(report, breadcrumb_status, breadcrumbs, fault_status, fault);
+        append_details(details, breadcrumb_status, breadcrumbs, fault_status, fault);
     } else {
         ComPtr<ID3D12DeviceRemovedExtendedData> basic;
         if (SUCCEEDED(device.QueryInterface(IID_PPV_ARGS(&basic)))) {
@@ -144,11 +177,13 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
             D3D12_DRED_PAGE_FAULT_OUTPUT       fault{};
             auto const                         breadcrumb_status = basic->GetAutoBreadcrumbsOutput(&breadcrumbs);
             auto const                         fault_status = basic->GetPageFaultAllocationOutput(&fault);
-            append_details(report, breadcrumb_status, breadcrumbs, fault_status, fault);
+            append_details(details, breadcrumb_status, breadcrumbs, fault_status, fault);
         } else {
-            report += "\nDevice Removed Extended Data is unavailable.";
+            details += "\nDevice Removed Extended Data is unavailable.";
         }
     }
+    DeviceRemovedError const error(reason, operation, details);
+    std::string_view const   report(error.what());
     core::log(core::LogLevel::Error, "gpu", report);
     // Keep every DRED line in the bounded diagnostic stream, including its
     // correlation ID, rather than truncating the entire report into one event.
@@ -156,7 +191,7 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
     for (std::size_t offset = 0; offset < report.size();) {
         auto const end = report.find('\n', offset);
         auto       event = diagnostics::make_event(diagnostics::EventKind::Diagnostic, diagnostics::Category::Device, "GPU.DeviceRemoved",
-                                                   std::string_view(report).substr(offset, end - offset));
+                                                   report.substr(offset, end - offset));
         event.related_id = failure_id;
         event.status = diagnostics::Status::Error;
         event.payload[0] = static_cast<std::uint32_t>(reason);
@@ -165,6 +200,6 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
             break;
         offset = end + 1;
     }
-    throw std::runtime_error(report);
+    throw error;
 }
 } // namespace tajs::graphics

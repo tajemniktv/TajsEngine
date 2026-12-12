@@ -9,6 +9,7 @@
 #include "editor/render_preferences.h"
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/core/log.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/window.h"
 #include "engine/platform/diagnostics/clock.h"
@@ -18,6 +19,7 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace tajs::application {
@@ -31,6 +33,15 @@ void open_application_log(bool const validation) noexcept {
     } catch (...) {
         // The editor and command line remain usable without a writable log.
     }
+}
+
+void show_failure(std::string const& message) {
+    auto const   count = MultiByteToWideChar(CP_UTF8, 0, message.c_str(), -1, nullptr, 0);
+    std::wstring text(static_cast<std::size_t>(count), L'\0');
+    if (!count || !MultiByteToWideChar(CP_UTF8, 0, message.c_str(), -1, text.data(), count)) {
+        text = L"TajsEngine could not display the error details.";
+    }
+    MessageBoxW(nullptr, text.c_str(), L"TajsEngine", MB_OK | MB_ICONERROR);
 }
 
 void hide_private_console() {
@@ -141,18 +152,31 @@ int run_application(int const argc, wchar_t** argv) {
         if (!logging_attempted) {
             open_application_log(false);
         }
-        core::log(core::LogLevel::Error, "host", error.what());
-        if (runtime_started && tajs::diagnostics::recorder().enabled()) {
+        auto const* removed = dynamic_cast<graphics::DeviceRemovedError const*>(&error);
+        // Full DRED output is already in the graphics log. Keep the dialog
+        // focused on the primary HRESULT and the last recorded scene work.
+        std::string message(removed ? removed->summary() : std::string_view(error.what()));
+        if (runtime_started && diagnostics::recorder().enabled()) {
             try {
-                auto const failure = tajs::editor::editor_preferences_path().parent_path() / L"failures" /
-                                     std::format(L"failure-{}-{}", GetCurrentProcessId(), tajs::diagnostics::next_id());
-                static_cast<void>(tajs::platform::diagnostics::write_failure_bundle(failure, error.what()));
+                auto const failure = editor::editor_preferences_path().parent_path() / L"failures" /
+                                     std::format(L"failure-{}-{}", GetCurrentProcessId(), diagnostics::next_id());
+                auto const bundle = platform::diagnostics::write_failure_bundle(failure, error.what(), removed != nullptr);
+                if (!bundle.scene_context.empty()) {
+                    message += "\n" + bundle.scene_context;
+                }
+                if (!bundle.session_file.empty()) {
+                    auto const path = bundle.session_file.u8string();
+                    message += "\nLocal report: ";
+                    message.append(reinterpret_cast<char const*>(path.data()), path.size());
+                }
             } catch (...) {
+                // A missing diagnostics directory must not hide the original error.
             }
         }
-        std::cerr << "TajsEngine: " << error.what() << '\n';
+        core::log(core::LogLevel::Error, "host", message);
+        std::cerr << "TajsEngine: " << message << '\n';
         if (interactive && !scripted) {
-            MessageBoxA(nullptr, error.what(), "TajsEngine", MB_OK | MB_ICONERROR);
+            show_failure(message);
         }
         return 1;
     }

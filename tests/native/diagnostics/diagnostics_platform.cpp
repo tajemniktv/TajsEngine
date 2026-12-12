@@ -1,11 +1,14 @@
 #include "tests/support/environment.h"
 #include "engine/core/diagnostics/session.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/platform/diagnostics/artifact_identity.h"
 #include "engine/platform/diagnostics/clock.h"
 #include "engine/platform/diagnostics/failure_bundle.h"
 #include "engine/platform/diagnostics/process_metrics.h"
 
 #include <windows.h>
+#include <dxgi.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -91,7 +94,9 @@ TEST(DiagnosticsPlatform, Contracts) {
     std::string error;
     for (unsigned i = 0; i < 1000; ++i)
         error += "\xc5\x82\xf0\x9f\x99\x82";
-    require(platform::diagnostics::write_failure_bundle(root / "failure", error), "Failure export must honor bounded capture settings");
+    auto const bundle = platform::diagnostics::write_failure_bundle(root / "failure", error);
+    EXPECT_EQ(bundle.session_file, root / "failure" / "session.json");
+    EXPECT_TRUE(bundle.scene_context.empty());
     bool rejected = false;
     try {
         static_cast<void>(diagnostics::read_session(root / "failure"));
@@ -108,4 +113,68 @@ TEST(DiagnosticsPlatform, Contracts) {
             "Failure snapshot statistics are point-in-time endpoints, not lifetime-as-interval deltas");
     std::filesystem::remove_all(root);
     std::cout << "Native diagnostics platform contracts passed; no GPU device created.\n";
+}
+
+TEST(DiagnosticsPlatform, DeviceRemovalRetainsMatchingSceneSamples) {
+    if (tajs::test::execute_in_fresh_process()) {
+        return;
+    }
+    using namespace tajs;
+    using namespace tajs::diagnostics;
+    test::TestDirectory                temp;
+    auto const                         destination = std::filesystem::path(temp.path()) / L"raport-\u0142";
+    graphics::DeviceRemovedError const error(DXGI_ERROR_DEVICE_HUNG, "Check graphics fence",
+                                             "\nDRED breadcrumb data unavailable (HRESULT 0x887A0004).");
+    EXPECT_EQ(error.reason(), DXGI_ERROR_DEVICE_HUNG);
+    EXPECT_NE(error.summary().find("DXGI_ERROR_DEVICE_HUNG (HRESULT 0x887A0006)"), std::string_view::npos);
+    EXPECT_EQ(error.summary().find("0x887A0004"), std::string_view::npos);
+    EXPECT_NE(std::string_view(error.what()).find("0x887A0004"), std::string_view::npos);
+    graphics::DeviceRemovedError const other(E_FAIL, "Begin graphics commands");
+    EXPECT_NE(other.summary().find("0x80004005"), std::string_view::npos);
+    EXPECT_EQ(other.summary().find("HUNG"), std::string_view::npos);
+
+    recorder().configure(Settings{});
+    FrameSummary frame{.id = 41,
+                       .view_id = 1,
+                       .renderer_id = 8,
+                       .begin = now(),
+                       .kind = FrameKind::Scene,
+                       .gpu_status = Status::Valid,
+                       .gpu_elapsed_ms = 3511.207,
+                       .width = 1180,
+                       .height = 604,
+                       .sample_begin = 1,
+                       .sample_end = 2};
+    std::ranges::copy(std::string_view("Scene.optical_media.instrumented"), frame.label.begin());
+    ASSERT_TRUE(record(frame));
+    frame.id = 42;
+    frame.view_id = 2;
+    ASSERT_TRUE(record(frame));
+    frame.id = 43;
+    frame.view_id = 1;
+    frame.sample_begin = 2;
+    frame.gpu_elapsed_ms = 6.33;
+    ASSERT_TRUE(record(frame));
+    frame.id = 44;
+    frame.sample_end = 3;
+    frame.status = frame.gpu_status = Status::Error;
+    frame.gpu_elapsed_ms = 0;
+    ASSERT_TRUE(record(frame));
+    frame.id = 45;
+    frame.kind = FrameKind::Present;
+    ASSERT_TRUE(record(frame));
+
+    auto const bundle = platform::diagnostics::write_failure_bundle(destination, error.what(), true);
+    ASSERT_EQ(bundle.session_file, destination / "session.json");
+    EXPECT_EQ(bundle.scene_context,
+              "Last scene error: frame 44 | 1180x604 | Scene.optical_media.instrumented | samples [2, 3)\n"
+              "Previous valid scene: frame 41 | 1180x604 | Scene.optical_media.instrumented | samples [1, 2) | GPU 3511.21 ms");
+    auto const saved = read_session(bundle.session_file, 128ULL * 1024 * 1024, true);
+    EXPECT_EQ(saved.manifest.metadata.at("recent_scene_error"), bundle.scene_context);
+    EXPECT_EQ(saved.manifest.metadata.at("failure"), error.what());
+
+    // An occupied destination cannot be reported as a successful new export.
+    auto const rejected = platform::diagnostics::write_failure_bundle(destination, error.what(), true);
+    EXPECT_TRUE(rejected.session_file.empty());
+    EXPECT_EQ(rejected.scene_context, bundle.scene_context);
 }

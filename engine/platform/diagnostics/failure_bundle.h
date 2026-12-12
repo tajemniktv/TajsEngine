@@ -1,11 +1,18 @@
 #pragma once
 
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 namespace tajs::platform::diagnostics {
-// Best-effort local capture; never requests GPU completion or uploads data.
-// Returns false if the directory cannot be created or the bounded recorder cannot
-// be serialized. A failure bundle is not an OS dump or complete process memory.
-bool write_failure_bundle(std::filesystem::path const& new_directory, std::string_view error) noexcept;
+struct FailureBundle {
+    // Empty unless export finished. Recent scene context can still be available
+    // when the destination is unwritable.
+    std::filesystem::path session_file;
+    std::string           scene_context;
+};
+
+// Best-effort local capture. Never waits for GPU completion or uploads data.
+[[nodiscard]] FailureBundle write_failure_bundle(std::filesystem::path const& new_directory, std::string_view error,
+                                                 bool include_scene_context = false) noexcept;
 } // namespace tajs::platform::diagnostics
