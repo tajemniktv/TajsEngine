@@ -588,7 +588,7 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, Asse
                 (scenes_changed.contains(record.id) ||
                  (!assets_changed.empty() && depends_on(record.dependencies(), database, assets_changed)))) {
                 try {
-                    validate_authored_scene(record.get<assets::SceneAsset>()->graph, database);
+                    validate_authored_scene(record.get<assets::SceneAsset>()->graph, database, SceneValidation::Edit);
                 } catch (std::invalid_argument const& error) {
                     throw std::invalid_argument(std::format("Scene '{}': {}", record.name, error.what()));
                 }

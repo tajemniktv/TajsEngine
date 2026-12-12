@@ -1,3 +1,4 @@
+#include "engine/assets/animation_asset.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/runtime/play_session.h"
@@ -66,6 +67,52 @@ TEST(SceneCloth, WindAdvancesOnlyOnFixedTicksAndKeepsTheSeamPinned) {
     auto       restored = runtime::PlaySession::restore_state(fixed.save_state(scene_id), scene_id, level, database);
     EXPECT_FLOAT_EQ(restored->world().sections.front().mesh->vertices.back().position.z, 0.F);
     EXPECT_FLOAT_EQ(extract_render_world(level).sections.front().mesh->vertices.back().position.z, 0.F);
+}
+
+TEST(SceneCloth, AnimatedParentHidesEffectsWithoutRestartingSimulation) {
+    SceneDocument             level;
+    assets::AssetDatabase     database;
+    assets::AnimationSetAsset source;
+    source.nodes.resize(1);
+    source.clips.push_back({.name = "Reveal",
+                            .key = "Reveal",
+                            .duration_seconds = .15F,
+                            .tracks = {{.property = "visibility",
+                                        .interpolation = assets::AnimationInterpolation::Step,
+                                        .components = 1,
+                                        .times = {0, .03F, .09F, .15F},
+                                        .values = {0, 1, 0, 1}}}});
+    auto const animation = database.create("Reveal", source);
+    auto const player =
+        level.insert({.name = "Player", .components = {.animation_player = AnimationPlayerComponent{.source = animation, .loop = false}}});
+    auto const parent = level.insert({.name = "Animated", .parent = player, .components = {.animation_node = AnimationNodeComponent{}}});
+    auto const panel = level.insert({.name = "Panel", .parent = parent, .components = {.cloth_panel = ClothPanelComponent{}}});
+    auto const emitter = level.insert(
+        {.name = "Emitter", .parent = parent, .components = {.particle_emitter = ParticleEmitterComponent{.rate = 20, .prewarm = false}}});
+    for (bool visible : {false, true}) {
+        level.set<VisibilityComponent>(parent, {visible});
+        runtime::PlaySession play(level, database);
+        EXPECT_TRUE(play.world().sections.empty());
+        play.advance(20ms);
+        EXPECT_TRUE(play.world().sections.empty());
+        play.advance(40ms);
+        auto const& sections = play.world().sections;
+        EXPECT_EQ(std::ranges::count(sections, emitter, &EvaluatedStaticMeshSection::id), 2);
+        auto const first = std::ranges::find(sections, panel, &EvaluatedStaticMeshSection::id);
+        ASSERT_NE(first, sections.end());
+        auto const displacement = first->mesh->vertices.back().position.z;
+        EXPECT_GT(displacement, 0.F);
+        play.advance(40ms);
+        EXPECT_TRUE(play.world().sections.empty());
+        play.advance(60ms);
+        auto const& resumed = play.world().sections;
+        EXPECT_EQ(std::ranges::count(resumed, emitter, &EvaluatedStaticMeshSection::id), 4);
+        auto const last = std::ranges::find(resumed, panel, &EvaluatedStaticMeshSection::id);
+        ASSERT_NE(last, resumed.end());
+        EXPECT_GT(last->mesh->vertices.back().position.z, displacement);
+        EXPECT_FALSE(last->mesh->previous_pose_valid);
+        EXPECT_EQ(level.get<VisibilityComponent>(parent).visible, visible);
+    }
 }
 
 TEST(SceneCloth, GravityAndStrongWindStayBoundedOverRepeatedSteps) {
@@ -138,6 +185,8 @@ TEST(SceneCloth, AuthoringRoundTripAndVisiblePanelLimit) {
     EXPECT_EQ(restored.document.get<ClothPanelComponent>(entity), level.get<ClothPanelComponent>(entity));
     auto const layer = create_entity(level, restored.assets, EntityTemplate::DataLayer, {});
     ASSERT_TRUE(assign_data_layer(level, entity, layer));
+    auto const hidden = create_entity(level, restored.assets, EntityTemplate::ClothPanel, {});
+    level.set<VisibilityComponent>(hidden, {false});
     EntityId last = 0;
     for (std::size_t i = 0; i < cloth_panel_limit; ++i) {
         last = create_entity(level, restored.assets, EntityTemplate::ClothPanel, {});

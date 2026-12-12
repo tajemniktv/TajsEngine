@@ -1,6 +1,7 @@
 #include "engine/runtime/play_session.h"
 
 #include "engine/scene/cloth.h"
+#include "engine/scene/effect_visibility.h"
 #include "engine/scene/scene_instances.h"
 
 #include <algorithm>
@@ -42,10 +43,10 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
         scene::stream_render_cells(world_, world_.camera.position);
     }
     level().each<scene::ParticleEmitterComponent>([this](scene::EntityId id, scene::ParticleEmitterComponent const& emitter) {
-        particles_active_ |= emitter.rate != 0 && scene::entity_visible(level(), id);
+        particles_active_ |= emitter.rate != 0 && scene::can_simulate_effect(level(), id);
     });
     level().each<scene::ClothPanelComponent>(
-        [this](scene::EntityId id, scene::ClothPanelComponent const&) { cloth_active_ |= scene::entity_visible(level(), id); });
+        [this](scene::EntityId id, scene::ClothPanelComponent const&) { cloth_active_ |= scene::can_simulate_effect(level(), id); });
     if (cloth_active_) {
         enable_physics();
     }

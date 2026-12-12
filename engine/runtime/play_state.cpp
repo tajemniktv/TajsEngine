@@ -138,6 +138,11 @@ std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, 
         camera.yaw = read_number(value.at("yaw"));
         camera.pitch = read_number(value.at("pitch"));
         scene::validate_camera_clip(camera);
+        // Cloth can create physics at the authored camera before the saved
+        // pose is known. A stationary restored camera may never issue a move.
+        if (auto* physics = session->simulation_.physics_world()) {
+            physics->update_streaming(camera.position);
+        }
         session->particle_time_ = std::chrono::nanoseconds{read_unsigned<std::int64_t>(value.at("particle_ns"))};
         require_array(value.at("lights"));
         for (auto const& saved : value.at("lights")) {

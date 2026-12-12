@@ -127,6 +127,10 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
            first.components.static_mesh == second.components.static_mesh && first.components.terrain == second.components.terrain &&
            first.components.camera == second.components.camera && first.components.light == second.components.light &&
            first.components.environment == second.components.environment && first.components.visibility == second.components.visibility &&
+           first.components.data_layer == second.components.data_layer &&
+           first.components.layer_membership == second.components.layer_membership &&
+           first.components.particle_emitter == second.components.particle_emitter &&
+           first.components.cloth_panel == second.components.cloth_panel &&
            first.components.animation_player == second.components.animation_player &&
            first.components.animation_node == second.components.animation_node && first.composition == second.composition;
 }
@@ -215,12 +219,22 @@ void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase con
     validate_graph_assets(resolved.graph, database);
 }
 
-void validate_authored_scene(SceneDocument const& level, assets::AssetDatabase const& database) {
+void validate_authored_scene(SceneDocument const& level, assets::AssetDatabase const& database, SceneValidation purpose) {
     validate_scene_foliage(level);
-    auto resolved = level;
-    static_cast<EntityWorld&>(resolved) = resolve_scene_instances(level, database).graph;
+    auto const resolved = instantiate_scene(level, database);
     static_cast<void>(validate_scene(resolved));
-    validate_graph_assets(resolved, database, level.foliage);
+    validate_graph_assets(resolved, database, resolved.foliage);
+    // Keep an oversized saved Scene editable. A new transaction must leave
+    // each active region independently admissible even at the camera origin.
+    if (purpose == SceneValidation::Edit && resolved.registry().count<TerrainComponent>()) {
+        for (auto const& cell : index_world_cells(resolved, database).cells) {
+            if (cell.bytes > default_world_cell_budget) {
+                throw std::invalid_argument(std::format("Terrain region {} needs {} bytes including its props and foliage. "
+                                                        "Reduce geometry or move props outside the region to fit the 32 MiB limit.",
+                                                        cell.id, cell.bytes));
+            }
+        }
+    }
 }
 
 bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, assets::AssetRecord const& after) {

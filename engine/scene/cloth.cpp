@@ -1,5 +1,6 @@
 #include "engine/scene/cloth.h"
 
+#include "engine/scene/effect_visibility.h"
 #include "engine/scene/render_world.h"
 
 #include <cmath>
@@ -23,7 +24,7 @@ std::vector<ClothPose> rest_cloth_panels(EntityWorld const& document, EntityTran
     // Admission follows document order, independent of sparse pool removals.
     for (auto entity : document.entities()) {
         auto const* panel = document.try_get<ClothPanelComponent>(entity);
-        if (!panel || !entity_visible(document, entity)) {
+        if (!panel || !can_simulate_effect(document, entity)) {
             continue;
         }
         validate_cloth_panel(*panel);

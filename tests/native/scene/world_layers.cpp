@@ -2,6 +2,7 @@
 #include "engine/assets/mesh_detail.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/document_validation.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/scene/terrain_proxy.h"
@@ -13,6 +14,46 @@
 namespace {
 using namespace tajs;
 using namespace tajs::scene;
+
+TEST(SceneWorldLayers, RenderInvalidationTracksMembershipAndEffects) {
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    auto const            layer = create_entity(level, database, EntityTemplate::DataLayer, {});
+    auto const            emitter = create_entity(level, database, EntityTemplate::ParticleEmitter, {});
+    auto const            cloth = create_entity(level, database, EntityTemplate::ClothPanel, {});
+    auto                  before = level;
+    ASSERT_TRUE(assign_data_layer(level, emitter, layer));
+    EXPECT_FALSE(same_render_inputs(before, level));
+    before = level;
+    ASSERT_TRUE(set_layer_active(level, layer, false));
+    EXPECT_FALSE(same_render_inputs(before, level));
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {emitter, "particles.rate", "42"}));
+    EXPECT_FALSE(same_render_inputs(before, level));
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {cloth, "cloth.width_m", "3 m"}));
+    EXPECT_FALSE(same_render_inputs(before, level));
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {cloth, "name", "Curtain"}));
+    EXPECT_TRUE(same_render_inputs(before, level));
+}
+
+TEST(SceneWorldLayers, CellMustFitItsAttachedGeometryOnEdit) {
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    auto const            west = create_entity(level, database, EntityTemplate::Terrain, {});
+    add_terrain_region(level, database, west, 1, 0);
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices.resize(default_world_cell_budget / sizeof(assets::MeshVertex));
+    mesh->indices = {0, 1, 2};
+    assets::StaticMeshAsset prop{.primitives = {{mesh, 0}}, .slots = {{.name = "Surface", .material = {}}}};
+    auto const              heavy = place_asset(level, database, database.create("Large", std::move(prop)));
+    reparent(level, heavy, west);
+    EXPECT_NO_THROW(validate_authored_scene(level, database));
+    EXPECT_THROW(validate_authored_scene(level, database, SceneValidation::Edit), std::invalid_argument);
+    reparent(level, heavy, 0);
+    EXPECT_NO_THROW(validate_authored_scene(level, database, SceneValidation::Edit));
+}
 
 TEST(SceneWorldLayers, ActivationSurvivesHistorySaveAndReopen) {
     test::TestDirectory directory;

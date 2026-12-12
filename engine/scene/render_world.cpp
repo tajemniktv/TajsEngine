@@ -422,7 +422,9 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
             cloth = rest;
         }
         for (auto const& pose : cloth) {
-            add_section(world, cloth_section(pose));
+            if (entity_visible(document, pose.entity)) {
+                add_section(world, cloth_section(pose));
+            }
         }
     }
     // Admit particles in document order so sparse-pool churn cannot change
