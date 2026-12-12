@@ -29,7 +29,7 @@ inline constexpr HostId main_document_host = 0;
 
 struct AssetDocumentViewState {
     float                y = 0.F;
-    std::array<bool, 3>  sections{true, false, true};
+    std::array<bool, 5>  sections{true, false, true, false, true};
     assets::TerrainBrush terrain_brush{};
     struct TerrainStroke {
         std::shared_ptr<assets::TerrainSource const> source;

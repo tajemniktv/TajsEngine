@@ -14,7 +14,7 @@ struct GpuMaterialLayers {
     DirectX::XMFLOAT4             sheen{};
     DirectX::XMFLOAT4             transmission{};
     DirectX::XMFLOAT4             attenuation{};
-    DirectX::XMFLOAT4             diffuse_transmission{}; // RGB tint; W holds float-encoded flags: unlit=1, alpha blend=2.
+    DirectX::XMFLOAT4             diffuse_transmission{}; // RGB tint and float-encoded material flags.
     std::array<std::uint32_t, 12> maps{};
 };
 
@@ -41,8 +41,10 @@ struct GpuAdvancedMaterial {
     DirectX::XMFLOAT4             masked2_factors{};
     std::array<std::uint32_t, 4U> masked2_maps{};
     std::array<std::uint32_t, 4U> paint_modifier_maps{};
+    DirectX::XMFLOAT4             hair_absorption_beta_m{}; // Absorption RGB in inverse strand radii, longitudinal roughness.
+    DirectX::XMFLOAT4             hair_beta_n_alpha{};      // Azimuthal roughness, scale angle in degrees, two reserved.
 };
-static_assert(sizeof(GpuAdvancedMaterial) == 272U && alignof(GpuAdvancedMaterial) == 4U);
+static_assert(sizeof(GpuAdvancedMaterial) == 304U && alignof(GpuAdvancedMaterial) == 4U);
 static_assert(offsetof(GpuAdvancedMaterial, maps) == 32U);
 static_assert(offsetof(GpuAdvancedMaterial, scatter_retroreflection) == 48U);
 static_assert(offsetof(GpuAdvancedMaterial, multiscatter_color) == 64U);
@@ -53,4 +55,6 @@ static_assert(offsetof(GpuAdvancedMaterial, medium_outside_absorption) == 128U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_outside_scattering) == 144U);
 static_assert(offsetof(GpuAdvancedMaterial, masked_color_roughness) == 160U);
 static_assert(offsetof(GpuAdvancedMaterial, masked_maps) == 192U);
+static_assert(offsetof(GpuAdvancedMaterial, hair_absorption_beta_m) == 272U);
+static_assert(offsetof(GpuAdvancedMaterial, hair_beta_n_alpha) == 288U);
 } // namespace tajs::renderer

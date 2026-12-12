@@ -20,6 +20,8 @@ using Microsoft::WRL::ComPtr;
 using Rgb = std::array<double, 3>;
 constexpr unsigned extent = 9;
 constexpr double   pi = std::numbers::pi;
+constexpr double   fiber_eta = 1.55;
+constexpr Rgb      fiber_absorption{.1, .5, 1.3};
 
 using tajs::test::require;
 void expect(Rgb actual, Rgb expected, double tolerance, char const* message) {
@@ -31,7 +33,7 @@ Rgb mean(platform::LinearImage const& image) {
     Rgb value{};
     for (std::size_t i = 0; i < image.pixels.size(); i += 4)
         for (unsigned c = 0; c < 3; ++c) {
-            require(std::isfinite(image.pixels[i + c]) && image.pixels[i + c] >= 0, "Medium transport must remain finite and nonnegative.");
+            require(std::isfinite(image.pixels[i + c]) && image.pixels[i + c] >= 0, "PBRT transport must remain finite and nonnegative.");
             value[c] += image.pixels[i + c];
         }
     for (auto& c : value)
@@ -39,12 +41,73 @@ Rgb mean(platform::LinearImage const& image) {
     return value;
 }
 
+double fiber_fresnel(double cosine) {
+    double const transmitted = std::sqrt(1 - (1 - cosine * cosine) / (fiber_eta * fiber_eta));
+    double const s = (cosine - fiber_eta * transmitted) / (cosine + fiber_eta * transmitted);
+    double const p = (fiber_eta * cosine - transmitted) / (fiber_eta * cosine + transmitted);
+    return (s * s + p * p) / 2;
+}
+
+Rgb fiber_center_albedo() {
+    Rgb          albedo;
+    double const f = fiber_fresnel(1);
+    for (unsigned c = 0; c < albedo.size(); ++c) {
+        double const t = std::exp(-2 * fiber_absorption[c]);
+        albedo[c] = f + (1 - f) * (1 - f) * t / (1 - f * t);
+    }
+    return albedo;
+}
+
+double fiber_center_longitudinal(double variance) {
+    double const a = 1 / variance;
+    double       bessel = 1;
+    double       term = 1;
+    // At zero longitudinal angle the integral uses I0(1/v). Double
+    // precision permits its unscaled series for these fixed variances.
+    for (unsigned k = 1; k < 100; ++k) {
+        term *= a * a / (4 * k * k);
+        bessel += term;
+    }
+    return bessel / (2 * variance * std::sinh(a));
+}
+
+double fiber_center_azimuth(double angle) {
+    double const beta = .3;
+    double const scale = std::sqrt(pi / 8) * (.265 * beta + 1.194 * beta * beta + 5.372 * std::pow(beta, 22));
+    double const e = std::exp(-angle / scale);
+    return e / (scale * (1 + e) * (1 + e) * std::tanh(pi / (2 * scale)));
+}
+
+double fiber_center_variance() {
+    double const beta = .3;
+    double const width = .726 * beta + .812 * beta * beta + 3.7 * std::pow(beta, 20);
+    return width * width;
+}
+
+Rgb fiber_center_direct(bool backlit) {
+    double const f = fiber_fresnel(1);
+    double const variance = fiber_center_variance();
+    double const reflection = fiber_center_longitudinal(variance) * fiber_center_azimuth(backlit ? pi : 0);
+    double const transmission = fiber_center_longitudinal(.25 * variance) * fiber_center_azimuth(backlit ? 0 : pi);
+    double const internal = fiber_center_longitudinal(4 * variance) * fiber_center_azimuth(backlit ? pi : 0);
+    double const tail = fiber_center_longitudinal(4 * variance) / (2 * pi);
+    Rgb          response;
+    for (unsigned c = 0; c < response.size(); ++c) {
+        double const t = std::exp(-2 * fiber_absorption[c]);
+        double const tt = (1 - f) * (1 - f) * t;
+        double const ft = f * t;
+        response[c] = f * reflection + tt * (transmission + ft * (internal + ft * tail / (1 - ft)));
+    }
+    return response;
+}
+
 void interface_math(graphics::Device& device, std::filesystem::path const& assets) {
+    constexpr unsigned       contract_width = 24;
     graphics::DescriptorHeap heap(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                                   L"PBRT transport math");
-    auto                     output =
-        graphics::create_texture_2d(device.native(), 16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"PBRT transport oracle");
+    auto output = graphics::create_texture_2d(device.native(), contract_width, 1, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                              L"PBRT transport oracle");
     D3D12_UNORDERED_ACCESS_VIEW_DESC view{.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device.native().CreateUnorderedAccessView(output.Get(), nullptr, &view, heap.cpu(0));
     D3D12_DESCRIPTOR_RANGE    range{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1};
@@ -64,10 +127,10 @@ void interface_math(graphics::Device& device, std::filesystem::path const& asset
     list.SetComputeRootSignature(root.Get());
     list.SetComputeRootDescriptorTable(0, heap.gpu(0));
     list.SetPipelineState(pipeline.Get());
-    list.Dispatch(1, 1, 1);
+    list.Dispatch(2, 1, 1);
     device.submit(true);
-    auto const                           bytes = device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    std::array<std::array<float, 4>, 16> values;
+    auto const                                       bytes = device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    std::array<std::array<float, 4>, contract_width> values;
     require(bytes.size() == sizeof(values), "PBRT math shader readback layout differs.");
     std::memcpy(values.data(), bytes.data(), sizeof(values));
     auto const check = [&](unsigned row, Rgb rgb, float state) {
@@ -91,6 +154,21 @@ void interface_math(graphics::Device& device, std::filesystem::path const& asset
     check(13, {1.0 / 3, .4, 3.0 / 7}, .4F);
     check(14, {.4, .6, .8}, 1);
     check(15, {0, .25, 1}, 0);
+    check(16, fiber_center_albedo(), 1);
+    check(17, fiber_center_direct(false), 1);
+    check(18, fiber_center_direct(true), 1);
+    double const off_center = fiber_fresnel(.8) * fiber_center_longitudinal(fiber_center_variance()) * fiber_center_azimuth(0);
+    check(19, {off_center, off_center, off_center}, 1);
+    // Midpoint solid-angle quadrature and stratified samples have different
+    // integration error. The latter also resolves the coarse hemisphere bin.
+    expect({values[20][0], values[20][1], values[20][3]}, {1, 1, 1}, .002, "Lossless fiber response and PDF integrate to one");
+    expect({values[21][0], values[21][1], values[21][2]}, fiber_center_albedo(), .003,
+           "Chromatic fiber importance sampling matches integrated attenuation");
+    require(values[21][3] == 1, "Colored hair samples must all produce finite non-boundary events.");
+    expect({values[22][0], values[22][1], values[22][2]}, {1, 1, 1}, .000004, "Lossless sample weights must be one");
+    require(std::isfinite(values[22][3]) && std::abs(values[22][3] - values[20][2]) < .02F,
+            "The sampler must reproduce the PDF's back hemisphere mass.");
+    check(23, {1, 1, 1}, 1);
 }
 
 std::shared_ptr<std::vector<std::uint8_t> const> white_environment() {
@@ -140,6 +218,46 @@ Rgb reference(renderer::Renderer& viewer, scene::RenderWorldSnapshot const& worl
     while (viewer.path_samples() < samples)
         viewer.draw(world.camera, frame);
     return mean(viewer.capture_linear(frame.output));
+}
+
+void fiber_lighting(renderer::Renderer& viewer) {
+    auto world = base_world();
+    world.environment.strength = 0;
+    world.lights.front().properties.intensity = 1;
+    world.lights.front().properties.shadows = false;
+    assets::SurfaceMaterial material;
+    material.hair = true;
+    material.hair_absorption = {.1F, .5F, 1.3F};
+    material.hair_alpha_degrees = 0;
+    material.index_of_refraction = static_cast<float>(fiber_eta);
+    // A workflow switch can retain previous slider values for authoring.
+    // These inactive settings must not create emission or a medium boundary.
+    material.unlit = true;
+    material.null_interface = material.medium_interface = true;
+    material.transmission = 1;
+    material.thickness_m = 2;
+    world.sections = {slab_face(1, 0, false, material)};
+    world.sections.front().authored_outward_normals = false;
+    for (bool const backlit : {false, true}) {
+        world.lights.front().properties.direction = {0, 0, backlit ? 1.F : -1.F};
+        auto const expected = fiber_center_direct(backlit);
+        expect(reference(viewer, world), expected, .005, "Ray material upload and directional lighting must use the fiber response");
+        renderer::FrameOptions frame;
+        frame.output = renderer::Output::Lighting;
+        viewer.draw(world.camera, frame);
+        expect(mean(viewer.capture_linear(frame.output)), expected, .005, "Raster directional lighting must agree with the fiber response");
+    }
+    world.lights.front().properties.intensity = 0;
+    world.environment.encoded = white_environment();
+    world.environment.strength = 1;
+    auto const sampled = reference(viewer, world, 128, 2);
+    world.sections.clear();
+    auto const white = reference(viewer, world);
+    Rgb        expected = fiber_center_albedo();
+    for (unsigned c = 0; c < expected.size(); ++c) {
+        expected[c] *= white[c];
+    }
+    expect(sampled, expected, .02, "Fiber continuation in a white environment must match its directional albedo");
 }
 
 void boundaries(renderer::Renderer& viewer) {
@@ -320,9 +438,10 @@ TEST(RendererPbrtTransportGpu, Contracts) {
     interface_math(device, tajs::test::shader_assets());
     renderer::Renderer viewer(device, tajs::test::shader_assets());
     viewer.resize(extent, extent);
+    fiber_lighting(viewer);
     boundaries(viewer);
     scattering(viewer);
     light_connections(viewer);
     camera_medium(viewer);
-    std::cout << "PBRT optical/media transport, clipped boundaries, opaque light connections, alpha shadows and camera history passed.\n";
+    std::cout << "PBRT fiber transport, optical and medium boundaries, light connections, alpha shadows and camera history passed.\n";
 }

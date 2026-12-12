@@ -91,7 +91,7 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         }
         uint connection_count = medium_count;
         PathMedium connection_background = background;
-        if (side < 0.0)
+        if (side < 0.0 && !material.pbr.hair)
         {
             if (path_legacy_closed(material.pbr))
             {
@@ -344,7 +344,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             break;
         }
         const bool changes_side = dot(material.geometric_normal, continuation) < 0.0;
-        if (medium_transport && changes_side)
+        if (medium_transport && changes_side && !material.pbr.hair)
         {
             if (closed)
             {

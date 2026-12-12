@@ -135,6 +135,13 @@ struct SurfaceMaterial {
     DirectX::XMFLOAT3 medium_outside_scattering{};
     float             medium_outside_anisotropy = 0;
 
+    bool hair = false;
+    // RGB absorption in inverse strand radii. Default: PBRT's 1.3 eumelanin.
+    DirectX::XMFLOAT3 hair_absorption{.5447F, .9061F, 1.781F};
+    float             hair_beta_m = .3F;        // Longitudinal roughness.
+    float             hair_beta_n = .3F;        // Azimuthal roughness.
+    float             hair_alpha_degrees = 2.F; // Cuticle tilt.
+
     TextureBinding                    specular_texture, specular_color_texture;
     TextureBinding                    coat_texture, coat_roughness_texture, coat_normal_texture;
     TextureBinding                    sheen_color_texture, sheen_roughness_texture;

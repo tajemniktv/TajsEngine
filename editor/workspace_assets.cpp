@@ -13,6 +13,7 @@
 #include <cmath>
 #include <exception>
 #include <format>
+#include <span>
 #include <utility>
 #include <unordered_set>
 
@@ -1069,7 +1070,33 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                             MaterialProperty::MultiscatterColor,
                                             MaterialProperty::BumpScale};
     static_assert(binding_properties.size() == assets::material_texture_count);
-    auto const section_for = [](unsigned const index) {
+    bool const hair = authored.surface.hair;
+    auto const section_for = [hair](unsigned const index) -> std::optional<unsigned> {
+        auto const property = static_cast<MaterialProperty>(index);
+        if (property >= MaterialProperty::Hair) {
+            return hair && property != MaterialProperty::Hair ? std::optional{4U} : std::nullopt;
+        }
+        if (hair) {
+            switch (property) {
+                case MaterialProperty::IndexOfRefraction:
+                    return 4U;
+                case MaterialProperty::Opacity:
+                case MaterialProperty::AlphaBlend:
+                case MaterialProperty::AlphaCutoff:
+                case MaterialProperty::BaseColorTexture:
+                case MaterialProperty::DoubleSided:
+                case MaterialProperty::Emission:
+                case MaterialProperty::EmissiveTexture:
+                case MaterialProperty::EmissionStrength:
+                case MaterialProperty::NormalScale:
+                case MaterialProperty::NormalTexture:
+                case MaterialProperty::BumpScale:
+                case MaterialProperty::BumpTexture:
+                    return 0U;
+                default:
+                    return std::nullopt;
+            }
+        }
         if (index <= static_cast<unsigned>(assets::MaterialProperty::DoubleSided) ||
             index == static_cast<unsigned>(assets::MaterialProperty::Unlit) ||
             index == static_cast<unsigned>(assets::MaterialProperty::AlphaBlend) ||
@@ -1408,10 +1435,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         }
     }
     if (material) {
-        readout("asset_inspector.shading", L"Shading model",
-                authored.surface.unlit                 ? L"Unlit"
-                : authored.surface.specular_glossiness ? L"Specular / glossiness"
-                                                       : L"Metallic / roughness");
+        auto const set_parameter = [this, id](std::string property, std::optional<std::wstring> value) {
+            send_asset(
+                {.action = AssetAction::SetMaterialParameter, .asset = id, .property = std::move(property), .value = std::move(value)});
+        };
         if (instance) {
             style_button(
                 button(list, "asset_inspector.parent", {.x = 0.0F, .y = y, .width = w, .height = 25.0F},
@@ -1427,8 +1454,48 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 Icon::Link, false, false, false, true);
             y += row;
         }
-        constexpr std::array section_names{L"Surface", L"Optics", L"Thin film", L"Reflection"};
-        for (unsigned group = 0U; group < section_names.size(); ++group) {
+        std::string const  model_id = "asset_inspector.shading";
+        bool const         inherited_model = instance && !instance->overridden.test(static_cast<unsigned>(MaterialProperty::Hair));
+        float const        model_reset_width = instance && !inherited_model ? 27.F : 0.F;
+        std::wstring const surface_title = authored.surface.unlit                 ? L"Unlit"
+                                           : authored.surface.specular_glossiness ? L"Specular / glossiness"
+                                                                                  : L"Metallic / roughness";
+        auto const         change_model = [set_parameter](std::optional<std::wstring> value) {
+            set_parameter(std::string(assets::material_property_metadata(MaterialProperty::Hair).name), std::move(value));
+        };
+        label(list, model_id + ".title", {.x = 4.F, .y = y, .width = w * .49F - 6.F, .height = 25.F}, L"Shading model",
+              inherited_model ? muted
+              : instance      ? accent
+                              : text);
+        auto& model = button(list, model_id, {.x = w * .49F, .y = y, .width = w * .51F - model_reset_width, .height = 25.F},
+                             hair ? L"Hair" : surface_title, [this, model_id, change_model, hair, inherited_model] {
+                                 if (auto const* anchor = tree.find(model_id)) {
+                                     open_menu("menu.asset.shading", anchor->bounds,
+                                               {{.id = "asset.shading.surface",
+                                                 .label = L"Surface",
+                                                 .choose = [change_model] { change_model(L"false"); },
+                                                 .enabled = hair || inherited_model},
+                                                {.id = "asset.shading.hair",
+                                                 .label = L"Hair",
+                                                 .choose = [change_model] { change_model(L"true"); },
+                                                 .enabled = !hair || inherited_model}});
+                                 }
+                             });
+        style_button(model, Icon::None, false, false, false, true);
+        if (inherited_model) {
+            tooltips[model_id] = L"Inherited from parent material";
+        }
+        if (model_reset_width > 0.F) {
+            style_button(button(list, model_id + ".reset", {.x = w - 25.F, .y = y, .width = 25.F, .height = 25.F},
+                                L"Reset shading model to parent", [change_model] { change_model(std::nullopt); }),
+                         Icon::Reset, false, true, true);
+        }
+        y += row;
+        constexpr std::array            section_names{L"Surface", L"Optics", L"Thin film", L"Reflection", L"Hair"};
+        constexpr std::array            surface_groups{0U, 1U, 2U, 3U};
+        constexpr std::array            hair_groups{4U, 0U};
+        std::span<unsigned const> const groups = hair ? std::span<unsigned const>{hair_groups} : surface_groups;
+        for (auto const group : groups) {
             bool const open = view.sections[group];
             auto&      section = button(
                 list, key("asset_inspector.section", group), {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, section_names[group],
@@ -1444,7 +1511,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             }
             for (auto const i : material_order) {
                 bool const is_binding = assets::is_material_texture(static_cast<MaterialProperty>(i));
-                auto const owner = is_binding ? static_cast<unsigned>(binding_properties[i - first_binding]) : i;
+                auto const owner = is_binding && !hair ? static_cast<unsigned>(binding_properties[i - first_binding]) : i;
                 if (section_for(owner) != group) {
                     continue;
                 }
@@ -1457,9 +1524,12 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     property_id != MaterialProperty::Opacity || authored.surface.alpha_blend || authored.surface.alpha_cutoff > 0.F;
                 auto const value_color = !editable || inherited ? muted : instance ? accent : text;
                 auto const title =
-                    std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance       ? L" (cd/m\u00b2)"
-                                                    : metadata.unit == assets::MaterialPropertyUnit::InverseMeters ? L" (m⁻¹)"
-                                                                                                                   : L"");
+                    hair && property_id == MaterialProperty::BaseColorTexture
+                        ? L"Coverage map (alpha)"
+                        : std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance       ? L" (cd/m\u00b2)"
+                                                          : metadata.unit == assets::MaterialPropertyUnit::InverseMeters ? L" (m⁻¹)"
+                                                          : metadata.unit == assets::MaterialPropertyUnit::Degrees       ? L" (°)"
+                                                                                                                         : L"");
                 if (is_binding) {
                     auto const binding = authored.textures.at(i - first_binding);
                     auto const edit = [id, property](assets::AssetTextureBinding value) {
@@ -1609,8 +1679,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     y += 39.0F;
                     continue;
                 }
-                auto const change = [this, id, property](std::optional<std::wstring> value) {
-                    send_asset({.action = AssetAction::SetMaterialParameter, .asset = id, .property = property, .value = std::move(value)});
+                auto const change = [set_parameter, property](std::optional<std::wstring> value) {
+                    set_parameter(property, std::move(value));
                 };
                 auto const  value = assets::material_property_value(authored.surface, property_id);
                 float const reset_width = instance && !inherited ? 27.F : 0.f;
@@ -1626,19 +1696,25 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 } else if (auto const* color = std::get_if<DirectX::XMFLOAT3>(&value)) {
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = label_width, .height = 25.0F}, title, value_color);
                     auto const rgb_text = std::format(L"{:.6g}, {:.6g}, {:.6g}", color->x, color->y, color->z);
-                    auto&      pick = button(
-                        list, widget_id, row_field, title,
-                        [this, change, rgb_text, title] {
-                            ask_asset_text(title + L" (linear RGB)", rgb_text,
-                                           [change](std::wstring result) { change(std::move(result)); });
-                        },
-                        true, false, Role::Button, inherited ? L"Inherited: " + rgb_text : rgb_text);
-                    pick.on_paint = [fill = display_color(*color), rgb_text](Item const& item, DrawList& out) {
-                        auto const b = item.bounds;
-                        surface(out, b, item.hovered ? selected : State::field, item.focused);
-                        out.rectangle({.x = b.x + 4.0F, .y = b.y + 4.0F, .width = 20.0F, .height = b.height - 8.0F}, fill, 4.0F, border);
-                        caption(out, {.x = b.x + 29.0F, .y = b.y, .width = b.width - 34.0F, .height = b.height}, rgb_text);
-                    };
+                    if (metadata.unit == assets::MaterialPropertyUnit::InverseStrandRadii) {
+                        edit_field(list, widget_id, row_field, title, rgb_text,
+                                   [change](std::wstring result) { change(std::move(result)); });
+                    } else {
+                        auto& pick = button(
+                            list, widget_id, row_field, title,
+                            [this, change, rgb_text, title] {
+                                ask_asset_text(title + L" (linear RGB)", rgb_text,
+                                               [change](std::wstring result) { change(std::move(result)); });
+                            },
+                            true, false, Role::Button, inherited ? L"Inherited: " + rgb_text : rgb_text);
+                        pick.on_paint = [fill = display_color(*color), rgb_text](Item const& item, DrawList& out) {
+                            auto const b = item.bounds;
+                            surface(out, b, item.hovered ? selected : State::field, item.focused);
+                            out.rectangle({.x = b.x + 4.0F, .y = b.y + 4.0F, .width = 20.0F, .height = b.height - 8.0F}, fill, 4.0F,
+                                          border);
+                            caption(out, {.x = b.x + 29.0F, .y = b.y, .width = b.width - 34.0F, .height = b.height}, rgb_text);
+                        };
+                    }
                 } else if (auto const* numeric = std::get_if<float>(&value)) {
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = label_width, .height = 25.0F}, title, value_color);
                     auto const commit = [change](std::wstring result) { change(std::move(result)); };
@@ -1646,9 +1722,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                         distance_field(list, widget_id, row_field, title, *numeric, commit, editable);
                     } else {
                         edit_field(list, widget_id, row_field, title, number(*numeric), commit, editable);
-                    }
-                    if (inherited) {
-                        tooltips[widget_id] = L"Inherited from the parent material";
                     }
                 }
                 std::wstring_view coverage_hint;
@@ -1668,10 +1741,22 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 } else if (property_id == MaterialProperty::MediumInterface) {
                     coverage_hint =
                         L"Use the authored inside and outside medium coefficients at this boundary. Coefficients are linear RGB per metre.";
+                } else if (property_id == MaterialProperty::HairAbsorption) {
+                    coverage_hint = L"Linear RGB absorption coefficients in inverse strand radii. Larger values absorb more light.";
+                } else if (property_id == MaterialProperty::HairBetaM) {
+                    coverage_hint = L"Controls highlights along the strand. Range 0.01 to 1.";
+                } else if (property_id == MaterialProperty::HairBetaN) {
+                    coverage_hint = L"Controls highlights around the strand. Range 0.01 to 1.";
+                } else if (property_id == MaterialProperty::HairAlphaDegrees) {
+                    coverage_hint = L"Cuticle tilt shifts the positions of highlights along the strand.";
+                } else if (hair && property_id == MaterialProperty::IndexOfRefraction) {
+                    coverage_hint = L"Index of refraction of the strand. Range 1 to 3.";
                 }
                 if (!coverage_hint.empty()) {
                     tooltips[widget_id] =
                         (inherited ? std::wstring(L"Inherited from parent. ") : std::wstring{}) + std::wstring(coverage_hint);
+                } else if (inherited) {
+                    tooltips.try_emplace(widget_id, L"Inherited from parent material");
                 }
                 if (reset_width > 0) {
                     style_button(button(list, widget_id + ".reset", {.x = w - 25.0F, .y = y, .width = 25.0F, .height = 25.0F},

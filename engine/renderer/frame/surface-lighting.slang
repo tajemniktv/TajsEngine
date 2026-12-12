@@ -54,7 +54,8 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
-    const bool can_transmit = material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0);
+    const bool can_transmit = material.pbr.hair || material.pbr.diffuse_transmission > 0.0 ||
+            any(pbr_scatter_albedo(material.pbr, true) > 0.0);
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?

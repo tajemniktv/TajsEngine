@@ -1,10 +1,13 @@
 #include "tests/support/environment.h"
 #include "engine/assets/material_animation.h"
+#include "engine/project/native_project.h"
 #include "engine/renderer/transport/packed_tangent.h"
 
 #include <array>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -126,3 +129,84 @@ void tangent_packing() {
 TEST(AssetsMaterialParameters, Parameters) { parameters(); }
 
 TEST(AssetsMaterialParameters, TangentPacking) { tangent_packing(); }
+
+TEST(AssetsMaterialParameters, HairAuthoring) {
+    using namespace tajs::assets;
+    auto const    fixture = tajs::test::fixtures() / "rendering";
+    std::ifstream existing_material(fixture / "Content" / "Materials" / "Default material.tasset");
+    ASSERT_TRUE(existing_material);
+    std::string const manifest{std::istreambuf_iterator<char>(existing_material), {}};
+    auto const        existing = decode_native_asset(manifest, fixture);
+    EXPECT_FALSE(existing.get<MaterialAsset>()->surface.hair);
+
+    AssetDatabase assets;
+    auto const    material = assets.create("Surface and hair", MaterialAsset{});
+    auto const    hair = assets.create("Hair", MaterialInstanceAsset{.parent = material});
+    auto const    surface = assets.create("Surface", MaterialInstanceAsset{.parent = hair});
+    auto const    inherited = assets.create("Inherited", MaterialInstanceAsset{.parent = hair});
+
+    ASSERT_TRUE(assets.set_material_parameter(material, "roughness", "0.61"));
+    ASSERT_TRUE(assets.set_material_parameter(material, "hair_absorption", "0, 0.25, 2.5"));
+    ASSERT_TRUE(assets.set_material_parameter(material, "hair_beta_m", "0.42"));
+    ASSERT_TRUE(assets.set_material_parameter(hair, "hair", "true"));
+    ASSERT_TRUE(assets.set_material_parameter(hair, "hair_beta_n", "0.21"));
+    ASSERT_TRUE(assets.set_material_parameter(hair, "hair_alpha_degrees", "-12"));
+    ASSERT_TRUE(assets.set_material_parameter(surface, "hair", "false"));
+    MaterialAsset standalone;
+    standalone.surface.hair = true;
+    auto const independent = assets.create("Standalone hair", standalone);
+    EXPECT_TRUE(assets.resolve_material(independent).hair);
+    EXPECT_FALSE(assets.resolve_material(material).hair);
+    EXPECT_FALSE(assets.resolve_material(surface).hair);
+    EXPECT_FLOAT_EQ(assets.resolve_material(surface).roughness, .61F);
+
+    auto const previous_revision = assets.find(material)->revision;
+    EXPECT_THROW(assets.set_material_parameter(material, "ior", "0"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(material, "ior", "3.01"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(hair, "ior", "0"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(hair, "hair_beta_m", "0"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(hair, "hair_beta_n", "1.01"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(hair, "hair_alpha_degrees", "90.1"), std::invalid_argument);
+    EXPECT_THROW(assets.set_material_parameter(hair, "hair_absorption", "0, -0.5, 1"), std::runtime_error);
+    EXPECT_EQ(assets.find(material)->revision, previous_revision);
+
+    tajs::test::TestDirectory const directory;
+    auto const                      path = directory.path() / "Hair.tproject";
+    tajs::scene::create_native_project(path, "Hair authoring");
+    tajs::scene::NativeProject    project(path);
+    std::vector<NativeAssetWrite> writes;
+    for (auto const& record : assets.records()) {
+        writes.push_back({.record = record, .expected_revision = {}, .path = {}});
+    }
+    project.write(writes);
+
+    auto       reopened = project.asset_store().load_catalog();
+    auto const saved = reopened.resolve_material(inherited);
+    EXPECT_TRUE(saved.hair);
+    EXPECT_FLOAT_EQ(saved.hair_absorption.x, 0.F);
+    EXPECT_FLOAT_EQ(saved.hair_absorption.y, .25F);
+    EXPECT_FLOAT_EQ(saved.hair_absorption.z, 2.5F);
+    EXPECT_FLOAT_EQ(saved.hair_beta_m, .42F);
+    EXPECT_FLOAT_EQ(saved.hair_beta_n, .21F);
+    EXPECT_FLOAT_EQ(saved.hair_alpha_degrees, -12.F);
+    EXPECT_FLOAT_EQ(saved.index_of_refraction, 1.5F);
+    EXPECT_TRUE(reopened.resolve_material(independent).hair);
+    auto const* stored_instance = reopened.find(hair)->get<MaterialInstanceAsset>();
+    ASSERT_NE(stored_instance, nullptr);
+    EXPECT_EQ(stored_instance->overridden.count(), 3U);
+    EXPECT_TRUE(stored_instance->overridden.test(static_cast<std::size_t>(MaterialProperty::Hair)));
+    EXPECT_TRUE(stored_instance->overridden.test(static_cast<std::size_t>(MaterialProperty::HairBetaN)));
+    EXPECT_TRUE(stored_instance->overridden.test(static_cast<std::size_t>(MaterialProperty::HairAlphaDegrees)));
+    EXPECT_FALSE(reopened.resolve_material(surface).hair);
+    ASSERT_TRUE(reopened.set_material_parameter(surface, "hair", std::nullopt));
+    EXPECT_TRUE(reopened.resolve_material(surface).hair);
+
+    auto record = *assets.find(material);
+    auto edited = *record.get<MaterialAsset>();
+    edited.surface.index_of_refraction = 0.F;
+    record.payload = std::make_shared<AssetPayload>(std::move(edited));
+    ++record.revision;
+    std::array const invalid_write{NativeAssetWrite{.record = std::move(record), .expected_revision = previous_revision, .path = {}}};
+    EXPECT_THROW(project.write(invalid_write), std::invalid_argument);
+    EXPECT_EQ(project.asset_store().find(material)->metadata.revision, previous_revision);
+}

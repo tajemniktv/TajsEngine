@@ -77,8 +77,8 @@ float3 probe_first_hit_radiance(RayHit hit, float3 view)
     {
         return material.emission;
     }
-    const float3 environment = environment_diffuse(material.pbr.normal);
-    const float3 diffuse_environment = material_diffuse_tint(material.pbr, view) * environment;
+    const float3 diffuse_environment = material.pbr.hair ? material_environment(material.pbr, view) :
+            material_diffuse_tint(material.pbr, view) * environment_diffuse(material.pbr.normal);
     return material.emission + ray_surface_direct(hit, material, view, probe_ray_bias(
                     hit.position)) + diffuse_environment;
 }

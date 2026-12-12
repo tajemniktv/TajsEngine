@@ -129,7 +129,24 @@ void check_material(MaterialAsset const& material, MaterialMask const& active) {
             static_cast<void>(material_detail::set_value(validated, property, value));
         }
     }
-    validate_material_medium(validated);
+    validate_material_parameters(validated);
+}
+
+bool changes_hair_optics(AssetRecord const& prior, AssetRecord const& proposed) {
+    auto const different_parameters = [](SurfaceMaterial const& a, SurfaceMaterial const& b) {
+        return a.hair != b.hair || a.index_of_refraction != b.index_of_refraction;
+    };
+    if (auto const* material = proposed.get<MaterialAsset>()) {
+        return different_parameters(prior.get<MaterialAsset>()->surface, material->surface);
+    }
+    if (auto const* instance = proposed.get<MaterialInstanceAsset>()) {
+        auto const& previous = *prior.get<MaterialInstanceAsset>();
+        auto const  changed_mask = instance->overridden ^ previous.overridden;
+        return instance->parent != previous.parent || changed_mask.test(static_cast<std::size_t>(MaterialProperty::Hair)) ||
+               changed_mask.test(static_cast<std::size_t>(MaterialProperty::IndexOfRefraction)) ||
+               different_parameters(previous.overrides.surface, instance->overrides.surface);
+    }
+    return false;
 }
 
 void check_payload(AssetPayload const& payload) {
@@ -421,7 +438,7 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                     material_detail::set_value(effective, property, material_property_value(instance->overrides.surface, property)));
             }
         }
-        validate_material_medium(effective);
+        validate_material_parameters(effective);
     }
     if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && texture->compression == TextureCompression::BC5) {
         auto const check_usage = [&](MaterialAsset const& material, MaterialMask const& active) {
@@ -830,7 +847,25 @@ void AssetDatabase::replace(AssetId const id, AssetPayload payload) {
     record.payload = std::make_shared<AssetPayload>(std::move(payload));
     record.deferred_payload.reset();
     check_edit(record);
-    records_[indices_.at(id)] = std::move(record);
+    auto&      previous = records_[indices_.at(id)];
+    bool const recheck_instances = is_material(record.kind()) && changes_hair_optics(previous, record);
+    std::swap(previous, record);
+    if (recheck_instances) {
+        try {
+            std::vector descendants{id};
+            for (std::size_t index = 0; index < descendants.size(); ++index) {
+                for (auto const referrer : references_to(descendants[index])) {
+                    if (require(referrer).kind() == AssetKind::MaterialInstance) {
+                        static_cast<void>(resolve_authored_material(referrer));
+                        descendants.push_back(referrer);
+                    }
+                }
+            }
+        } catch (...) {
+            std::swap(previous, record);
+            throw;
+        }
+    }
 }
 
 void AssetDatabase::set_import_source(AssetId id, std::filesystem::path const& source, ImportProvenance provenance) {
@@ -1029,7 +1064,7 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
             }
         }
     }
-    validate_material_medium(effective.surface);
+    validate_material_parameters(effective.surface);
     return effective;
 }
 

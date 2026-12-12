@@ -367,6 +367,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     auto&                                                 files = result.files;
     std::unordered_map<AssetId, std::size_t, AssetIdHash> pending;
     std::vector<AssetId>                                  validate;
+    std::vector<AssetId>                                  changed_materials;
     for (auto const& edit : assets) {
         auto record = edit.record;
         if (!record.id || reserved_engine_id(record.id) || record.revision == 0U || !record.has_payload()) {
@@ -405,6 +406,9 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             throw std::invalid_argument("The transaction contains more than one write for the same asset.");
         }
         validate.push_back(record.id);
+        if (original != nullptr && (record.kind() == AssetKind::Material || record.kind() == AssetKind::MaterialInstance)) {
+            changed_materials.push_back(record.id);
+        }
         if (auto const* texture = record.get<Texture2DAsset>(); texture != nullptr && texture->compression == TextureCompression::BC5) {
             for (auto const id : references_to(record.id)) {
                 if (auto const kind = require(id).metadata.kind;
@@ -489,6 +493,21 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             }
         }
         files.push_back({.previous = entry.path, .destination = {}, .contents = {}});
+    }
+
+    // A changed parent can invalidate an inherited hair IOR in an untouched instance.
+    std::unordered_set<AssetId, AssetIdHash> material_descendants;
+    for (std::size_t index = 0; index < changed_materials.size(); ++index) {
+        auto const id = changed_materials[index];
+        if (!material_descendants.insert(id).second) {
+            continue;
+        }
+        for (auto const referrer : references_to(id)) {
+            if (!removed.contains(referrer) && require(referrer).metadata.kind == AssetKind::MaterialInstance) {
+                validate.push_back(referrer);
+                changed_materials.push_back(referrer);
+            }
+        }
     }
 
     // Validate only the assets this operation changes and their relevant dependency graph.

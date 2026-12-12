@@ -215,6 +215,10 @@ float2 base_roughness_metallic(Surface input, SurfaceDerivatives derivatives, Gp
 
 public float2 roughness_metallic(Surface input, SurfaceDerivatives derivatives)
 {
+    if (material_uses_hair(surface_layers(input)))
+    {
+        return float2(1.0, 0.0);
+    }
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
     const MaskedSurfaceSample overlay = sample_masked_surface(advanced, input.uv, false, derivatives.uv_x,
             derivatives.uv_y, derivatives.explicit_gradients);
@@ -250,11 +254,18 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face, Surfa
     const float3 vertex_normal = material_bumped_normal(input, front_face, derivatives);
     material.normal = layered_normal(input, vertex_normal, advanced, overlay.weight, overlay2.weight, derivatives);
     const float3 coat_normal = mapped_normal(input, vertex_normal, input.maps1.x, input.coat.w, false, derivatives);
-    const float4 tangent = material_tangent_frame(input, material.normal, input.textures.z, true, derivatives);
-    material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness,
+    const GpuMaterialLayers layers = surface_layers(input);
+    const uint tangent_binding = material_uses_hair(layers) ? 0u : input.textures.z;
+    const float4 tangent = material_tangent_frame(input, material.normal, tangent_binding, true, derivatives);
+    material.pbr = evaluate_layers(layers, material.base_color, material.roughness,
             material.metallic,
             material.normal, coat_normal, input.uv, false, input.source_row, tangent, false,
             derivatives.uv_x, derivatives.uv_y, derivatives.explicit_gradients);
+    if (material.pbr.hair)
+    {
+        material.roughness = material.pbr.roughness;
+        material.metallic = material.pbr.metallic;
+    }
     return material;
 }
 

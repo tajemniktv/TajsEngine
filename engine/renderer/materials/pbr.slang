@@ -1,6 +1,7 @@
 module pbr;
 
 import materials.thin_film;
+import materials.fiber;
 
 public static const float pbr_pi = 3.14159265358979323846;
 public static const float pbr_dielectric_f0 = 0.04;
@@ -51,6 +52,8 @@ public struct PbrSurface
     public float3 medium_outside_absorption;
     public float3 medium_outside_scattering;
     public float medium_outside_anisotropy;
+    public bool hair;
+    public FiberMaterial fiber;
 };
 
 public float pbr_max_component(float3 color)
@@ -192,6 +195,17 @@ public float3 pbr_surface_local(PbrSurface surface, float3 direction)
 {
     return float3(dot(surface.tangent, direction), dot(cross(surface.normal, surface.tangent), direction),
             dot(surface.normal, direction));
+}
+
+public float3 pbr_surface_world(PbrSurface surface, float3 direction)
+{
+    return surface.tangent * direction.x + cross(surface.normal, surface.tangent) * direction.y +
+            surface.normal * direction.z;
+}
+
+public FiberContext pbr_fiber_context(PbrSurface surface, float3 view)
+{
+    return fiber_context(surface.fiber, surface.ior, pbr_surface_local(surface, view));
 }
 
 public float pbr_surface_distribution(PbrSurface surface, float3 half_vector)
@@ -600,6 +614,10 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
 
 public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing)
 {
+    if (surface.hair)
+    {
+        return fiber_evaluate(pbr_fiber_context(surface, view), pbr_surface_local(surface, outgoing)).response;
+    }
     const PbrLobes lobes = pbr_evaluate_lobes(surface, view, outgoing);
     return lobes.diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
 }

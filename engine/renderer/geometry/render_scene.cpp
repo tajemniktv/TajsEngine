@@ -41,12 +41,17 @@ bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, s
            (current->deformation_active && current->previous_pose_valid && current->previous_pose_source.lock() == previous);
 }
 
+bool fiber_surface(SceneInstance const& instance) {
+    return instance.material.hair && instance.mesh->shading != assets::MeshShading::Unlit &&
+           instance.mesh->topology == assets::MeshTopology::Triangles;
+}
+
 bool refractive(SceneInstance const& instance) {
     auto const& material = instance.material;
     bool const  constant_metal =
         !material.specular_glossiness && material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
-    return instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal && material.transmission > 0.0F &&
-           (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
+    return !fiber_surface(instance) && instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal &&
+           material.transmission > 0.0F && (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
 }
 
 bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
@@ -139,13 +144,16 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         XMStoreFloat3(&data.normal_axes[i], inverse_transpose.r[i]);
     }
     auto const& m = instance.material;
+    bool const  hair = fiber_surface(instance);
     bool const  mesh_unlit = instance.mesh->shading == assets::MeshShading::Unlit;
     bool const  normal_maps = instance.mesh->shading == assets::MeshShading::Surface;
     data.origin = {instance.transform._41, instance.transform._42, instance.transform._43};
     data.source_row_orientation = row | (determinant < 0.0F ? 0x8000'0000U : 0U);
     data.color_opacity = {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity};
-    data.material_factors = {m.specular_glossiness ? 1.0F - m.glossiness : m.roughness, m.specular_glossiness ? 0.0F : m.metallic,
-                             m.normal_scale, m.occlusion_strength};
+    data.material_factors = {hair                    ? 1.0F
+                             : m.specular_glossiness ? 1.0F - m.glossiness
+                                                     : m.roughness,
+                             hair || m.specular_glossiness ? 0.0F : m.metallic, m.normal_scale, m.occlusion_strength};
     data.emission_cutoff = {m.emission.x * m.emission_strength, m.emission.y * m.emission_strength, m.emission.z * m.emission_strength,
                             m.alpha_cutoff};
     data.textures = {textures.binding(m.base_color_texture, TextureColorSpace::SRgb),
@@ -158,17 +166,19 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
     auto const sheen = m.sheen_color;
     auto const attenuation = m.attenuation_color;
     auto const diffuse = m.diffuse_transmission_color;
+    // Hair owns the full surface scattering event. Publish coverage and
+    // emission normally and keep legacy optical boundary flags out of traversal.
+    unsigned const coverage = m.alpha_blend ? 2U : 0U;
+    unsigned const workflow = hair ? 128U
+                                   : (m.unlit || mesh_unlit ? 1U : 0U) | (mesh_unlit && !m.unlit ? 4U : 0U) | (m.interface_thin ? 8U : 0U) |
+                                         (m.null_interface ? 16U : 0U) | (m.medium_interface ? 32U : 0U) | (m.interface_ior > 0 ? 64U : 0U);
     data.layers = {
         .dielectric = {dielectric.x, dielectric.y, dielectric.z, m.index_of_refraction},
         .coat = {m.specular_factor, m.coat, m.coat_roughness, m.coat_normal_scale},
         .sheen = {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
-        .transmission = {m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
-        .attenuation = {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
-        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z,
-                                 static_cast<float>((m.unlit || mesh_unlit ? 1U : 0U) | (m.alpha_blend ? 2U : 0U) |
-                                                    (mesh_unlit && !m.unlit ? 4U : 0U) | (m.interface_thin ? 8U : 0U) |
-                                                    (m.null_interface ? 16U : 0U) | (m.medium_interface ? 32U : 0U) |
-                                                    (m.interface_ior > 0 ? 64U : 0U))},
+        .transmission = hair ? XMFLOAT4{} : XMFLOAT4{m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
+        .attenuation = {attenuation.x, attenuation.y, attenuation.z, hair ? 0.0F : m.diffuse_transmission},
+        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>(coverage | workflow)},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
@@ -192,7 +202,7 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
         .iridescence = {material.iridescence, material.iridescence_ior, material.iridescence_thickness_min_nm,
                         material.iridescence_thickness_max_nm},
         .anisotropy_glossiness = {material.anisotropy, material.anisotropy_rotation, material.glossiness,
-                                  material.specular_glossiness ? 1.0F : 0.0F},
+                                  material.specular_glossiness && !fiber_surface(instance) ? 1.0F : 0.0F},
         .maps = {textures.binding(material.iridescence_texture, TextureColorSpace::Linear),
                  textures.binding(material.iridescence_thickness_texture, TextureColorSpace::Linear),
                  textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
@@ -213,7 +223,10 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
         .medium_outside_absorption = {material.medium_outside_absorption.x, material.medium_outside_absorption.y,
                                       material.medium_outside_absorption.z, material.medium_outside_anisotropy},
         .medium_outside_scattering = {material.medium_outside_scattering.x, material.medium_outside_scattering.y,
-                                      material.medium_outside_scattering.z, 0}};
+                                      material.medium_outside_scattering.z, 0},
+        .hair_absorption_beta_m = {material.hair_absorption.x, material.hair_absorption.y, material.hair_absorption.z,
+                                   material.hair_beta_m},
+        .hair_beta_n_alpha = {material.hair_beta_n, material.hair_alpha_degrees, 0, 0}};
     if (auto const& layer = material.masked_layer) {
         result.masked_color_roughness = {layer->color.x, layer->color.y, layer->color.z, layer->roughness};
         result.masked_factors = {layer->metallic, layer->normal_scale, 0.F, 0.F};
@@ -737,17 +750,19 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (still_present) {
         previous_surfaces_.swap(*still_present);
     }
-    medium_interfaces_ = std::ranges::any_of(
-        sections, [](SceneInstance const& instance) { return instance.material.null_interface || instance.material.medium_interface; });
+    medium_interfaces_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
+        return !fiber_surface(instance) && (instance.material.null_interface || instance.material.medium_interface);
+    });
     // Closed and explicit boundaries can change the medium along a light
     // connection. Legacy index-matched sheets can transmit a straight connection.
     complex_path_transport_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
         auto const& material = instance.material;
-        return material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.thickness_m > 0.F ||
-               (material.transmission > 0.F && material.index_of_refraction == 1.F);
+        return !fiber_surface(instance) &&
+               (material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.thickness_m > 0.F ||
+                (material.transmission > 0.F && material.index_of_refraction == 1.F));
     });
     thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        return instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F;
+        return !fiber_surface(instance) && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
     });
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);

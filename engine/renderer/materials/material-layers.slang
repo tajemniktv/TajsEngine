@@ -35,6 +35,8 @@ public struct GpuAdvancedMaterial
     public float4 masked2_factors;
     public uint4 masked2_maps;
     public uint4 paint_modifier_maps;
+    public float4 hair_absorption_beta_m;
+    public float4 hair_beta_n_alpha;
 };
 
 // Source SceneInstance rows are shared by raster, visibility reconstruction,
@@ -56,6 +58,11 @@ public bool material_is_unlit(GpuMaterialLayers layers)
 public bool material_is_blended(GpuMaterialLayers layers)
 {
     return (uint(layers.diffuse_transmission.w) & 2u) != 0u;
+}
+
+public bool material_uses_hair(GpuMaterialLayers layers)
+{
+    return (uint(layers.diffuse_transmission.w) & 128u) != 0u;
 }
 
 public bool material_is_null_interface(GpuMaterialLayers layers)
@@ -153,6 +160,20 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.normal = normal;
     result.coat_normal = coat_normal;
     result.ior = layers.dielectric.w;
+    result.tangent = pbr_project_tangent(normal, tangent.xyz);
+    result.hair = material_uses_hair(layers);
+    if (result.hair)
+    {
+        // The shared roughness guide gates the legacy mirror-ray effect.
+        // Fiber indirect lighting is evaluated with its own four lobes.
+        result.roughness = 1.0;
+        result.metallic = 0.0;
+        result.fiber.absorption = advanced.hair_absorption_beta_m.rgb;
+        result.fiber.beta_m = advanced.hair_absorption_beta_m.w;
+        result.fiber.beta_n = advanced.hair_beta_n_alpha.x;
+        result.fiber.alpha_degrees = advanced.hair_beta_n_alpha.y;
+        return result;
+    }
     result.specular_factor = saturate(layers.coat.x * layer_sample(layers.maps0.x, coordinates).a);
     result.specular_color = layers.dielectric.rgb * layer_sample(layers.maps0.y, coordinates).rgb;
     result.coat = saturate(layers.coat.y * layer_sample(layers.maps0.z, coordinates).r);
@@ -205,8 +226,6 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     // A missing anisotropy image is +T with full strength, not a white RGB texel.
     const float3 anisotropy_map = advanced.maps.z != 0u ? layer_sample(advanced.maps.z, coordinates).rgb : float3(1.0, 0.5, 1.0);
     result.anisotropy = saturate(advanced.anisotropy_glossiness.x * anisotropy_map.b);
-    const float3 base_tangent = pbr_project_tangent(normal, tangent.xyz);
-    result.tangent = base_tangent;
     if (!tangent_resolved && result.anisotropy > 0.0)
     {
         float2 direction = anisotropy_map.rg * 2.0 - 1.0;
@@ -215,7 +234,7 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
         const float rotation = advanced.anisotropy_glossiness.y;
         const float2 rotated = float2(cos(rotation) * direction.x - sin(rotation) * direction.y,
                 sin(rotation) * direction.x + cos(rotation) * direction.y);
-        result.tangent = normalize(base_tangent * rotated.x + cross(normal, base_tangent) *
+        result.tangent = normalize(result.tangent * rotated.x + cross(normal, result.tangent) *
                 ((tangent.w < 0.0 ? -1.0 : 1.0) * rotated.y));
     }
     return result;

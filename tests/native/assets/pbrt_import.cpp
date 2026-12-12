@@ -58,6 +58,72 @@ void frames(assets::ModelSource const& source) {
         }
     }
 }
+void verify_hair(Path const& root) {
+    auto const file = root / "hair.pbrt";
+    write(file, R"(WorldBegin
+Texture "brown" "float" "constant" "float value" .5
+MakeNamedMaterial "Curl" "string type" "hair" "texture eumelanin" "brown" "float pheomelanin" .2
+NamedMaterial "Curl"
+Shape "sphere"
+Material "hair" "rgb sigma_a" [.1 2 3] "float eumelanin" 9 "rgb reflectance" [1 1 1]
+    "float alpha" -5 "float beta_m" .15 "float beta_n" .65 "float eta" 1.6
+Shape "sphere"
+Material "hair" "rgb reflectance" [.5 1 0] "float pheomelanin" 1
+Shape "sphere"
+Material "hair" "rgb color" [.5 1 0]
+Shape "sphere"
+Material "hair" "float beta_m" 0 "float beta_n" 2
+Shape "sphere"
+Material "diffuse"
+Shape "sphere"
+)");
+    auto const source = assets::load_pbrt(file);
+    ASSERT_EQ(source.material_sources.size(), 6U);
+    auto const& curl = *source.material_sources[0].surface;
+    EXPECT_TRUE(curl.hair);
+    EXPECT_FALSE(curl.double_sided);
+    EXPECT_FLOAT_EQ(curl.index_of_refraction, 1.55F);
+    EXPECT_FLOAT_EQ(curl.hair_alpha_degrees, 2.F);
+    EXPECT_FLOAT_EQ(curl.hair_beta_m, .3F);
+    EXPECT_FLOAT_EQ(curl.hair_beta_n, .3F);
+    EXPECT_FLOAT_EQ(curl.hair_absorption.x, .2469F);
+    EXPECT_FLOAT_EQ(curl.hair_absorption.y, .4285F);
+    EXPECT_FLOAT_EQ(curl.hair_absorption.z, .895F);
+    auto const& sigma = *source.material_sources[1].surface;
+    EXPECT_FLOAT_EQ(sigma.hair_absorption.x, .1F);
+    EXPECT_FLOAT_EQ(sigma.hair_absorption.y, 2.F);
+    EXPECT_FLOAT_EQ(sigma.hair_absorption.z, 3.F);
+    EXPECT_FLOAT_EQ(sigma.hair_beta_m, .15F);
+    EXPECT_FLOAT_EQ(sigma.hair_beta_n, .65F);
+    EXPECT_FLOAT_EQ(sigma.hair_alpha_degrees, -5.F);
+    EXPECT_FLOAT_EQ(sigma.index_of_refraction, 1.6F);
+    for (auto index : {2U, 3U}) {
+        auto const rgb = source.material_sources[index].surface->hair_absorption;
+        // Float evaluation of PBRT's inverse reflectance fit at beta_n = 0.3.
+        EXPECT_NEAR(rgb.x, .01385652F, 1.e-7F);
+        EXPECT_EQ(rgb.y, 0.F);
+        EXPECT_TRUE(std::isfinite(rgb.z) && rgb.z > 1.F);
+    }
+    auto const& defaults = *source.material_sources[4].surface;
+    EXPECT_FLOAT_EQ(defaults.hair_absorption.z, 1.781F);
+    EXPECT_FLOAT_EQ(defaults.hair_beta_m, .01F);
+    EXPECT_FLOAT_EQ(defaults.hair_beta_n, 1.F);
+    EXPECT_FALSE(source.material_sources[5].surface->hair);
+
+    write(file, R"(WorldBegin
+Texture "stripes" "float" "checkerboard"
+Material "hair" "texture beta_n" "stripes"
+Shape "sphere"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(file)); }, "spatial hair parameter 'beta_n'");
+    for (auto const& bad :
+         {std::pair{"\"float eta\" 0", "hair eta"}, std::pair{"\"float alpha\" 120", "hair cuticle tilt"},
+          std::pair{"\"float eumelanin\" 3.4e38", "hair absorption"}, std::pair{"\"rgb sigma_a\" [1 -1 0]", "negative"}}) {
+        write(file, std::string("WorldBegin\nMaterial \"hair\" ") + bad.first + "\nShape \"sphere\"\n");
+        rejects([&] { static_cast<void>(assets::load_pbrt(file)); }, bad.second);
+    }
+}
+
 void verify_scene(Path const& root) {
     write(root / "scene.pbrt", R"(Film "rgb" "integer xresolution" [800] "integer yresolution" [400]
 LookAt 0 1 -5 0 1 0 0 1 0
@@ -570,6 +636,136 @@ Shape "sphere" "texture alpha" "mask"
 )");
     rejects([&] { static_cast<void>(assets::load_pbrt(directory / "incompatible-alpha.pbrt")); }, "common map");
 }
+void curves(Path const& directory) {
+    auto const original = directory / "Original";
+    write(original / "curves.pbrt", R"(WorldBegin
+MakeNamedMaterial "Fiber" "string type" "hair" "float eumelanin" .6
+NamedMaterial "Fiber"
+ObjectBegin "Tuft"
+Include "geometry/strands.pbrt"
+ObjectEnd
+ObjectInstance "Tuft"
+Translate 2 0 0
+ObjectInstance "Tuft"
+)");
+    write(original / "geometry/strands.pbrt",
+          R"(Shape "curve" "string type" "cylinder" "point P" [0 0 0 0 .5 0 0 1.5 0 0 2 0] "float width0" .5 "float width1" .25
+Shape "curve" "string type" "cylinder" "string basis" "bspline" "point3 P" [2 0 0 2 1 0 2 2 0 2 3 0 2 4 0] "float width" .4
+ReverseOrientation
+Shape "curve" "string type" "cylinder" "integer degree" 2 "point3 P" [3 0 0 4 1 0 3 2 0] "float width0" .12 "float width1" 0
+)");
+    auto const source = assets::load_pbrt(original / "curves.pbrt");
+    require(source.meshes.size() == 2 && source.mesh_sources.size() == 2 && source.instances.size() == 4 &&
+                source.instances[0].mesh == source.instances[2].mesh && source.instances[1].mesh == source.instances[3].mesh &&
+                source.instances[0].transform.m[3][0] == 0 && source.instances[2].transform.m[3][0] == 2,
+            "Consecutive curves must batch together, preserve orientation boundaries and share geometry between object instances.");
+    require(source.mesh_sources[0].key != source.mesh_sources[1].key &&
+                source.mesh_sources[0].key.starts_with("geometry/strands.pbrt:curve:index:") &&
+                source.material_sources[0].key == source.material_sources[1].key && source.material_sources[0].name == "Fiber",
+            "Curve identity must retain the authored range and the shared fiber material.");
+    auto const& straight = *source.meshes[0];
+    auto const  near = [](float a, float b) { return std::abs(a - b) < 1e-5F; };
+    require(straight.vertices.size() == 45 && straight.indices.size() == 144 && straight.texcoord_mask == 1,
+            "Each straight span must contribute a tube with a UV seam and shared rings between B-spline spans.");
+    require(near(straight.vertices[0].position.z, .25F) && near(straight.vertices[9].position.z, .125F) && straight.vertices[0].uv.x == 0 &&
+                straight.vertices[9].uv.x == 1 && straight.vertices[8].uv.y == 0 && straight.vertices[0].uv.y == 1,
+            "PBRT endpoint diameters must taper the tube and native tangents must use longitudinal U.");
+    require(near(straight.vertices[18].position.y, 1) && near(straight.vertices[27].position.y, 2) &&
+                near(straight.vertices[36].position.y, 3) && straight.vertices[27].uv.x == .5F,
+            "Uniform cubic B-splines must evaluate at their native endpoint and interior knot positions.");
+    for (auto const& vertex : straight.vertices) {
+        require(near(vertex.tangent.y, 1) && vertex.tangent.w == 1, "A straight fiber must keep its exact longitudinal shading axis.");
+    }
+    auto const& bent = *source.meshes[1];
+    require(std::ranges::any_of(bent.vertices, [&](auto const& vertex) { return near(vertex.uv.x, .5F) && vertex.position.x > 3.49F; }) &&
+                std::ranges::any_of(bent.vertices,
+                                    [](auto const& vertex) {
+                                        return vertex.uv.x == 1 && vertex.position.x == 3 && vertex.position.y == 2 &&
+                                               vertex.position.z == 0;
+                                    }) &&
+                bent.vertices.front().tangent.w == -1,
+            "Quadratic centerline curvature, zero-width tips and reversed shading frames must survive tessellation.");
+    for (auto const& mesh : source.meshes) {
+        for (std::size_t triangle = 0; triangle < mesh->indices.size(); triangle += 3) {
+            auto const &a = mesh->vertices[mesh->indices[triangle]], &b = mesh->vertices[mesh->indices[triangle + 1]],
+                       &c = mesh->vertices[mesh->indices[triangle + 2]];
+            auto const edge1 = DirectX::XMVectorSubtract(DirectX::XMLoadFloat3(&b.position), DirectX::XMLoadFloat3(&a.position));
+            auto const edge2 = DirectX::XMVectorSubtract(DirectX::XMLoadFloat3(&c.position), DirectX::XMLoadFloat3(&a.position));
+            auto const normal = DirectX::XMLoadFloat3(&a.normal);
+            require(DirectX::XMVectorGetX(DirectX::XMVector3Dot(DirectX::XMVector3Cross(edge1, edge2), normal)) > 0,
+                    "Curve triangle winding must follow the radial normal and flip with ReverseOrientation.");
+        }
+    }
+    frames(source);
+
+    auto const project_file = directory / "Project" / "Curves.tproject";
+    scene::create_native_project(project_file, "PBRT curves");
+    scene::NativeProject project(project_file);
+    auto                 database = project.asset_store().load_catalog();
+    auto const           baseline = database;
+    auto const           imported =
+        assets::apply_native_import(database, assets::read_native_import(original / "curves.pbrt", assets::AssetKind::Scene, true),
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    auto const  snapshot = database.find(imported.asset)->source;
+    auto const* fiber = database.find(snapshot, "material:" + source.material_sources.front().key);
+    ASSERT_NE(fiber, nullptr);
+    auto const fiber_id = fiber->id;
+    ASSERT_TRUE(database.set_material_parameter(fiber_id, "hair_beta_n", "0.68"));
+    std::vector<assets::AssetId> meshes;
+    for (auto const& mesh : source.mesh_sources) {
+        auto const* record = database.find(snapshot, "mesh:" + mesh.key);
+        require(record, "Each curve batch must have a durable native mesh identity.");
+        meshes.push_back(record->id);
+    }
+    auto revisions = scene::project_asset_revisions(project);
+    scene::write_project_changes(project, baseline, database, revisions);
+    std::filesystem::rename(original, directory / "OriginalOffline");
+    scene::NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    auto const check_native = [&] {
+        auto const material = database.resolve_material(fiber_id);
+        EXPECT_TRUE(material.hair);
+        EXPECT_FLOAT_EQ(material.hair_absorption.z, .822F);
+        EXPECT_FLOAT_EQ(material.hair_beta_n, .68F);
+        for (std::size_t i = 0; i < meshes.size(); ++i) {
+            auto const* record = database.find(snapshot, "mesh:" + source.mesh_sources[i].key);
+            require(record && record->id == meshes[i], "Reopening and reimport must preserve curve batch identities.");
+            auto const  payload = record->payload_data();
+            auto const& asset = std::get<assets::StaticMeshAsset>(*payload);
+            ASSERT_EQ(asset.slots.size(), 1U);
+            EXPECT_EQ(asset.slots.front().material, fiber_id);
+            auto const& mesh = *asset.primitives[0].mesh;
+            auto const& expected = *source.meshes[i];
+            require(mesh.indices == expected.indices &&
+                        std::ranges::equal(std::as_bytes(std::span(mesh.vertices)), std::as_bytes(std::span(expected.vertices))),
+                    "The native bulk and managed reimport must reproduce the curve triangles and shading frames bit for bit.");
+        }
+    };
+    check_native();
+    auto const reimported =
+        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
+                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
+            "The unchanged managed curve source must preserve its native scene hierarchy and identity.");
+    check_native();
+
+    std::string const strand =
+        "Shape \"curve\" \"string type\" \"cylinder\" \"point3 P\" [0 0 0 0 .5 0 0 1.5 0 0 2 0] \"float width\" .5\n";
+    std::string many = "WorldBegin\n";
+    for (unsigned i = 0; i < 2049; ++i) {
+        many += strand;
+    }
+    write(directory / "many.pbrt", many);
+    auto const batched = assets::load_pbrt(directory / "many.pbrt");
+    require(batched.meshes.size() == 2 && batched.meshes[0]->indices.size() + batched.meshes[1]->indices.size() == 2049U * 48U &&
+                batched.mesh_sources[0].key != batched.mesh_sources[1].key,
+            "Crossing the curve batch limit must retain every strand and assign a distinct source range.");
+    write(directory / "bad.pbrt", "WorldBegin\nShape \"curve\" \"string type\" \"ribbon\"\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(directory / "bad.pbrt")); }, "curve type 'ribbon'");
+    write(directory / "bad.pbrt", "WorldBegin\nShape \"curve\" \"string type\" \"cylinder\" \"point3 P\" [0 0 0]\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(directory / "bad.pbrt")); }, "control points");
+}
+
 void ply() {
     for (bool big : {false, true}) {
         std::string storage =
@@ -840,6 +1036,11 @@ Shape "sphere"
 }
 } // namespace
 
+TEST(AssetsPbrtImport, Hair) {
+    tajs::test::TestDirectory temp;
+    verify_hair(Path(temp.path()));
+}
+
 TEST(AssetsPbrtImport, Scene) {
     tajs::test::TestDirectory temp;
     verify_scene(Path(temp.path()));
@@ -878,6 +1079,11 @@ TEST(AssetsPbrtImport, BumpMaps) {
 TEST(AssetsPbrtImport, AlphaMaps) {
     tajs::test::TestDirectory temp;
     alpha_maps(Path(temp.path()));
+}
+
+TEST(AssetsPbrtImport, Curves) {
+    tajs::test::TestDirectory temp;
+    curves(Path(temp.path()));
 }
 
 TEST(AssetsPbrtImport, Spectra) {

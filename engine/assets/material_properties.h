@@ -9,7 +9,7 @@
 namespace tajs::assets {
 enum class MaterialPropertyKind { Number, Color, Toggle, Texture };
 
-enum class MaterialPropertyUnit { None, Meters, Luminance, InverseMeters };
+enum class MaterialPropertyUnit { None, Meters, Luminance, InverseMeters, InverseStrandRadii, Degrees };
 
 enum class MaterialPropertyRange {
     UnitInterval,
@@ -18,6 +18,8 @@ enum class MaterialPropertyRange {
     IndexOfRefraction,
     FilmIndexOfRefraction,
     OpenSignedUnit,
+    HairRoughness,
+    HairCuticleTilt,
     NotNumeric
 };
 
@@ -168,6 +170,12 @@ inline constexpr auto material_properties = [] {
                                  .range = Nonnegative},
         MaterialPropertyMetadata{
             .name = "medium_outside_anisotropy", .label = L"Outside anisotropy", .kind = Number, .unit = None, .range = OpenSignedUnit},
+        MaterialPropertyMetadata{.name = "hair", .label = L"Hair", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "hair_absorption", .label = L"Absorption (RGB)", .kind = Color, .unit = InverseStrandRadii, .range = Nonnegative},
+        MaterialPropertyMetadata{.name = "hair_beta_m", .label = L"Longitudinal roughness", .range = HairRoughness},
+        MaterialPropertyMetadata{.name = "hair_beta_n", .label = L"Azimuthal roughness", .range = HairRoughness},
+        MaterialPropertyMetadata{.name = "hair_alpha_degrees", .label = L"Cuticle tilt", .unit = Degrees, .range = HairCuticleTilt},
     };
 }();
 static_assert(material_properties.size() == material_property_count);

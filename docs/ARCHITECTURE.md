@@ -73,6 +73,47 @@ reference. A saved mesh can depend on geometry in `Bulk/` even when the original
 source file has gone away. Derived products such as prepared textures can be
 regenerated. Deleting native bulk can lose authored content.
 
+### Materials and curves
+
+glTF/GLB, OBJ/MTL, FBX, Blender and PBRT importers translate source materials
+into the same [typed parameters](../engine/assets/material_properties.h) that
+the editor and CLI edit. Source keys identify imported assets. A mesh slot
+references a material ID, so editing one shared material affects every use.
+Create a material instance for a variation. It can override the scattering
+model and individual parameters independently and reset each to its parent.
+Switching models preserves inactive values.
+
+Surface uses the metallic/roughness or specular/glossiness workflow, with
+optional layers and optical interfaces. Hair replaces surface scattering on lit
+triangles. It shares coverage, emission, shading normals and IOR with Surface.
+The [fiber evaluator](../engine/renderer/materials/fiber.slang) uses the mesh
+tangent as the strand axis and the radial normal to locate a hit across the
+fiber. Raster and path tracing evaluate the same direct response. Path tracing
+samples reflection, transmission, internal reflection and a higher-order tail.
+Interactive environment lighting approximates each lobe with one lookup.
+
+PBRT v4 hair stores linear RGB absorption per strand radius. Explicit
+`sigma_a` takes precedence over reflectance (or `color`), then melanin
+concentrations. Import converts these inputs once using the
+[PBRT hair model](https://pbr-book.org/4ed/Reflection_Models/Scattering_from_Hair).
+Spatially varying fiber parameters, measured, mixed and subsurface BSDFs
+remain unsupported. PBRT imports use native RGB transport and sampling.
+
+PBRT cylindrical curves become open indexed triangle tubes. Quadratic and
+cubic Bézier and uniform B-spline spans subdivide adaptively to at most 32
+segments each. Rings have four sides for widths up to a tenth of the sampled
+strand length and eight otherwise. U runs root to tip and V wraps around
+the tube. Imported hair is single-sided because the BSDF already accounts
+for travel inside the strand. Flat and ribbon curves require baked geometry.
+
+Consecutive curves with the same state share a mesh of up to 2,048 strands
+and 1,048,576 vertices. Emission or shape alpha keeps shapes separate.
+Each batch has a source key based on the relative file, include occurrence,
+first directive line and ordinal on that line. Reimport treats these as
+positional matches when the source changes. The native mesh preserves
+tessellated geometry. The managed source retains the original control points.
+Curve vertex and index data are limited to 4 GiB per import.
+
 ### What is shared
 
 The [authoring session](../engine/project/project_authoring_session.h) owns drafts,

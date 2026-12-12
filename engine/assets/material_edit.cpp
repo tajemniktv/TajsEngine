@@ -92,6 +92,11 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::medium_outside_absorption,
     &SurfaceMaterial::medium_outside_scattering,
     &SurfaceMaterial::medium_outside_anisotropy,
+    &SurfaceMaterial::hair,
+    &SurfaceMaterial::hair_absorption,
+    &SurfaceMaterial::hair_beta_m,
+    &SurfaceMaterial::hair_beta_n,
+    &SurfaceMaterial::hair_alpha_degrees,
 };
 
 template <typename T> bool equal(T const& left, T const& right) { return left == right; }
@@ -133,6 +138,16 @@ void validate(float const amount, MaterialProperty const property) {
                 throw std::runtime_error("Scatter anisotropy must be greater than -1 and less than 1.");
             }
             return;
+        case MaterialPropertyRange::HairRoughness:
+            if (amount < 0.01F || amount > 1.F) {
+                throw std::invalid_argument("Hair roughness must be between 0.01 and 1.");
+            }
+            return;
+        case MaterialPropertyRange::HairCuticleTilt:
+            if (amount < -90.F || amount > 90.F) {
+                throw std::invalid_argument("Hair cuticle tilt must be between -90 and 90 degrees.");
+            }
+            return;
         case MaterialPropertyRange::UnitInterval:
             if (amount < 0.0F || amount > 1.0F) {
                 throw std::runtime_error("This material factor must be between 0 and 1.");
@@ -167,13 +182,16 @@ DirectX::XMFLOAT3 color(std::string_view value) {
 }
 } // namespace
 
-void validate_material_medium(SurfaceMaterial const& material) {
+void validate_material_parameters(SurfaceMaterial const& material) {
     auto const finite_sum = [](XMFLOAT3 a, XMFLOAT3 b) {
         return std::isfinite(a.x + b.x) && std::isfinite(a.y + b.y) && std::isfinite(a.z + b.z);
     };
     if (!finite_sum(material.medium_inside_absorption, material.medium_inside_scattering) ||
         !finite_sum(material.medium_outside_absorption, material.medium_outside_scattering)) {
         throw std::invalid_argument("Absorption plus scattering must form finite medium extinction coefficients.");
+    }
+    if (material.hair && !(material.index_of_refraction >= 1.F && material.index_of_refraction <= 3.F)) {
+        throw std::invalid_argument("Hair index of refraction must be between 1 and 3.");
     }
 }
 

@@ -29,6 +29,9 @@ using Matrix = DirectX::XMFLOAT4X4;
 constexpr float       pi = std::numbers::pi_v<float>;
 constexpr std::size_t maximum_payload = 1ULL << 30;
 constexpr std::size_t maximum_vertices = maximum_payload / sizeof(MeshVertex);
+constexpr std::size_t maximum_curve_bytes = 4ULL << 30;
+constexpr std::size_t maximum_curve_batch_vertices = 1U << 20;
+constexpr std::size_t curves_per_batch = 2048;
 
 std::string path_text(Path const& path) {
     auto const value = path.generic_u8string();
@@ -342,6 +345,21 @@ struct Shape {
     std::string name;
 };
 
+struct CurveSample {
+    Point position, tangent;
+    float u;
+};
+
+struct CurveProfile {
+    float    width0, width1;
+    unsigned sides;
+};
+
+struct CurveBatch {
+    std::shared_ptr<MeshAsset> mesh;
+    std::size_t                count = 1;
+};
+
 class Reader {
 public:
     Reader(Path path, ModelSourceFile const& observer, ModelImportOptions options) : path_(std::move(path)), observer_(observer) {
@@ -402,6 +420,7 @@ private:
     void define_medium(std::string const& name, std::string const& key, Parameters const& p);
     Medium medium(std::string const& name) const;
     Point conductor_reflectance(Parameters const& p, std::string const& prefix);
+    void hair_material(SurfaceMaterial& surface, Parameters const& p);
     Texture texture(Parameters const& p, std::string const& name, Point fallback, bool scalar = false);
     Texture image_texture(Path const& path, bool linear, Mapping mapping = {});
     Texture bake_texture(std::string const& name, std::string const& key, std::span<Texture const> inputs,
@@ -414,6 +433,9 @@ private:
     void light(std::string const& type, Parameters const& p);
     void shape(std::string const& type, Parameters const& p, std::string const& key);
     MeshAsset mesh(std::string const& type, Parameters const& p);
+    CurveProfile sample_curve(Parameters const& p);
+    void append_curve(MeshAsset& mesh, CurveProfile const& profile);
+    void finish_curve_batch();
     void finish_mesh(MeshAsset& mesh, std::optional<Mapping> const& mapping, bool reversed);
     void instance(Shape shape);
 
@@ -433,6 +455,11 @@ private:
     std::set<Path>                                                     observed_, active_files_;
     std::set<std::string>                                              messages_;
     std::optional<std::string>                                         object_;
+    std::map<Path, std::size_t>                                        curve_file_occurrences_;
+    std::optional<CurveBatch>                                          curve_batch_;
+    std::vector<Point>                                                 curve_controls_;
+    std::vector<CurveSample>                                           curve_samples_;
+    std::size_t                                                        curve_bytes_ = 0, curve_count_ = 0, curve_mesh_count_ = 0;
     std::size_t                                                        read_bytes_ = 0, geometry_vertices_ = 0, baked_pixels_ = 0;
     unsigned                                                           film_width_ = 1280, film_height_ = 720;
     bool                                                               world_ = false;
@@ -926,6 +953,70 @@ void Reader::define_texture(std::string const& name, std::string const& category
         throw std::invalid_argument("PBRT: duplicate texture name '" + name + "'.");
 }
 
+void Reader::hair_material(SurfaceMaterial& surface, Parameters const& p) {
+    // Keep source parameterizations out of the renderer. Resolve constant texture
+    // expressions here, but never silently replace a spatial map with its scale.
+    auto const constant = [&](std::string const& name, bool numeric) {
+        auto const value = texture(p, name, {}, numeric);
+        if (value.binding.image) {
+            throw std::invalid_argument("PBRT: spatial hair parameter '" + name + "' requires a constant value.");
+        }
+        return value.factor;
+    };
+    auto const number_or = [&](std::string const& name, float fallback) {
+        auto const* param = find(p, name);
+        return param && param->type == "texture" ? constant(name, true).x : scalar(p, name, fallback);
+    };
+    auto const roughness = [&](std::string const& name) {
+        float const value = number_or(name, .3F);
+        float const clamped = std::clamp(value, .01F, 1.F);
+        if (value != clamped) {
+            diagnostic("PBRT hair " + name + " is clamped to [0.01, 1] following the source BSDF.");
+        }
+        return clamped;
+    };
+    surface.hair = true;
+    // A transmitted ray has already traversed the strand in the BSDF.
+    // The opposite wall of a tessellated tube must not scatter it again.
+    surface.double_sided = false;
+    surface.index_of_refraction = bounded(number_or("eta", 1.55F), 1, 3, "hair eta");
+    surface.hair_beta_m = roughness("beta_m");
+    surface.hair_beta_n = roughness("beta_n");
+    surface.hair_alpha_degrees = bounded(number_or("alpha", 2), -90, 90, "hair cuticle tilt");
+
+    bool const  pigments = find(p, "eumelanin") || find(p, "pheomelanin");
+    auto const* reflectance = find(p, "reflectance") ? "reflectance" : find(p, "color") ? "color" : nullptr;
+    if (find(p, "sigma_a")) {
+        if (reflectance || pigments) {
+            diagnostic("PBRT hair sigma_a overrides reflectance, color and melanin concentrations.");
+        }
+        surface.hair_absorption =
+            find(p, "sigma_a")->type == "texture" ? constant("sigma_a", false) : color(p, "sigma_a", {}, pbrt_spectrum::Use::Coefficient);
+    } else if (reflectance) {
+        if (pigments || (find(p, "reflectance") && find(p, "color"))) {
+            diagnostic("PBRT hair uses reflectance before color and melanin concentrations.");
+        }
+        auto const rgb = constant(reflectance, false);
+        // PBRT-v4 HairBxDF::SigmaAFromReflectance, applied in linear RGB.
+        // Black has infinite optical depth. Use a finite floor for native assets.
+        float const b = surface.hair_beta_n;
+        float const divisor = 5.969F + b * (-.215F + b * (2.532F + b * (-10.73F + b * (5.574F + .245F * b))));
+        auto const  absorption = [divisor](float c) {
+            float const depth = std::log(std::max(1.e-6F, bounded(c, 0, 1, "hair reflectance"))) / divisor;
+            return depth * depth;
+        };
+        surface.hair_absorption = {absorption(rgb.x), absorption(rgb.y), absorption(rgb.z)};
+    } else {
+        float const eu = std::max(0.F, number_or("eumelanin", pigments ? 0.F : 1.3F));
+        float const pheo = std::max(0.F, number_or("pheomelanin", 0.F));
+        surface.hair_absorption = add(scale({.419F, .697F, 1.37F}, eu), scale({.187F, .4F, 1.05F}, pheo));
+    }
+    for (float channel : {surface.hair_absorption.x, surface.hair_absorption.y, surface.hair_absorption.z}) {
+        bounded(channel, 0, std::numeric_limits<float>::max(), "hair absorption");
+    }
+    diagnostic("PBRT hair is converted to native RGB fiber absorption per strand radius. Spectral scattering is approximated.");
+}
+
 std::shared_ptr<Material const> Reader::material(std::string const& name, std::string const& key, std::string const& type,
                                                  Parameters const& p) {
     auto result = std::make_shared<Material>();
@@ -933,7 +1024,8 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
     result->key = key;
     auto&       surface = result->surface;
     float const default_reflectance = type == "diffusetransmission" ? .25F : .5F;
-    auto const  reflectance = texture(p, "reflectance", {default_reflectance, default_reflectance, default_reflectance});
+    auto const  reflectance =
+        type == "hair" ? Texture{} : texture(p, "reflectance", {default_reflectance, default_reflectance, default_reflectance});
     surface.base_color = reflectance.factor;
     surface.base_color_texture = reflectance.binding;
     surface.double_sided = true;
@@ -956,7 +1048,9 @@ std::shared_ptr<Material const> Reader::material(std::string const& name, std::s
         target = mapped.binding;
         return mapped.factor.y;
     };
-    if (type == "diffuse") {
+    if (type == "hair") {
+        hair_material(surface, p);
+    } else if (type == "diffuse") {
         surface.roughness = 1;
         surface.specular_factor = 0;
     } else if (type == "coateddiffuse") {
@@ -1130,6 +1224,226 @@ void Reader::finish_mesh(MeshAsset& mesh, std::optional<Mapping> const&, bool re
     }
 }
 
+Point interpolate(Point a, Point b, float t) { return {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.z, b.z, t)}; }
+
+bool zero(Point v) { return v.x == 0 && v.y == 0 && v.z == 0; }
+
+using Cubic = std::array<Point, 4>;
+
+Cubic cubic_controls(std::span<Point const> points, bool bspline) {
+    auto const a = points[0], b = points[1], c = points[2];
+    if (points.size() == 3) {
+        auto const start = bspline ? interpolate(a, b, .5F) : a;
+        auto const end = bspline ? interpolate(b, c, .5F) : c;
+        return {start, interpolate(start, b, 2.F / 3), interpolate(end, b, 2.F / 3), end};
+    }
+    auto const d = points[3];
+    if (!bspline) {
+        return {a, b, c, d};
+    }
+    // Uniform cubic B-spline span: endpoint basis weights are (1, 4, 1) / 6.
+    return {interpolate(b, interpolate(a, c, .5F), 1.F / 3), interpolate(b, c, 1.F / 3), interpolate(c, b, 1.F / 3),
+            interpolate(c, interpolate(b, d, .5F), 1.F / 3)};
+}
+
+Point endpoint_tangent(Cubic const& curve, bool end) {
+    for (unsigned step = 1; step < curve.size(); ++step) {
+        auto const delta = end ? subtract(curve.back(), curve[curve.size() - 1 - step]) : subtract(curve[step], curve.front());
+        if (!zero(delta)) {
+            return normalized(delta);
+        }
+    }
+    return {};
+}
+
+float curve_length(Point v) { return std::hypot(v.x, v.y, v.z); }
+
+bool curve_flat_enough(Cubic const& curve, float width) {
+    auto const chord = subtract(curve.back(), curve.front());
+    auto const length = curve_length(chord);
+    if (length == 0) {
+        return zero(subtract(curve[1], curve.front())) && zero(subtract(curve[2], curve.front()));
+    }
+    auto const axis = normalized(chord);
+    // Measure against the chord segment so collinear folds still subdivide.
+    // The relative tolerance bounds density on long, very thin strands.
+    float const tolerance = std::clamp(width * .25F, length * .1F, length * .2F);
+    for (unsigned i = 1; i < curve.size() - 1; ++i) {
+        auto const offset = subtract(curve[i], curve.front());
+        auto const distance = curve_length(subtract(offset, scale(axis, std::clamp(dot(axis, offset), 0.F, length))));
+        if (!(distance <= tolerance)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+CurveProfile Reader::sample_curve(Parameters const& p) {
+    auto const type = string(p, "type", "flat");
+    if (type != "cylinder") {
+        throw std::invalid_argument("PBRT: curve type '" + type +
+                                    "' needs a native ribbon or baked triangle mesh; only cylinders convert.");
+    }
+    auto const basis = string(p, "basis", "bezier");
+    bool const bspline = basis == "bspline";
+    if (!bspline && basis != "bezier") {
+        throw std::invalid_argument("PBRT: curve basis must be bezier or bspline.");
+    }
+    auto const  authored_degree = scalar(p, "degree", 3);
+    auto const* degree_parameter = find(p, "degree");
+    if ((authored_degree != 2 && authored_degree != 3) || (degree_parameter && degree_parameter->type != "integer")) {
+        throw std::invalid_argument("PBRT: curve degree must be integer 2 or 3.");
+    }
+    auto const  degree = static_cast<std::size_t>(authored_degree);
+    auto const* positions = find(p, "P");
+    if (!positions || (positions->type != "point3" && positions->type != "point") || positions->values.size() % 3 != 0 ||
+        positions->values.size() / 3 <= degree || (!bspline && (positions->values.size() / 3 - 1) % degree != 0)) {
+        throw std::invalid_argument("PBRT: curve has an invalid number or type of P control points for its degree and basis.");
+    }
+    float const width = scalar(p, "width", 1), width0 = scalar(p, "width0", width), width1 = scalar(p, "width1", width);
+    if (width0 < 0 || width1 < 0 || std::max(width0, width1) == 0) {
+        throw std::invalid_argument("PBRT: curve widths must be nonnegative and at least one endpoint must have positive width.");
+    }
+
+    curve_controls_.resize(positions->values.size() / 3);
+    for (std::size_t i = 0; i < curve_controls_.size(); ++i) {
+        curve_controls_[i] = {number(positions->values[i * 3]), number(positions->values[i * 3 + 1]), number(positions->values[i * 3 + 2])};
+    }
+    auto const count = bspline ? curve_controls_.size() - degree : (curve_controls_.size() - 1) / degree;
+    auto const stride = bspline ? 1U : degree;
+    curve_samples_.clear();
+    float const maximum_width = std::max(width0, width1);
+    auto const  subdivide = [&](auto const& self, Cubic const& curve, float u0, float u1, unsigned depth) -> void {
+        if (depth < 5 && !curve_flat_enough(curve, maximum_width)) {
+            auto const a = interpolate(curve[0], curve[1], .5F), b = interpolate(curve[1], curve[2], .5F),
+                       c = interpolate(curve[2], curve[3], .5F);
+            auto const d = interpolate(a, b, .5F), e = interpolate(b, c, .5F), midpoint = interpolate(d, e, .5F);
+            auto const u_mid = (u0 + u1) * .5F;
+            self(self, {curve[0], a, d, midpoint}, u0, u_mid, depth + 1);
+            self(self, {midpoint, e, c, curve[3]}, u_mid, u1, depth + 1);
+        } else if (!zero(subtract(curve.back(), curve_samples_.back().position))) {
+            if (curve_samples_.size() >= maximum_curve_batch_vertices / 5) {
+                throw std::invalid_argument("PBRT: an individual curve exceeds the native mesh batch budget.");
+            }
+            curve_samples_.push_back({curve.back(), endpoint_tangent(curve, true), u1});
+        }
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        auto const curve = cubic_controls(std::span(curve_controls_).subspan(i * stride, degree + 1), bspline);
+        auto const start = endpoint_tangent(curve, false);
+        if (zero(start)) {
+            continue;
+        }
+        float const u0 = static_cast<float>(i) / static_cast<float>(count), u1 = static_cast<float>(i + 1) / static_cast<float>(count);
+        if (curve_samples_.empty()) {
+            curve_samples_.push_back({curve.front(), start, 0});
+        } else {
+            auto const join = add(curve_samples_.back().tangent, start);
+            if (dot(join, join) > 1e-8F) {
+                curve_samples_.back().tangent = normalized(join);
+            }
+        }
+        subdivide(subdivide, curve, u0, u1, 0);
+    }
+    if (curve_samples_.size() < 2) {
+        throw std::invalid_argument("PBRT: the curve centerline has zero length.");
+    }
+    curve_samples_.back().u = 1;
+    float length = 0;
+    for (std::size_t i = 1; i < curve_samples_.size(); ++i) {
+        length += curve_length(subtract(curve_samples_[i].position, curve_samples_[i - 1].position));
+    }
+    return {width0, width1, maximum_width <= length * .1F ? 4U : 8U};
+}
+
+void Reader::append_curve(MeshAsset& mesh, CurveProfile const& profile) {
+    auto const samples = curve_samples_.size();
+    auto const stride = profile.sides + 1;
+    auto const vertices = samples * stride;
+    auto const indices = ((samples - 1) * 2 - (profile.width0 == 0) - (profile.width1 == 0)) * 3 * profile.sides;
+    auto const bytes = vertices * sizeof(MeshVertex) + indices * sizeof(std::uint32_t);
+    if (vertices > maximum_curve_batch_vertices || bytes > maximum_curve_bytes - curve_bytes_) {
+        throw std::invalid_argument("PBRT: tessellated curve geometry exceeds the native import budget.");
+    }
+    curve_bytes_ += bytes;
+    ++curve_count_;
+    mesh.texcoord_mask = 1;
+    constexpr float                                  diagonal = .7071067811865475F;
+    constexpr std::array<std::pair<float, float>, 9> circle = {{{1, 0},
+                                                                {diagonal, diagonal},
+                                                                {0, 1},
+                                                                {-diagonal, diagonal},
+                                                                {-1, 0},
+                                                                {-diagonal, -diagonal},
+                                                                {0, -1},
+                                                                {diagonal, -diagonal},
+                                                                {1, 0}}};
+    Point                                            radial{};
+    float                                            previous_radius = 0;
+    for (auto const& sample : curve_samples_) {
+        auto const tangent = sample.tangent;
+        // Project the previous ring frame onto the next normal plane to avoid
+        // discontinuous twists when the centerline changes direction.
+        radial = subtract(radial, scale(tangent, dot(radial, tangent)));
+        if (dot(radial, radial) < 1e-8F) {
+            radial = cross(std::abs(tangent.y) < .9F ? Point{0, 1, 0} : Point{1, 0, 0}, tangent);
+        }
+        radial = normalized(radial);
+        auto const  second = cross(tangent, radial);
+        float const radius = std::lerp(profile.width0, profile.width1, sample.u) * .5F;
+        auto const  ring = static_cast<std::uint32_t>(mesh.vertices.size());
+        bool        representable_width = false;
+        for (unsigned i = 0; i < stride; ++i) {
+            auto const [x, y] = circle[i * (8 / profile.sides)];
+            auto const normal = add(scale(radial, x), scale(second, y));
+            auto const position = add(sample.position, scale(normal, radius));
+            if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
+                throw std::invalid_argument("PBRT: curve vertex position exceeds the native coordinate range.");
+            }
+            representable_width |= !zero(subtract(position, sample.position));
+            if (mesh.vertices.empty()) {
+                mesh.min = mesh.max = position;
+            }
+            mesh.min = {std::min(mesh.min.x, position.x), std::min(mesh.min.y, position.y), std::min(mesh.min.z, position.z)};
+            mesh.max = {std::max(mesh.max.x, position.x), std::max(mesh.max.y, position.y), std::max(mesh.max.z, position.z)};
+            mesh.vertices.push_back({.position = position,
+                                     .normal = state_.reversed ? scale(normal, -1) : normal,
+                                     .uv = {sample.u, 1 - static_cast<float>(i) / static_cast<float>(profile.sides)},
+                                     .tangent = {tangent.x, tangent.y, tangent.z, state_.reversed ? -1.F : 1.F}});
+        }
+        if (!representable_width && std::lerp(profile.width0, profile.width1, sample.u) > 0) {
+            throw std::invalid_argument("PBRT: curve width is too small to represent at its object-space position.");
+        }
+        if (sample.u != 0) {
+            auto const triangle = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+                if (state_.reversed) {
+                    std::swap(b, c);
+                }
+                mesh.indices.insert(mesh.indices.end(), {a, b, c});
+            };
+            for (unsigned i = 0; i < profile.sides; ++i) {
+                auto const a = ring - stride + i, b = ring + i;
+                if (previous_radius > 0) {
+                    triangle(a, a + 1, b + 1);
+                }
+                if (radius > 0) {
+                    triangle(a, b + 1, b);
+                }
+            }
+        }
+        previous_radius = radius;
+    }
+}
+
+void Reader::finish_curve_batch() {
+    if (curve_batch_) {
+        auto& geometry = *curve_batch_->mesh;
+        geometry.vertices.shrink_to_fit();
+        geometry.indices.shrink_to_fit();
+        curve_batch_.reset();
+    }
+}
+
 MeshAsset Reader::mesh(std::string const& type, Parameters const& p) {
     if (type == "plymesh")
         return decode_ply(bytes(relative(string(p, "filename"))));
@@ -1268,9 +1582,32 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         throw std::invalid_argument(
             "PBRT: shape displacement changes mesh geometry and requires adaptive tessellation; bake displaced geometry before import.");
     }
-    auto       geometry = std::make_shared<MeshAsset>(mesh(type, p));
-    auto const material = state_.material;
-    finish_mesh(*geometry, material->mapping, state_.reversed);
+    auto const                 material = state_.material;
+    std::shared_ptr<MeshAsset> geometry;
+    if (type == "curve") {
+        auto const profile = sample_curve(p);
+        auto const vertices = curve_samples_.size() * (profile.sides + 1);
+        bool const batchable = !state_.emitter && !find(p, "alpha");
+        if (curve_batch_ && (!batchable || curve_batch_->count == curves_per_batch ||
+                             vertices > maximum_curve_batch_vertices - curve_batch_->mesh->vertices.size())) {
+            finish_curve_batch();
+        }
+        if (curve_batch_) {
+            append_curve(*curve_batch_->mesh, profile);
+            ++curve_batch_->count;
+            return;
+        }
+        geometry = std::make_shared<MeshAsset>();
+        append_curve(*geometry, profile);
+        ++curve_mesh_count_;
+        if (batchable) {
+            curve_batch_ = CurveBatch{geometry};
+        }
+    } else {
+        finish_curve_batch();
+        geometry = std::make_shared<MeshAsset>(mesh(type, p));
+        finish_mesh(*geometry, material->mapping, state_.reversed);
+    }
     auto surface = std::make_shared<SurfaceMaterial>(material->surface);
     if (state_.emitter) {
         surface->emission = state_.emission;
@@ -1502,15 +1839,23 @@ void Reader::parse(Path const& file) {
         throw std::invalid_argument("PBRT: Include/Import recursion or nesting limit reached.");
     if (file.extension() == ".gz")
         throw std::invalid_argument("PBRT: decompress .pbrt.gz sources before import.");
-    auto const data = bytes(file);
-    Lexer      lexer(data, file);
+    auto const  data = bytes(file);
+    Lexer       lexer(data, file);
+    auto const  occurrence = ++curve_file_occurrences_[file];
+    auto const  file_key = path_text(file);
+    std::size_t curve_line = 0, curve_on_line = 0;
     while (!lexer.done()) {
         auto const command = lexer.take();
         if (command.quoted)
             lexer.fail("expected a directive, found a quoted string");
         auto const& op = command.text;
-        auto const  num = [&] { return number(lexer.take()); };
-        auto const  vec = [&] {
+        // Only consecutive shapes share a batch. Parsing boundaries and every
+        // non-Shape directive can alter local shape state or source identity.
+        if (op != "Shape") {
+            finish_curve_batch();
+        }
+        auto const num = [&] { return number(lexer.take()); };
+        auto const vec = [&] {
             float const x = num(), y = num(), z = num();
             return Point{x, y, z};
         };
@@ -1706,6 +2051,16 @@ void Reader::parse(Path const& file) {
                 lexer.fail("Shape must be inside WorldBegin");
             auto const type = string(lexer);
             auto const p = parameters(lexer);
+            if (type == "curve") {
+                if (curve_line != command.line) {
+                    curve_line = command.line;
+                    curve_on_line = 0;
+                }
+                auto const key = file_key + ":curve:index:" + std::to_string(command.line) + ":" + std::to_string(++curve_on_line) +
+                                 ":include:" + std::to_string(occurrence);
+                shape(type, p, key);
+                continue;
+            }
             auto const key = type == "plymesh" ? "path:" + path_text(relative(string(p, "filename"))) +
                                                      ":material:" + state_.material->key + (state_.reversed ? ":reversed" : "") +
                                                      (state_.emitter ? ":emitter:index:" + std::to_string(command.line) : "")
@@ -1771,6 +2126,7 @@ void Reader::parse(Path const& file) {
             lexer.fail("unsupported directive " + op);
         }
     }
+    finish_curve_batch();
     active_files_.erase(canonical);
 }
 
@@ -1782,6 +2138,11 @@ ModelSource Reader::read(bool) {
         throw std::invalid_argument("PBRT scene ends with an unclosed attribute/object scope.");
     if (result_.nodes.empty())
         throw std::invalid_argument("PBRT scene contains no imported shapes, cameras, or lights.");
+    if (curve_count_ != 0) {
+        diagnostic("PBRT: tessellated " + std::to_string(curve_count_) + " cylindrical curves into " + std::to_string(curve_mesh_count_) +
+                   " native meshes (" + std::to_string(curve_bytes_) +
+                   " vertex and index bytes). Open tubes use adaptive centerline samples, four or eight sides and strand tangents.");
+    }
     diagnostic(
         "PBRT is imported as native RGB scene assets. Spectral equivalence and PBRT integrator/sampling equivalence are not implied.");
     return std::move(result_);

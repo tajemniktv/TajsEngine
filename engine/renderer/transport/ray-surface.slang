@@ -186,8 +186,9 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     {
         coat_normal = material.geometric_normal;
     }
+    const uint tangent_binding = material_uses_hair(source.layers) ? 0u : source.textures.z;
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
-            float4(hit.uv0, hit.uv1), true, hit.instance, ray_surface_frame(hit, normal, source.textures.z, true));
+            float4(hit.uv0, hit.uv1), true, hit.instance, ray_surface_frame(hit, normal, tangent_binding, true));
     if (material.pbr.unlit)
     {
         material.emission = color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
@@ -226,7 +227,8 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
             continue;
         }
         const float side = dot(material.geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
-        if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0 && !any(pbr_scatter_albedo(material.pbr, true) > 0.0))
+        if (side < 0.0 && !material.pbr.hair && material.pbr.diffuse_transmission <= 0.0 &&
+                !any(pbr_scatter_albedo(material.pbr, true) > 0.0))
         {
             continue;
         }

@@ -404,7 +404,7 @@ MaterialAsset read_material(Json const& serialized, MaterialMask& present) {
                 break;
         }
     }
-    validate_material_medium(result.surface);
+    validate_material_parameters(result.surface);
     return result;
 }
 

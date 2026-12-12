@@ -25,7 +25,8 @@ static_assert(static_cast<unsigned>(assets::MaterialProperty::MultiscatterColorT
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpTexture) == 62U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpScale) == 63U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::InterfaceIor) == 64U);
-static_assert(assets::material_property_count == 74U && assets::material_texture_count == 24U);
+static_assert(static_cast<unsigned>(assets::MaterialProperty::Hair) == 74U);
+static_assert(assets::material_property_count == 79U && assets::material_texture_count == 24U);
 
 using tajs::test::require;
 

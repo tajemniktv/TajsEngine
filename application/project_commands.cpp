@@ -22,7 +22,10 @@ namespace {
 void write_property_list(std::ostream& out) {
     using namespace tajs::scene;
     constexpr std::array kinds{"number", "linear_rgb", "boolean", "path"};
-    constexpr std::array units{"-", "m", "cd/m2", "1/m"};
+    constexpr std::array units{"-", "m", "cd/m2", "1/m", "1/strand_radius", "degrees"};
+    static_assert(std::ranges::all_of(assets::material_properties, [&](auto const& property) {
+        return static_cast<unsigned>(property.kind) < kinds.size() && static_cast<unsigned>(property.unit) < units.size();
+    }));
     out << "property\ttype\tunit\treset\nname\tstring\t-\tfalse\n";
     for (auto const property : local_position_properties) {
         out << property << "\tnumber\tm\tfalse\n";

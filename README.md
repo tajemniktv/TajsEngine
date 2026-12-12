@@ -49,6 +49,13 @@ document in Content. The overview lists available Scenes and recently opened
 documents from the current session. Select **Engine Content** for read-only
 primitives and defaults. Duplicate an item into the project to customize it.
 
+Imported and hand-authored materials use the same inspector. Choose **Hair**
+under **Shading model** for fibers. The mesh tangent should follow the strand.
+Increase **Absorption** to darken individual RGB channels. Adjust longitudinal
+roughness to spread highlights along a strand and azimuthal roughness to spread
+them around it. Choose **Surface** to return to the previous surface settings.
+For imported geometry and conversion limits, see [Materials and curves](docs/ARCHITECTURE.md#materials-and-curves).
+
 Choose **Terrain** in the viewport mode menu and point at a visible terrain to
 sculpt or paint. **Escape** cancels the stroke. Use **Navigation** to set bake
 bounds and exclusions, preview walkable samples, then bake and save the Scene.

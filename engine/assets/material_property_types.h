@@ -82,6 +82,11 @@ enum class MaterialProperty {
     MediumOutsideAbsorption,
     MediumOutsideScattering,
     MediumOutsideAnisotropy,
+    Hair,
+    HairAbsorption,
+    HairBetaM,
+    HairBetaN,
+    HairAlphaDegrees,
     Count
 };
 

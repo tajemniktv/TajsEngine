@@ -3,6 +3,7 @@ module environment_lighting;
 import frame.frame_data;
 import emitters.environment;
 import materials.pbr;
+import materials.fiber;
 
 float coat_environment_weight(PbrSurface material, float3 view)
 {
@@ -19,6 +20,10 @@ float sheen_substrate_weight(PbrSurface material, float nv)
 
 public float3 material_diffuse_tint(PbrSurface material, float3 view)
 {
+    if (material.hair)
+    {
+        return 0.0;
+    }
     const float nv = saturate(dot(material.normal, view));
     float3 tint = material.base_color *((1.0 - material.metallic) *(1.0 - material.transmission) *(1.0 - material.diffuse_transmission) * pbr_diffuse_transmittance(
                     material, nv) *
@@ -33,6 +38,10 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
 
 public float3 material_environment_diffuse(PbrSurface material, float3 view)
 {
+    if (material.hair)
+    {
+        return 0.0;
+    }
     const float3 tint = material_diffuse_tint(material, view);
     if (environment_controls.w != 0.0)
     {
@@ -82,6 +91,23 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
 
 public float3 material_environment(PbrSurface material, float3 view, bool diffuse_indirect = true)
 {
+    if (material.hair)
+    {
+        const FiberContext context = pbr_fiber_context(material, view);
+        const float roughness = max(material.fiber.beta_m, material.fiber.beta_n);
+        float3 radiance = 0.0;
+        // Interactive IBL approximates the anisotropic convolution by one
+        // prefiltered lookup per resolved lobe plus a broad higher-order term.
+        [unroll] for (uint lobe = 0u; lobe < fiber_lobe_count; ++lobe)
+        {
+            const float3 direction = pbr_surface_world(material, fiber_lobe_direction(context, lobe));
+            const float3 incident = environment_controls.w != 0.0 ?
+                    filtered_environment(direction, lobe == 3u ? 1.0 : roughness) :
+                    environment_radiance(lobe == 3u ? float3(1.0, 0.0, 0.0) : direction);
+            radiance += incident * context.attenuation[lobe];
+        }
+        return radiance;
+    }
     material.scatter_volume = false;
     material.diffuse_transmission_color *= material_slab_attenuation(material, material.normal);
     float3 ambient;

@@ -1,6 +1,7 @@
 module path_scattering;
 
 import materials.pbr;
+import materials.fiber;
 import transport.path_dielectric;
 
 public struct PathBoundary
@@ -132,6 +133,10 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
         float3 geometric_normal,
         float3 view, float3 outgoing)
 {
+    if (material.hair)
+    {
+        return pbr_evaluate(material, view, outgoing);
+    }
     const PbrLobes lobes = pbr_evaluate_lobes(material, view, outgoing);
     const float gl = dot(geometric_normal, outgoing);
     const float nl = dot(material.normal, outgoing);
@@ -162,6 +167,19 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     direction = 0.0;
     weight = 0.0;
     refracts = false;
+    if (material.hair)
+    {
+        const FiberContext fiber = pbr_fiber_context(material, view);
+        const float3 local = fiber_sample(fiber, choice, xi);
+        const FiberEvaluation evaluation = fiber_evaluate(fiber, local);
+        direction = pbr_surface_world(material, local);
+        if (!(evaluation.pdf > 0.0) || !isfinite(evaluation.pdf) || !all(isfinite(direction)))
+        {
+            return false;
+        }
+        weight = evaluation.response / evaluation.pdf;
+        return all(isfinite(weight));
+    }
     float probabilities[path_lobe_count];
     path_lobe_probabilities(material, boundary, view, probabilities);
 

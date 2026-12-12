@@ -67,11 +67,25 @@ def run_scene(source, index, args):
             raise ValueError("PBRT import did not produce a Scene")
         record["native_assets"] = dict(Counter(asset["kind"] for asset in initial.values()))
         record["native_composition"] = ids[0]
+        curves = re.search(r"PBRT: tessellated (\d+) cylindrical curves into (\d+) native meshes \((\d+) vertex and index bytes\)", text)
+        if curves:
+            record["curves"] = dict(zip(("strands", "meshes", "geometry_bytes"), map(int, curves.groups())))
+            batches = [asset for asset in initial.values() if asset["kind"] == "static_mesh"
+                       and ":curve:index:" in asset.get("source", {}).get("object", "")]
+            if len(batches) != record["curves"]["meshes"]:
+                raise ValueError("A curve batch was lost or aliased during native import")
+        record["hair_materials"] = sum(1 for asset in initial.values() if asset["kind"] == "material"
+                                       and asset["payload"]["parameters"].get("hair"))
         if not run("reimport", "--reimport-asset", ids[0], "--allow-index-matches"):
             return record
         second = catalog(project)
         if set(initial) != set(second) or initial[ids[0]]["payload"] != second[ids[0]]["payload"]:
             raise ValueError("An unchanged PBRT reimport changed native identities or hierarchy")
+        for asset_id, asset in initial.items():
+            if asset["kind"] in ("static_mesh", "material") and (
+                    asset["payload"] != second[asset_id]["payload"]
+                    or asset.get("source", {}).get("object") != second[asset_id].get("source", {}).get("object")):
+                raise ValueError(f"Unchanged PBRT reimport changed geometry, material or source mapping for {asset_id}")
         level = project.parent / "Content" / "Scenes" / "Imported.tscene"
         if not run("placement", "--place-asset", ids[0], "--save-scene", level):
             return record
