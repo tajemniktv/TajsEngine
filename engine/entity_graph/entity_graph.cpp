@@ -25,10 +25,14 @@ bool same_point(XMFLOAT3 first, XMFLOAT3 second) { return first.x == second.x &&
 
 bool same_transform(TransformComponent const& first, TransformComponent const& second) {
     if (!same_point(first.position, second.position) ||
-        first.authored_rotation_degrees.has_value() != second.authored_rotation_degrees.has_value()) {
+        first.authored_rotation_degrees.has_value() != second.authored_rotation_degrees.has_value() ||
+        first.authored_scale.has_value() != second.authored_scale.has_value()) {
         return false;
     }
     if (first.authored_rotation_degrees && !same_point(*first.authored_rotation_degrees, *second.authored_rotation_degrees)) {
+        return false;
+    }
+    if (first.authored_scale && !same_point(*first.authored_scale, *second.authored_scale)) {
         return false;
     }
     for (unsigned row = 0; row < 4; ++row) {
@@ -129,7 +133,8 @@ EntityRecord EntityWorld::record(EntityId const id) const {
                        .id = id,
                        .parent = registry_.get<ParentComponent>(entity).entity,
                        .local_basis = transform.local_basis,
-                       .authored_rotation_degrees = transform.authored_rotation_degrees};
+                       .authored_rotation_degrees = transform.authored_rotation_degrees,
+                       .authored_scale = transform.authored_scale};
     auto const   read = [&]<class T>(std::optional<T>& destination) {
         if (auto const* component = registry_.try_get<T>(entity)) {
             destination = *component;
@@ -191,7 +196,7 @@ void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
     if (auto const* name = registry_.try_get<NameComponent>(entity); name == nullptr || name->value != value.name) {
         registry_.set<NameComponent>(entity, {std::move(value.name)});
     }
-    TransformComponent const transform{value.position, value.local_basis, value.authored_rotation_degrees};
+    TransformComponent const transform{value.position, value.local_basis, value.authored_rotation_degrees, value.authored_scale};
     if (auto const* previous = registry_.try_get<TransformComponent>(entity);
         previous == nullptr || !same_transform(*previous, transform)) {
         registry_.set<TransformComponent>(entity, transform);

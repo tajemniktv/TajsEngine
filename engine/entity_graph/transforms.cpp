@@ -58,6 +58,7 @@ void store_local_transform(TransformComponent& object, FXMMATRIX local) {
     basis.r[3] = XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F);
     XMStoreFloat4x4(&object.local_basis, basis);
     object.authored_rotation_degrees.reset();
+    object.authored_scale.reset();
 }
 
 std::size_t entity_index(EntityTransforms const& transforms, EntityId entity) {
@@ -138,13 +139,39 @@ XMMATRIX axis_rotation(unsigned const axis, float const degrees) {
     return XMMatrixRotationNormal(basis.r[axis], XMConvertToRadians(degrees));
 }
 
-void set_local_basis(EntityWorld& document, EntityId const entity, FXMMATRIX value, std::optional<XMFLOAT3> authored_rotation = {}) {
+XMFLOAT3 measure_scale(FXMMATRIX basis, CXMMATRIX rotation) {
+    auto const measure = [&](unsigned row) { return XMVectorGetX(XMVector3Dot(basis.r[row], rotation.r[row])); };
+    return {measure(0), measure(1), measure(2)};
+}
+
+bool matches_scale(XMFLOAT3 measured, XMFLOAT3 authored) {
+    auto const close = [](float a, float b) { return std::abs(a - b) <= 8.F * std::numeric_limits<float>::epsilon() * std::abs(a); };
+    return close(measured.x, authored.x) && close(measured.y, authored.y) && close(measured.z, authored.z);
+}
+
+XMFLOAT3 editable_scale(TransformComponent const& object, FXMMATRIX basis, CXMMATRIX rotation) {
+    auto const measured = measure_scale(basis, rotation);
+    return object.authored_scale && matches_scale(measured, *object.authored_scale) ? *object.authored_scale : measured;
+}
+
+XMMATRIX stretch_with_scale(FXMMATRIX basis, CXMMATRIX rotation, XMFLOAT3 scale) {
+    auto stretch = basis * XMMatrixTranspose(rotation);
+    // Keep the triangular shear while recovering the scale from before the rotation's rounding.
+    stretch.r[0] = XMVectorSet(scale.x, 0.F, 0.F, 0.F);
+    stretch.r[1] = XMVectorSet(XMVectorGetX(stretch.r[1]), scale.y, 0.F, 0.F);
+    stretch.r[2] = XMVectorSetZ(stretch.r[2], scale.z);
+    return stretch;
+}
+
+void set_local_basis(EntityWorld& document, EntityId const entity, FXMMATRIX value, std::optional<XMFLOAT3> authored_rotation = {},
+                     std::optional<XMFLOAT3> authored_scale = {}) {
     if (!invertible(value)) {
         throw std::invalid_argument("The transform must be finite with nonzero scale.");
     }
     auto next = document.get<TransformComponent>(entity);
     XMStoreFloat4x4(&next.local_basis, without_position(value));
     next.authored_rotation_degrees = authored_rotation;
+    next.authored_scale = authored_scale;
     static_cast<void>(EntityTransforms(document, entity, next, document.get<ParentComponent>(entity).entity));
     document.set<TransformComponent>(entity, next);
 }
@@ -271,6 +298,7 @@ void reparent(EntityWorld& document, EntityId const entity, EntityId const paren
     value.position = next.position;
     value.local_basis = next.local_basis;
     value.authored_rotation_degrees = next.authored_rotation_degrees;
+    value.authored_scale = next.authored_scale;
     document.replace(std::move(value));
 }
 
@@ -337,12 +365,12 @@ void set_world_view(EntityWorld& document, EntityId const entity, Camera const& 
 TransformValues local_transform_values(TransformComponent const& object) {
     auto const local = XMLoadFloat4x4(&object.local_basis);
     auto const rotation = orientation(local);
-    auto const length = [&](unsigned const row) { return XMVectorGetX(XMVector3Dot(local.r[row], rotation.r[row])); };
-    return {.rotation_degrees = rotation_degrees(object, rotation), .scale = {length(0U), length(1U), length(2U)}};
+    return {.rotation_degrees = rotation_degrees(object, rotation), .scale = editable_scale(object, local, rotation)};
 }
 
 TransformValues local_transform_values(EntityRecord const& object) {
-    return local_transform_values(TransformComponent{object.position, object.local_basis, object.authored_rotation_degrees});
+    return local_transform_values(
+        TransformComponent{object.position, object.local_basis, object.authored_rotation_degrees, object.authored_scale});
 }
 
 bool set_local_rotation_axis(EntityWorld& document, EntityId const entity, unsigned const axis, float const degrees) {
@@ -359,12 +387,10 @@ bool set_local_rotation_axis(EntityWorld& document, EntityId const entity, unsig
         return false;
     }
     angle = wrapped != 0.0F ? wrapped : 0.0F;
-    auto stretch = basis * XMMatrixTranspose(rotation);
-    // The decomposition is lower triangular. Discard roundoff before recomposing.
-    stretch.r[0] = XMVectorSet(XMVectorGetX(stretch.r[0]), 0.0F, 0.0F, 0.0F);
-    stretch.r[1] = XMVectorSetZ(stretch.r[1], 0.0F);
+    auto const     scale = editable_scale(object, basis, rotation);
+    auto const     stretch = stretch_with_scale(basis, rotation, scale);
     XMFLOAT3 const authored{x, y, z};
-    set_local_basis(document, entity, stretch * rotation_from_degrees(authored), authored);
+    set_local_basis(document, entity, stretch * rotation_from_degrees(authored), authored, scale);
     return true;
 }
 
@@ -374,12 +400,16 @@ bool set_local_scale_axis(EntityWorld& document, EntityId const entity, unsigned
     }
     auto const& object = document.get<TransformComponent>(entity);
     auto        basis = XMLoadFloat4x4(&object.local_basis);
-    auto const  previous = XMVectorGetX(XMVector3Dot(basis.r[axis], orientation(basis).r[axis]));
-    if (scale == previous) {
+    auto const  rotation = orientation(basis);
+    auto [x, y, z] = editable_scale(object, basis, rotation);
+    auto& authored = axis == 0U ? x : axis == 1U ? y : z;
+    if (scale == authored) {
         return false;
     }
+    auto const previous = XMVectorGetX(XMVector3Dot(basis.r[axis], rotation.r[axis]));
     basis.r[axis] *= scale / previous;
-    set_local_basis(document, entity, basis, object.authored_rotation_degrees);
+    authored = scale;
+    set_local_basis(document, entity, basis, object.authored_rotation_degrees, XMFLOAT3{x, y, z});
     return true;
 }
 
@@ -388,13 +418,18 @@ void rotate_entity(EntityWorld& document, EntityId const entity, unsigned const 
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
     auto const&            object = document.get<TransformComponent>(entity);
+    auto const             basis = XMLoadFloat4x4(&object.local_basis);
+    auto const             rotation = orientation(basis);
+    auto const             scale = editable_scale(object, basis, rotation);
     if (space == TransformSpace::World) {
         auto const parent = without_position(parent_world(transforms, document.get<ParentComponent>(entity).entity));
-        set_local_basis(document, entity, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
+        auto const next = without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent);
+        auto const next_rotation = orientation(next);
+        // World rotation under a nonuniform parent can change the local stretch.
+        auto const hint = matches_scale(measure_scale(next, next_rotation), scale) ? std::optional{scale} : std::nullopt;
+        set_local_basis(document, entity, next, {}, hint);
     } else {
-        auto const basis = XMLoadFloat4x4(&object.local_basis);
-        auto const rotation = orientation(basis);
-        set_local_basis(document, entity, basis * XMMatrixTranspose(rotation) * delta * rotation);
+        set_local_basis(document, entity, stretch_with_scale(basis, rotation, scale) * delta * rotation, {}, scale);
     }
 }
 
@@ -407,7 +442,12 @@ void scale_entity(EntityWorld& document, EntityId const entity, XMFLOAT3 factors
         auto const parent = without_position(parent_world(transforms, document.get<ParentComponent>(entity).entity));
         set_local_basis(document, entity, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
     } else {
-        set_local_basis(document, entity, delta * XMLoadFloat4x4(&object.local_basis));
+        auto const basis = XMLoadFloat4x4(&object.local_basis);
+        auto const scale = editable_scale(object, basis, orientation(basis));
+        auto const next = delta * basis;
+        auto const hint = XMFLOAT3{std::abs(factors.x) * scale.x, std::abs(factors.y) * scale.y,
+                                   std::copysign(factors.z * scale.z, factors.x * factors.y * factors.z * scale.z)};
+        set_local_basis(document, entity, next, {}, hint);
     }
 }
 

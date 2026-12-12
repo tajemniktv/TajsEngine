@@ -4,6 +4,7 @@
 #include "engine/scene/render_world.h"
 #include "engine/scene/native_level.h"
 #include "engine/assets/engine_content.h"
+#include "engine/project/project_authoring_session.h"
 
 #include <cmath>
 #include <iostream>
@@ -292,6 +293,46 @@ TEST(SceneHierarchy, Publication) { verify_publication(); }
 TEST(SceneHierarchy, CameraPose) { verify_camera_pose(); }
 
 TEST(SceneHierarchy, LevelIo) { verify_level_io(); }
+
+TEST(SceneHierarchy, RotationPreservesExactAuthoredScaleThroughHistory) {
+    auto       database = std::make_shared<tajs::assets::AssetDatabase>();
+    auto       document = create_default_level();
+    auto const terrain = create_entity(document, *database, EntityTemplate::Terrain, {});
+    auto const mesh = create_entity(document, *database, EntityTemplate::Box, {});
+    auto const near_unit = std::nextafter(1.F, 0.F);
+    set_basis(document, mesh, XMMatrixSet(2.F, 0.F, 0.F, 0.F, .25F, near_unit, 0.F, 0.F, .5F, .75F, -3.F, 0.F, 0.F, 0.F, 0.F, 1.F));
+    auto const              shear = document.get<TransformComponent>(mesh).local_basis;
+    ProjectAuthoringSession session;
+    session.reset({}, database);
+    auto const level = session.add_level(document, "Rotate", {}, {}, true);
+    auto const assert_scale = [&](LevelDocument const& graph) {
+        auto const ground = local_transform_values(graph.record(terrain)).scale;
+        EXPECT_EQ(ground.x, 1.F);
+        EXPECT_EQ(ground.y, 1.F);
+        EXPECT_EQ(ground.z, 1.F);
+        auto const box = local_transform_values(graph.record(mesh)).scale;
+        EXPECT_EQ(box.x, 2.F);
+        EXPECT_EQ(box.y, near_unit);
+        EXPECT_EQ(box.z, -3.F);
+    };
+    EXPECT_TRUE(apply_property_edit(document, {terrain, "transform.rotation.x", "53.5"}));
+    rotate_entity(document, mesh, 0, 53.5F, TransformSpace::World);
+    assert_scale(document);
+    near_matrix(XMLoadFloat4x4(&document.get<TransformComponent>(mesh).local_basis),
+                XMLoadFloat4x4(&shear) * XMMatrixRotationX(XMConvertToRadians(53.5F)), "The world gizmo must rotate the existing shear.");
+    session.commit({.level = level, .document = document});
+    session.restore(HistoryDirection::Undo);
+    assert_scale(*session.find_level(level)->document);
+    EXPECT_EQ(local_transform_values(session.find_level(level)->document->record(terrain)).rotation_degrees.x, 0.F);
+    session.restore(HistoryDirection::Redo);
+    auto const saved = encode_native_level({level, "Rotate", 1, *session.find_level(level)->document});
+    auto       reopened = decode_native_level(saved).document;
+    assert_scale(reopened);
+    EXPECT_EQ(local_transform_values(reopened.record(terrain)).rotation_degrees.x, 53.5F);
+    rotate_entity(reopened, mesh, 1, -22.25F, TransformSpace::Local);
+    EXPECT_TRUE(apply_property_edit(reopened, {terrain, "transform.rotation.z", "82.5"}));
+    assert_scale(reopened);
+}
 
 TEST(SceneHierarchy, TransformAuthoring) { verify_transform_authoring(); }
 

@@ -81,7 +81,7 @@ void collect_differences(Json const& before, Json const& after, std::string cons
         return;
     }
     // Rotation and scale share one affine basis. Keep that basis intact, including shear.
-    if (path == "/basis" || path == "/rotation_degrees") {
+    if (path == "/basis" || path == "/rotation_degrees" || path == "/scale") {
         changes.push_back({path, after.dump()});
     } else if (before.is_object() && after.is_object()) {
         for (auto const& [key, old_value] : before.items()) {
@@ -223,6 +223,7 @@ public:
                     entity.position = local.position;
                     entity.local_basis = local.local_basis;
                     entity.authored_rotation_degrees = local.authored_rotation_degrees;
+                    entity.authored_scale = local.authored_scale;
                 }
                 result.origins.push_back({entity.id, local.id, path});
                 resolved_order.push_back(entity.id);
@@ -329,6 +330,7 @@ EntityId place_composition_instance(EntityWorld& graph, assets::AssetDatabase co
                            position.z + source_root->position.z};
         entity.local_basis = source_root->local_basis;
         entity.authored_rotation_degrees = source_root->authored_rotation_degrees;
+        entity.authored_scale = source_root->authored_scale;
     }
     entity.composition = CompositionInstance{.source = source, .preserve_source_pose = record->scene_document};
     auto const id = entity.id;
@@ -383,7 +385,7 @@ bool store_composition_edits(EntityWorld& authored, ResolvedCompositionGraph con
         next_value.erase("id");
         next_value.erase("parent");
         if (origin.entity == origin.instance) {
-            for (auto const* field : {"name", "position", "basis", "rotation_degrees"}) {
+            for (auto const* field : {"name", "position", "basis", "rotation_degrees", "scale"}) {
                 previous_value.erase(field);
                 next_value.erase(field);
             }
@@ -392,13 +394,17 @@ bool store_composition_edits(EntityWorld& authored, ResolvedCompositionGraph con
             owner->position = next->position;
             owner->local_basis = next->local_basis;
             owner->authored_rotation_degrees = next->authored_rotation_degrees;
+            owner->authored_scale = next->authored_scale;
         }
         std::vector<CompositionPropertyOverride> changes;
         collect_differences(previous_value, next_value, "", changes);
         if (std::ranges::any_of(changes, [](auto const& change) { return change.property == "/basis"; })) {
-            std::erase_if(changes, [](auto const& change) { return change.property == "/rotation_degrees"; });
-            auto const hint = next_value.find("rotation_degrees");
-            changes.push_back({"/rotation_degrees", hint == next_value.end() ? std::nullopt : std::optional(hint->dump())});
+            std::erase_if(changes,
+                          [](auto const& change) { return change.property == "/rotation_degrees" || change.property == "/scale"; });
+            for (auto const* field : {"rotation_degrees", "scale"}) {
+                auto const hint = next_value.find(field);
+                changes.push_back({std::string("/") + field, hint == next_value.end() ? std::nullopt : std::optional(hint->dump())});
+            }
         }
         store_override(*owner->composition, origin.path, std::move(changes));
         staged.replace(std::move(*owner));
@@ -612,8 +618,8 @@ bool store_source_context_edits(LevelDocument& source, ResolvedCompositionGraph 
                 entity.parent = local_parent(next->parent);
                 continue;
             }
-            if (previous.id == placement &&
-                (change.property.starts_with("/position") || change.property == "/basis" || change.property == "/rotation_degrees")) {
+            if (previous.id == placement && (change.property.starts_with("/position") || change.property == "/basis" ||
+                                             change.property == "/rotation_degrees" || change.property == "/scale")) {
                 throw std::invalid_argument("This legacy instance owns its root pose. Open the source Scene to edit the root pose.");
             }
             apply_override(authored, change);

@@ -277,6 +277,7 @@ struct EntityRecord {
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     // Retains the chosen Euler representation across axis edits and saves.
     std::optional<DirectX::XMFLOAT3>   authored_rotation_degrees{};
+    std::optional<DirectX::XMFLOAT3>   authored_scale{};
     EntityComponents                   components{};
     std::optional<CompositionInstance> composition{};
 };
@@ -295,6 +296,7 @@ struct TransformComponent {
     DirectX::XMFLOAT3                position{};
     DirectX::XMFLOAT4X4              local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::optional<DirectX::XMFLOAT3> authored_rotation_degrees{};
+    std::optional<DirectX::XMFLOAT3> authored_scale{};
 };
 
 struct ParentComponent {

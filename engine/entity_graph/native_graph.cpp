@@ -465,7 +465,7 @@ CompositionInstance read_composition(Json const& value) {
                 CompositionPropertyOverride property{.property = field.at("property").get<std::string>()};
                 auto const&                 key = property.property;
                 if (!(key == "/name" || key == "/position" || key.starts_with("/position/") || key == "/basis" ||
-                      key == "/rotation_degrees" || key.starts_with("/components/")) ||
+                      key == "/rotation_degrees" || key == "/scale" || key.starts_with("/components/")) ||
                     std::ranges::contains(override.properties, key, &CompositionPropertyOverride::property)) {
                     throw std::invalid_argument("Composition overrides require unique editable property paths.");
                 }
@@ -494,6 +494,9 @@ Json write_entity(EntityRecord const& entity, std::filesystem::path const& proje
     write_basis(value, "basis", entity.local_basis);
     if (entity.authored_rotation_degrees) {
         value["rotation_degrees"] = write_point(*entity.authored_rotation_degrees);
+    }
+    if (entity.authored_scale) {
+        value["scale"] = write_point(*entity.authored_scale);
     }
     Json        components = Json::object();
     auto const& parts = entity.components;
@@ -548,7 +551,7 @@ Json write_entity(EntityRecord const& entity, std::filesystem::path const& proje
 }
 
 EntityRecord read_entity(Json const& value, std::filesystem::path const& project_root = {}) {
-    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "components", "composition"});
+    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "scale", "components", "composition"});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
     entity.name = value.value("name", "");
@@ -557,6 +560,9 @@ EntityRecord read_entity(Json const& value, std::filesystem::path const& project
     read_basis(value, "basis", entity.local_basis);
     if (auto const rotation = value.find("rotation_degrees"); rotation != value.end()) {
         entity.authored_rotation_degrees = read_point(*rotation);
+    }
+    if (auto const scale = value.find("scale"); scale != value.end()) {
+        entity.authored_scale = read_point(*scale);
     }
     if (auto const components = value.find("components"); components != value.end()) {
         require_object(*components);
