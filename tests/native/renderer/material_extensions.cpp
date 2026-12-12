@@ -149,6 +149,10 @@ void verify_paint_order(renderer::Renderer& viewer) {
     auto& upper = material.masked_layer2.emplace();
     upper.color = {.2F, .6F, 1};
     upper.mask.image = lower.mask.image;
+    // Paint is supported on opaque substrates. Reject a cutout explicitly,
+    // then verify that alpha in the paint textures never changes coverage.
+    EXPECT_THROW(static_cast<void>(test::publish(viewer, world, true)), std::invalid_argument);
+    material.alpha_cutoff = 0.F;
     auto const check = [&](Rgb value, char const* label) {
         static_cast<void>(test::publish(viewer, world, true));
         for (auto const& mode : modes()) {

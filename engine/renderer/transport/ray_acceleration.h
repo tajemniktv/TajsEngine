@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_asset.h"
+#include "engine/scene/ray_settings.h"
 
 #include <cstddef>
 #include <functional>
@@ -69,6 +70,7 @@ class RayBlas {
 public:
     [[nodiscard]] std::span<RayBvhNode const> nodes() const { return nodes_; }
     [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+    [[nodiscard]] scene::RayBuildMethod build_method() const { return build_method_; }
     // Called on the immutable BLAS of the previous pose. A null result requests a rebuild.
     [[nodiscard]] std::shared_ptr<RayBlas const> try_refit(assets::MeshAsset const& pose) const;
     [[nodiscard]] unsigned refit_count() const { return refits_; }
@@ -76,14 +78,17 @@ public:
 
 private:
     friend std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const>, std::span<std::uint32_t const>,
-                                                         std::span<DirectX::XMFLOAT3 const>);
+                                                         std::span<DirectX::XMFLOAT3 const>, scene::RayBuildMethod);
     std::vector<RayBvhNode>               nodes_;
     std::vector<RayGeometryTriangle>      triangles_;
+    double                                original_cost_ = 0.0;
+    scene::RayBuildMethod                 build_method_ = scene::RayBuildMethod::Median;
     unsigned                              refits_ = 0;
 };
 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
-                                              std::span<DirectX::XMFLOAT3 const> previous_positions = {});
+                                              std::span<DirectX::XMFLOAT3 const> previous_positions = {},
+                                              scene::RayBuildMethod              method = scene::RayBuildMethod::Median);
 
 struct RayInstanceInput {
     // Empty BLAS reserves a source/material row for zero-area point/line geometry.

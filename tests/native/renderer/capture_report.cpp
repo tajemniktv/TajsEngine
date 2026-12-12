@@ -142,6 +142,10 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
         }
     }
     auto const& captured = scene_report.at("captures").at(0);
+    EXPECT_EQ(captured.at("ray_build_method").at("effective"), "median");
+    EXPECT_EQ(captured.at("ray_traversal").at("effective"), "binary");
+    EXPECT_EQ(captured.at("async_software_blas").at("requested"), false);
+    EXPECT_EQ(captured.at("async_software_blas").at("effective"), false);
     auto const& visibility = captured.at("providers").at("visibility");
     EXPECT_TRUE(captured.at("providers").contains("reconstruction"));
     EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);

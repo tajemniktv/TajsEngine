@@ -229,4 +229,61 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     check("project.render.path_sample_limit.value");
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"gpu_timestamps"));
     check("project.diagnostics.gpu_timestamps.value");
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"Contact-hardening maps"));
+    check("project.render.shadow_method.value");
+    EXPECT_EQ(workspace.semantic_tree().find("project.render.primary_visibility.value"), nullptr);
+}
+
+TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResize) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(390.F, 520.F);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    auto state = std::make_shared<editor::ProjectSettingsViewState>();
+    auto settings = std::make_shared<scene::ProjectRenderSettings>();
+    settings->values.reflection_method = scene::ReflectionMethod::ScreenSpaceWithRayFallback;
+    state->project_selected = true;
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::ProjectSettings, {}},
+                                  .title = L"Settings",
+                                  .dirty = false,
+                                  .project_settings_state = state,
+                                  .project_settings = settings}},
+                                1, true);
+    auto const find = [&](auto id) { return workspace.semantic_tree().find(id); };
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category", ui::Action::Activate));
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category.3", ui::Action::Activate));
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
+    EXPECT_EQ(find("project.render.reflections_enabled.value"), nullptr);
+    auto const* reason = find("project.render.reflection_method.inactive");
+    auto const* method = find("project.render.reflection_method.value");
+    auto const* title = find("project.render.reflection_method.label");
+    ASSERT_NE(reason, nullptr);
+    ASSERT_NE(method, nullptr);
+    ASSERT_NE(title, nullptr);
+    EXPECT_TRUE(method->enabled);
+    EXPECT_EQ(method->label, L"Screen space with ray fallback");
+    EXPECT_NE(method->semantics.help.find(reason->label), std::wstring::npos);
+    EXPECT_GT(reason->visible_bounds.height, 0.F);
+    EXPECT_LE(reason->bounds.bottom(), title->bounds.y);
+    EXPECT_LE(title->bounds.bottom(), method->bounds.y);
+    EXPECT_EQ(method->visible_bounds.width, method->bounds.width);
+    EXPECT_NE(find("project.render.reflection_method.reset"), nullptr);
+
+    settings->values.reflections_enabled = true;
+    workspace.refresh_settings();
+    EXPECT_EQ(find("project.render.reflection_method.inactive"), nullptr);
+    ASSERT_NE(find("project.render.reflection_method.value"), nullptr);
+    EXPECT_EQ(find("project.render.reflection_method.value")->label, L"Screen space with ray fallback");
+    workspace.resize(900.F, 330.F);
+    EXPECT_EQ(find("project.settings.category"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.10", ui::Action::ScrollIntoView));
+    ASSERT_NE(find("project.settings.group.10"), nullptr);
+    EXPECT_GT(find("project.settings.group.10")->visible_bounds.height, 0.F);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.10", ui::Action::Activate));
+    EXPECT_NE(find("project.settings.empty"), nullptr);
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
+    EXPECT_NE(find("project.render.camera_near_m.value"), nullptr);
+    EXPECT_EQ(find("project.render.reflection_method.value"), nullptr);
 }

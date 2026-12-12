@@ -146,6 +146,9 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.frame_generation);
         mix(o.descriptor_binding);
         mix(o.ray_geometry_mode);
+        mix(o.ray_build.build);
+        mix(o.ray_build.traversal);
+        mix(o.ray_build.asynchronous);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
                                &plan.reconstruction}) {
@@ -394,7 +397,7 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> completed_diagnostics_h
 
 Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
                    scene::DescriptorBinding const descriptor_binding, RendererLifetime const lifetime,
-                   scene::RayGeometryMode ray_geometry_mode)
+                   scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : graphics_(graphics), diagnostic_state_(std::make_shared<RendererDiagnosticState>()),
       resources_(resources_for(graphics, std::move(resources))), lifetime_(lifetime), descriptor_binding_(descriptor_binding),
       material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
@@ -405,7 +408,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
             graphics.capabilities().gpu_descriptor_copy),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
-      scene_(*resources_, assets, srvs_, material_capacity_, ray_geometry_mode), shadows_(graphics, dsvs_, srvs_),
+      scene_(*resources_, assets, srvs_, material_capacity_, ray_geometry_mode, ray_build), shadows_(graphics, dsvs_, srvs_),
       pipelines_(*resources_, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
       depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
       fsr_(graphics, assets, srvs_, fsr_output_srv), eye_adaptation_(graphics, assets, srvs_) {
@@ -533,10 +536,19 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .fsr_sharpness = settings.fsr_sharpness,
             .frame_generation = settings.frame_generation,
             .descriptor_binding = settings.descriptor_binding,
-            .ray_geometry_mode = settings.ray_geometry_mode};
+            .ray_geometry_mode = settings.ray_geometry_mode,
+            .ray_build = settings.ray_build()};
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+    return stage_world(std::move(world), ray_queries, false);
+}
+
+SceneUploadStats Renderer::set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame) {
+    return stage_world(std::move(world), frame_needs_ray_scene(frame), frame_allows_background_rays(frame));
+}
+
+SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
     auto const                                displacement = displacement_cache_.apply(world);
     std::optional<scene::RenderWorldSnapshot> source;
@@ -552,19 +564,26 @@ SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool cons
         apply_terrain_lods(world, selection.levels);
         apply_mesh_lods(world, meshes.choices);
     }
-    auto const stats = publish_world(std::move(world), ray_queries);
+    auto const stats = publish_world(std::move(world), ray_queries, defer_rays);
     lod_source_ = std::move(source);
     displacement_status_ = displacement;
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     mesh_selection_ = std::move(meshes);
     lod_ray_queries_ = ray_queries;
+    defer_rays_ = defer_rays;
     return stats;
 }
 
-SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool const ray_queries, bool defer_rays) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PublishWorld", diagnostics::Category::Scene);
-    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_);
+    bool const was_pending = scene_.ray_build_pending();
+    auto const publication = scene_.publish(std::move(world), ray_queries, shadows_, defer_rays);
+    if (was_pending != scene_.ray_build_pending()) {
+        history_.scene_changed(true);
+        fsr_.invalidate(true);
+        probes_.invalidate();
+    }
     if (publication.radiance_changed || publication.temporal_changed) {
         history_.scene_changed(publication.temporal_changed);
         fsr_.invalidate(publication.temporal_changed);
@@ -613,7 +632,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
             world.camera = camera;
             apply_terrain_lods(world, selection.levels);
             apply_mesh_lods(world, meshes.choices);
-            static_cast<void>(publish_world(std::move(world), lod_ray_queries_));
+            static_cast<void>(publish_world(std::move(world), lod_ray_queries_, defer_rays_ && frame_allows_background_rays(requested)));
             terrain_levels_ = std::move(selection.levels);
         }
         terrain_lod_status_ = selection.status;
@@ -621,6 +640,15 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         if (selection.status.chunks == 0 && !needs_mesh_lods(requested)) {
             lod_source_.reset();
             terrain_levels_.clear();
+        }
+    }
+    if (scene_.ray_build_pending()) {
+        bool const wait = frame_needs_ray_scene(requested) && !frame_allows_background_rays(requested);
+        if (scene_.complete_ray_builds(wait, scene_upload_stats_)) {
+            ++scene_revision_;
+            history_.scene_changed(true);
+            fsr_.invalidate(true);
+            probes_.invalidate();
         }
     }
     static_cast<void>(fsr_.prepare(targets_.display_width_, targets_.display_height_, camera, requested));
@@ -638,6 +666,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
     auto const ray_scene = !scene_.ray_ready()         ? RaySceneStatus::Unavailable
                            : scene_.has_ray_geometry() ? RaySceneStatus::Populated
                                                        : RaySceneStatus::Empty;
+    auto       build = scene_.ray_build();
+    build.asynchronous &= defer_rays_;
     return {.ray_scene = ray_scene,
             .has_instances = scene_.has_instances(),
             .has_local_shadow_views = shadows_.has_local_views(),
@@ -655,6 +685,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .has_complex_path_transport = scene_.has_complex_path_transport(),
             .has_thin_path_transport = scene_.has_thin_path_transport(),
             .ray_geometry_mode = scene_.effective_ray_geometry_mode(),
+            .ray_build = build,
+            .ray_build_pending = scene_.ray_build_pending(),
             .wave_operations = graphics_.capabilities().wave_operations};
 }
 

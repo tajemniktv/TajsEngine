@@ -6,7 +6,9 @@
 #include "engine/scene/world_cells.h"
 
 #include <array>
+#include <chrono>
 #include <limits>
+#include <thread>
 
 namespace {
 using namespace tajs;
@@ -83,6 +85,70 @@ TEST(RendererShadowSegment, BoundsAndCoarseGeometry) {
     EXPECT_EQ(view.trace(receiver, emitter).omission, ShadowOmission::CoarseGeometry);
     section.casts_shadows = false;
     EXPECT_EQ(view.trace(receiver, emitter).status, Status::Clear);
+}
+
+TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) {
+    using namespace std::chrono_literals;
+    graphics::Device device(false, test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    auto             settings = scene::RenderSettings{.ray_build_method = scene::RayBuildMethod::BinnedSah,
+                                                      .ray_traversal = scene::RayTraversalMethod::Wide4,
+                                                      .async_software_blas = true,
+                                                      .shadow_method = scene::ShadowMethod::Hybrid};
+    Renderer         viewer(device, test::shader_assets(), resources, settings.descriptor_binding, RendererLifetime::WaitForIdle,
+                            settings.ray_geometry_mode, settings.ray_build());
+    viewer.resize(48, 32);
+    auto frame = frame_options(settings);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    auto place = [&](scene::EntityId id, assets::PrimitiveKind primitive, float x) {
+        world.sections = {test::section(id, primitive)};
+        test::set_translation(world.sections.front(), {x, 0, 0});
+        world.bounds = world.sections.front().bounds = test::bounds(world.sections.front());
+        return viewer.set_interactive_world(world, frame);
+    };
+    auto const initial = place(11, assets::PrimitiveKind::Sphere, 0.F);
+    EXPECT_EQ(initial.ray_blas_pending, 1U);
+    EXPECT_FALSE(initial.ray_blas_uploaded);
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Unavailable);
+    auto const old = viewer.shadow_publication();
+    // The replacement and the first publication must not share a ticket.
+    auto const replaced = place(12, assets::PrimitiveKind::Box, 2.F);
+    EXPECT_EQ(replaced.ray_blas_pending, 1U);
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter, old).status, Status::Stale);
+    auto const pending = viewer.shadow_publication();
+    auto const deadline = std::chrono::steady_clock::now() + 10s;
+    while (viewer.ray_build_pending() && std::chrono::steady_clock::now() < deadline) {
+        viewer.prepare(world.camera, frame);
+        std::this_thread::yield();
+    }
+    ASSERT_FALSE(viewer.ray_build_pending());
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter, pending).status, Status::Stale);
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Clear);
+    auto const hit = viewer.trace_shadow_segment({2, 0, -3}, {2, 0, 3});
+    EXPECT_EQ(hit.status, Status::Blocked);
+    EXPECT_EQ(hit.entity, 12U);
+    auto const moved = place(12, assets::PrimitiveKind::Box, 0.F);
+    EXPECT_EQ(moved.ray_blas_builds, 0U);
+    EXPECT_TRUE(moved.ray_tlas_refitted);
+    EXPECT_FALSE(viewer.ray_build_pending());
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Blocked);
+    ASSERT_EQ(place(13, assets::PrimitiveKind::Cylinder, 0.F).ray_blas_pending, 1U);
+    // An explicit reference view must be complete before its first draw.
+    frame.output = Output::PathReference;
+    viewer.prepare(world.camera, frame);
+    EXPECT_FALSE(viewer.ray_build_pending());
+    EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).entity, 13U);
+    // Another view with a different traversal can reuse the same CPU build,
+    // but must never read a wide GPU atlas as the requested binary layout.
+    settings.ray_traversal = scene::RayTraversalMethod::Binary;
+    Renderer   exact(device, test::shader_assets(), resources, settings.descriptor_binding, RendererLifetime::WaitForIdle,
+                     settings.ray_geometry_mode, settings.ray_build());
+    auto const sync = exact.set_world(world, true);
+    EXPECT_EQ(sync.ray_blas_builds, 0U);
+    EXPECT_TRUE(sync.ray_blas_uploaded);
+    EXPECT_FALSE(exact.ray_build_pending());
+    EXPECT_EQ(exact.trace_shadow_segment(receiver, emitter).entity, 13U);
 }
 
 TEST(RendererShadowSegmentHardware, PublicationLifetime) {

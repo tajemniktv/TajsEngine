@@ -101,6 +101,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return {};
         case FrameFallback::RaySceneUnavailable:
             return "ray_scene_unavailable";
+        case FrameFallback::RayBuildPending:
+            return "ray_build_pending";
         case FrameFallback::NonTriangleRasterPrimary:
             return "non_triangle_raster_primary";
         case FrameFallback::MediumInterfacePrimary:
@@ -177,6 +179,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "\"output\": {}, \"technique\": {},\n"
         "         \"hybrid_shadow_distance_m\": {},\n"
         "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
+        "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
+        "         \"ray_traversal\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
+        "         \"async_software_blas\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"wave_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
@@ -194,9 +199,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
         plan.visibility.effective == FrameProvider::HybridShadows ? std::format("{}", plan.effective.hybrid_shadow_distance_m) : "null",
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
-        plan.requested.wave_culling, plan.effective.wave_culling, samples ? std::to_string(plan.requested.reference_samples) : "null",
-        samples ? std::to_string(*samples) : "null", samples ? std::to_string(plan.effective.reference_bounces) : "null",
-        plan.effective.exposure_ev, plan.effective.eye_adaptation,
+        scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.build)),
+        scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.build)),
+        scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
+        scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)), plan.requested.ray_build.asynchronous,
+        plan.effective.ray_build.asynchronous, plan.requested.wave_culling, plan.effective.wave_culling,
+        samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
+        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.effective.spectral_absorption,

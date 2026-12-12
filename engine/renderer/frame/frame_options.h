@@ -145,6 +145,7 @@ struct FrameOptions {
     bool                       frame_generation = false;
     scene::DescriptorBinding   descriptor_binding = scene::DescriptorBinding::Automatic;
     scene::RayGeometryMode     ray_geometry_mode = scene::RayGeometryMode::Rebuild;
+    scene::RayBuildSettings    ray_build{};
 };
 
 // Visibility-buffer primitive IDs are draw-relative. Their resolve requires
@@ -189,6 +190,8 @@ struct SceneUploadStats {
     bool        ray_tlas_refitted = false;
     unsigned    ray_blas_refits = 0;
     unsigned    ray_blas_builds = 0;
+    unsigned    ray_blas_background = 0;
+    unsigned    ray_blas_pending = 0;
     bool        ray_static_atlas_uploaded = false;
     bool        ray_deformed_atlas_uploaded = false;
     std::size_t ray_deformed_triangles = 0;

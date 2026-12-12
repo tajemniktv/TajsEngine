@@ -24,7 +24,8 @@ public:
 
     RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs);
     Publication prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
-                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split);
+                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
+                        scene::RayBuildSettings settings = {});
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers);
 

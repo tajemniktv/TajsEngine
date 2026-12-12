@@ -309,12 +309,13 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
 } // namespace
 
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                         unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode)
+                         unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
       material_textures_(resources, srvs, material_texture_srv, material_capacity),
       culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs),
-      ray_geometry_mode_(ray_geometry_mode), split_ray_geometry_(material_capacity > MaterialTextures::tier1_capacity &&
-                                                                 ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
+      ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
+      split_ray_geometry_(material_capacity > MaterialTextures::tier1_capacity &&
+                          ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
     auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,
@@ -516,7 +517,93 @@ scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& c
             .excluded_cells = excluded_cells_};
 }
 
-ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows) {
+bool RenderScene::prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
+    stats.ray_blas_pending = 0;
+    for (auto const& [source, mesh] : meshes) {
+        if (source->deformation_active || source->topology != assets::MeshTopology::Triangles) {
+            continue;
+        }
+        auto& build = mesh->ray_build(ray_build_.build);
+        if (build.blas) {
+            continue;
+        }
+        if (build.pending && (!defer_rays || build.pending->ready())) {
+            // A failed job propagates its exception to the requesting view.
+            // Clear the ticket first so retrying the publication can succeed.
+            auto completed = std::move(build.pending);
+            build.blas = completed->result.get();
+            ++stats.ray_blas_builds;
+            ++stats.ray_blas_background;
+        } else if (defer_rays) {
+            if (!build.pending) {
+                build.pending = resources_.ray_build_queue().submit(mesh->source, ray_build_.build);
+            }
+            // Backpressure also counts as pending. Never publish partial ray coverage.
+            ++stats.ray_blas_pending;
+        }
+    }
+    return stats.ray_blas_pending == 0;
+}
+
+std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes,
+                                                          SceneUploadStats& stats) {
+    std::vector<RayInstanceInput> placements;
+    placements.reserve(sections.size());
+    for (auto const& instance : sections) {
+        auto&       build = meshes.at(instance.mesh.get())->ray_build(ray_build_.build);
+        auto const& source = *instance.mesh;
+        bool const  refit = ray_geometry_mode_ != scene::RayGeometryMode::Rebuild && source.deformation_active;
+        auto&       blas = refit ? build.refitted : build.blas;
+        if (!blas && source.topology == assets::MeshTopology::Triangles) {
+            if (refit) {
+                if (auto const previous = source.previous_pose_source.lock()) {
+                    if (auto const prior = resources_.find_mesh(*previous)) {
+                        auto const& cache = prior->ray_build(ray_build_.build);
+                        if (auto const& base = cache.refitted ? cache.refitted : cache.blas) {
+                            blas = base->try_refit(source);
+                        }
+                    }
+                }
+            }
+            if (blas) {
+                ++stats.ray_blas_refits;
+            } else {
+                blas = build_ray_blas(source.vertices, source.indices,
+                                      source.deformation_active && source.previous_pose_valid
+                                          ? std::span<XMFLOAT3 const>(source.previous_positions)
+                                          : std::span<XMFLOAT3 const>{},
+                                      ray_build_.build);
+                ++stats.ray_blas_builds;
+            }
+        }
+        placements.push_back({.blas = blas,
+                              .local_to_world = instance.transform,
+                              .key = instance.id,
+                              .casts_shadows = instance.casts_shadows,
+                              .deformed = split_ray_geometry_ && source.deformation_active});
+    }
+    return placements;
+}
+
+bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
+    if (!ray_build_pending_ || !prepare_ray_meshes(meshes_, !wait, stats)) {
+        return false;
+    }
+    // Read the current instance rows at delivery, never those of the frame
+    // that queued the builds. Only immutable source data crosses threads.
+    auto                                      placements = ray_placements(instances_, meshes_, stats);
+    std::vector<graphics::StaticBufferUpload> uploads;
+    auto                         publication = rays_.prepare(placements, instance_data_, uploads, stats, split_ray_geometry_, ray_build_);
+    auto                         buffers = graphics::upload_static_buffers(graphics_, uploads);
+    std::vector<ID3D12Resource*> retiring;
+    rays_.retiring_resources(publication, retiring);
+    graphics_.defer_release(retiring);
+    rays_.publish(std::move(publication), buffers);
+    ray_build_pending_ = false;
+    return true;
+}
+
+ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays) {
     resources_.prune();
     auto& sections = world.sections;
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
@@ -724,40 +811,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
 
     bool const                    instance_count_changed = instances_.size() != sections.size();
     std::vector<RayInstanceInput> placements;
-    if (ray_queries) {
-        placements.reserve(sections.size());
-        for (auto const& instance : sections) {
-            auto&       mesh = new_meshes.at(instance.mesh.get());
-            auto const& source = *instance.mesh;
-            bool const  refit = ray_geometry_mode_ != scene::RayGeometryMode::Rebuild && source.deformation_active;
-            auto&       blas = refit ? mesh->refitted_blas : mesh->blas;
-            if (!blas && source.topology == assets::MeshTopology::Triangles) {
-                if (refit) {
-                    if (auto const previous = source.previous_pose_source.lock()) {
-                        if (auto const prior = resources_.find_mesh(*previous)) {
-                            auto const& base = prior->refitted_blas ? prior->refitted_blas : prior->blas;
-                            if (base) {
-                                blas = base->try_refit(source);
-                            }
-                        }
-                    }
-                }
-                if (blas) {
-                    ++stats.ray_blas_refits;
-                } else {
-                    blas = build_ray_blas(source.vertices, source.indices,
-                                          source.deformation_active && source.previous_pose_valid
-                                              ? std::span<XMFLOAT3 const>(source.previous_positions)
-                                              : std::span<XMFLOAT3 const>{});
-                    ++stats.ray_blas_builds;
-                }
-            }
-            placements.push_back({.blas = blas,
-                                  .local_to_world = instance.transform,
-                                  .key = instance.id,
-                                  .casts_shadows = instance.casts_shadows,
-                                  .deformed = split_ray_geometry_ && instance.mesh->deformation_active});
-        }
+    bool const                    pending = ray_queries && !prepare_ray_meshes(new_meshes, defer_rays && ray_build_.asynchronous, stats);
+    if (ray_queries && !pending) {
+        placements = ray_placements(sections, new_meshes, stats);
     }
 
     struct InstanceUpdate {
@@ -817,8 +873,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     auto const                           ray_buffer_start = uploads.size();
     std::optional<RayScene::Publication> ray_publication;
-    if (ray_queries) {
-        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_);
+    if (ray_queries && !pending) {
+        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_, ray_build_);
     }
     auto                           buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<LocalShadowMaps> pending_atlas;
@@ -956,7 +1012,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     environment_ = std::move(pending_environment);
     bool const radiance_changed = geometry_changed || advanced_changed || stats.instance_bytes != 0U || stats.texture_uploads != 0U ||
                                   lights_changed || environment_changed || caster_flags_changed;
-    if (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0U || caster_flags_changed)) {
+    if (pending || (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0U || caster_flags_changed))) {
         rays_.invalidate();
     }
     world_bounds_ = world.bounds;
@@ -1055,7 +1111,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
     excluded_cells_ = std::move(world.excluded_cells);
-    cell_source_ = !excluded_cells_.empty() && rays_.prepared_acceleration() ? std::move(world.cell_source) : nullptr;
+    ray_build_pending_ = pending;
+    cell_source_ = !excluded_cells_.empty() && (pending || rays_.prepared_acceleration()) ? std::move(world.cell_source) : nullptr;
 
     shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters_changed, reset_atlas,
                     std::span(changed_casters).first(changed_count));

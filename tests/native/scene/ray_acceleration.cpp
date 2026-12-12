@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -13,6 +14,9 @@ namespace {
 using namespace DirectX;
 using namespace tajs::renderer;
 using tajs::assets::MeshVertex;
+using tajs::scene::RayBuildMethod;
+
+constexpr std::array methods{RayBuildMethod::Median, RayBuildMethod::BinnedSah, RayBuildMethod::Morton};
 
 struct MeshFixture {
     std::vector<MeshVertex>    vertices;
@@ -48,6 +52,44 @@ MeshFixture make_mesh(unsigned count) {
     return mesh;
 }
 
+void check_tree(RayBlas const& blas, std::size_t triangle_count) {
+    auto const nodes = blas.nodes();
+    auto const triangles = blas.triangles();
+    require(triangles.size() == triangle_count, "wrong BLAS triangle count");
+    std::vector<bool> seen(triangle_count);
+    std::size_t       next_node = 0, next_triangle = 0;
+    auto const        visit = [&](auto const& self, unsigned depth) -> void {
+        require(depth <= 31U && next_node < nodes.size(), "invalid node or traversal depth");
+        auto const& node = nodes[next_node++];
+        for (auto corner : {node.minimum, node.maximum}) {
+            require(std::isfinite(corner.x) && std::isfinite(corner.y) && std::isfinite(corner.z), "nonfinite BLAS bounds");
+        }
+        auto const contains = [&](XMFLOAT3 const& point) {
+            return node.minimum.x <= point.x && point.x <= node.maximum.x && node.minimum.y <= point.y && point.y <= node.maximum.y &&
+                   node.minimum.z <= point.z && point.z <= node.maximum.z;
+        };
+        if ((node.right_or_count & ray_bvh_leaf_flag) == 0U) {
+            for (auto child : {node.left_or_first, node.right_or_count}) {
+                require(child == next_node && child < nodes.size(), "children must be in strict preorder");
+                require(contains(nodes[child].minimum) && contains(nodes[child].maximum), "parent does not contain child bounds");
+                self(self, depth + 1U);
+            }
+            return;
+        }
+        auto const count = node.right_or_count & ~ray_bvh_leaf_flag;
+        require(node.left_or_first == next_triangle && count > 0U && count <= 4U && next_triangle + count <= triangles.size(),
+                "invalid BLAS leaf range");
+        for (auto const& triangle : triangles.subspan(next_triangle, count)) {
+            require(triangle.source_triangle < seen.size() && !seen[triangle.source_triangle], "invalid or repeated source triangle");
+            seen[triangle.source_triangle] = true;
+            require(contains(triangle.a) && contains(triangle.b) && contains(triangle.c), "leaf misses a triangle vertex");
+        }
+        next_triangle += count;
+    };
+    visit(visit, 0U);
+    require(next_node == nodes.size() && next_triangle == triangles.size(), "unreachable nodes or triangles");
+}
+
 XMVECTOR world_vertex(const WorldFixture& world, std::size_t index) {
     const auto& position = world.mesh->vertices[world.mesh->indices[index]].position;
     return XMVector3Transform(XMLoadFloat3(&position), XMLoadFloat4x4(&world.transform));
@@ -72,7 +114,8 @@ std::optional<RayHit> brute_force(std::span<const WorldFixture> worlds, const Ra
                 continue;
             }
             const auto distance = dot(normal, a - origin) / denominator;
-            if (distance < ray.minimum || distance > maximum) {
+            // Iteration is already in ascending instance and source triangle order.
+            if (distance < ray.minimum || distance > maximum || (hit && distance == maximum)) {
                 continue;
             }
 
@@ -126,6 +169,7 @@ void check_geometry(const RayAcceleration& acceleration, std::span<const WorldFi
             compare_ray(acceleration, worlds, ray);
         }
     }
+    SCOPED_TRACE("ray sample seed 442");
     std::mt19937                          random(442);
     std::uniform_real_distribution<float> position(-14, 14);
     std::uniform_real_distribution<float> slope(-1, 1);
@@ -135,11 +179,11 @@ void check_geometry(const RayAcceleration& acceleration, std::span<const WorldFi
     }
 }
 
-void run() {
+void run(RayBuildMethod method) {
     const auto first = make_mesh(8);
     const auto second = make_mesh(5);
-    const auto first_blas = build_ray_blas(first.vertices, first.indices);
-    const auto second_blas = build_ray_blas(second.vertices, second.indices);
+    const auto first_blas = build_ray_blas(first.vertices, first.indices, {}, method);
+    const auto second_blas = build_ray_blas(second.vertices, second.indices, {}, method);
     require(first_blas->nodes().size() > 1 && second_blas->nodes().size() > 1, "expected nontrivial BLASes");
 
     std::array inputs{RayInstanceInput{first_blas, store(XMMatrixTranslation(-6, 0, 1)), 10},
@@ -222,7 +266,113 @@ void run() {
 
 } // namespace
 
-TEST(SceneRayAcceleration, BoundsAndRayQueries) { run(); }
+TEST(SceneRayAcceleration, BoundsAndRayQueries) {
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        run(method);
+    }
+}
+
+TEST(SceneRayAcceleration, BuildersChooseDistinctSpatialPartitions) {
+    auto mesh = make_mesh(12);
+    // The outlier dominates surface area on X. Three raised triangles share
+    // the highest Morton bit on Z. A median divides the twelve evenly.
+    for (unsigned i = 0U; i < 12U; ++i) {
+        float const x = i == 11U ? 100.0F : 2.0F * static_cast<float>(i);
+        float const z = i % 4U == 0U ? 1.0F : 0.0F;
+        mesh.vertices[i * 3U].position = {x, 0, z};
+        mesh.vertices[i * 3U + 1U].position = {x + 1, 0, z};
+        mesh.vertices[i * 3U + 2U].position = {x, 1, z};
+    }
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        auto const blas = build_ray_blas(mesh.vertices, mesh.indices, {}, method);
+        EXPECT_EQ(blas->build_method(), method);
+        check_tree(*blas, 12U);
+        auto const& right = blas->nodes()[blas->nodes().front().right_or_count];
+        if (method == RayBuildMethod::Median) {
+            EXPECT_EQ(right.right_or_count & ray_bvh_leaf_flag, 0U);
+        } else {
+            EXPECT_EQ(right.right_or_count, ray_bvh_leaf_flag | (method == RayBuildMethod::BinnedSah ? 1U : 3U));
+        }
+        auto const      transform = store(XMMatrixIdentity());
+        RayAcceleration acceleration;
+        acceleration.set_instances(std::array{RayInstanceInput{blas, transform}});
+        check_geometry(acceleration, std::array{WorldFixture{&mesh, transform}});
+    }
+}
+
+TEST(SceneRayAcceleration, CoincidentHitsPreferLowerInstanceThenSourceTriangle) {
+    auto mesh = make_mesh(10);
+    // The left subtrees are visited first and contain the higher IDs.
+    for (unsigned i = 0U; i < 10U; ++i) {
+        float const x = i < 5U ? 0.125F : -0.125F;
+        mesh.vertices[i * 3U].position = {x - 1, -1, 0};
+        mesh.vertices[i * 3U + 1U].position = {x + 1, -1, 0};
+        mesh.vertices[i * 3U + 2U].position = {x, 1, 0};
+    }
+    RayQuery const ray{{0, 0, -1}, {0, 0, 1}, 1, 1};
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        auto const       blas = build_ray_blas(mesh.vertices, mesh.indices, {}, method);
+        std::array const inputs{RayInstanceInput{blas, store(XMMatrixTranslation(0.125F, 0, 0))},
+                                RayInstanceInput{blas, store(XMMatrixTranslation(-0.125F, 0, 0)), 1, true, true}};
+        RayAcceleration  acceleration;
+        acceleration.set_instances(inputs);
+        auto const hit = acceleration.trace_nearest(ray);
+        ASSERT_TRUE(hit);
+        EXPECT_EQ(hit->instance, 0U);
+        EXPECT_EQ(acceleration.triangle(*hit).source_triangle, 0U);
+        EXPECT_EQ(hit->distance, 1.0F);
+        unsigned visited = 0U;
+        EXPECT_FALSE(acceleration.trace_any(ray, [&](RayHit const&) {
+            ++visited;
+            return false;
+        }));
+        EXPECT_EQ(visited, 20U);
+    }
+}
+
+TEST(SceneRayAcceleration, DeepAndCoincidentSplitsStayBoundedAndDeterministic) {
+    auto       mesh = make_mesh(1024);
+    auto const place = [&](unsigned i, XMFLOAT3 point) {
+        for (unsigned corner = 0U; corner < 3U; ++corner) {
+            mesh.vertices[i * 3U + corner].position = point;
+        }
+    };
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        for (auto& vertex : mesh.vertices) {
+            vertex.position = {};
+        }
+        if (method == RayBuildMethod::Morton) {
+            // Peel off one key for each bit, then hundreds of equal keys remain.
+            place(30U, {1024, 1024, 1024});
+            for (unsigned bit = 0U; bit < 10U; ++bit) {
+                float const value = static_cast<float>(1U << bit);
+                place(3U * bit, {value, 0, 0});
+                place(3U * bit + 1U, {0, value, 0});
+                place(3U * bit + 2U, {0, 0, value});
+            }
+        } else {
+            // Successive outliers occupy separate SAH bins, with a root wider
+            // than the largest finite float. Every vertex itself is finite.
+            for (unsigned i = 0U; i < 50U; ++i) {
+                place(i, {std::ldexp(1.0F, static_cast<int>(i) * 5 - 120), 0, 0});
+            }
+            auto const limit = std::numeric_limits<float>::max();
+            place(50U, {limit, 0, 0});
+            place(51U, {-limit, 0, 0});
+        }
+        auto const first = build_ray_blas(mesh.vertices, mesh.indices, {}, method);
+        auto const second = build_ray_blas(mesh.vertices, mesh.indices, {}, method);
+        check_tree(*first, mesh.indices.size() / 3U);
+        ASSERT_EQ(first->nodes().size(), second->nodes().size());
+        EXPECT_EQ(std::memcmp(first->nodes().data(), second->nodes().data(), first->nodes().size_bytes()), 0);
+        EXPECT_TRUE(std::ranges::equal(first->triangles(), second->triangles(), {}, &RayGeometryTriangle::source_triangle,
+                                       &RayGeometryTriangle::source_triangle));
+    }
+}
 
 TEST(SceneRayAcceleration, StaticAndPoseAtlasesResolveIndependentOffsets) {
     auto const       first = make_mesh(13);
@@ -253,12 +403,13 @@ TEST(SceneRayAcceleration, StaticAndPoseAtlasesResolveIndependentOffsets) {
     check_geometry(acceleration, worlds);
 }
 
-TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
+namespace {
+void check_refit(RayBuildMethod method) {
     auto fixture = make_mesh(17);
     auto previous = std::make_shared<tajs::assets::MeshAsset>();
     previous->vertices = fixture.vertices;
     previous->indices = fixture.indices;
-    auto const original = build_ray_blas(previous->vertices, previous->indices);
+    auto const original = build_ray_blas(previous->vertices, previous->indices, {}, method);
     auto       pose = *previous;
     pose.deformation_active = true;
     pose.previous_pose_valid = true;
@@ -274,10 +425,12 @@ TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
 
     auto refitted = original->try_refit(pose);
     ASSERT_TRUE(refitted);
+    EXPECT_EQ(refitted->build_method(), method);
+    check_tree(*refitted, pose.indices.size() / 3U);
     EXPECT_EQ(refitted->refit_count(), 1U);
     EXPECT_EQ(original->refit_count(), 0U);
     EXPECT_LT(original->nodes().front().maximum.z, refitted->nodes().front().minimum.z);
-    auto const rebuilt = build_ray_blas(pose.vertices, pose.indices, pose.previous_positions);
+    auto const rebuilt = build_ray_blas(pose.vertices, pose.indices, pose.previous_positions, method);
     ASSERT_EQ(refitted->triangles().size(), rebuilt->triangles().size());
     for (auto const& triangle : refitted->triangles()) {
         auto const counterpart = std::ranges::find(rebuilt->triangles(), triangle.source_triangle, &RayGeometryTriangle::source_triangle);
@@ -286,13 +439,21 @@ TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
     }
     fixture.vertices = pose.vertices;
     auto const       transform = store(XMMatrixScaling(-1, 2, .5F));
-    std::array const worlds{WorldFixture{&fixture, transform}};
+    auto const       other = make_mesh(5);
+    auto const       stationary = build_ray_blas(other.vertices, other.indices, {}, method);
+    std::array const worlds{WorldFixture{&fixture, transform}, WorldFixture{&other, store(XMMatrixTranslation(10, 0, 0))}};
     for (auto const& blas : {refitted, rebuilt}) {
         RayAcceleration acceleration;
-        std::array      instances{RayInstanceInput{original, transform, 15U}};
+        std::array      instances{RayInstanceInput{original, transform, 15U, true, true},
+                                  RayInstanceInput{stationary, worlds[1].transform, 16U, true, true}};
         ASSERT_TRUE(acceleration.set_instances(instances).tlas_rebuilt);
+        // Reverse the pose atlas while replacing the first mesh. The stationary
+        // instance needs a new BLAS root even when its TLAS leaf stays put.
         instances.front().blas = blas;
-        auto const update = acceleration.set_instances(instances);
+        auto const atlas = std::make_shared<PackedRayGeometry const>(std::array{stationary, blas});
+        auto const update = acceleration.set_instances(instances, {}, atlas);
+        EXPECT_EQ(acceleration.instances()[0].blas_root, stationary->nodes().size());
+        EXPECT_EQ(acceleration.instances()[1].blas_root, 0U);
         EXPECT_EQ(update.tlas_refitted, blas == refitted);
         EXPECT_EQ(update.tlas_rebuilt, blas == rebuilt);
         EXPECT_FALSE(acceleration.set_instances(instances).instances_changed);
@@ -306,4 +467,50 @@ TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
         ASSERT_TRUE(refitted);
     }
     EXPECT_FALSE(refitted->try_refit(pose));
+}
+} // namespace
+
+TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        check_refit(method);
+    }
+}
+
+TEST(SceneRayAcceleration, RefitAcceptsUniformScaleButRejectsSevereOverlap) {
+    constexpr unsigned count = 128U;
+    auto               mesh = make_mesh(count);
+    for (unsigned i = 0U; i < count; ++i) {
+        float const x = 2.0F * static_cast<float>(i);
+        mesh.vertices[3U * i].position = {x, 0, 0};
+        mesh.vertices[3U * i + 1U].position = {x + 1, 0, 0};
+        mesh.vertices[3U * i + 2U].position = {x, 1, 0};
+    }
+    auto previous = std::make_shared<tajs::assets::MeshAsset>();
+    previous->vertices = mesh.vertices;
+    previous->indices = mesh.indices;
+    auto pose = *previous;
+    pose.deformation_active = true;
+    pose.previous_pose_valid = true;
+    pose.previous_pose_source = previous;
+    for (auto& vertex : pose.vertices) {
+        pose.previous_positions.push_back(vertex.position);
+        vertex.position.x *= 16;
+        vertex.position.y *= 16;
+    }
+    auto scattered = pose;
+    // Interleave the two halves of the same strip. Old leaves now span
+    // half the mesh each, despite an unchanged root and index stream.
+    for (unsigned i = 0U; i < count; ++i) {
+        auto const source = i / 2U + (i % 2U) * (count / 2U);
+        std::copy_n(mesh.vertices.begin() + 3U * source, 3U, scattered.vertices.begin() + 3U * i);
+    }
+    for (auto const method : methods) {
+        SCOPED_TRACE(static_cast<int>(method));
+        auto const original = build_ray_blas(mesh.vertices, mesh.indices, {}, method);
+        EXPECT_TRUE(original->try_refit(pose));
+        EXPECT_FALSE(original->try_refit(scattered));
+        auto const rebuilt = build_ray_blas(scattered.vertices, scattered.indices, scattered.previous_positions, method);
+        check_tree(*rebuilt, count);
+    }
 }

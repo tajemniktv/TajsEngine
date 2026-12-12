@@ -3783,7 +3783,7 @@ private:
         }
 
         auto renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
-                                                   RendererLifetime::SubmissionOwned, frame.ray_geometry_mode);
+                                                   RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
         renderer->set_world(viewport.world(), frame_needs_ray_scene(frame));
         renderer->resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
         viewport_capture_.emplace(

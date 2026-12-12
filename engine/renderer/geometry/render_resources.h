@@ -4,6 +4,7 @@
 #include "engine/assets/surface_material.h"
 #include "engine/assets/image_based_environment.h"
 #include "engine/graphics/memory/texture_upload.h"
+#include "engine/renderer/transport/ray_build_queue.h"
 
 #include <filesystem>
 #include <map>
@@ -18,14 +19,20 @@ class PackedVisibilityGeometry;
 class RayBlas;
 struct RayInstanceInput;
 
+struct MeshRayBuild {
+    std::shared_ptr<RayBlas const>         blas;
+    std::shared_ptr<RayBlas const>         refitted;
+    std::shared_ptr<RayBuildQueue::Ticket> pending;
+};
+
 struct RenderMesh {
-    std::shared_ptr<assets::MeshAsset const> source;
-    std::shared_ptr<RayBlas const>           blas;
-    std::shared_ptr<RayBlas const>           refitted_blas;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   vertices, indices, previous_vertices;
-    D3D12_VERTEX_BUFFER_VIEW                 vertex_view;
-    D3D12_VERTEX_BUFFER_VIEW                 previous_vertex_view;
-    D3D12_INDEX_BUFFER_VIEW                  index_view;
+    std::shared_ptr<assets::MeshAsset const>                source;
+    std::array<MeshRayBuild, scene::ray_build_names.size()> ray_builds{};
+    MeshRayBuild& ray_build(scene::RayBuildMethod method) { return ray_builds.at(static_cast<std::size_t>(method)); }
+    Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices, previous_vertices;
+    D3D12_VERTEX_BUFFER_VIEW               vertex_view;
+    D3D12_VERTEX_BUFFER_VIEW               previous_vertex_view;
+    D3D12_INDEX_BUFFER_VIEW                index_view;
 };
 
 struct RenderTextureKey {
@@ -56,6 +63,7 @@ enum class RayAtlasKind { Unified, Static, Deformed };
 
 struct RenderRayGeometry {
     RayAtlasKind                             kind;
+    scene::RayTraversalMethod                traversal;
     std::shared_ptr<PackedRayGeometry const> atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
     Microsoft::WRL::ComPtr<ID3D12Resource>   attributes;
@@ -90,7 +98,9 @@ public:
     [[nodiscard]] std::shared_ptr<RenderEnvironment const>
     environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
                 std::shared_ptr<assets::ImageBasedEnvironment const> image_based = {});
-    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements, RayAtlasKind kind);
+    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements, RayAtlasKind kind,
+                                                  scene::RayBuildSettings settings = {});
+    [[nodiscard]] RayBuildQueue& ray_build_queue();
     // Record a lazy GPU-local upload into the caller's active list. Cached generations
     // are shared across views and never include transient per-instance transforms.
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
@@ -114,5 +124,6 @@ private:
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;
     std::vector<std::weak_ptr<RenderVisibilityGeometry const>>                                     visibility_geometry_;
     std::vector<std::weak_ptr<RenderRayGeometry const>>                                            ray_geometry_;
+    std::unique_ptr<RayBuildQueue>                                                                 ray_build_queue_;
 };
 } // namespace tajs::renderer

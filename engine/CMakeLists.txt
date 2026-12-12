@@ -138,6 +138,8 @@ add_library(tajs_engine STATIC
         renderer/shadows/shadow_system.cpp
         renderer/transport/photon_caustics.cpp
         renderer/transport/ray_acceleration.cpp
+        renderer/transport/ray_build_queue.cpp
+        renderer/transport/ray_layout.cpp
         renderer/transport/ray_scene.cpp
         renderer/visibility/frustum_culling.cpp
         renderer/visibility/visibility_geometry.cpp

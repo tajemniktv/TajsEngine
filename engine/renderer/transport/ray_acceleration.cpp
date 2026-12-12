@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace tajs::renderer {
 namespace {
@@ -81,10 +83,21 @@ struct Bounds {
     }
 };
 
+// Subtract in double. Opposite finite float endpoints can have an extent above FLT_MAX.
+double half_area(XMFLOAT3 const& low, XMFLOAT3 const& high) {
+    double const x = static_cast<double>(high.x) - low.x;
+    double const y = static_cast<double>(high.y) - low.y;
+    double const z = static_cast<double>(high.z) - low.z;
+    return x * y + y * z + z * x;
+}
+
+double coordinate(XMFLOAT3 const& point, unsigned axis) { return axis == 0U ? point.x : (axis == 1U ? point.y : point.z); }
+
 struct BuildItem {
     Bounds        bounds;
     XMFLOAT3      center;
     std::uint32_t index;
+    std::uint32_t morton = 0U;
 };
 
 struct Tree {
@@ -92,52 +105,187 @@ struct Tree {
     std::vector<std::uint32_t> leaf_order;
 };
 
-std::uint32_t build_node(Tree& tree, std::span<BuildItem> items, unsigned const depth, unsigned const leaf_size) {
-    Bounds bounds;
+Bounds center_bounds(std::span<BuildItem const> items) {
     Bounds centers;
     for (auto const& item : items) {
-        bounds.extend(item.bounds.low, item.bounds.high);
         centers.extend(item.center, item.center);
     }
+    return centers;
+}
+
+std::size_t median_split(std::span<BuildItem> items, Bounds const& centers) {
+    auto const extent = [&](unsigned axis) { return coordinate(centers.high, axis) - coordinate(centers.low, axis); };
+    auto const axis = std::ranges::max(std::array{0U, 1U, 2U}, {}, extent);
+    auto const key = [axis](BuildItem const& item) { return std::pair{coordinate(item.center, axis), item.index}; };
+    auto const middle = (items.end() - items.begin()) / 2;
+    std::ranges::nth_element(items, items.begin() + middle, {}, key);
+    return static_cast<std::size_t>(middle);
+}
+
+struct BinMapping {
+    unsigned axis;
+    unsigned count;
+    double   low;
+    double   scale;
+
+    BinMapping(Bounds const& centers, unsigned dimension, unsigned bins)
+        : axis(dimension), count(bins), low(coordinate(centers.low, axis)) {
+        double const extent = coordinate(centers.high, axis) - low;
+        scale = extent > 0.0 ? count / extent : 0.0;
+    }
+
+    unsigned operator()(BuildItem const& item) const {
+        auto const bin = static_cast<unsigned>((coordinate(item.center, axis) - low) * scale);
+        return std::min(count - 1U, bin);
+    }
+};
+
+std::size_t sah_split(std::span<BuildItem> items, Bounds const& centers, std::size_t child_capacity) {
+    constexpr unsigned bin_count = 16U;
+    struct Bin {
+        Bounds   bounds;
+        unsigned count = 0;
+
+        void merge(Bin const& other) {
+            bounds.extend(other.bounds.low, other.bounds.high);
+            count += other.count;
+        }
+
+        [[nodiscard]] double cost() const { return count * half_area(bounds.low, bounds.high); }
+    };
+
+    double   best_cost = std::numeric_limits<double>::infinity();
+    unsigned best_axis = 0U;
+    unsigned boundary = 0U;
+    for (unsigned axis = 0U; axis < 3U; ++axis) {
+        BinMapping const map(centers, axis, bin_count);
+        if (map.scale == 0.0) {
+            continue;
+        }
+        std::array<Bin, bin_count> bins{};
+        for (auto const& item : items) {
+            auto& bin = bins[map(item)];
+            bin.bounds.extend(item.bounds.low, item.bounds.high);
+            ++bin.count;
+        }
+        // Compare every boundary using prefix and suffix bounds. Exact ties keep
+        // the first axis and boundary, independent of partition iteration order.
+        auto suffix = bins;
+        for (unsigned i = bin_count - 1U; i > 1U; --i) {
+            suffix[i - 1U].merge(suffix[i]);
+        }
+        Bin left;
+        for (unsigned i = 1U; i < bin_count; ++i) {
+            left.merge(bins[i - 1U]);
+            auto const& right = suffix[i];
+            if (!left.count || !right.count || left.count > child_capacity || right.count > child_capacity) {
+                continue;
+            }
+            double const cost = left.cost() + right.cost();
+            if (cost < best_cost) {
+                best_cost = cost;
+                best_axis = axis;
+                boundary = i;
+            }
+        }
+    }
+    if (!boundary) {
+        return median_split(items, centers);
+    }
+    BinMapping const map(centers, best_axis, bin_count);
+    auto const       right = std::ranges::partition(items, [&](BuildItem const& item) { return map(item) < boundary; });
+    return static_cast<std::size_t>(right.begin() - items.begin());
+}
+
+// Interleave ten bits per coordinate. Only the sort key is quantized.
+std::uint32_t spread_bits(std::uint32_t value) {
+    value = (value | (value << 16U)) & 0x030000ffU;
+    value = (value | (value << 8U)) & 0x0300f00fU;
+    value = (value | (value << 4U)) & 0x030c30c3U;
+    return (value | (value << 2U)) & 0x09249249U;
+}
+
+void order_by_morton(std::span<BuildItem> items) {
+    auto const       centers = center_bounds(items);
+    BinMapping const x(centers, 0U, 1024U), y(centers, 1U, 1024U), z(centers, 2U, 1024U);
+    for (auto& item : items) {
+        item.morton = spread_bits(x(item)) | (spread_bits(y(item)) << 1U) | (spread_bits(z(item)) << 2U);
+    }
+    std::ranges::sort(items, {}, [](BuildItem const& item) { return std::pair{item.morton, item.index}; });
+}
+
+std::size_t morton_split(std::span<BuildItem const> items, std::size_t child_capacity) {
+    auto const bit = std::bit_floor(items.front().morton ^ items.back().morton);
+    if (bit != 0U) {
+        auto const right = std::ranges::partition_point(items, [bit](BuildItem const& item) { return (item.morton & bit) == 0U; });
+        auto const split = static_cast<std::size_t>(right - items.begin());
+        if (split <= child_capacity && items.size() - split <= child_capacity) {
+            return split;
+        }
+    }
+    return items.size() / 2U;
+}
+
+std::uint32_t build_node(Tree& tree, std::span<BuildItem> items, unsigned depth, unsigned leaf_size, scene::RayBuildMethod method) {
+    // Reserve the parent first for strict preorder. Compute bounds bottom-up so
+    // Morton construction needs no repeated spatial scans after the sort.
     auto const node_index = static_cast<std::uint32_t>(tree.nodes.size());
-    tree.nodes.push_back({.minimum = bounds.low, .left_or_first = 0U, .maximum = bounds.high, .right_or_count = 0U});
+    tree.nodes.emplace_back();
+    Bounds bounds;
     if (items.size() <= leaf_size) {
         std::ranges::sort(items, {}, &BuildItem::index);
-        tree.nodes[node_index].left_or_first = static_cast<std::uint32_t>(tree.leaf_order.size());
-        tree.nodes[node_index].right_or_count = ray_bvh_leaf_flag | static_cast<std::uint32_t>(items.size());
+        auto const first = static_cast<std::uint32_t>(tree.leaf_order.size());
         for (auto const& item : items) {
+            bounds.extend(item.bounds.low, item.bounds.high);
             tree.leaf_order.push_back(item.index);
         }
+        tree.nodes[node_index] = {bounds.low, first, bounds.high, ray_bvh_leaf_flag | static_cast<std::uint32_t>(items.size())};
         return node_index;
     }
     if (depth >= max_tree_depth) {
         throw std::length_error("Ray acceleration tree exceeds the supported traversal depth.");
     }
-
-    std::array const extent{centers.high.x - centers.low.x, centers.high.y - centers.low.y, centers.high.z - centers.low.z};
-    auto const       axis = static_cast<std::size_t>(std::ranges::max_element(extent) - extent.begin());
-    auto const       key = [axis](BuildItem const& item) {
-        std::array const coordinates{item.center.x, item.center.y, item.center.z};
-        return std::pair{coordinates[axis], item.index};
-    };
-    auto const middle = (items.end() - items.begin()) / 2;
-    std::ranges::nth_element(items, items.begin() + middle, {}, key);
-    auto const split = static_cast<std::size_t>(middle);
-    auto const left = build_node(tree, items.first(split), depth + 1U, leaf_size);
-    auto const right = build_node(tree, items.subspan(split), depth + 1U, leaf_size);
-    tree.nodes[node_index].left_or_first = left;
-    tree.nodes[node_index].right_or_count = right;
+    // Leave room for balanced subdivision down to bounded leaves on both sides,
+    // even when a sequence of spatial splits would overflow the traversal stack.
+    auto const  capacity = static_cast<std::size_t>(leaf_size) << (max_tree_depth - depth - 1U);
+    std::size_t split;
+    if (method == scene::RayBuildMethod::Morton) {
+        split = morton_split(items, capacity);
+    } else {
+        auto const centers = center_bounds(items);
+        split = method == scene::RayBuildMethod::BinnedSah ? sah_split(items, centers, capacity) : median_split(items, centers);
+    }
+    auto const left = build_node(tree, items.first(split), depth + 1U, leaf_size, method);
+    auto const right = build_node(tree, items.subspan(split), depth + 1U, leaf_size, method);
+    bounds.extend(tree.nodes[left].minimum, tree.nodes[left].maximum);
+    bounds.extend(tree.nodes[right].minimum, tree.nodes[right].maximum);
+    tree.nodes[node_index] = {bounds.low, left, bounds.high, right};
     return node_index;
 }
 
-Tree build_tree(std::span<BuildItem> const items, unsigned const leaf_size) {
+Tree build_tree(std::span<BuildItem> const items, unsigned const leaf_size, scene::RayBuildMethod method) {
     Tree tree;
     if (!items.empty()) {
+        if (method == scene::RayBuildMethod::Morton) {
+            order_by_morton(items);
+        }
         tree.nodes.reserve(leaf_size == 1U ? items.size() * 2U - 1U : items.size() / 2U + 1U);
         tree.leaf_order.reserve(items.size());
-        static_cast<void>(build_node(tree, items, 0U, leaf_size));
+        static_cast<void>(build_node(tree, items, 0U, leaf_size, method));
     }
     return tree;
+}
+
+// Estimate the relative work of visiting a branch or testing every triangle
+// in a leaf. Normalizing by the root area cancels translation and uniform scale.
+double node_cost(RayBvhNode const& node) {
+    auto const weight = leaf(node) ? node.right_or_count & ~ray_bvh_leaf_flag : 1U;
+    return half_area(node.minimum, node.maximum) * weight;
+}
+
+double normalized_cost(double total, RayBvhNode const& root) {
+    double const area = half_area(root.minimum, root.maximum);
+    return area > 0.0 ? total / area : 0.0;
 }
 
 bool finite(XMFLOAT3 const value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
@@ -327,7 +475,10 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> const vertices,
                                               std::span<std::uint32_t const> const      indices,
-                                              std::span<XMFLOAT3 const> const           previous_positions) {
+                                              std::span<XMFLOAT3 const> const previous_positions, scene::RayBuildMethod const method) {
+    if (method != scene::RayBuildMethod::Median && method != scene::RayBuildMethod::BinnedSah && method != scene::RayBuildMethod::Morton) {
+        throw std::invalid_argument("Unknown ray mesh build method.");
+    }
     if (indices.empty() || indices.size() % 3U != 0U) {
         throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
     }
@@ -354,8 +505,9 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
         items.push_back({.bounds = bounds, .center = bounds.center(), .index = static_cast<std::uint32_t>(index)});
     }
 
-    auto tree = build_tree(items, blas_leaf_size);
+    auto tree = build_tree(items, blas_leaf_size, method);
     auto result = std::make_shared<RayBlas>();
+    result->build_method_ = method;
     result->nodes_ = std::move(tree.nodes);
     result->triangles_.reserve(triangle_count);
     for (auto const index : tree.leaf_order) {
@@ -381,14 +533,22 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
     // Keep leaf ownership and source triangle IDs. Repack all attributes, including
     // previous positions and tangents, without modifying an older view's atlas.
     auto result = std::make_shared<RayBlas>();
+    result->build_method_ = build_method_;
     result->refits_ = refits_ + 1U;
     result->nodes_ = nodes_;
     result->triangles_.reserve(triangles_.size());
     for (auto const& triangle : triangles_) {
         result->triangles_.push_back(pack_triangle(pose.vertices, pose.indices, pose.previous_positions, triangle.source_triangle));
     }
+    // Measure against the last full build, even after several small deformations.
+    // Delay the baseline calculation until the first refit so static meshes skip it.
+    double original_total = 0.0;
+    double refitted_total = 0.0;
     // The builder emits preorder, so reversed iteration completes children first.
     for (auto& node : std::views::reverse(result->nodes_)) {
+        if (refits_ == 0U) {
+            original_total += node_cost(node);
+        }
         Bounds bounds;
         if (leaf(node)) {
             auto const count = node.right_or_count & ~ray_bvh_leaf_flag;
@@ -404,6 +564,13 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
             bounds.extend(right.minimum, right.maximum);
         }
         set_bounds(node, bounds);
+        refitted_total += node_cost(node);
+    }
+    result->original_cost_ = refits_ == 0U ? normalized_cost(original_total, nodes_.front()) : original_cost_;
+    // Request a fresh partition when expected work more than doubles, or a
+    // previously point/line-shaped root first acquires positive surface area.
+    if (nodes_.size() > 1U && normalized_cost(refitted_total, result->nodes_.front()) > 2.0 * result->original_cost_) {
+        return {};
     }
     return result;
 }
@@ -544,7 +711,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         next_instances[index] = prepared.record;
         items.push_back({.bounds = prepared.bounds, .center = prepared.bounds.center(), .index = static_cast<std::uint32_t>(index)});
     }
-    auto                       tree = build_tree(items, 1U);
+    auto                       tree = build_tree(items, 1U, scene::RayBuildMethod::Median);
     std::vector                next_parents(tree.nodes.size(), no_node);
     std::vector<std::uint32_t> next_leaves(inputs.size(), no_node);
     for (std::uint32_t index = 0U; index < tree.nodes.size(); ++index) {
@@ -594,6 +761,13 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
                 if (intersect_triangle(local, atlas->triangles()[index], maximum, candidate.distance, candidate.barycentrics,
                                        candidate.front_face) &&
                     (!accept || (*accept)(candidate))) {
+                    // Packed order changes with the builder and atlas. Match the
+                    // shader's exact-distance tie rule using stable source IDs.
+                    if (hit && candidate.distance == hit->distance &&
+                        std::pair{instance_index, atlas->triangles()[index].source_triangle} >=
+                            std::pair{hit->instance, triangle(*hit).source_triangle}) {
+                        continue;
+                    }
                     hit = candidate;
                     maximum = candidate.distance;
                     if (first_hit) {

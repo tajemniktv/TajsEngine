@@ -104,10 +104,9 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
     auto& device = resources->device();
     auto  options = renderer::frame_options(play.session().settings());
     options.frame_generation = false;
-    bool const         ray_queries = renderer::frame_needs_ray_scene(options);
     auto const         surface = device.create_presentation_surface(window.handle());
     renderer::Renderer renderer(device, assets, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
-                                options.ray_geometry_mode);
+                                options.ray_geometry_mode, options.ray_build);
     std::optional<ui::D3D12Compositor> compositor;
     ui::DrawList                       hud_draw;
     std::wstring_view                  previous_heading;
@@ -179,7 +178,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         }
         renderer.resize(width, height);
         if (auto const revision = session.scene_revision(); scene_revision != revision) {
-            renderer.set_world(session.world(), ray_queries);
+            renderer.set_interactive_world(session.world(), options);
             scene_revision = revision;
         }
         if (auto const revision = session.camera_revision(); camera_revision != revision) {

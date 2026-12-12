@@ -65,10 +65,27 @@ std::optional<scene::LightKind> light_kind(scene::EntityRecord const& object) {
     return object.components.light ? std::optional(object.components.light->kind) : std::nullopt;
 }
 
-constexpr std::array category_names{L"Geometry",       L"Shadows",        L"Global illumination", L"Reflections", L"Ambient occlusion",
-                                    L"Path transport", L"Reconstruction", L"Presentation",        L"Display",     L"Implementation",
-                                    L"Camera"};
-static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Camera) + 1U);
+using RenderGroup = scene::RenderSettingGroup;
+struct RenderCategory {
+    RenderGroup    group;
+    wchar_t const* name;
+};
+// Present the visibility and transport selectors before their dependent effects.
+constexpr std::array render_categories{
+    RenderCategory{RenderGroup::Geometry, L"Geometry"},
+    RenderCategory{RenderGroup::PathTransport, L"Path transport"},
+    RenderCategory{RenderGroup::Shadows, L"Shadows"},
+    RenderCategory{RenderGroup::GlobalIllumination, L"Global illumination"},
+    RenderCategory{RenderGroup::Reflections, L"Reflections"},
+    RenderCategory{RenderGroup::AmbientOcclusion, L"Ambient occlusion"},
+    RenderCategory{RenderGroup::Reconstruction, L"Reconstruction"},
+    RenderCategory{RenderGroup::Presentation, L"Presentation"},
+    RenderCategory{RenderGroup::Display, L"Display"},
+    RenderCategory{RenderGroup::Implementation, L"Implementation"},
+    RenderCategory{RenderGroup::Camera, L"Camera"},
+};
+static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Camera) + 1U);
+constexpr float      modified_filter_width = 114.F;
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
                                  L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y",     L"Scale Z"};
@@ -1901,15 +1918,20 @@ void Workspace::State::build_log(Item& root, Box b) {
     scrollbar(dock, "log.scroll", {.x = b.width - 12.0F, .y = bounds.y, .width = 10.0F, .height = bounds.height}, log_y, content);
 }
 
-void Workspace::State::render_setting_row(Item& list, std::string const& id, float y, float w, std::size_t index,
-                                          scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit) {
-    auto const& definition = scene::render_setting_schema()[index];
-    setting_row(list, id, y, w, definition, definition.get(settings), definition.choice_labels, std::move(commit));
+bool Workspace::State::matches_render_setting(scene::RenderSettingDefinition const& setting, std::wstring_view query) {
+    if (query.empty() || matches(wide(setting.label), query) || matches(wide(setting.description), query) ||
+        matches(wide(setting.key), query)) {
+        return true;
+    }
+    auto const* choices = std::get_if<core::SettingChoices>(&setting.constraint);
+    auto const  match = [query](std::string_view option) { return matches(wide(option), query); };
+    return choices && (std::ranges::any_of(setting.choice_labels, match) || std::ranges::any_of(*choices, match));
 }
 
-void Workspace::State::setting_row(Item& list, std::string const& id, float const y, float const w,
-                                   core::SettingDefinition const& definition, core::SettingValue const& scalar,
-                                   core::SettingChoices choice_labels, std::function<void(std::optional<std::wstring>)> commit) {
+float Workspace::State::setting_row(Item& list, std::string const& id, float const y, float const w,
+                                    core::SettingDefinition const& definition, core::SettingValue const& scalar,
+                                    core::SettingChoices choice_labels, std::function<void(std::optional<std::wstring>)> commit,
+                                    bool flexible_height, std::string_view inactive_reason) {
     bool const distance = definition.unit == "m";
     auto const title = wide(definition.label) + (definition.unit.empty() || distance ? L"" : L" (" + wide(definition.unit) + L")");
     auto const value = wide(core::format_setting_value(scalar));
@@ -1917,38 +1939,63 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
     auto const choice_label = [choice_labels](std::size_t choice, std::string_view key) {
         return wide(choice < choice_labels.size() ? choice_labels[choice] : key);
     };
-    auto const      value_width = std::clamp(w * .38F, std::min(w * .44F, 132.F), 220.F);
-    Box const       control{.x = w - value_width, .y = y, .width = value_width, .height = 26.F};
-    constexpr float label_left = 33.F;
-    label(list, id + ".label", {.x = label_left, .y = y, .width = w - value_width - label_left - 9.F, .height = 26.F}, title);
-    tooltips[id + ".label"] = title + L" · " + wide(definition.description);
-    if (definition.restart_required) {
-        tooltips[id + ".label"] += L" Requires a restart.";
-    }
-    if (auto const* toggle = std::get_if<bool>(&scalar)) {
-        button(
-            list, id + ".value", control, title, [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle,
-            *toggle ? L"On" : L"Off");
-    } else if (choices) {
+    auto const*  toggle = std::get_if<bool>(&scalar);
+    auto const   indent = inactive_reason.empty() ? 0.F : 12.F;
+    auto const   label_left = indent + 38.F;
+    auto const   value_width = std::clamp(w * .38F, std::min(w * .44F, 132.F), 240.F);
+    auto const   label_width = w - value_width - label_left - 9.F;
+    std::wstring selected_name;
+    if (choices) {
         auto const& selected = std::get<std::string>(scalar);
         auto const  found = std::ranges::find(*choices, selected);
-        auto const  selected_index = static_cast<std::size_t>(found - choices->begin());
-        auto&       picker = button(list, id + ".value", control, choice_label(selected_index, selected),
-                                    [this, id, commit, options = *choices, labels = choice_labels, selected] {
-                                  auto const* widget = tree.find(id + ".value");
-                                  if (!widget) {
-                                      return;
-                                  }
-                                  std::vector<MenuItem> items;
-                                  for (std::size_t i = 0; i < options.size(); ++i) {
-                                      auto const key = std::string(options[i]);
-                                      auto const name = wide(i < labels.size() ? labels[i] : options[i]);
-                                      items.push_back({.id = id + ".choice." + key,
-                                                       .label = selected == key ? L"✓ " + name : name,
-                                                       .choose = [commit, key] { commit(wide(key)); }});
-                                  }
-                                  open_menu("menu." + id, widget->bounds, std::move(items));
-                                    });
+        selected_name = choice_label(static_cast<std::size_t>(found - choices->begin()), selected);
+    }
+    auto const stacked =
+        flexible_height && !toggle &&
+        (TextLine(title, 26.F).width() > label_width || (choices && TextLine(selected_name, 26.F).width() + 34.F > value_width));
+    auto const extra = stacked ? 23.F : 0.F;
+    auto const control_left = stacked ? label_left : w - value_width;
+    Box const  control{.x = control_left, .y = y + extra, .width = w - control_left, .height = 26.F};
+    auto       help = title + (choices ? L" · " + selected_name : L"");
+    if (!inactive_reason.empty()) {
+        help += L"\nInactive · " + wide(inactive_reason) + L" Your selection is retained.";
+    }
+    help += L"\n" + wide(definition.description);
+    if (definition.restart_required) {
+        help += L" Requires a restart.";
+    }
+    if (!toggle) {
+        label(list, id + ".label", {label_left, y, stacked ? w - label_left : label_width, stacked ? extra : 26.F}, title,
+              inactive_reason.empty() ? text : muted);
+        tooltips[id + ".label"] = help;
+    }
+    if (toggle) {
+        auto& item = button(
+            list, id + ".value", {label_left - 10.F, y, w - label_left + 10.F, 26.F}, title,
+            [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle, *toggle ? L"On" : L"Off");
+        auto theme = editor_theme;
+        if (!inactive_reason.empty()) {
+            theme.text = muted;
+        }
+        ui::style_button(item, theme, {.quiet = true});
+    } else if (choices) {
+        auto const& selected = std::get<std::string>(scalar);
+        auto&       picker =
+            button(list, id + ".value", control, selected_name, [this, id, commit, options = *choices, labels = choice_labels, selected] {
+                auto const* widget = tree.find(id + ".value");
+                if (!widget) {
+                    return;
+                }
+                std::vector<MenuItem> items;
+                for (std::size_t i = 0; i < options.size(); ++i) {
+                    auto const key = std::string(options[i]);
+                    auto const name = wide(i < labels.size() ? labels[i] : options[i]);
+                    items.push_back({.id = id + ".choice." + key, .label = selected == key ? L"✓ " + name : name, .choose = [commit, key] {
+                                         commit(wide(key));
+                                     }});
+                }
+                open_menu("menu." + id, widget->bounds, std::move(items));
+            });
         style_button(picker, Icon::None, false, false, false, true);
     } else if (distance) {
         distance_field(list, id + ".value", control, title, std::get<float>(scalar),
@@ -1956,10 +2003,11 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
     } else {
         edit_field(list, id + ".value", control, title, value, [commit](std::wstring input) { commit(std::move(input)); });
     }
+    tooltips[id + ".value"] = std::move(help);
     if (scalar != definition.default_value) {
         auto default_label = wide(core::format_setting_value(definition.default_value));
-        if (auto const* toggle = std::get_if<bool>(&definition.default_value)) {
-            default_label = *toggle ? L"On" : L"Off";
+        if (auto const* default_toggle = std::get_if<bool>(&definition.default_value)) {
+            default_label = *default_toggle ? L"On" : L"Off";
         } else if (choices) {
             auto const& default_key = std::get<std::string>(definition.default_value);
             auto const  found = std::ranges::find(*choices, default_key);
@@ -1968,11 +2016,12 @@ void Workspace::State::setting_row(Item& list, std::string const& id, float cons
             default_label = format_display_distance(std::get<float>(definition.default_value), distance_unit) + L" " +
                             wide(distance_unit_names[static_cast<std::size_t>(distance_unit)]);
         }
-        style_button(button(list, id + ".reset", {.x = 3.F, .y = y, .width = 25.F, .height = 26.F}, L"Reset " + wide(definition.label),
-                            [commit] { commit(std::nullopt); }),
+        style_button(button(list, id + ".reset", {.x = indent + 3.F, .y = y, .width = 25.F, .height = 26.F},
+                            L"Reset " + wide(definition.label), [commit] { commit(std::nullopt); }),
                      Icon::Reset, false, true, true);
         tooltips[id + ".reset"] = L"Reset to " + default_label + (definition.unit.empty() || distance ? L"" : L" " + wide(definition.unit));
     }
+    return 32.F + extra;
 }
 
 void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept,
@@ -2235,21 +2284,26 @@ void Workspace::State::build_project_settings_document(Item& root, Box bounds, D
             state->diagnostics = second;
             state->group.reset();
             state->scroll_y = 0.F;
+            state->render_groups_scroll_y = 0.F;
             request();
         },
         [this, state](std::wstring query) {
             state->search = std::move(query);
             state->group.reset();
             state->scroll_y = 0.F;
+            state->render_groups_scroll_y = 0.F;
             auto const match = [&](auto const& field) {
                 return matches(wide(field.label), state->search) || matches(wide(field.description), state->search) ||
                        matches(wide(field.key), state->search);
             };
-            bool const rendering = std::ranges::any_of(scene::render_setting_schema(), match) ||
-                                   std::ranges::any_of(category_names, [&](auto name) { return matches(name, state->search); });
+            bool const rendering =
+                std::ranges::any_of(scene::render_setting_schema(),
+                                    [&](auto const& setting) { return matches_render_setting(setting, state->search); }) ||
+                std::ranges::any_of(render_categories, [&](auto category) { return matches(category.name, state->search); });
             bool const diagnostics = std::ranges::any_of(scene::diagnostics_setting_schema(), match);
-            if (rendering != diagnostics)
+            if (rendering != diagnostics) {
                 state->diagnostics = diagnostics;
+            }
             request();
         });
     build_project_settings(panel, bounds.width, bounds.height, tab);
@@ -2271,75 +2325,108 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
         return;
     }
 
-    constexpr float category_top = 81.0F;
-    constexpr float category_width = 147.0F;
-    constexpr float category_height = 29.0F;
-    auto const      select_group = [this, state](std::optional<std::size_t> group) {
-        auto& current = *state;
-        current.group = group;
-        current.scroll_y = 0.0F;
+    auto& modified = button(
+        dialog, "project.settings.modified", {w - 16.F - modified_filter_width, 43.F, modified_filter_width, 27.F}, L"Modified",
+        [this, state] {
+            state->modified_render_settings_only = !state->modified_render_settings_only;
+            state->scroll_y = 0.F;
+            request();
+        },
+        true, false, Role::Toggle, form.modified_render_settings_only ? L"On" : L"Off");
+    tooltips[modified.id] = L"Show only rendering settings that differ from their defaults.";
+
+    auto const select_group = [this, state](std::optional<std::size_t> group) {
+        state->group = group;
+        state->scroll_y = 0.F;
         request();
     };
-    if (w >= 560.F) {
-        button(
-            dialog, "project.settings.group.all",
-            {.x = 16.0F, .y = category_top, .width = category_width, .height = category_height - 3.0F}, L"All settings",
-            [select_group] { select_group({}); }, true, !form.group);
-        for (std::size_t group = 0; group < category_names.size(); ++group) {
-            button(
-                dialog, key("project.settings.group", group),
-                {.x = 16.0F,
-                 .y = category_top + category_height * static_cast<float>(group + 1U),
-                 .width = category_width,
-                 .height = category_height - 3.0F},
-                category_names[group], [select_group, group] { select_group(group); }, true, form.group == group);
+    bool const            sidebar = w >= 560.F;
+    std::string const     category_id = sidebar ? "project.settings.group" : "project.settings.category";
+    std::vector<MenuItem> categories;
+    categories.push_back({.id = category_id + ".all", .label = L"All settings", .choose = [select_group] { select_group({}); }});
+    std::size_t selected_category = 0;
+    for (auto const& category : render_categories) {
+        auto const group = static_cast<std::size_t>(category.group);
+        if (form.group == group) {
+            selected_category = categories.size();
         }
+        categories.push_back(
+            {.id = key(category_id, group), .label = category.name, .choose = [select_group, group] { select_group(group); }});
     }
-    auto const&                                                 schema = scene::render_setting_schema();
-    std::array<std::vector<std::size_t>, category_names.size()> groups;
-    for (std::size_t index = 0; index < schema.size(); ++index) {
-        auto const& setting = schema[index];
-        auto const  group = static_cast<std::size_t>(setting.group);
-        if ((w < 560.F || !form.group || *form.group == group) &&
-            (matches(wide(setting.label), form.search) || matches(wide(setting.description), form.search) ||
-             matches(wide(setting.key), form.search) || matches(category_names[group], form.search))) {
-            groups[group].push_back(index);
+
+    float const left = sidebar ? 175.F : 16.F;
+    float const top = sidebar ? 81.F : 114.F;
+    Box const   bounds{left, top, std::max(0.F, w - left - 28.F), std::max(0.F, h - top - 12.F)};
+    if (sidebar) {
+        constexpr float step = 29.F;
+        float const     extent = step * static_cast<float>(categories.size());
+        auto& rail = dialog.add(node("project.settings.groups", Role::Panel, {16.F, top, 147.F, bounds.height}, L"Rendering categories"));
+        for (std::size_t i = 0; i < categories.size(); ++i) {
+            auto& category = categories[i];
+            button(rail, std::move(category.id), {0.F, step * static_cast<float>(i), 147.F, 26.F}, std::move(category.label),
+                   std::move(category.choose), true, i == selected_category);
         }
+        controls.layout_scroll_content(rail, form.render_groups_scroll_y, extent);
+        scrollbar(dialog, "project.settings.groups.scroll", {165.F, top, 7.F, bounds.height}, form.render_groups_scroll_y, extent);
+    } else {
+        auto title = categories[selected_category].label;
+        categories[selected_category].label = L"✓ " + title;
+        auto& picker = button(dialog, "project.settings.category", {16.F, 81.F, w - 32.F, 26.F}, std::move(title),
+                              [this, categories = std::move(categories)] {
+                                  if (auto const* widget = tree.find("project.settings.category")) {
+                                      open_menu("menu.project.settings.category", widget->bounds, categories);
+                                  }
+                              });
+        style_button(picker, Icon::None, false, false, false, true);
     }
-    constexpr float row = 32.0F, heading = 28.0F;
-    float           extent = 0.0F;
-    for (auto const& group : groups) {
-        if (!group.empty()) {
-            extent += heading + static_cast<float>(group.size()) * row;
-        }
-    }
-    float const list_left = w >= 560.F ? 175.F : 16.F;
-    Box const   bounds{.x = list_left, .y = category_top, .width = w - list_left - 28.0F, .height = std::max(0.F, h - category_top - 35.F)};
-    if (extent == 0.0F) {
-        label(dialog, "project.settings.empty", {.x = bounds.x, .y = bounds.y, .width = bounds.width, .height = 28.0F},
-              L"No settings found", muted);
-        return;
-    }
-    auto& list = scroll(dialog, "project.settings.render", bounds, L"Project render settings", form.scroll_y, extent);
-    float y = -form.scroll_y;
-    for (std::size_t group = 0U; group < groups.size(); ++group) {
-        if (groups[group].empty()) {
+
+    auto& list = dialog.add(node("project.settings.render", Role::Panel, bounds, L"Project render settings"));
+    float y = 0.F;
+    for (auto const& category : render_categories) {
+        auto const group = static_cast<std::size_t>(category.group);
+        if (form.group && *form.group != group) {
             continue;
         }
-        label(list, key("project.settings.heading", group), {.x = 4.0F, .y = y, .width = bounds.width - 8.0F, .height = heading},
-              category_names[group], accent, true);
-        y += heading;
-        for (auto const index : groups[group]) {
-            auto const setting = schema[index].key;
-            render_setting_row(list, "project.render." + std::string(setting), y, bounds.width, index, settings.values,
-                               [edit, setting](std::optional<std::wstring> value) {
-                                   edit({.property = std::string(setting), .value = std::move(value)});
-                               });
-            y += row;
+        bool const       entire_category = matches(category.name, form.search);
+        bool             show_heading = true;
+        std::string_view previous_reason;
+        for (auto const& setting : scene::render_setting_schema()) {
+            if (setting.group != category.group || (!entire_category && !matches_render_setting(setting, form.search))) {
+                continue;
+            }
+            auto const value = setting.get(settings.values);
+            if (form.modified_render_settings_only && value == setting.default_value) {
+                continue;
+            }
+            if (show_heading) {
+                label(list, key("project.settings.heading", group), {4.F, y, bounds.width - 8.F, 28.F}, category.name, accent, true);
+                y += 28.F;
+                show_heading = false;
+            }
+            auto const id = "project.render." + std::string(setting.key);
+            auto const reason = scene::render_setting_inactive_reason(settings.values, setting.key);
+            if (!reason.empty() && reason != previous_reason) {
+                auto const hint = L"Inactive · " + wide(reason);
+                auto const hint_width = std::max(1.F, bounds.width - 16.F);
+                auto const hint_height = std::ceil(ui::measure_text(hint, hint_width, editor_theme.control_font_size).height) + 6.F;
+                label(list, id + ".inactive", {12.F, y, hint_width, hint_height}, hint, muted, false, ui::TextOverflow::Wrap);
+                y += hint_height;
+            }
+            previous_reason = reason;
+            y += setting_row(
+                list, id, y, bounds.width, setting, value, setting.choice_labels,
+                [edit, property = setting.key](std::optional<std::wstring> input) {
+                    edit({.property = std::string(property), .value = std::move(input)});
+                },
+                true, reason);
         }
     }
-    scrollbar(dialog, "project.settings.scroll", {.x = w - 24.0F, .y = bounds.y, .width = 9.0F, .height = bounds.height}, form.scroll_y,
-              extent);
+    if (y == 0.F) {
+        label(list, "project.settings.empty", {4.F, 0.F, bounds.width - 8.F, 28.F},
+              form.modified_render_settings_only ? L"No modified settings found" : L"No settings found", muted);
+    }
+    controls.layout_scroll_content(list, form.scroll_y, y);
+    scrollbar(dialog, "project.settings.scroll", {w - 24.F, bounds.y, 9.F, bounds.height}, form.scroll_y, y);
 }
 
 void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h, DocumentTab const& tab,
@@ -2511,8 +2598,9 @@ Workspace::State::Item& Workspace::State::settings_shell(Item& root, Box& bounds
     ui::bind_tabs(tabs, tree,
                   project ? (second ? "project.settings.diagnostics" : "project.settings.rendering")
                           : (second ? "settings.editor.keybinds" : "settings.editor.general"));
-    edit_field(panel, project ? "project.settings.search" : "settings.editor.search",
-               {16.F, 43.F, std::max(50.F, bounds.width - 32.F), 27.F}, L"Search settings", query, std::move(search), true, true);
+    auto const search_width = bounds.width - 32.F - (project && !second ? modified_filter_width + 8.F : 0.F);
+    edit_field(panel, project ? "project.settings.search" : "settings.editor.search", {16.F, 43.F, std::max(50.F, search_width), 27.F},
+               L"Search settings", query, std::move(search), true, true);
     return panel;
 }
 

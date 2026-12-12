@@ -42,13 +42,16 @@ struct GeometryDrawCounts {
 class RenderScene {
 public:
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode);
+                unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build = {});
+    [[nodiscard]] scene::RayBuildSettings ray_build() const { return ray_build_; }
+    [[nodiscard]] bool ray_build_pending() const { return ray_build_pending_; }
+    bool complete_ray_builds(bool wait, SceneUploadStats& stats);
     [[nodiscard]] scene::RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }
     [[nodiscard]] scene::RayGeometryMode effective_ray_geometry_mode() const {
         return ray_geometry_mode_ == scene::RayGeometryMode::SplitDeformations && !split_ray_geometry_ ? scene::RayGeometryMode::Refit
                                                                                                        : ray_geometry_mode_;
     }
-    ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
+    ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false);
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
@@ -107,6 +110,8 @@ private:
     std::vector<scene::EvaluatedLight>             source_lights_;
     RayScene                                       rays_;
     scene::RayGeometryMode                         ray_geometry_mode_;
+    scene::RayBuildSettings                        ray_build_;
+    bool                                           ray_build_pending_ = false;
     bool                                           split_ray_geometry_ = false;
     std::shared_ptr<scene::RenderCellSource const> cell_source_;
     std::vector<scene::EntityId>                   excluded_cells_;
@@ -115,26 +120,29 @@ private:
     void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling, bool opaque_only = false,
                       PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
                       GeometryDrawCounts* recorded_draws = nullptr) const;
-    std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>                                    path_data_;
-    std::optional<unsigned>                                                   mesh_light_count_;
-    bool                                                                      has_density_fields_ = false;
-    bool                                                                      has_absorption_spectra_ = false;
-    std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
-    NonTriangleTopologies                                                     nontriangles_;
-    std::vector<SceneInstance>                                                instances_;
-    std::vector<InstanceData>                                                 instance_data_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>                                    advanced_material_buffer_;
-    std::vector<GpuAdvancedMaterial>                                          advanced_materials_;
-    std::vector<CullingBatch>                                                 batches_;
-    std::vector<CullingBatch>                                                 shadow_batches_;
-    std::vector<unsigned>                                                     view_layers_;
-    bool                                                                      refractive_layers_ = false;
-    bool                                                                      blended_refractive_layers_ = false;
-    bool                                                                      medium_interfaces_ = false;
-    bool                                                                      complex_path_transport_ = false;
-    bool                                                                      thin_path_transport_ = false;
+    std::shared_ptr<RenderVisibilityGeometry const> visibility_geometry_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;
+    std::optional<unsigned>                         mesh_light_count_;
+    bool                                            has_density_fields_ = false;
+    bool                                            has_absorption_spectra_ = false;
+    using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
+    MeshMap meshes_;
+    bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
+    std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
+    Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
+    NonTriangleTopologies                  nontriangles_;
+    std::vector<SceneInstance>             instances_;
+    std::vector<InstanceData>              instance_data_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> advanced_material_buffer_;
+    std::vector<GpuAdvancedMaterial>       advanced_materials_;
+    std::vector<CullingBatch>              batches_;
+    std::vector<CullingBatch>              shadow_batches_;
+    std::vector<unsigned>                  view_layers_;
+    bool                                   refractive_layers_ = false;
+    bool                                   blended_refractive_layers_ = false;
+    bool                                   medium_interfaces_ = false;
+    bool                                   complex_path_transport_ = false;
+    bool                                   thin_path_transport_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;

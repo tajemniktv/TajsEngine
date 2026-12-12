@@ -674,6 +674,100 @@ TEST(RendererFramePlan, EyeAdaptation) {
     }
 }
 
+TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoices) {
+    using namespace tajs;
+    auto settings = scene::decode_render_settings(
+        R"({"ray_build_method":"binned_sah","ray_traversal":"wide4","ray_geometry_mode":"split_deformations","async_software_blas":true})");
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
+    auto inactive = [&](std::string_view key) { return !scene::render_setting_inactive_reason(settings, key).empty(); };
+    EXPECT_TRUE(inactive("ray_build_method"));
+    EXPECT_TRUE(inactive("ray_traversal"));
+    EXPECT_TRUE(inactive("async_software_blas"));
+    auto const original = settings.ray_build();
+    for (auto primary :
+         {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer, scene::PrimaryVisibility::SoftwareRay}) {
+        settings.primary_visibility = primary;
+        for (auto transport : {scene::LightingTransport::Composable, scene::LightingTransport::Path}) {
+            settings.lighting_transport = transport;
+            for (auto shadow :
+                 {scene::ShadowMethod::Hard, scene::ShadowMethod::Hybrid, scene::ShadowMethod::RayTraced, scene::ShadowMethod::Off}) {
+                settings.shadow_method = shadow;
+                for (bool secondary : {false, true}) {
+                    settings.ao_method = secondary ? scene::AmbientOcclusionMethod::RayTraced : scene::AmbientOcclusionMethod::ScreenSpace;
+                    auto const frame = frame_options(settings);
+                    EXPECT_EQ(frame.ray_build, original);
+                    EXPECT_EQ(frame_needs_ray_scene(frame), !inactive("ray_build_method"));
+                    EXPECT_EQ(frame_allows_background_rays(frame), !inactive("async_software_blas"));
+                    EXPECT_EQ(inactive("shadow_method"), frame.path_transport);
+                    EXPECT_EQ(inactive("path_max_bounces"), !frame.path_transport);
+                    for (auto status : {RaySceneStatus::Unavailable, RaySceneStatus::Populated}) {
+                        auto const pending = frame_allows_background_rays(frame) && status == RaySceneStatus::Unavailable;
+                        auto const plan = make_frame_plan(frame, {.ray_scene = status,
+                                                                  .has_instances = true,
+                                                                  .ray_geometry_mode = scene::RayGeometryMode::Refit,
+                                                                  .ray_build = original,
+                                                                  .ray_build_pending = pending});
+                        verify_dependencies(plan);
+                        EXPECT_EQ(plan.requested.ray_geometry_mode, scene::RayGeometryMode::SplitDeformations);
+                        EXPECT_EQ(plan.effective.ray_geometry_mode, scene::RayGeometryMode::Refit);
+                        EXPECT_EQ(plan.effective.ray_build.asynchronous, frame_allows_background_rays(frame));
+                        EXPECT_EQ(plan.effective.ray_build.build, scene::RayBuildMethod::BinnedSah);
+                        EXPECT_EQ(plan.effective.ray_build.traversal, scene::RayTraversalMethod::Wide4);
+                        if (pending) {
+                            EXPECT_TRUE(plan.available());
+                            EXPECT_FALSE(includes(plan.published, Product::RayScene));
+                            if (secondary) {
+                                EXPECT_EQ(plan.occlusion.fallback, FrameFallback::RayBuildPending);
+                                EXPECT_EQ(plan.occlusion.effective, Provider::ScreenSpaceOcclusion);
+                            }
+                            if (traces_shadows(frame.technique)) {
+                                EXPECT_EQ(plan.visibility.fallback, FrameFallback::RayBuildPending);
+                                EXPECT_TRUE(maps_shadows(plan.effective.technique));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
+    using namespace tajs;
+    scene::RenderSettings settings;
+    auto                  active = [&](std::string_view key) { return scene::render_setting_inactive_reason(settings, key).empty(); };
+    EXPECT_FALSE(active("light_half_life_s"));
+    EXPECT_FALSE(active("probe_updates_per_frame"));
+    EXPECT_FALSE(active("ssil_strength"));
+    EXPECT_FALSE(active("reflection_method"));
+    EXPECT_FALSE(active("fsr_quality"));
+    settings.eye_adaptation = true;
+    settings.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;
+    settings.reflections_enabled = true;
+    settings.reflection_method = scene::ReflectionMethod::ScreenSpaceWithRayFallback;
+    settings.reconstruction_method = scene::ReconstructionMethod::Fsr;
+    EXPECT_TRUE(active("light_half_life_s"));
+    EXPECT_TRUE(active("ssil_strength"));
+    EXPECT_TRUE(active("reflection_method"));
+    EXPECT_TRUE(active("ray_traversal"));
+    EXPECT_TRUE(active("fsr_quality"));
+    settings.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    EXPECT_FALSE(active("ssil_strength"));
+    EXPECT_TRUE(active("probe_updates_per_frame"));
+    settings.lighting_transport = scene::LightingTransport::Path;
+    settings.path_max_bounces = 1;
+    EXPECT_FALSE(active("probe_updates_per_frame"));
+    EXPECT_FALSE(active("mesh_light_sampling"));
+    EXPECT_FALSE(active("fsr_quality"));
+    EXPECT_TRUE(active("ray_traversal"));
+    EXPECT_TRUE(active("eye_adaptation"));
+    settings.path_max_bounces = 2;
+    EXPECT_TRUE(active("mesh_light_sampling"));
+    settings.lighting_transport = scene::LightingTransport::Composable;
+    EXPECT_TRUE(active("probe_updates_per_frame"));
+    EXPECT_TRUE(active("fsr_quality"));
+}
+
 TEST(RendererFramePlan, ReferenceOverride) { verify_reference_override(); }
 
 TEST(RendererFramePlan, PrimaryModes) { verify_primary_modes(); }

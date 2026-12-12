@@ -37,6 +37,12 @@ template <class T> Choices choices() {
         static constexpr std::array names{"rebuild"sv, "refit"sv, "split_deformations"sv};
         static constexpr std::array labels{"Rebuild"sv, "Refit"sv, "Refit and split animated meshes"sv};
         return {names, labels};
+    } else if constexpr (std::is_same_v<T, RayBuildMethod>) {
+        static constexpr std::array labels{"Median split"sv, "Binned SAH"sv, "Morton order"sv};
+        return {ray_build_names, labels};
+    } else if constexpr (std::is_same_v<T, RayTraversalMethod>) {
+        static constexpr std::array labels{"Binary"sv, "Stackless"sv, "Wide (4 children)"sv};
+        return {ray_traversal_names, labels};
     } else if constexpr (std::is_same_v<T, LightingTransport>) {
         static constexpr std::array names{"composable"sv, "path"sv};
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
@@ -239,6 +245,18 @@ std::array const schema{
     field<&Settings::low_light_desaturation>("low_light_desaturation", "Low-light desaturation",
                                              "Color lost in dark areas after adaptation. Bright lights retain their color.", Group::Display,
                                              {}, core::SettingRange{0, 1}),
+    field<&Settings::ray_build_method>(
+        "ray_build_method", "Mesh BVH builder",
+        "Median balances triangle counts. Binned SAH estimates traversal cost. Morton groups nearby triangle centers by a spatial key.",
+        Group::Implementation),
+    field<&Settings::ray_traversal>(
+        "ray_traversal", "Mesh BVH traversal",
+        "Binary visits the nearer child first. Stackless uses escape links. Wide tests up to four children per branch.",
+        Group::Implementation),
+    field<&Settings::async_software_blas>(
+        "async_software_blas", "Build mesh BVHs in background",
+        "Interactive raster views use fallback lighting while rigid meshes build. Software primary, path lighting and captures wait for complete geometry.",
+        Group::Implementation),
     field<&Settings::ray_geometry_mode>(
         "ray_geometry_mode", "Animated ray geometry",
         "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers when extended descriptors are available.",
@@ -262,6 +280,92 @@ core::SettingValue render_setting_value(RenderSettings const& settings, std::siz
 bool render_setting_is_default(RenderSettings const& settings, std::size_t const index) {
     auto const& definition = schema.at(index);
     return definition.get(settings) == definition.default_value;
+}
+
+std::string_view render_setting_inactive_reason(RenderSettings const& s, std::string_view key) {
+    auto const entry = std::ranges::find(schema, key, &RenderSettingDefinition::key);
+    if (entry == schema.end()) {
+        throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
+    }
+    bool const                 path = s.lighting_transport == LightingTransport::Path;
+    bool const                 software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
+    bool const                 culling = s.gpu_frustum_culling || s.gpu_occlusion_culling;
+    bool const                 shadows = s.shadow_method == ShadowMethod::RayTraced || s.shadow_method == ShadowMethod::Hybrid;
+    bool const                 rays = path || software || shadows || s.diffuse_indirect == DiffuseIndirect::Probes ||
+                                      (s.ao_enabled && s.ao_method == AmbientOcclusionMethod::RayTraced) ||
+                                      (s.reflections_enabled && s.reflection_method != ReflectionMethod::ScreenSpace);
+    constexpr std::string_view composable = "Requires composable lighting.";
+    switch (entry->group) {
+        case Group::Geometry:
+            if (key == "terrain_cell_proxies" && path)
+                return composable;
+            if (key == "mesh_cluster_culling" && s.primary_visibility != PrimaryVisibility::Raster)
+                return "Requires raster primary visibility.";
+            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "wave_culling"))
+                return "Requires raster or visibility buffer.";
+            if (!culling && (key == "mesh_cluster_culling" || key == "wave_culling"))
+                return "Enable frustum or occlusion culling.";
+            break;
+        case Group::Shadows:
+            if (path)
+                return composable;
+            if (key == "hybrid_shadow_distance_m" && s.shadow_method != ShadowMethod::Hybrid)
+                return "Requires hybrid shadows.";
+            if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
+                s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::Hybrid)
+                return "Requires filtered, soft or hybrid maps.";
+            if (key == "paged_local_shadows" && (s.shadow_method == ShadowMethod::Off || s.shadow_method == ShadowMethod::RayTraced))
+                return "Requires shadow maps.";
+            break;
+        case Group::GlobalIllumination:
+            if (path)
+                return composable;
+            if (key.starts_with("ssil_") && s.diffuse_indirect != DiffuseIndirect::ScreenSpace)
+                return "Select screen-space diffuse lighting.";
+            if (key.starts_with("probe_") && s.diffuse_indirect != DiffuseIndirect::Probes)
+                return "Select diffuse probes.";
+            break;
+        case Group::Reflections:
+            if (path)
+                return composable;
+            if (key != "reflections_enabled" && !s.reflections_enabled)
+                return "Enable the reflection supplement.";
+            break;
+        case Group::AmbientOcclusion:
+            if (path)
+                return composable;
+            if (key != "ao_enabled" && !s.ao_enabled)
+                return "Enable ambient occlusion.";
+            break;
+        case Group::PathTransport:
+            if (key != "lighting_transport" && !path)
+                return "Requires path lighting.";
+            if (key == "mesh_light_sampling" && s.path_max_bounces < 2)
+                return "Requires at least two bounces.";
+            if (key == "path_sample_limit" && s.path_continuous)
+                return "Continuous mode ignores the target in live views.";
+            break;
+        case Group::Reconstruction:
+        case Group::Presentation:
+            if (path)
+                return composable;
+            if (key.starts_with("fsr_") && s.reconstruction_method != ReconstructionMethod::Fsr)
+                return "Select FSR reconstruction.";
+            break;
+        case Group::Display:
+            if (!s.eye_adaptation && key != "eye_adaptation" && key != "exposure_ev")
+                return "Enable eye adaptation.";
+            break;
+        case Group::Implementation:
+            if (key != "descriptor_binding" && !rays)
+                return "Select a software ray effect or path lighting.";
+            if (key == "async_software_blas" && (path || software))
+                return "Primary and path rays need complete geometry.";
+            break;
+        case Group::Camera:
+            break;
+    }
+    return {};
 }
 
 void validate_render_settings(RenderSettings const& settings) {

@@ -46,6 +46,8 @@ struct ProjectSettingsViewState {
     std::wstring               search;
     float                      scroll_y = 0.F;
     std::optional<std::size_t> group;
+    bool                       modified_render_settings_only = false;
+    float                      render_groups_scroll_y = 0.F;
 };
 
 enum class OutlinerFilter { All, Visible, Hidden };

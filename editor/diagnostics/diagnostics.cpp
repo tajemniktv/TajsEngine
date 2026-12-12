@@ -145,7 +145,10 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"fsr_sharpness", frame.fsr_sharpness},
                   {"frame_generation", frame.frame_generation},
                   {"descriptor_binding", static_cast<unsigned>(frame.descriptor_binding)},
-                  {"ray_geometry_mode", static_cast<unsigned>(frame.ray_geometry_mode)}};
+                  {"ray_geometry_mode", static_cast<unsigned>(frame.ray_geometry_mode)},
+                  {"ray_build_method", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.build))},
+                  {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(frame.ray_build.traversal))},
+                  {"async_software_blas", frame.ray_build.asynchronous}};
     return settings.dump();
 }
 

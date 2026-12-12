@@ -26,7 +26,8 @@ RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& s
 }
 
 RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const placements, std::span<InstanceData const> const instances,
-                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split) {
+                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
+                                        scene::RayBuildSettings settings) {
     Publication publication;
     publication.materials.reserve(instances.size() * material_stride);
     for (auto const& instance : instances) {
@@ -36,10 +37,10 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
 
     bool const restore = rebuild_buffers_;
     rebuild_buffers_ = true;
-    auto geometry = render_resources_.ray_geometry(placements, split ? RayAtlasKind::Static : RayAtlasKind::Unified);
+    auto geometry = render_resources_.ray_geometry(placements, split ? RayAtlasKind::Static : RayAtlasKind::Unified, settings);
     publication.geometry = std::move(geometry.buffers);
     if (split) {
-        auto poses = render_resources_.ray_geometry(placements, RayAtlasKind::Deformed);
+        auto poses = render_resources_.ray_geometry(placements, RayAtlasKind::Deformed, settings);
         stats.ray_deformed_atlas_uploaded = poses.uploaded;
         publication.poses = std::move(poses.buffers);
     }

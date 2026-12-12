@@ -9,24 +9,26 @@ namespace tajs::renderer {
 enum class RaySceneStatus { Unavailable, Empty, Populated };
 
 struct FrameAvailability {
-    RaySceneStatus         ray_scene = RaySceneStatus::Unavailable;
-    bool                   has_instances = false;
-    bool                   has_local_shadow_views = false;
-    bool                   directional_shadow_cached = false;
-    bool                   local_shadows_cached = false;
-    bool                   probes_cached = false;
-    bool                   reference_saturated = false;
-    bool                   probe_grid_valid = true;
-    bool                   has_view_layers = false;
-    bool                   fsr_available = false;
-    bool                   perspective_camera = true;
-    bool                   presentation_inputs = false;
-    bool                   has_nontriangles = false;
-    bool                   has_medium_interfaces = false;
-    bool                   has_complex_path_transport = false;
-    bool                   has_thin_path_transport = false;
-    scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild;
-    bool                   wave_operations = false;
+    RaySceneStatus          ray_scene = RaySceneStatus::Unavailable;
+    bool                    has_instances = false;
+    bool                    has_local_shadow_views = false;
+    bool                    directional_shadow_cached = false;
+    bool                    local_shadows_cached = false;
+    bool                    probes_cached = false;
+    bool                    reference_saturated = false;
+    bool                    probe_grid_valid = true;
+    bool                    has_view_layers = false;
+    bool                    fsr_available = false;
+    bool                    perspective_camera = true;
+    bool                    presentation_inputs = false;
+    bool                    has_nontriangles = false;
+    bool                    has_medium_interfaces = false;
+    bool                    has_complex_path_transport = false;
+    bool                    has_thin_path_transport = false;
+    scene::RayGeometryMode  ray_geometry_mode = scene::RayGeometryMode::Rebuild;
+    scene::RayBuildSettings ray_build{};
+    bool                    ray_build_pending = false;
+    bool                    wave_operations = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -118,7 +120,8 @@ enum class FrameFallback {
     MediumInterfacePrimary,
     NonTriangleMediumTransport,
     NativeOutput,
-    PresentationUnavailable
+    PresentationUnavailable,
+    RayBuildPending
 };
 
 struct ProviderChoice {
@@ -174,6 +177,7 @@ struct FramePlan {
 
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
 bool frame_needs_ray_scene(FrameOptions requested);
+bool frame_allows_background_rays(FrameOptions const& requested);
 bool frame_uses_path_transport(FrameOptions const& requested);
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right);
 std::wstring_view provider_label(FrameProvider provider);

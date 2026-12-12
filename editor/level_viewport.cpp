@@ -62,9 +62,10 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     bool const                          camera_cut = world.camera_entity != world_.camera_entity;
     std::unique_ptr<renderer::Renderer> replacement;
     if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding ||
-        renderer_->ray_geometry_mode() != frame.ray_geometry_mode) {
-        replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding,
-                                                           renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode);
+        renderer_->ray_geometry_mode() != frame.ray_geometry_mode || renderer_->ray_build() != frame.ray_build) {
+        replacement =
+            std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding,
+                                                 renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
     }
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
     frame_ = frame;
@@ -80,7 +81,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     world.terrain_cell_proxies = terrain_proxies(frame);
     scene::stream_render_cells(world, world.camera.position);
     auto& renderer = replacement ? *replacement : *renderer_;
-    renderer.set_world(world, renderer::frame_needs_ray_scene(frame));
+    renderer.set_interactive_world(world, frame);
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
@@ -158,7 +159,7 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
     }
-    renderer_->set_world(preview ? *preview : world_, renderer::frame_needs_ray_scene(frame_));
+    renderer_->set_interactive_world(preview ? *preview : world_, frame_);
     drag_revision_ = revision;
     dirty_ = true;
 }
@@ -210,7 +211,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
                 staged.bounds = world_.bounds;
             }
             staged.camera = next;
-            renderer_->set_world(staged, renderer::frame_needs_ray_scene(frame_));
+            renderer_->set_interactive_world(staged, frame_);
             world_ = std::move(staged);
             drag_revision_ = 0;
         }
@@ -303,7 +304,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     // Temporal history and probe convergence don't end interactive rendering.
     // Only a finite path budget can settle an available output.
     bool const live = available && (!path || renderer_->path_samples() < limit);
-    bool const scene_pending = !ready || changed || live || renderer_->probes_pending() != 0U;
+    bool const scene_pending = !ready || changed || live || renderer_->probes_pending() != 0U || renderer_->ray_build_pending();
     // Playback and publication can wake a settled view before they produce a new scene.
     bool const live_updates =
         animation_.playing() || animation_pending_ || sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();

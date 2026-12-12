@@ -121,6 +121,8 @@ RayGeometryTriangle ray_triangle(uint index, bool deformed)
 }
 
 static const uint ray_leaf_flag = 0x80000000u;
+// GPU-only layouts tag the left word of internal mesh roots (ray_layout.cpp).
+static const uint ray_alternate_root = 0x80000000u;
 static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
 
 public struct RayHit
@@ -373,6 +375,146 @@ bool ray_intersects_triangle(RaySegment ray, uint index, bool deformed, RayGpuMa
     return true;
 }
 
+bool ray_visit_leaf(RaySegment ray, RayBvhNode node, uint instance_slot, bool deformed, RayGpuMaterial material,
+        bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit, inout RayCandidate candidate)
+{
+    bool hit = false;
+    const uint end = node.left_or_first + (node.right_or_count & ~ray_leaf_flag);
+    [loop] for (uint index = node.left_or_first; index < end; ++index)
+    {
+        float distance;
+        float2 barycentrics;
+        bool front_face;
+        if (ray_intersects_triangle(ray, index, deformed, material, candidate.distance, shadow_query, optical_boundaries,
+                distance, barycentrics, front_face, visible_range))
+        {
+            if (any_hit)
+            {
+                return true;
+            }
+            // Coincident accepted hits must not depend on tree or leaf order.
+            // Read source IDs only for a tie within the same mesh placement.
+            if (distance == candidate.distance)
+            {
+                if (instance_slot > candidate.instance)
+                {
+                    continue;
+                }
+                [branch] if (instance_slot == candidate.instance)
+                {
+                    const uint previous = ray_vertices(candidate.triangle, deformed).source_triangle;
+                    if (ray_vertices(index, deformed).source_triangle >= previous)
+                    {
+                        continue;
+                    }
+                }
+            }
+            candidate.instance = instance_slot;
+            candidate.triangle = index;
+            candidate.distance = distance;
+            candidate.barycentrics = barycentrics;
+            candidate.front_face = front_face;
+            hit = true;
+        }
+    }
+    return hit;
+}
+
+// The caller has already accepted the internal root's bounds. A zero child
+// count selects threaded preorder. Otherwise each branch holds 2-4 siblings.
+bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint instance_slot, bool deformed,
+        RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
+        inout RayCandidate candidate)
+{
+    const bool stackless = root.right_or_count == 0u;
+    const uint first_or_end = root.left_or_first & ~ray_alternate_root;
+    uint cursor = root_index + 1u;
+    // Two binary levels per descent, one pending mask per level. At depth
+    // 31 the final group contains only leaves, so 16 slots cover all paths.
+    uint2 groups[ray_stack_size / 2];
+    groups[0] = uint2(0u, 0u);
+    uint pending = 0u;
+    RayBvhNode node = root;
+    node.left_or_first = first_or_end;
+    bool hit = false;
+    [loop] for (;;)
+    {
+        if (stackless)
+        {
+            if (cursor >= first_or_end)
+            {
+                break;
+            }
+            node = ray_blas_node(cursor++, deformed);
+            ray_counter_add(6u);
+            float entry;
+            if (!ray_intersects_bounds(ray, node, candidate.distance, entry))
+            {
+                if ((node.right_or_count & ray_leaf_flag) == 0u)
+                {
+                    cursor = node.left_or_first;
+                }
+                continue;
+            }
+        }
+        else
+        {
+            uint2 group = uint2(node.left_or_first, 0u);
+            uint slot = 0u;
+            if ((node.right_or_count & ray_leaf_flag) == 0u)
+            {
+                float nearest = candidate.distance;
+                [loop] for (uint i = 0u; i < node.right_or_count; ++i)
+                {
+                    float entry;
+                    if (ray_intersects_bounds(ray, ray_blas_node(group.x + i, deformed), candidate.distance, entry))
+                    {
+                        if (group.y == 0u || entry < nearest)
+                        {
+                            nearest = entry;
+                            slot = i;
+                        }
+                        group.y |= 1u << i;
+                    }
+                }
+            }
+            // Descend into the nearest child first, then consume the other
+            // intersected siblings in slot order at the updated distance.
+            if (group.y == 0u)
+            {
+                if (pending == 0u)
+                {
+                    break;
+                }
+                group = groups[--pending];
+                slot = uint(firstbitlow(group.y));
+            }
+            group.y &= ~(1u << slot);
+            if (group.y != 0u)
+            {
+                groups[pending++] = group;
+                ray_counter_max(14u, pending);
+            }
+            node = ray_blas_node(group.x + slot, deformed);
+            ray_counter_add(6u);
+        }
+        if ((node.right_or_count & ray_leaf_flag) == 0u)
+        {
+            continue;
+        }
+        if (ray_visit_leaf(ray, node, instance_slot, deformed, material, shadow_query, optical_boundaries,
+                visible_range, any_hit, candidate))
+        {
+            if (any_hit)
+            {
+                return true;
+            }
+            hit = true;
+        }
+    }
+    return hit;
+}
+
 bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,
         float2 visible_range, bool ignore_occluders,
         inout RayCandidate candidate)
@@ -404,9 +546,16 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     const RaySegment ray = ray_segment(origin, direction, world.minimum, instance_coverage_seed(world, instance_slot));
     float entry;
     const bool deformed = instance.deformed != 0u;
-    if (!ray_intersects_bounds(ray, ray_blas_node(instance.blas_root, deformed), candidate.distance, entry))
+    const RayBvhNode root = ray_blas_node(instance.blas_root, deformed);
+    if (!ray_intersects_bounds(ray, root, candidate.distance, entry))
     {
         return false;
+    }
+    if ((root.left_or_first & ray_alternate_root) != 0u)
+    {
+        ray_counter_add(6u);
+        return ray_walk_alternate(ray, instance.blas_root, root, instance_slot, deformed, material, shadow_query,
+                optical_boundaries, visible_range, false, candidate);
     }
 
     RayWork stack[ray_stack_size];
@@ -432,23 +581,10 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
                     candidate.distance, pending, stack);
             continue;
         }
-        const uint end = node.left_or_first +(node.right_or_count & ~ray_leaf_flag);
-        [loop] for (uint index = node.left_or_first; index < end; ++index)
+        if (ray_visit_leaf(ray, node, instance_slot, deformed, material, shadow_query, optical_boundaries,
+                visible_range, false, candidate))
         {
-            float distance;
-            float2 barycentrics;
-            bool front_face;
-            if (ray_intersects_triangle(ray, index, deformed, material, candidate.distance,
-                            shadow_query, optical_boundaries,
-                            distance, barycentrics, front_face, visible_range))
-            {
-                candidate.instance = instance_slot;
-                candidate.triangle = index;
-                candidate.distance = distance;
-                candidate.barycentrics = barycentrics;
-                candidate.front_face = front_face;
-                hit = true;
-            }
+            hit = true;
         }
     }
     return hit;
@@ -460,6 +596,8 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
 {
     candidate =
     {};
+    // Let the first hit win even at the inclusive upper segment endpoint.
+    candidate.instance = 0xffffffffu;
     candidate.distance = maximum;
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
@@ -535,7 +673,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         {
             ray_counter_add(6u);
             ray_counter_max(14u, blas_pending);
-            const RayBvhNode node = ray_blas_node(blas_stack[--blas_pending], deformed);
+            const uint node_index = blas_stack[--blas_pending];
+            const RayBvhNode node = ray_blas_node(node_index, deformed);
             float entry;
             if (!ray_intersects_bounds(local, node, maximum, entry))
             {
@@ -543,6 +682,14 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
             }
             if ((node.right_or_count & ray_leaf_flag) == 0u)
             {
+                if ((node.left_or_first & ray_alternate_root) != 0u)
+                {
+                    RayCandidate candidate = {};
+                    candidate.distance = maximum;
+                    blocked = ray_walk_alternate(local, node_index, node, 0u, deformed, material, shadow_query,
+                            false, float2(0.0, 3.402823466e38), true, candidate);
+                    continue;
+                }
                 blas_stack[blas_pending++] = node.right_or_count;
                 blas_stack[blas_pending++] = node.left_or_first;
             }

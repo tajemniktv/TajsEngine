@@ -81,6 +81,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     auto const requested = plan.effective;
     // The atlas layout is fixed before a frame is planned.
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
+    plan.effective.ray_build = availability.ray_build;
+    plan.effective.ray_build.asynchronous &= frame_allows_background_rays(requested);
     plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting && requested.temporal_antialiasing;
     plan.effective.fsr_quality = 0U;
     if (plan.requested.fsr_quality && requested.output != Output::Lighting) {
@@ -327,6 +329,13 @@ bool frame_uses_path_transport(FrameOptions const& requested) {
     return requested.output == Output::PathReference || (requested.output == Output::Lighting && requested.path_transport);
 }
 
+bool frame_allows_background_rays(FrameOptions const& requested) {
+    // Interactive Final can show independent raster providers while secondary
+    // rays build. An explicit diagnostic or transport request needs exact coverage.
+    return requested.ray_build.asynchronous && requested.output == Output::Lighting && !requested.software_primary &&
+           !frame_uses_path_transport(requested) && frame_needs_ray_scene(requested);
+}
+
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability) {
     FramePlan plan{};
     plan.requested = requested;
@@ -386,6 +395,13 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
     describe_output(plan, availability);
+    if (availability.ray_build_pending && !ray_ready) {
+        for (auto* choice : {&plan.output_producer, &plan.primary, &plan.visibility, &plan.diffuse, &plan.occlusion, &plan.reflections}) {
+            if (choice->fallback == FrameFallback::RaySceneUnavailable) {
+                choice->fallback = FrameFallback::RayBuildPending;
+            }
+        }
+    }
     if (plan.path_transport && availability.has_medium_interfaces && availability.has_nontriangles) {
         // Camera rays must see every medium boundary, while points/lines still
         // require native raster primary coverage. No current provider can satisfy both.
@@ -631,6 +647,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Path transport cannot combine medium interfaces with point or line primitives";
         case FrameFallback::RaySceneUnavailable:
             return L"Ray scene is unavailable";
+        case FrameFallback::RayBuildPending:
+            return L"Building mesh BVHs in the background";
         case FrameFallback::UpscalerUnavailable:
             return L"FSR provider is unavailable";
         case FrameFallback::OrthographicUpscaling:

@@ -125,12 +125,12 @@ void write_render_settings_list(std::filesystem::path const& source) {
     }
     auto const& settings = project.descriptor().render_settings.values;
     auto const& schema = scene::render_setting_schema();
-    std::cout << "setting\tvalue\tdefault\tmodified\n" << std::boolalpha;
+    std::cout << "setting\tvalue\tdefault\tmodified\tinactive_reason\n" << std::boolalpha;
     for (std::size_t index = 0; index < schema.size(); ++index) {
         std::cout << schema[index].key << '\t';
         std::cout << core::format_setting_value(scene::render_setting_value(settings, index)) << '\t'
                   << core::format_setting_value(schema[index].default_value) << '\t' << !scene::render_setting_is_default(settings, index)
-                  << '\n';
+                  << '\t' << scene::render_setting_inactive_reason(settings, schema[index].key) << '\n';
     }
 }
 std::string tsv_text(std::string_view value) {

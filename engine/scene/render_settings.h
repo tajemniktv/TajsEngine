@@ -3,6 +3,7 @@
 #include "engine/core/settings.h"
 #include "engine/entity_graph/entity_graph.h"
 #include "engine/scene/diagnostics_settings.h"
+#include "engine/scene/ray_settings.h"
 
 #include <array>
 #include <optional>
@@ -66,6 +67,9 @@ struct RenderSettings {
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
     DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
+    RayBuildMethod         ray_build_method = RayBuildMethod::Median;
+    RayTraversalMethod     ray_traversal = RayTraversalMethod::Binary;
+    bool                   async_software_blas = false;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
     bool                   wave_culling = true;
@@ -115,6 +119,7 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
+    [[nodiscard]] RayBuildSettings ray_build() const { return {ray_build_method, ray_traversal, async_software_blas}; }
 
     bool operator==(RenderSettings const&) const = default;
 };
@@ -149,6 +154,9 @@ struct ProjectRenderSettings {
 std::span<RenderSettingDefinition const> render_setting_schema();
 core::SettingValue render_setting_value(RenderSettings const& settings, std::size_t index);
 bool render_setting_is_default(RenderSettings const& settings, std::size_t index);
+// Project-level dependencies for Final lighting. Per-view diagnostics and
+// hardware fallbacks belong to the frame plan. Inactive values stay editable.
+std::string_view render_setting_inactive_reason(RenderSettings const& settings, std::string_view key);
 void validate_render_settings(RenderSettings const& settings);
 void validate_project_render_settings(ProjectRenderSettings const& settings);
 

@@ -44,11 +44,15 @@ public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
              scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic,
              RendererLifetime         lifetime = RendererLifetime::WaitForIdle,
-             scene::RayGeometryMode   ray_geometry_mode = scene::RayGeometryMode::Rebuild);
+             scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild, scene::RayBuildSettings ray_build = {});
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
     SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
+    // Only interactive final lighting may use temporary fallback providers.
+    SceneUploadStats set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame);
+    [[nodiscard]] bool ray_build_pending() const { return scene_.ray_build_pending(); }
+    [[nodiscard]] scene::RayBuildSettings ray_build() const { return scene_.ray_build(); }
     // Synchronous CPU diagnostic for a closed receiver-to-emitter segment in
     // meters. A terrain LOD publication also advances the scene revision.
     [[nodiscard]] ShadowPublication shadow_publication() const { return {diagnostics_id_, scene_revision_}; }
@@ -118,7 +122,8 @@ public:
 private:
     [[nodiscard]] FrameAvailability availability(scene::Camera const& camera) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
-    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries);
+    SceneUploadStats stage_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays);
+    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
@@ -167,6 +172,7 @@ private:
     MeshDisplacementCache                     displacement_cache_;
     MeshDisplacementStatus                    displacement_status_;
     bool                                      lod_ray_queries_ = false;
+    bool                                      defer_rays_ = false;
 
     struct FrameSlot {
         std::shared_ptr<graphics::GpuTimestamps> timestamps;

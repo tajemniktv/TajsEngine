@@ -232,11 +232,11 @@ struct Workspace::State {
     void build_cache_preferences(Item& dialog, float width);
     void build_project_settings_document(Item& root, Box bounds, DocumentTab const& tab);
     void build_project_settings(Item& dialog, float width, float height, DocumentTab const& tab);
-    void render_setting_row(Item& list, std::string const& id, float y, float width, std::size_t index,
-                            scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit);
-    void setting_row(Item& list, std::string const& id, float y, float width, core::SettingDefinition const& definition,
-                     core::SettingValue const& value, core::SettingChoices choices,
-                     std::function<void(std::optional<std::wstring>)> commit);
+    static bool matches_render_setting(scene::RenderSettingDefinition const& setting, std::wstring_view query);
+    float setting_row(Item& list, std::string const& id, float y, float width, core::SettingDefinition const& definition,
+                      core::SettingValue const& value, core::SettingChoices choices,
+                      std::function<void(std::optional<std::wstring>)> commit, bool flexible_height = false,
+                      std::string_view inactive_reason = {});
     void build_diagnostics_settings(Item& dialog, float width, float height, DocumentTab const& tab,
                                     std::function<void(ProjectSettingsCommand)> const& edit);
     Modal& begin_modal(bool discard = false);

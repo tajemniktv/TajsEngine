@@ -5,6 +5,7 @@
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/transport/ray_acceleration.h"
+#include "engine/renderer/transport/ray_layout.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/graphics/resources/resource.h"
 
@@ -31,8 +32,6 @@ std::shared_ptr<RenderMesh> RenderResources::remember_mesh(std::shared_ptr<asset
                                                            Microsoft::WRL::ComPtr<ID3D12Resource>   previous_vertices) {
     auto mesh = std::make_shared<RenderMesh>(RenderMesh{
         .source = std::move(source),
-        .blas = {},
-        .refitted_blas = {},
         .vertices = vertices,
         .indices = indices,
         .previous_vertices = previous_vertices,
@@ -81,7 +80,15 @@ std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::share
     return resident;
 }
 
-RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements, RayAtlasKind kind) {
+RayBuildQueue& RenderResources::ray_build_queue() {
+    if (!ray_build_queue_) {
+        ray_build_queue_ = std::make_unique<RayBuildQueue>();
+    }
+    return *ray_build_queue_;
+}
+
+RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements, RayAtlasKind kind,
+                                                 scene::RayBuildSettings settings) {
     bool const deformed = kind == RayAtlasKind::Deformed;
     auto const needed = [deformed](auto const& input) { return input.blas && input.deformed == deformed; };
     if (std::ranges::none_of(placements, needed)) {
@@ -89,7 +96,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     }
     for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
         if (auto resident = candidate->lock();
-            resident && resident->kind == kind &&
+            resident && resident->kind == kind && resident->traversal == settings.traversal &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
             return {.buffers = std::move(resident)};
         }
@@ -113,12 +120,18 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     if (!deformed) {
         for (auto const& entry : meshes_) {
             if (auto const mesh = entry.second.lock(); mesh && (kind == RayAtlasKind::Unified || !mesh->source->deformation_active)) {
-                include(mesh->blas);
+                include(mesh->ray_build(settings.build).blas);
             }
         }
     }
 
-    auto                   atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    auto                    atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    std::vector<RayBvhNode> alternate;
+    auto                    nodes = atlas->nodes();
+    if (settings.traversal != scene::RayTraversalMethod::Binary) {
+        alternate = gpu_ray_nodes(*atlas, settings.traversal);
+        nodes = alternate;
+    }
     constexpr auto         sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     auto                   triangles = std::as_bytes(atlas->triangles());
     std::vector<std::byte> positions;
@@ -138,7 +151,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
          .final_state = sampled,
          .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
          .subsystem = graphics::MemorySubsystem::RayTracing},
-        {.bytes = std::as_bytes(atlas->nodes()),
+        {.bytes = std::as_bytes(nodes),
          .final_state = sampled,
          .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
          .subsystem = graphics::MemorySubsystem::RayTracing},
@@ -146,6 +159,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     auto buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(deformed ? 3U : 2U));
     auto resident = std::make_shared<RenderRayGeometry const>(
         RenderRayGeometry{.kind = kind,
+                          .traversal = settings.traversal,
                           .atlas = std::move(atlas),
                           .triangles = std::move(buffers[0]),
                           .nodes = std::move(buffers[1]),
