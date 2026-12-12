@@ -127,6 +127,8 @@ public:
     // Bracket composition in the active list. The host binds and clears the returned RTV.
     D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer(SwapChain& surface);
     void end_back_buffer();
+    // Copy an image matching the surface's format and dimensions from COPY_SOURCE in the active list.
+    void copy_to_back_buffer(SwapChain& surface, ID3D12Resource& source);
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<std::byte const> bytes) const;
     // Reserve a single upload arena for the next submission. Reuse waits only for that slot.

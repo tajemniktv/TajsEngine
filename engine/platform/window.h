@@ -63,7 +63,7 @@ public:
     void focus_scene() { scene_focused_ = true; }
     void suspend_scene_input();
     void set_shortcuts(std::span<ACCEL> shortcuts);
-    [[nodiscard]] bool poll() const;
+    [[nodiscard]] bool poll(bool preserve_quit = false) const;
     bool take_key(unsigned key);
     bool take_redraw();
     [[nodiscard]] bool down(int key) const;

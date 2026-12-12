@@ -80,6 +80,7 @@ struct Workspace::State {
         Folder = 0xe8b7,
         Image = 0xe8b9,
         Close = 0xe8bb,
+        Play = 0xe768,
         Group = 0xe902,
         Focus = 0xe92d,
         Layout = 0xe952,

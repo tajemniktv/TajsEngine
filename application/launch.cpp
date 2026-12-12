@@ -1,6 +1,7 @@
 #include "application/commands.h"
 #include "application/diagnostics.h"
 #include "application/options.h"
+#include "application/play_window.h"
 #include "application/profiling.h"
 #include "application/project_launcher.h"
 
@@ -9,6 +10,7 @@
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/core/log.h"
 #include "engine/platform/atomic_file.h"
+#include "engine/platform/window.h"
 #include "engine/platform/diagnostics/clock.h"
 #include "engine/platform/diagnostics/failure_bundle.h"
 
@@ -38,18 +40,6 @@ void hide_private_console() {
     }
 }
 } // namespace
-
-std::filesystem::path executable_path() {
-    std::wstring executable(32'768, L'\0');
-    DWORD const  length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    if (length == 0 || length >= executable.size()) {
-        throw std::runtime_error("Could not locate the running TajsEngine executable.");
-    }
-    executable.resize(length);
-    return std::filesystem::path(executable);
-}
-
-std::filesystem::path runtime_assets() { return executable_path().parent_path() / L"assets"; }
 
 int run_application(int const argc, wchar_t** argv) {
     bool                        interactive = false;
@@ -130,6 +120,9 @@ int run_application(int const argc, wchar_t** argv) {
             tajs::editor::run(
                 assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
                 [&capture] { launch_ui_gallery(capture.warp, capture.validation); },
+                [&assets](runtime::PlaySession& session, auto const& resources, platform::Window& owner) {
+                    run_play_window(session, assets, resources, owner.handle());
+                },
                 startup ? editor::StartupProgress{[&startup](editor::StartupStage stage) { startup->update(stage); }}
                         : editor::StartupProgress{});
         } else {

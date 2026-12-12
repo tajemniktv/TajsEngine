@@ -399,6 +399,17 @@ void Device::end_back_buffer() {
     back_buffer_recording_ = nullptr;
 }
 
+void Device::copy_to_back_buffer(SwapChain& surface, ID3D12Resource& source) {
+    if (back_buffer_recording_) {
+        throw std::logic_error("End the current back-buffer composition before copying to a back buffer.");
+    }
+    auto& list = recording_list();
+    auto& destination = surface.back_buffer();
+    transition(list, destination, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+    list.CopyResource(&destination, &source);
+    transition(list, destination, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+}
+
 ComPtr<ID3D12Resource> Device::upload(std::span<std::byte const> bytes) const {
     auto resource = create_buffer(native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"CPU staging");
     constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};

@@ -1,0 +1,138 @@
+#include "application/play_window.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/platform/window.h"
+#include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/frame/renderer.h"
+#include "engine/runtime/play_session.h"
+
+#include <algorithm>
+#include <bitset>
+#include <chrono>
+#include <cstddef>
+#include <exception>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace tajs::application {
+std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::path const& assets,
+                              std::shared_ptr<renderer::RenderResources> const& resources, HWND const owner, unsigned const frame_limit) {
+    using namespace std::chrono;
+    constexpr auto            button_count = static_cast<std::size_t>(core::PointerButton::Forward) + 1;
+    bool                      closed = false;
+    std::exception_ptr        input_error;
+    std::bitset<button_count> captured_buttons;
+    platform::Window          window(nullptr, owner, SIZE{960, 540});
+    window.set_quit_on_destroy(false);
+    auto const title = owner ? L"TajsEngine - Play" : L"TajsPlayer";
+    window.title(std::wstring(title) + L" - Preparing scene");
+    window.set_handler([&closed](UINT const message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+        if (message == WM_CLOSE) {
+            closed = true;
+            return 0;
+        }
+        return std::nullopt;
+    });
+    window.set_ui_input(
+        [&](core::InputEvent const& event) {
+            using enum core::InputType;
+            try {
+                session.input(event);
+                if (event.type == KeyDown && event.key == VK_ESCAPE) {
+                    closed = true;
+                }
+                if (event.type == PointerCancel || event.type == FocusLost) {
+                    captured_buttons.reset();
+                    window.set_ui_capture(false);
+                } else if (event.button != core::PointerButton::None && (event.type == PointerDown || event.type == PointerUp)) {
+                    captured_buttons.set(static_cast<std::size_t>(event.button), event.type == PointerDown);
+                    window.set_ui_capture(captured_buttons.any());
+                }
+            } catch (...) {
+                input_error = std::current_exception();
+                closed = true;
+            }
+            return true;
+        },
+        {}, {});
+
+    auto& device = resources->device();
+    auto  options = renderer::frame_options(session.settings());
+    options.frame_generation = false;
+    bool const                   ray_queries = renderer::frame_needs_ray_scene(options);
+    auto const                   surface = device.create_presentation_surface(window.handle());
+    renderer::Renderer           renderer(device, assets, resources, options.descriptor_binding);
+    std::optional<std::uint64_t> scene_revision;
+    auto                         camera_revision = session.camera_revision();
+    std::uint64_t                frames = 0;
+    window.show();
+    auto           last_tick = steady_clock::now();
+    constexpr auto max_elapsed = duration_cast<nanoseconds>(100ms);
+    while ((frame_limit == 0 || frames < frame_limit) && window.poll(owner != nullptr) && !closed && window.handle()) {
+        auto const now = steady_clock::now();
+        auto const elapsed = duration_cast<nanoseconds>(now - last_tick);
+        last_tick = now;
+        if (frames != 0) {
+            session.advance(std::min(elapsed, max_elapsed));
+        }
+
+        auto const size = window.client_size();
+        if (!window.presentable() || size.cx <= 0 || size.cy <= 0) {
+            platform::Window::wait_for_events(16);
+            continue;
+        }
+        auto const width = static_cast<unsigned>(size.cx);
+        auto const height = static_cast<unsigned>(size.cy);
+        if (!device.try_resize_surface(*surface, width, height)) {
+            platform::Window::wait_for_events(1);
+            continue;
+        }
+        renderer.resize(width, height);
+        if (auto const revision = session.scene_revision(); scene_revision != revision) {
+            renderer.set_world(session.world(), ray_queries);
+            scene_revision = revision;
+        }
+        if (auto const revision = session.camera_revision(); camera_revision != revision) {
+            renderer.camera_moved();
+            camera_revision = revision;
+        }
+
+        auto const& camera = session.world().camera;
+        renderer.prepare(camera, options);
+        auto const preparation = renderer.poll_pipelines(camera, options);
+        if (preparation.state == renderer::PipelinePreparation::State::Failed) {
+            throw std::runtime_error(std::string(preparation.detail));
+        }
+        if (preparation.state == renderer::PipelinePreparation::State::Pending) {
+            platform::Window::wait_for_events(8);
+            continue;
+        }
+        device.begin();
+        try {
+            renderer.record(camera, options);
+            auto const preview = renderer.preview_texture();
+            if (!preview.resource || preview.width != width || preview.height != height) {
+                throw std::runtime_error("The rendered play frame does not match the presentation surface.");
+            }
+            static_assert(renderer::PreviewTexture::format == graphics::Device::color_format);
+            static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
+            device.copy_to_back_buffer(*surface, *preview.resource);
+            device.submit(*surface, true, true);
+        } catch (...) {
+            if (device.is_recording()) {
+                device.cancel_recording();
+            }
+            throw;
+        }
+        if (++frames == 1) {
+            last_tick = steady_clock::now();
+            window.title(title);
+        }
+    }
+    if (input_error) {
+        std::rethrow_exception(input_error);
+    }
+    return frames;
+}
+} // namespace tajs::application

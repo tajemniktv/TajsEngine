@@ -338,10 +338,13 @@ void Window::set_ui_cursor(core::Cursor cursor) {
     }
 }
 
-bool Window::poll() const {
+bool Window::poll(bool const preserve_quit) const {
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
         if (message.message == WM_QUIT) {
+            if (preserve_quit) {
+                PostQuitMessage(static_cast<int>(message.wParam));
+            }
             return false;
         }
         auto const* target = this;
@@ -976,6 +979,9 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         case WM_KEYUP:
             route(KeyUp);
             return 0;
+        case WM_SYSKEYUP:
+            route(KeyUp);
+            return std::nullopt;
         case WM_CHAR: {
             auto const code = static_cast<wchar_t>(wparam);
             if (code >= 0xd800 && code <= 0xdbff) {
@@ -1008,7 +1014,14 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
             route(Wheel);
             return 0;
         case WM_XBUTTONDOWN:
-            if (!looking_ && !dragging_ && route(PointerDown, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? Back : Forward)) {
+        case WM_XBUTTONDBLCLK:
+            if (!looking_ && !dragging_ &&
+                route(PointerDown, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? Back : Forward, message == WM_XBUTTONDBLCLK ? 2U : 1U)) {
+                return TRUE;
+            }
+            return std::nullopt;
+        case WM_XBUTTONUP:
+            if (route(PointerUp, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? Back : Forward)) {
                 return TRUE;
             }
             return std::nullopt;

@@ -8,11 +8,11 @@ advance time and where to send the result.
 ## System boundaries
 
 ```text
-                  Application
-                /             \
-        Editor workspace     Commands and capture
-                \             /
-                 Engine services
+                      Application
+              /            |            \
+     Editor workspace   Play window   Commands and capture
+              \            |            /
+                    Engine services
 ```
 
 [CMake checks source dependencies](../cmake/CheckEngineBoundary.cmake).
@@ -129,6 +129,7 @@ dormant overrides cannot attach to a new entity.
 | Lifetime | State |
 | --- | --- |
 | Project session | Drafts, baselines, undo and redo across documents |
+| Play session | One disposable ECS World, input state, camera and simulation time |
 | Document view | Selection, camera, tool and display state |
 | Render view | Image targets and temporal history |
 | Native window | Host surface, input routing and presentation |
@@ -289,11 +290,35 @@ logical terrain mesh bytes. It cannot predict total physics or GPU memory.
 Keep three decisions separate when investigating missing terrain. Scene code
 selects cells, Assets supplies payloads, and Renderer chooses visible detail.
 
-### Simulation and physics
+### Play and simulation
 
-The host resolves links before handing a live World to
-[LevelSimulation](../engine/runtime/level_simulation.h). The simulation runs on
-the calling thread. Elapsed time feeds a fixed-step accumulator.
+The [standalone player](../application/player_main.cpp) loads the saved startup
+Scene and its dependency closure. The editor passes the active authored root,
+draft catalog and draft project settings to the same
+[PlaySession](../engine/runtime/play_session.h). A viewport's hidden entities,
+camera preview and source-edit projection stay in the editor. The editor pauses
+all workspace windows while the [Play window](../application/play_window.cpp)
+borrows its graphics device. The player creates its own device and links only
+the shared runtime host and engine.
+
+Scene instantiation gives the root and every linked placement one shared World
+with a fresh identity. The session owns its animation and sky evaluation state.
+Stopping destroys this World without an authoring transaction or a save.
+[Isolation tests](../tests/native/runtime/play_session.cpp) check repeated starts,
+linked edits, handle identity, history and file contents.
+
+[Input actions](../engine/input/actions.h) map platform events to held controls
+per context. Focus loss, deactivation and rebinding clear held inputs. The
+[free-flight controller](../engine/runtime/player_controls.h) starts from the
+evaluated Scene camera and moves a transient view on fixed ticks. A drag delta
+is consumed once, while held movement scales with simulation time. Camera changes
+invalidate view history. Geometry, cell residency and lighting changes require
+publishing a new render snapshot.
+
+[LevelSimulation](../engine/runtime/level_simulation.h) runs on the calling thread.
+Elapsed time feeds a fixed-step accumulator. The Play window limits each elapsed
+interval to 100 ms so a stall during window management cannot launch the camera
+across the Scene.
 
 - Each fixed step advances the sky clock and runs mutable systems in order.
   Excess time carries forward when the frame reaches its tick budget.
@@ -301,6 +326,8 @@ the calling thread. Elapsed time feeds a fixed-step accumulator.
   can observe completed ticks and remaining time without changing simulation state.
 - A throwing system can leave partial writes. Discard a faulted simulation
   before restarting.
+
+### Physics and navigation
 
 [PhysicsWorld](../engine/physics/physics_world.h) owns a transient Jolt scene.
 It reads collision inputs and evaluated transforms from a resolved Scene and

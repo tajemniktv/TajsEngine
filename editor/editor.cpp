@@ -29,6 +29,7 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/runtime/play_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/material_variants.h"
@@ -126,13 +127,14 @@ graphics::Device& compositor_device(graphics::Device& device, StartupProgress co
 class Editor {
 public:
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-           bool const ambient_occlusion, bool scripted, std::function<void()> launch_gallery, StartupProgress const& startup)
+           bool const ambient_occlusion, bool scripted, std::function<void()> launch_gallery, PlayWindow play_window,
+           StartupProgress const& startup)
         : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           render_resources_(std::make_shared<RenderResources>(graphics_, scripted ? nullptr : std::make_shared<FramePipelineWorker>())),
           compositor_(compositor_device(graphics_, startup), assets), thumbnails_(assets, render_resources_),
           diagnostics_(graphics_, diagnostics_capture_root(), assets), no_ao_override_(!ambient_occlusion), remember_projects_(!scripted),
-          launch_gallery_(std::move(launch_gallery)) {
+          launch_gallery_(std::move(launch_gallery)), play_window_(std::move(play_window)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
         if (startup) {
             startup(StartupStage::OpeningProject);
@@ -3970,6 +3972,31 @@ private:
         sync_view();
     }
 
+    void play_scene() {
+        auto const& authoring = project_.session();
+        auto const* root = authoring.find_scene(active_level_id());
+        if (!root || !root->document) {
+            throw std::runtime_error("Play needs an open Scene.");
+        }
+        // Start from the authored root, including unsaved edits. A view projection can
+        // already contain expanded links, hidden entities or a source-edit context.
+        runtime::PlaySession session(*root->document, *authoring.database(), authoring.settings().values);
+        auto&                owner = context_window();
+        owner.suspend_scene_input();
+        begin_transition(context_host_);
+        owner.set_enabled(false);
+        try {
+            play_window_(session, render_resources_, owner);
+        } catch (...) {
+            end_transition();
+            owner.show();
+            throw;
+        }
+        end_transition();
+        owner.show();
+        context_workspace().set_status(L"Play stopped.");
+    }
+
     void dispatch(Event const& event) {
         if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
             return;
@@ -3995,6 +4022,9 @@ private:
                 break;
             case Action::UiGallery:
                 launch_gallery_();
+                break;
+            case Action::PlayScene:
+                play_scene();
                 break;
             case Action::AddMenu:
                 context_workspace().show_add_menu();
@@ -4796,16 +4826,18 @@ private:
     bool                                                              no_ao_override_ = false;
     bool                                                              remember_projects_ = true;
     std::function<void()>                                             launch_gallery_;
+    PlayWindow                                                        play_window_;
 };
 } // namespace
 
 void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
-         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery,
+         bool const ambient_occlusion, std::filesystem::path const& ui_script, std::function<void()> launch_gallery, PlayWindow play_window,
          StartupProgress startup) {
     if (startup) {
         startup(StartupStage::GraphicsDevice);
     }
-    Editor(assets, scene, warp, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), startup)
+    Editor(assets, scene, warp, validation, ambient_occlusion, !ui_script.empty(), std::move(launch_gallery), std::move(play_window),
+           startup)
         .run(ui_script, startup);
 }
 } // namespace tajs::editor

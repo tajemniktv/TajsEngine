@@ -289,6 +289,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return level && pipeline_failed;
         case Action::CancelCapture:
             return capture_pending;
+        case Action::PlayScene:
+            return level && !assets_busy && !capture_pending;
         case Action::SaveAs:
         case Action::NewSceneViewport:
         case Action::ViewModeMenu:
@@ -355,6 +357,7 @@ void Workspace::State::send(Event event) {
         case Action::DetachDocument:
         case Action::RedockDocument:
         case Action::NewSceneViewport:
+        case Action::PlayScene:
         case Action::Close:
         case Action::NewScene:
         case Action::OpenFile:
@@ -1017,7 +1020,8 @@ void Workspace::State::build_viewport(Item& root) {
     float const axis_inset = footer_space >= 455.F ? 86.F : 0.F;
     float const footer_left = left + axis_inset;
     float const footer_width = footer_space - axis_inset;
-    float const controls_width = std::min(footer_width, 196.F);
+    float const play_width = footer_width >= 210.F ? 33.F : 0.F;
+    float const controls_width = std::min(footer_width, 196.F + play_width);
     bool const  stack_camera = footer_width < controls_width + gap + 148.F;
     bool const  hide_camera = compact_palette && stack_camera;
     if (sculpt) {
@@ -1096,7 +1100,11 @@ void Workspace::State::build_viewport(Item& root) {
                 L"Save a snapshot or export a converged PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
-    auto& mode = button(bottom, "viewport.mode", {70.F, 3.F, controls_width - 73.F, 29.F},
+    if (play_width > 0.F) {
+        icon_button(bottom, {69.F, 3.F, play_width, 29.F}, Action::PlayScene, Icon::Play, L"Play Scene",
+                    L"Play this Scene in a new window. Press Esc to stop");
+    }
+    auto& mode = button(bottom, "viewport.mode", {70.F + play_width, 3.F, controls_width - 73.F - play_width, 29.F},
                         sculpt ? L"Terrain"
                         : nav  ? L"Navigation"
                                : L"Select",
@@ -2296,8 +2304,9 @@ void Workspace::show_open_menu() {
     if (save != L"Save All") {
         items.push_back(entry(Action::SaveAll));
     }
-    items.insert(items.end(), {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                               entry(Action::ProjectSettings), entry(Action::NewSceneViewport), entry(Action::UiGallery)});
+    items.insert(items.end(),
+                 {entry(Action::SaveAs), entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
+                  entry(Action::ProjectSettings), entry(Action::PlayScene), entry(Action::NewSceneViewport), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {

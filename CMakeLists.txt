@@ -56,6 +56,16 @@ if(MSVC)
     target_compile_options(tajs_capture PRIVATE /W4 /permissive-)
 endif()
 
+add_library(tajs_runtime_host STATIC application/play_window.cpp application/runtime_paths.cpp)
+target_link_libraries(tajs_runtime_host PUBLIC Tajs::Engine)
+add_executable(TajsPlayer application/player_main.cpp application/tajsengine.manifest)
+target_link_libraries(TajsPlayer PRIVATE tajs_runtime_host)
+tajs_profiler_runtime(TajsPlayer)
+if(MSVC)
+    target_compile_options(tajs_runtime_host PRIVATE /W4 /permissive-)
+    target_compile_options(TajsPlayer PRIVATE /W4 /permissive-)
+endif()
+
 add_executable(TajsEngine
     application/main.cpp
     application/launch.cpp
@@ -101,7 +111,7 @@ add_executable(TajsEngine
     editor/diagnostics/retained_history.cpp
     editor/diagnostics/diagnostics_panel.cpp
 )
-target_link_libraries(TajsEngine PRIVATE Tajs::Capture)
+target_link_libraries(TajsEngine PRIVATE Tajs::Capture tajs_runtime_host)
 target_include_directories(TajsEngine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(TajsEngine PRIVATE TAJS_BUILD_CONFIGURATION="$<CONFIG>")
 tajs_configure_build_identity(TajsEngine)
@@ -294,6 +304,7 @@ add_custom_target(TajsEngineAssets
     VERBATIM
 )
 add_dependencies(TajsEngine TajsEngineAssets)
+add_dependencies(TajsPlayer TajsEngineAssets TajsGraphicsRuntime TajsFsrRuntime)
 
 add_custom_target(TajsImportTools
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/tools/import"
@@ -303,7 +314,7 @@ add_custom_target(TajsImportTools
 add_dependencies(TajsEngine TajsImportTools)
 install(FILES tools/import/blender_bridge.py DESTINATION tools/import)
 
-install(TARGETS TajsEngine RUNTIME DESTINATION .)
+install(TARGETS TajsEngine TajsPlayer RUNTIME DESTINATION .)
 
 add_executable(TajsGpuCounters tools/profiling/gpu_counter_worker.cpp)
 target_link_libraries(TajsGpuCounters PRIVATE Tajs::Engine)

@@ -65,6 +65,7 @@ enum class Action : unsigned {
     CancelCapture,
     ToggleWalking,
     ImportAssets,
+    PlayScene,
 };
 
 enum class ShortcutScope { Workspace, Outliner, Viewport, Graph, Content };
