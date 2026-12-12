@@ -1,11 +1,13 @@
 #include "engine/runtime/play_session.h"
 
 #include "engine/core/document_json.h"
+#include "engine/runtime/play_preview.h"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace tajs::runtime {
 namespace {
@@ -172,5 +174,28 @@ std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, 
     } catch (Json::exception const& error) {
         throw std::invalid_argument(std::string("Invalid runtime checkpoint. ") + error.what());
     }
+}
+PlayPreview::PlayPreview(assets::AssetId id, std::shared_ptr<scene::SceneDocument const> root,
+                         std::shared_ptr<assets::AssetDatabase const> database, scene::RenderSettings settings)
+    : id_(id), root_(std::move(root)), database_(std::move(database)) {
+    if (!id_ || !root_ || !database_) {
+        throw std::invalid_argument("Play needs a Scene ID, root draft and asset catalog.");
+    }
+    owned_ = std::make_unique<PlaySession>(*root_, *database_, settings);
+}
+
+void PlayPreview::save() {
+    if (!supports_checkpoint()) {
+        throw std::logic_error("A borrowed session has no draft for checkpoint restore.");
+    }
+    checkpoint_ = session().save_state(id_);
+}
+
+bool PlayPreview::restore() {
+    if (!saved()) {
+        return false;
+    }
+    owned_ = PlaySession::restore_state(checkpoint_, id_, *root_, *database_, session().settings());
+    return true;
 }
 } // namespace tajs::runtime

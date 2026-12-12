@@ -6,7 +6,7 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/renderer.h"
-#include "engine/runtime/play_session.h"
+#include "engine/runtime/play_preview.h"
 #include "engine/ui/d3d12_compositor.h"
 
 #include <algorithm>
@@ -22,25 +22,25 @@
 #include <vector>
 
 namespace tajs::application {
-std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::path const& assets,
+std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path const& assets,
                               std::shared_ptr<renderer::RenderResources> const& resources, HWND const owner, unsigned const frame_limit) {
     using namespace std::chrono;
     constexpr auto            button_count = static_cast<std::size_t>(core::PointerButton::Forward) + 1;
     bool                      closed = false;
     std::exception_ptr        input_error;
     std::bitset<button_count> captured_buttons;
-    runtime::PlayHud          hud(session);
+    runtime::PlayHud          hud(play);
     PlayAudio                 audio;
-    std::wstring_view         audio_notice;
+    std::wstring_view         notice;
     auto                      notice_end = steady_clock::time_point{};
     bool                      title_changed = false;
     platform::Window          window(nullptr, owner, SIZE{960, 540});
     window.set_quit_on_destroy(false);
-    auto const can_blend = owner && std::ranges::any_of(session.animation_playback(), [&](auto const& player) {
-                               return player.clip_count > 1 && scene::entity_layer_active(session.level(), player.entity);
+    auto const can_blend = owner && std::ranges::any_of(play.session().animation_playback(), [&](auto const& player) {
+                               return player.clip_count > 1 && scene::entity_layer_active(play.session().level(), player.entity);
                            });
-    auto const title = can_blend ? L"TajsEngine - Play  |  N  Next animation  |  F1  Lighting"
-                       : owner   ? L"TajsEngine - Play  |  F1  Lighting"
+    auto const title = can_blend ? L"TajsEngine - Play  |  N  Next animation  |  F1  Controls"
+                       : owner   ? L"TajsEngine - Play  |  F1  Controls"
                                  : L"TajsPlayer";
     window.title(std::wstring(title) + L" - Preparing scene");
     if (owner) {
@@ -49,12 +49,12 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
                 if (paths.size() != 1) {
                     throw std::invalid_argument("Drop one sound at a time.");
                 }
-                audio.start(session.world(), paths.front());
-                audio_notice = {};
+                audio.start(play.session().world(), paths.front());
+                notice = {};
             } catch (std::invalid_argument const&) {
-                audio_notice = L"Drop one mono PCM16 WAV up to 16 MiB";
+                notice = L"Drop one mono PCM16 WAV up to 16 MiB";
             } catch (std::exception const&) {
-                audio_notice = L"Could not open sound or audio device";
+                notice = L"Could not open sound or audio device";
             }
             notice_end = steady_clock::now() + 5s;
             title_changed = true;
@@ -73,7 +73,7 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             try {
                 if (event.type == KeyDown && event.key == VK_F2 && audio.playing()) {
                     audio.stop();
-                    audio_notice = {};
+                    notice = {};
                     title_changed = true;
                     return true;
                 }
@@ -82,7 +82,7 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
                     window.set_ui_capture(hud.captured());
                     return true;
                 }
-                session.input(event);
+                play.session().input(event);
                 if (event.type == KeyDown && event.key == VK_ESCAPE && !event.repeat) {
                     closed = true;
                 }
@@ -102,7 +102,7 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
         {}, {});
 
     auto& device = resources->device();
-    auto  options = renderer::frame_options(session.settings());
+    auto  options = renderer::frame_options(play.session().settings());
     options.frame_generation = false;
     bool const         ray_queries = renderer::frame_needs_ray_scene(options);
     auto const         surface = device.create_presentation_surface(window.handle());
@@ -112,7 +112,7 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     ui::DrawList                       hud_draw;
     std::wstring_view                  previous_heading;
     std::optional<std::uint64_t>       scene_revision;
-    auto                               camera_revision = session.camera_revision();
+    auto                               camera_revision = play.session().camera_revision();
     std::uint64_t                      frames = 0;
     window.show();
     std::string_view preparation_step;
@@ -120,13 +120,38 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     constexpr auto   max_elapsed = duration_cast<nanoseconds>(100ms);
     while ((frame_limit == 0 || frames < frame_limit) && window.poll(owner != nullptr) && !closed && window.handle()) {
         auto const now = steady_clock::now();
-        auto const elapsed = duration_cast<nanoseconds>(now - last_tick);
-        last_tick = now;
-        if (frames != 0) {
+        bool       restored = false;
+        try {
+            auto const action = hud.apply_checkpoint();
+            if (action != runtime::PlayHud::CheckpointAction::None) {
+                restored = action == runtime::PlayHud::CheckpointAction::Restore;
+                notice = hud.checkpoint_feedback(action);
+                notice_end = now + 2s;
+                title_changed = true;
+            }
+        } catch (std::exception const&) {
+            notice = hud.checkpoint_feedback(runtime::PlayHud::CheckpointAction::None);
+            notice_end = now + 5s;
+            title_changed = true;
+        }
+        auto& session = play.session();
+        if (restored) {
+            scene_revision.reset();
+            camera_revision = session.camera_revision();
+            renderer.camera_moved();
+            captured_buttons.reset();
+            window.set_ui_capture(false);
+            last_tick = steady_clock::now();
+        }
+        auto const elapsed = restored ? nanoseconds::zero() : duration_cast<nanoseconds>(now - last_tick);
+        if (!restored) {
+            last_tick = now;
+        }
+        if (frames != 0 && !restored) {
             session.advance(std::min(elapsed, max_elapsed));
         }
-        if (!audio_notice.empty() && now >= notice_end) {
-            audio_notice = {};
+        if (!notice.empty() && now >= notice_end) {
+            notice = {};
             title_changed = true;
         }
         if (audio.playing() && (session.camera_revision() != camera_revision || session.scene_revision() != scene_revision)) {
@@ -135,7 +160,7 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
                 title_changed |= !audio.playing();
             } catch (std::exception const&) {
                 audio.stop();
-                audio_notice = L"Audio output stopped";
+                notice = L"Audio output stopped";
                 notice_end = now + 5s;
                 title_changed = true;
             }
@@ -220,8 +245,8 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             last_tick = steady_clock::now();
             auto caption = heading.empty() ? std::wstring(title)
                                            : std::wstring(owner ? L"TajsEngine - Play  |  " : L"TajsPlayer  |  ") + std::wstring(heading);
-            if (!audio_notice.empty()) {
-                caption.append(L"  |  ").append(audio_notice);
+            if (!notice.empty()) {
+                caption.append(L"  |  ").append(notice);
             } else if (audio.playing()) {
                 caption.append(L"  |  F2  Stop sound");
             }

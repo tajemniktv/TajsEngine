@@ -14,7 +14,8 @@ TEST(RuntimePlayHud, KeyboardFocusAndLiveLightIsolation) {
     auto const            lamp = draft.insert({.name = "Lamp", .components = {.light = scene::LightComponent{}}});
     assets::AssetDatabase database;
     PlaySession           play(draft, database);
-    PlayHud               hud(play);
+    PlayPreview           preview(play);
+    PlayHud               hud(preview);
     auto                  key = [&](unsigned code) { return hud.input({.type = KeyDown, .key = code}); };
     EXPECT_FALSE(key('W'));
     play.input({.type = KeyDown, .key = 'W'});
@@ -39,18 +40,55 @@ TEST(RuntimePlayHud, KeyboardFocusAndLiveLightIsolation) {
     EXPECT_FLOAT_EQ(play.level().get<scene::LightComponent>(lamp).properties.intensity, 240.F);
     EXPECT_TRUE(key(9));
     EXPECT_TRUE(key(13));
-    EXPECT_EQ(hud.tree().find("hud.title")->label, L"Oświetlenie");
+    EXPECT_EQ(hud.tree().find("hud.title")->label, L"Sterowanie");
     EXPECT_EQ(hud.tree().focused()->id, "hud.language");
     EXPECT_TRUE(key(0x1b));
     EXPECT_FALSE(hud.visible());
     EXPECT_FALSE(key(0x1b));
 }
 
+TEST(RuntimePlayHud, EditorCheckpointRestoresLiveValuesBetweenFrames) {
+    auto        root = std::make_shared<scene::SceneDocument>();
+    auto const  lamp = root->insert({.name = "Lamp", .components = {.light = scene::LightComponent{}}});
+    auto const  database = std::make_shared<assets::AssetDatabase>();
+    PlayPreview preview(assets::new_asset_id(), root, database);
+    PlayHud     hud(preview);
+    auto        key = [&](unsigned code) { return hud.input({.type = KeyDown, .key = code}); };
+    using enum PlayHud::CheckpointAction;
+    EXPECT_FALSE(key(0x74));
+    EXPECT_TRUE(key(0x70));
+    ASSERT_NE(hud.tree().find("hud.load"), nullptr);
+    EXPECT_FALSE(hud.tree().find("hud.load")->enabled);
+    EXPECT_TRUE(key(0x78));
+    EXPECT_EQ(hud.apply_checkpoint(), None);
+    EXPECT_TRUE(key(13));
+    EXPECT_TRUE(key(0x74));
+    EXPECT_EQ(hud.apply_checkpoint(), Save);
+    EXPECT_TRUE(preview.saved());
+    EXPECT_TRUE(key(13));
+    EXPECT_TRUE(hud.tree().find("hud.load")->enabled);
+    EXPECT_FLOAT_EQ(preview.session().level().get<scene::LightComponent>(lamp).properties.intensity, 120.F);
+    auto const first = preview.session().level().handle(lamp);
+    EXPECT_TRUE(key(0x78));
+    EXPECT_EQ(preview.session().level().handle(lamp), first);
+    EXPECT_EQ(hud.apply_checkpoint(), Restore);
+    EXPECT_NE(preview.session().level().handle(lamp), first);
+    ASSERT_EQ(preview.session().world().lights.size(), 1);
+    EXPECT_FLOAT_EQ(preview.session().world().lights.front().properties.intensity, 0.F);
+    EXPECT_TRUE(key(13));
+    EXPECT_FLOAT_EQ(preview.session().level().get<scene::LightComponent>(lamp).properties.intensity, 120.F);
+    EXPECT_TRUE(key(0x78));
+    EXPECT_EQ(hud.apply_checkpoint(), Restore);
+    EXPECT_FLOAT_EQ(preview.session().level().get<scene::LightComponent>(lamp).properties.intensity, 0.F);
+    EXPECT_FLOAT_EQ(root->get<scene::LightComponent>(lamp).properties.intensity, 120.F);
+}
+
 TEST(RuntimePlayHud, PointerAtResizedViewportAndNoLights) {
     scene::SceneDocument  draft;
     assets::AssetDatabase database;
     PlaySession           play(draft, database);
-    PlayHud               hud(play);
+    PlayPreview           preview(play);
+    PlayHud               hud(preview);
     ui::DrawList          list;
     hud.draw(list, {640, 480});
     EXPECT_TRUE(list.commands().empty());

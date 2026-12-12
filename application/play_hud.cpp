@@ -12,6 +12,8 @@ namespace tajs::runtime {
 namespace {
 constexpr unsigned toggle_hud = 0x70; // F1
 constexpr unsigned escape = 0x1b;
+constexpr unsigned save_key = 0x74; // F5
+constexpr unsigned load_key = 0x78; // F9
 
 struct Captions {
     wchar_t const* heading;
@@ -28,21 +30,52 @@ struct Captions {
 };
 
 constexpr Captions english{
-    L"Lighting", L"Light", L"No adjustable lights", L"Previous", L"Next", L"Dim", L"Turn off", L"Turn on", L"Brighten",
-    L"Polski",   L"Resume"};
-constexpr Captions polish{L"Oświetlenie", L"Światło",    L"Brak świateł do regulacji",
-                          L"Poprzednie",  L"Następne",   L"Przyciemnij",
-                          L"Wyłącz",      L"Włącz",      L"Rozjaśnij",
-                          L"English",     L"Wróć do gry"};
+    L"Play controls", L"Light", L"No adjustable lights", L"Previous", L"Next", L"Dim", L"Turn off", L"Turn on", L"Brighten",
+    L"Polski",        L"Resume"};
+constexpr Captions polish{L"Sterowanie", L"Światło",    L"Brak świateł do regulacji",
+                          L"Poprzednie", L"Następne",   L"Przyciemnij",
+                          L"Wyłącz",     L"Włącz",      L"Rozjaśnij",
+                          L"English",    L"Wróć do gry"};
 } // namespace
 
 std::wstring_view PlayHud::heading() const { return polish_ ? polish.heading : english.heading; }
+
+std::wstring_view PlayHud::checkpoint_feedback(CheckpointAction action) const {
+    if (action == CheckpointAction::Save) {
+        return polish_ ? L"Zapisano stan" : L"State saved";
+    }
+    if (action == CheckpointAction::Restore) {
+        return polish_ ? L"Wczytano stan" : L"State restored";
+    }
+    return polish_ ? L"Nie udało się zmienić stanu" : L"Checkpoint failed";
+}
+
+PlayHud::CheckpointAction PlayHud::apply_checkpoint() {
+    auto action = std::exchange(pending_, CheckpointAction::None);
+    if (action == CheckpointAction::Save) {
+        auto intensities = previous_;
+        play_.save();
+        saved_intensities_ = std::move(intensities);
+    } else if (action == CheckpointAction::Restore) {
+        auto intensities = saved_intensities_;
+        if (!play_.restore()) {
+            return CheckpointAction::None;
+        }
+        previous_ = std::move(intensities);
+        revision_ = 0;
+        tree_.cancel();
+    } else {
+        return action;
+    }
+    dirty_ = true;
+    return action;
+}
 
 bool PlayHud::input(core::InputEvent const& event) {
     using enum core::InputType;
     if (event.type == KeyDown && (event.key == toggle_hud || (event.key == escape && visible_))) {
         if (!event.repeat) {
-            session_.controls().reset();
+            play_.session().controls().reset();
             tree_.cancel();
             visible_ = !visible_;
             if (visible_) {
@@ -55,6 +88,13 @@ bool PlayHud::input(core::InputEvent const& event) {
     }
     if (!visible_) {
         return false;
+    }
+    if (event.type == KeyDown && !event.control && !event.alt && play_.supports_checkpoint() &&
+        (event.key == save_key || event.key == load_key)) {
+        if (!event.repeat && (event.key == save_key || play_.saved())) {
+            pending_ = event.key == save_key ? CheckpointAction::Save : CheckpointAction::Restore;
+        }
+        return true;
     }
     refresh();
     tree_.dispatch(event);
@@ -79,21 +119,21 @@ void PlayHud::draw(ui::DrawList& list, ui::Size viewport) {
 }
 
 void PlayHud::set_intensity(float intensity) {
-    auto const current = session_.level().get<scene::LightComponent>(selection_).properties.intensity;
+    auto const current = play_.session().level().get<scene::LightComponent>(selection_).properties.intensity;
     if (current > 0) {
         previous_[selection_] = current;
     }
-    session_.set_light_intensity(selection_, intensity);
+    play_.session().set_light_intensity(selection_, intensity);
     dirty_ = true;
 }
 
 void PlayHud::refresh() {
-    if (revision_ != session_.scene_revision()) {
-        revision_ = session_.scene_revision();
+    if (revision_ != play_.session().scene_revision()) {
+        revision_ = play_.session().scene_revision();
         std::vector<scene::EntityId> active;
-        auto const&                  level = session_.level();
-        for (auto const& light : session_.world().lights) {
-            if (!light.entity || (session_.world().environment.celestial && light.entity == level.active_sun)) {
+        auto const&                  level = play_.session().level();
+        for (auto const& light : play_.session().world().lights) {
+            if (!light.entity || (play_.session().world().environment.celestial && light.entity == level.active_sun)) {
                 continue;
             }
             auto const* source = level.try_get<scene::LightComponent>(light.entity);
@@ -118,7 +158,8 @@ void PlayHud::refresh() {
     float const     content = width - 24.F;
     float const     half = (content - 8.F) / 2.F;
     float const     third = (content - 16.F) / 3.F;
-    auto&           panel = root.add(ui::control_widget("hud.lighting", ui::Role::Panel, {12, 12, width, lights_.empty() ? 122.F : 202.F}));
+    float const     panel_height = (lights_.empty() ? 122.F : 202.F) + (play_.supports_checkpoint() ? 40.F : 0.F);
+    auto&           panel = root.add(ui::control_widget("hud.lighting", ui::Role::Panel, {12, 12, width, panel_height}));
     panel.on_paint = [theme](auto const& self, ui::DrawList& out) {
         out.rectangle(self.bounds, theme.chrome, theme.panel_radius, theme.border);
     };
@@ -144,7 +185,7 @@ void PlayHud::refresh() {
         auto const selected = std::ranges::find(lights_, selection_);
         auto const index = selected == lights_.end() ? std::size_t{} : static_cast<std::size_t>(selected - lights_.begin());
         selection_ = lights_[index];
-        auto const& source = session_.level().get<scene::LightComponent>(selection_);
+        auto const& source = play_.session().level().get<scene::LightComponent>(selection_);
         auto const  value = source.properties.intensity;
         auto const  unit = source.kind == scene::LightKind::Directional ? L"lx" : L"cd";
         label("hud.value", 36, std::format(L"{} {} / {}   ·   {:.4g} {}", text.light, index + 1, lights_.size(), value, unit), false);
@@ -162,7 +203,15 @@ void PlayHud::refresh() {
             "hud.brighten", 28 + 2 * third, 114, third, text.brighten, [this, value] { set_intensity(value > 0 ? value * 2.F : 1.F); },
             value < std::numeric_limits<float>::max() / 32.F);
     }
-    float const bottom = lights_.empty() ? 74.F : 154.F;
+    float bottom = lights_.empty() ? 74.F : 154.F;
+    if (play_.supports_checkpoint()) {
+        button("hud.save", 12, bottom, half, polish_ ? L"Zapisz stan  F5" : L"Save state  F5",
+               [this] { pending_ = CheckpointAction::Save; });
+        button(
+            "hud.load", 20 + half, bottom, half, polish_ ? L"Wczytaj stan  F9" : L"Load state  F9",
+            [this] { pending_ = CheckpointAction::Restore; }, play_.saved());
+        bottom += 40.F;
+    }
     button("hud.language", 12, bottom, half, text.language, [this] {
         polish_ = !polish_;
         dirty_ = true;

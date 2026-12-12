@@ -121,8 +121,8 @@ int run_application(int const argc, wchar_t** argv) {
             tajs::editor::run(
                 assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script,
                 [&capture] { launch_ui_gallery(capture.warp, capture.validation); },
-                [&assets](runtime::PlaySession& session, auto const& resources, platform::Window& owner) {
-                    run_play_window(session, assets, resources, owner.handle());
+                [&assets](runtime::PlayPreview& preview, auto const& resources, platform::Window& owner) {
+                    run_play_window(preview, assets, resources, owner.handle());
                 },
                 startup ? editor::StartupProgress{[&startup](editor::StartupStage stage) { startup->update(stage); }}
                         : editor::StartupProgress{});

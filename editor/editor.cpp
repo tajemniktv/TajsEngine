@@ -30,7 +30,7 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
-#include "engine/runtime/play_session.h"
+#include "engine/runtime/play_preview.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/material_variants.h"
@@ -4075,16 +4075,16 @@ private:
         }
         // Start from the authored root, including unsaved edits. A view projection can
         // already contain expanded links, hidden entities or a source-edit context.
-        runtime::PlaySession session(*root->document, *authoring.database(), authoring.settings().values);
+        runtime::PlayPreview preview(root->id, root->document, authoring.database(), authoring.settings().values);
         if (walking) {
-            session.enable_collision_walk();
+            preview.session().enable_collision_walk();
         }
         auto& owner = context_window();
         owner.suspend_scene_input();
         begin_transition(context_host_);
         owner.set_enabled(false);
         try {
-            play_window_(session, render_resources_, owner);
+            play_window_(preview, render_resources_, owner);
         } catch (...) {
             end_transition();
             owner.show();

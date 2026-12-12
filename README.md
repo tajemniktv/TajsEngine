@@ -93,10 +93,15 @@ collision. Play uses project render settings with frame generation disabled.
 To start Play from your current view, select the Scene camera in the Outliner
 and choose **Align camera to viewport** in Details. This edits the Scene camera.
 
-Press **F1** to adjust lights during Play. Use **Tab** and **Enter** or the
+Press **F1** to open Play controls. Use **Tab** and **Enter** or the
 mouse to change lights, adjust intensity, or switch between English and Polish.
 The simulation keeps running. **Esc** dismisses the controls first. Press
 **N** to crossfade to the next animation on players with multiple clips.
+
+With the panel open, **F5** saves a checkpoint and **F9** restores it.
+The checkpoint lasts until you stop Play. It includes the camera, light
+changes, animation progress, sky clock and particle time. Restoring starts
+physics and cloth simulation afresh.
 
 To preview spatial audio, drop a mono PCM16 WAV (8–96 kHz, up to 16 MiB)
 into the editor's Play window. The sound loops at a fixed point three metres

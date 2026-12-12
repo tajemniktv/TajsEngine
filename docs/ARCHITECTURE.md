@@ -448,7 +448,12 @@ which supplies the stable root Scene ID and owns storage. Restoring creates a
 fresh session, resolves linked entity IDs and clip keys, then resumes camera
 pose, collision walk mode, modified light intensities, animation transitions,
 sky clock and particle time. Held inputs, partial ticks, runtime-created rigid
-bodies, velocities, contacts and renderer caches are transient.
+bodies, velocities, contacts, cloth motion and renderer caches are transient.
+The [editor preview](../engine/runtime/play_preview.h) keeps one checkpoint
+in memory alongside the original draft and catalog. The host drains HUD
+requests between frames and replaces the session only after a successful
+restore. Closing Play discards the slot. The development host borrows its
+session and exposes no checkpoint controls.
 
 In Animation Player Details, **Make editable copy** duplicates an imported
 animation set and rebinds the player in one transaction. Select a track and

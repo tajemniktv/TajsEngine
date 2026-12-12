@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/runtime/play_session.h"
+#include "engine/runtime/play_preview.h"
 #include "engine/ui/tajs_ui.h"
 
 #include <map>
@@ -11,7 +11,7 @@ namespace tajs::runtime {
 // PlayerControls. The HUD edits only the transient, live Scene.
 class PlayHud {
 public:
-    explicit PlayHud(PlaySession& session) : session_(session) {}
+    explicit PlayHud(PlayPreview& play) : play_(play) {}
     PlayHud(PlayHud const&) = delete;
     PlayHud& operator=(PlayHud const&) = delete;
 
@@ -21,12 +21,17 @@ public:
     [[nodiscard]] ui::Tree const& tree() const { return tree_; }
     bool input(core::InputEvent const& event);
     void draw(ui::DrawList& list, ui::Size viewport);
+    enum class CheckpointAction { None, Save, Restore };
+    CheckpointAction apply_checkpoint();
+    [[nodiscard]] std::wstring_view checkpoint_feedback(CheckpointAction action) const;
 
 private:
     void refresh();
     void set_intensity(float intensity);
 
-    PlaySession&                     session_;
+    PlayPreview&                     play_;
+    CheckpointAction                 pending_ = CheckpointAction::None;
+    std::map<scene::EntityId, float> saved_intensities_;
     ui::Tree                         tree_;
     ui::Size                         viewport_{960, 540};
     std::vector<scene::EntityId>     lights_;

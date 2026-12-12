@@ -7,7 +7,7 @@
 #include "engine/project/native_project.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/renderer/geometry/render_resources.h"
-#include "engine/runtime/play_session.h"
+#include "engine/runtime/play_preview.h"
 
 #include <filesystem>
 #include <format>
@@ -95,8 +95,9 @@ int wmain(int const argc, wchar_t** argv) {
         tajs::graphics::Device     device(options.warp, options.validation);
         auto const                 resources =
             std::make_shared<tajs::renderer::RenderResources>(device, std::make_shared<tajs::renderer::FramePipelineWorker>());
-        auto const frames =
-            tajs::application::run_play_window(session, tajs::application::runtime_assets(), resources, nullptr, options.frame_limit);
+        tajs::runtime::PlayPreview preview(session);
+        auto const                 frames =
+            tajs::application::run_play_window(preview, tajs::application::runtime_assets(), resources, nullptr, options.frame_limit);
         auto const& camera = session.world().camera;
         std::cout << std::format("TajsPlayer frames={} camera=({},{},{}) yaw={} pitch={}\n", frames, camera.position.x, camera.position.y,
                                  camera.position.z, camera.yaw, camera.pitch);

@@ -11,11 +11,11 @@ namespace tajs::platform {
 class Window;
 }
 namespace tajs::runtime {
-class PlaySession;
+class PlayPreview;
 }
 
 namespace tajs::editor {
-using PlayWindow = std::function<void(runtime::PlaySession&, std::shared_ptr<renderer::RenderResources> const&, platform::Window&)>;
+using PlayWindow = std::function<void(runtime::PlayPreview&, std::shared_ptr<renderer::RenderResources> const&, platform::Window&)>;
 enum class StartupStage { GraphicsDevice, EditorGraphics, OpeningProject, Ready };
 using StartupProgress = std::function<void(StartupStage)>;
 
