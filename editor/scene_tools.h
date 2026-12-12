@@ -24,7 +24,8 @@ struct ViewportScene {
 };
 
 std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph, std::unordered_set<scene::EntityId> const& hidden);
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden);
+ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
+                             scene::EntityId preview_camera = 0);
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
                             float height, std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,

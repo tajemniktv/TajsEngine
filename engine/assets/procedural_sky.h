@@ -1,29 +1,14 @@
 #pragma once
 
 #include "engine/core/image_pixels.h"
+#include "engine/entity_graph/sky_parameters.h"
 
 #include <array>
 #include <memory>
 
 namespace tajs::assets {
-struct ProceduralSkyParameters {
-    float                 rayleigh_density = 1.0F;
-    float                 mie_density = 1.0F;
-    float                 mie_anisotropy = 0.8F;
-    float                 observer_altitude_m = 2.0F;
-    std::array<float, 3U> ground_albedo{0.2F, 0.2F, 0.2F};
-    unsigned              width = 256U;
-    unsigned              height = 128U;
-    float                 ozone_density = 1.0F;
-    bool                  multiple_scattering = true;
-    float                 cloud_coverage = 0.0F;
-    float                 cloud_height_m = 2'200.0F;
-    float                 cloud_drift_mps = 8.0F;
-    float                 star_strength = 1.0F;
-    float                 night_exposure_ev = 0.0F;
-
-    bool operator==(ProceduralSkyParameters const&) const = default;
-};
+using scene::ProceduralSkyParameters;
+using scene::validate_procedural_sky;
 
 struct ProceduralSkySun {
     std::array<float, 3U> direction{-0.62F, 0.95F, -0.48F};
@@ -41,7 +26,6 @@ struct ProceduralSkyState {
     bool operator==(ProceduralSkyState const&) const = default;
 };
 
-void validate_procedural_sky(ProceduralSkyParameters const& parameters);
 // Star intensity belongs to the camera shader. Keep the authored recipe for
 // validation and display when comparing the inputs to the HDR product.
 ProceduralSkyParameters procedural_sky_bake_key(ProceduralSkyParameters parameters);

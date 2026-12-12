@@ -13,9 +13,9 @@ using namespace DirectX;
 
 bool valid_point(XMFLOAT3 point) { return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z); }
 
-Camera evaluate_camera(CameraComponent const& optics, FXMMATRIX world) {
-    Camera camera{.near_distance_m = optics.near_distance_m,
-                  .far_distance_m = optics.far_distance_m,
+Camera evaluate_camera(CameraComponent const& optics, FXMMATRIX world, CameraClipping clipping) {
+    Camera camera{.near_distance_m = optics.inherit_clipping ? clipping.near_distance_m : optics.near_distance_m,
+                  .far_distance_m = optics.inherit_clipping ? clipping.far_distance_m : optics.far_distance_m,
                   .vertical_fov_degrees = optics.vertical_fov_degrees,
                   .projection_kind = optics.projection_kind,
                   .aspect_ratio = optics.aspect_ratio,
@@ -23,7 +23,9 @@ Camera evaluate_camera(CameraComponent const& optics, FXMMATRIX world) {
                   .orthographic_height_m = optics.orthographic_height_m,
                   .medium_absorption = optics.medium_absorption,
                   .medium_scattering = optics.medium_scattering,
-                  .medium_anisotropy = optics.medium_anisotropy};
+                  .medium_anisotropy = optics.medium_anisotropy,
+                  .aperture_f_number = optics.aperture_f_number};
+    validate_camera_clip(camera);
     XMStoreFloat3(&camera.position, world.r[3]);
     if (!valid_point(camera.position)) {
         throw std::invalid_argument("Entity transform produces an invalid camera position.");
@@ -79,16 +81,11 @@ void validate_active_components(LevelDocument const& document) {
     }
 }
 
-Camera evaluate_scene_camera(LevelDocument const& document) {
-    return document.active_camera == 0U ? Camera{} : evaluate_scene_camera(document, EntityTransforms(document));
-}
+Camera evaluate_scene_camera(LevelDocument const& document) { return evaluate_scene_camera(document, EntityTransforms(document)); }
 
 Camera evaluate_scene_camera(LevelDocument const& document, EntityTransforms const& transforms) {
-    if (document.active_camera == 0U) {
-        return {};
-    }
-    return evaluate_camera(document.get<CameraComponent>(document.active_camera),
-                           transforms.world(require_transform(transforms, document.active_camera)));
+    auto const entity = select_runtime_camera(document);
+    return entity ? evaluate_entity_camera(document, entity, transforms) : Camera{};
 }
 
 Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity) {
@@ -96,8 +93,22 @@ Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity
     return evaluate_entity_camera(document, entity, transforms);
 }
 
-Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity, EntityTransforms const& transforms) {
-    return evaluate_camera(document.get<CameraComponent>(entity), transforms.world(require_transform(transforms, entity)));
+Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity, EntityTransforms const& transforms,
+                              CameraClipping clipping) {
+    return evaluate_camera(document.get<CameraComponent>(entity), transforms.world(require_transform(transforms, entity)), clipping);
+}
+
+EntityId select_runtime_camera(LevelDocument const& document) {
+    if (document.has<CameraComponent>(document.active_camera)) {
+        return document.active_camera;
+    }
+    EntityId first = 0;
+    document.each<CameraComponent>([&](EntityId entity, CameraComponent const&) {
+        if (!first || entity < first) {
+            first = entity;
+        }
+    });
+    return first;
 }
 
 CameraComponent const* authored_camera(LevelDocument const& document) { return document.try_get<CameraComponent>(document.active_camera); }
@@ -110,6 +121,15 @@ Environment const& scene_environment(LevelDocument const& document) {
     static constexpr Environment empty{};
     auto const*                  environment = authored_environment(document);
     return environment != nullptr ? *environment : empty;
+}
+
+assets::ProceduralSkyParameters const* environment_sky(Environment const& environment, assets::AssetDatabase const& database) {
+    if (environment.sky_source() == EnvironmentSource::ProceduralAtmosphere) {
+        return &environment.procedural_sky;
+    }
+    auto const* record = environment.texture ? database.find(environment.texture) : nullptr;
+    auto const* texture = record ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
+    return texture && texture->sky ? &*texture->sky : nullptr;
 }
 
 assets::CompositionAsset capture_composition(EntityWorld const& document, EntityId const root) {

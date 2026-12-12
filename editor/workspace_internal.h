@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/ui_theme.h"
+#include "editor/asset_import.h"
 
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/scene/material_variants.h"
@@ -94,17 +95,21 @@ struct Workspace::State {
 
     struct Modal {
         Modal();
-        std::wstring                           title;
-        std::wstring                           message;
-        std::wstring                           error;
-        std::function<void(unsigned)>          respond;
-        std::function<void(DirectX::XMFLOAT3)> apply_color;
-        std::function<void(std::wstring)>      apply_text;
-        std::wstring                           entry;
-        std::wstring                           confirm_button;
-        std::wstring                           accept_button = L"Save";
-        std::wstring                           alternate_button = L"Discard";
-        DirectX::XMFLOAT3                      color{};
+        std::wstring                                      title;
+        std::wstring                                      message;
+        std::wstring                                      error;
+        std::function<void(unsigned)>                     respond;
+        std::function<void(DirectX::XMFLOAT3)>            apply_color;
+        std::function<void(std::wstring)>                 apply_text;
+        std::optional<ImportRequest>                      import;
+        std::function<void(ImportRequest const&)>         validate_import;
+        std::function<void(std::optional<ImportRequest>)> respond_import;
+        bool                                              import_managed = false, import_allow_missing_textures = false;
+        std::wstring                                      entry;
+        std::wstring                                      confirm_button;
+        std::wstring                                      accept_button = L"Save";
+        std::wstring                                      alternate_button = L"Discard";
+        DirectX::XMFLOAT3                                 color{};
     };
 
     struct OutlinerRow {
@@ -115,8 +120,8 @@ struct Workspace::State {
         Icon            glyph = Icon::Group;
         bool            hidden = false;
         assets::AssetId mesh{};
-        std::string     component{};
         bool            expandable = false;
+        bool            terrain = false;
     };
 
     struct CompositionContext {
@@ -205,6 +210,8 @@ struct Workspace::State {
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
+    void build_import_options(Item& dialog, float width);
+    void refresh_import_defaults();
     void build_preferences(Item& root, Box bounds);
     void build_keybind_preferences(Item& shell, Box bounds);
     bool capture_keybind(ui::InputEvent const& event);
@@ -224,10 +231,13 @@ struct Workspace::State {
                                     std::function<void(ProjectSettingsCommand)> const& edit);
     Modal& begin_modal(bool discard = false);
     void finish_modal(unsigned choice);
+    [[nodiscard]] std::wstring save_label() const;
     void build_header(Item& root);
     void build_document_tabs(Item& root);
     void build_terrain_toolbar(Item& root, LevelDocumentViewState& level, Box area);
+    void build_overview(Item& root, Box area);
     void build_viewport(Item& root);
+    void build_camera_toolbar(Item& root, Box bounds);
     void update_terrain_hover_modifiers(ui::InputEvent const& event);
     void build_chrome(Item& root);
     void build_status(Item& root);
@@ -260,6 +270,8 @@ struct Workspace::State {
     void build_reference_results(Item& root);
     void build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object);
     float build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object);
+    float build_terrain_properties(Item& list, float width, float y, assets::StaticMeshAsset const* mesh, assets::AssetId id,
+                                   scene::EntityId entity, std::wstring name);
     void open_asset_document(assets::AssetId id);
     void open_asset_actions(assets::AssetRecord const& record, Box at);
     void ask_asset_text(std::wstring title, std::wstring initial, std::function<void(std::wstring)> apply);
@@ -313,18 +325,21 @@ struct Workspace::State {
     bool                               assets_busy = false;
     bool                               project_open = false;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
-    std::optional<scene::NavigationSettings>     navigation_settings;
-    std::wstring                                 pipeline_status;
-    bool                                         capture_pending = false;
-    bool                                         pipeline_failed = false;
-    platform::SystemLoad                         system_load;
-    renderer::FrameOptions                       frame;
-    scene::EntityId                              active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
-    std::vector<DocumentTab>                     document_tabs;
-    ViewId                                       active_view = 0;
-    bool                                         detached_document = false;
-    LevelDocumentViewState                       empty_level_view;
-    std::shared_ptr<assets::AssetDatabase const> asset_catalog;
+    std::optional<scene::NavigationSettings>              navigation_settings;
+    std::wstring                                          pipeline_status;
+    bool                                                  capture_pending = false;
+    bool                                                  pipeline_failed = false;
+    platform::SystemLoad                                  system_load;
+    renderer::FrameOptions                                frame;
+    scene::EntityId                                       active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
+    std::vector<std::pair<scene::EntityId, std::wstring>> scene_cameras;
+    std::vector<DocumentTab>                              document_tabs;
+    std::vector<scene::DocumentKey>                       recent_documents;
+    float                                                 overview_scroll = 0.F;
+    ViewId                                                active_view = 0;
+    bool                                                  detached_document = false;
+    LevelDocumentViewState                                empty_level_view;
+    std::shared_ptr<assets::AssetDatabase const>          asset_catalog;
     [[nodiscard]] assets::AssetDatabase const& native_assets() const;
     struct TextureMetadata {
         std::weak_ptr<assets::ImageAsset const> image_source;
@@ -359,6 +374,8 @@ struct Workspace::State {
     std::wstring                                             source_edit_name;
     std::unordered_set<scene::EntityId>                      local_source_entities;
     scene::MaterialVariantOptions                            material_variants;
+    std::shared_ptr<scene::EntityComponents const>           copied_values;
+    std::string                                              copied_component;
     ContentBrowser                                           content;
     bool                                                     content_action_available = false;
     KeyBindings                                              keybindings;

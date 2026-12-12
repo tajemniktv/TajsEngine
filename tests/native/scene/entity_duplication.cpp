@@ -5,7 +5,7 @@
 #include "engine/scene/composition.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/native_level.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
@@ -64,7 +64,7 @@ struct RuntimeCounter {
 
 void local_hierarchy_preserves_affine_data_and_resources() {
     assets::AssetDatabase database;
-    auto const            mesh = ensure_primitive_asset(database, assets::PrimitiveKind::Box);
+    auto const            mesh = tajs::assets::engine_primitive_id(assets::PrimitiveKind::Box);
     auto const            material = database.create("Shared surface", assets::MaterialAsset{});
     auto const            slot = database.find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
 

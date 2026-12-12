@@ -31,6 +31,7 @@ struct CaptureOptions {
     unsigned                           height = 720;
     std::optional<renderer::Output>    output;
     std::optional<renderer::Technique> technique;
+    std::optional<scene::EntityId>     camera_entity;
 };
 
 struct FrameReport {
@@ -42,6 +43,7 @@ struct FrameReport {
     std::filesystem::path     linear{};
     scene::Camera             camera;
     renderer::UpscalingStatus upscaling;
+    scene::EntityId           camera_entity = 0;
 };
 
 struct SceneReport {

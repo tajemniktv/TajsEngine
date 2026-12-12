@@ -3,7 +3,7 @@
 #include "engine/scene/authoring.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/native_level.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 
 #include <cmath>
 #include <iostream>
@@ -40,18 +40,21 @@ void verify_primitive_reuse() {
     using namespace tajs::assets;
     const auto verify = [](auto change_geometry) {
         AssetDatabase database;
-        const auto    original = ensure_primitive_asset(database, PrimitiveKind::Box);
+        const auto    engine_box = engine_primitive_id(PrimitiveKind::Box);
+        const auto    original = database.duplicate(engine_box, "Project Box");
         auto          asset = *database.find(original)->get<StaticMeshAsset>();
         asset.primitives.front().mesh = std::make_shared<MeshAsset>(*asset.primitives.front().mesh);
         database.replace(original, asset);
-        require(ensure_primitive_asset(database, PrimitiveKind::Box) == original,
-                "Separately stored, matching built-in geometry should reuse the existing asset.");
+        require(database.find(original)->get<StaticMeshAsset>()->primitives.front().mesh !=
+                    database.find(engine_box)->get<StaticMeshAsset>()->primitives.front().mesh,
+                "An explicit copy may replace its own geometry independently.");
 
         auto altered = std::make_shared<MeshAsset>(*asset.primitives.front().mesh);
         change_geometry(*altered);
         asset.primitives.front().mesh = altered;
         database.replace(original, asset);
-        require(ensure_primitive_asset(database, PrimitiveKind::Box) != original,
+        require(database.find(engine_box)->get<StaticMeshAsset>()->primitives.front().mesh == primitive_mesh(PrimitiveKind::Box) &&
+                    database.find(original)->get<StaticMeshAsset>()->primitives.front().mesh == altered,
                 "A mesh with different bounds or texture-coordinate metadata cannot stand in for a built-in Box.");
     };
     verify([](MeshAsset& mesh) { mesh.min.x = -1.0f; });
@@ -67,7 +70,7 @@ void verify_publication() {
     tajs::assets::AssetDatabase assets;
     auto const                  box_id = add(document, {2, 1, -1}, group_id);
     auto const                  geometry_id = add(document, {}, box_id);
-    document.set<StaticMeshComponent>(geometry_id, {.mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box)});
+    document.set<StaticMeshComponent>(geometry_id, {.mesh = tajs::assets::engine_primitive_id(tajs::assets::PrimitiveKind::Box)});
     set_basis(document, geometry_id, XMMatrixScaling(1, 2, 4));
     auto const spotlight_id = add(document, {0, 1, 0}, box_id);
     document.set<LightComponent>(spotlight_id, {.kind = LightKind::Spot});

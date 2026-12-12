@@ -51,6 +51,7 @@ struct NativeImportResult {
 NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false,
                                       ModelImportOptions options = {});
 bool is_model_source(std::filesystem::path const& path);
+std::optional<AssetKind> native_import_source_kind(std::filesystem::path const& path);
 ModelSource load_model_source(std::filesystem::path const& path, ModelSourceFile const& observe = {}, bool include_unused_images = false,
                               ModelImportOptions options = {});
 // Managed groups retain their source-file closure when imported again by path or by asset ID.

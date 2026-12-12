@@ -28,6 +28,7 @@ struct CompletedRenderFrame;
 }
 
 namespace tajs::editor {
+struct ImportRequest;
 struct DiagnosticsView;
 constexpr int no_selection = -1;
 
@@ -175,6 +176,8 @@ public:
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
+    void show_import(ImportRequest request, std::function<void(ImportRequest const&)> validate,
+                     std::function<void(std::optional<ImportRequest>)> respond);
     struct PreferencesView;
     static std::shared_ptr<PreferencesView> create_preferences_view(EditorPreferences value, std::function<void(EditorPreferences)> apply);
     void bind_preferences(std::shared_ptr<PreferencesView> view);

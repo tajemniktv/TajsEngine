@@ -122,21 +122,21 @@ cli("--open", level, "--set-property", first, "light.intensity", "75", "--save-l
 saved_level = level.read_bytes()
 
 intensity = "details.field.7"
-source_component = "outliner.component.2.point-light"
-first_component = f"outliner.component.{first}.point-light"
-second_component = f"outliner.component.{second}.point-light"
+source_entity_row = "outliner.entity.2"
+first_entity_row = f"outliner.entity.{first}"
+second_entity_row = f"outliner.entity.{second}"
 save_level = [perform("command.100"), perform("command.101.menu")]
 
 execute("source-and-hosting", [
-    perform(first_component),
-    "assert\tdetails.component_selection\tlabel\tBulb / Point Light",
+    perform(first_entity_row),
+    assert_value("details.field.0", "Bulb"),
     assert_value(intensity, "75"),
     "assert\tdetails.composition.source\tlabel\tSource: Lamp",
     "assert\tdetails.composition.open_source\tenabled\ttrue",
     "assert\tdetails.composition.revert\tenabled\ttrue",
     "assert\tdetails.composition.detach\tlabel\tDetach Lamp",
     "assert\tdetails.composition.detach\tenabled\ttrue",
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "120"),
     "assert\tdetails.composition.source\tlabel\tSource: Lamp",
     "assert\tdetails.composition.revert\tenabled\tfalse",
@@ -152,27 +152,27 @@ execute("source-and-hosting", [
     "assert\toutliner.context.detach\tlabel\tDetach Lamp",
     "assert\toutliner.context.detach\tenabled\ttrue",
     perform("outliner.context.source"),
-    perform(source_component),
-    "assert\tdetails.component_selection\tlabel\tBulb / Point Light",
+    perform(source_entity_row),
+    assert_value("details.field.0", "Bulb"),
     assert_value(intensity, "120"),
     perform("asset_document.frame"),
     perform("command.641"),
     "\t".join(["drag", "asset_document.preview", "asset_document.frame", intensity, "200"]),
     *save_level,
     perform("document.tab.1"),
-    perform(first_component),
+    perform(first_entity_row),
     assert_value(intensity, "75"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "200"),
     perform("document.tab.2"),
-    perform(source_component),
+    perform(source_entity_row),
     "drag\tdocument.tab.2\tworkspace.status",
     "wait\t300",
     "\t".join(["edit-activate", intensity, "240", "command.101", source_id]),
     perform("document.tab.1"),
-    perform(first_component),
+    perform(first_entity_row),
     assert_value(intensity, "75"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "240"),
     "snapshot\tSource edits propagated from the floating editor",
 ])
@@ -185,9 +185,9 @@ assert level.read_bytes() == saved_level, "Saving the source rewrote its depende
 print("PASS source: inherited structural actions disabled, source-link actions enabled, dedicated editor, pending edits, rehosting, and overrides preserved.", flush=True)
 
 execute("revert-and-detach", [
-    perform(first_component),
+    perform(first_entity_row),
     assert_value(intensity, "75"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "240"),
     perform(f"outliner.entity.{first}"),
     perform("details.composition.revert"),
@@ -203,10 +203,10 @@ execute("revert-and-detach", [
     *save_level,
     perform(f"outliner.entity.{second}"),
     perform("details.composition.open_source"),
-    perform(source_component),
+    perform(source_entity_row),
     "\t".join(["edit-activate", intensity, "250", "command.101"]),
     perform("document.tab.1"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "250"),
     "snapshot\tOne detached lamp and one linked lamp",
 ])
@@ -234,7 +234,7 @@ cli("--project", project, "--place-asset", source_id, "--open", level, "--save-s
 rows = list(csv.DictReader(io.StringIO(cli("--open", level, "--list-entities")), delimiter="\t"))
 linked = [row for row in rows if row["name"] == "Bulb" and row["origin"] == "linked-member"]
 assert len(linked) == 2, rows
-first_component, second_component = [f"outliner.component.{row['id']}.point-light" for row in linked]
+first_entity_row, second_entity_row = [f"outliner.entity.{row['id']}" for row in linked]
 placements = [int(row["instance"]) for row in linked]
 before_placement = {entity["id"]: entity for entity in read(level)["payload"]["graph"]["entities"]}
 source_before_placement = source_path.read_bytes()
@@ -257,7 +257,7 @@ initial_scale = read(source_path)["payload"]["graph"]["entities"][1]["basis"][0]
 gizmo_finished = run / "source-gizmo-finished"
 
 execute("in-context-source", [
-    perform(first_component),
+    perform(first_entity_row),
     perform("details.composition.edit_source_in_context"),
     "assert\tdetails.source_edit\tlabel\tEditing source · Lamp",
     assert_value("details.field.2", "2"),
@@ -275,7 +275,7 @@ execute("in-context-source", [
     *save_level,
     perform("details.source_edit.exit"),
     "assert-missing\tdetails.source_edit",
-    perform(second_component),
+    perform(second_entity_row),
     assert_value("details.field.2", "3"),
     assert_value(intensity, "330"),
     "assert-missing\tdocument.tab.2",
@@ -287,24 +287,24 @@ assert source["payload"]["graph"]["entities"][1]["components"]["light"]["intensi
 assert source["payload"]["graph"]["entities"][1]["basis"][0][0] > initial_scale
 
 execute("scene-local-override", [
-    perform(first_component),
+    perform(first_entity_row),
     perform(intensity, "set-value", "80"),
     *save_level,
-    perform(second_component),
+    perform(second_entity_row),
     perform("details.composition.edit_source_in_context"),
     assert_value(intensity, "330"),
     perform(intensity, "set-value", "360"),
     *save_level,
     perform("details.source_edit.exit"),
-    perform(first_component),
+    perform(first_entity_row),
     assert_value(intensity, "80"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "360"),
 ])
 execute("reopen-and-create-scenes", [
-    perform(first_component),
+    perform(first_entity_row),
     assert_value(intensity, "80"),
-    perform(second_component),
+    perform(second_entity_row),
     assert_value(intensity, "360"),
     perform("command.100"),
     perform("command.103.menu"),

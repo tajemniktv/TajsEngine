@@ -39,6 +39,15 @@ Copy the project first if you plan to save changes.
 4. Open Content with **Ctrl+Space** to browse assets. Open a material to edit it.
 5. Use **Ctrl+Z** to undo. Use **Save All** to publish all dirty project documents.
 
+To start without a Level, choose **Start in project overview** on the startup
+document in Content. The overview lists available Levels and recently opened
+documents from the current session. Select **Engine Content** for read-only
+primitives and defaults. Duplicate an item into the project to customize it.
+
+Use the viewport mode menu to switch between selection, terrain editing and
+navigation tools. Select a terrain before entering Terrain mode. The camera
+menu previews authored views. **Exit preview** returns to the editor camera.
+
 For rendering work, open Diagnostics to inspect GPU timings and the active rendering
 provider. The [capture recipe](docs/DEVELOPMENT.md#capture-and-compare) renders the
 same Cornell scene without opening the editor.

@@ -122,20 +122,18 @@ struct Hillside {
         auto const trail = surface(db, "Ochre trail", {.42F, .24F, .095F});
         auto const grass = surface(db, "Meadow", {.15F, .28F, .063F});
         west = create_entity(level, db, EntityTemplate::Terrain, {-16, 0, 0});
-        auto const id = level.get<StaticMeshComponent>(west).mesh;
-        auto       mesh = *db.find(id)->get<StaticMeshAsset>();
+        auto mesh = *terrain_data(level, db, west);
         mesh.slots.front().material = grass;
         mesh.paint = PaintedMeshSurface{
             .material = rock, .columns = 65, .rows = 65, .slope_enabled = true, .slope_low_degrees = 19, .slope_high_degrees = 43};
         mesh.paint_layers.push_back({.material = trail, .columns = 65, .rows = 65});
         TerrainSource source{.width_m = 32, .depth_m = 32, .heights = {}, .chunk_cells = 16};
         rebuild_terrain_geometry(mesh, source);
-        db.replace(id, mesh);
+        level.patch<TerrainComponent>(west, [&](auto& value) { value.local = std::make_shared<StaticMeshAsset const>(std::move(mesh)); });
         east = add_terrain_region(level, db, west, 1, 0);
         for (auto region : {west, east}) {
-            auto const asset = level.get<StaticMeshComponent>(region).mesh;
-            auto       next = *db.find(asset)->get<StaticMeshAsset>();
-            auto       recipe = *next.terrain;
+            auto next = *terrain_data(level, db, region);
+            auto recipe = *next.terrain;
             recipe.cutout_cells.resize(64 * 64);
             for (int row = 0; row < 65; ++row) {
                 for (int col = 0; col < 65; ++col) {
@@ -152,12 +150,12 @@ struct Hillside {
                 }
             }
             rebuild_terrain_geometry(next, recipe);
-            db.replace(asset, std::move(next));
+            level.patch<TerrainComponent>(region,
+                                          [&](auto& value) { value.local = std::make_shared<StaticMeshAsset const>(std::move(next)); });
         }
         edit_terrain_regions(
             level, db,
             {.operation = AssetOperation::SculptTerrain,
-             .asset = id,
              .entity = west,
              .terrain_brush = TerrainBrush{.mode = TerrainBrushMode::Paint, .radius_m = 1.85F, .paint_strength = .45F, .paint_layer = 1},
              .terrain_stroke = {{16, -16}, {15.45F, -9}, {16.5F, -5}, {16, 0}}});
@@ -184,28 +182,43 @@ struct Hillside {
     }
 };
 
+TEST(SceneOutdoor, NewRegionGridLeavesReusableSourceAndOtherPlacementsUntouched) {
+    auto          level = create_default_level();
+    AssetDatabase db;
+    auto const    original = create_entity(level, db, EntityTemplate::Terrain, {});
+    auto const    reusable = save_terrain_asset(level, db, original, "Reusable", {});
+    auto const    first = place_asset(level, db, reusable, {100, 0, 0});
+    auto const    second = place_asset(level, db, reusable, {300, 0, 0});
+    auto const    shared = terrain_data(level, db, second);
+    auto const    revision = db.find(reusable)->revision;
+    auto const    neighbor = add_terrain_region(level, db, first, 1, 0);
+    EXPECT_FALSE(level.get<TerrainComponent>(first).surface.mesh);
+    EXPECT_EQ(level.get<TerrainComponent>(second).surface.mesh, reusable);
+    EXPECT_FALSE(terrain_data(level, db, first)->terrain->halo[1].empty());
+    EXPECT_FALSE(terrain_data(level, db, neighbor)->terrain->halo[0].empty());
+    EXPECT_TRUE(terrain_data(level, db, second)->terrain->halo[1].empty());
+    EXPECT_EQ(terrain_data(level, db, second), shared);
+    EXPECT_EQ(db.find(reusable)->revision, revision);
+}
+
 TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     auto          level = create_default_level();
     AssetDatabase db;
     auto const    first = create_entity(level, db, EntityTemplate::Terrain, {0, 2, 0});
-    auto const    first_asset = level.get<StaticMeshComponent>(first).mesh;
     auto const    second = add_terrain_region(level, db, first, 1, 0);
-    auto const    second_asset = level.get<StaticMeshComponent>(second).mesh;
     auto const    distant = add_terrain_region(level, db, first, -4, 2);
-    auto const    distant_asset = level.get<StaticMeshComponent>(distant).mesh;
     EXPECT_THROW(move_terrain_region(level, db, second, -1, 0), std::invalid_argument);
     auto const prop = create_entity(level, db, EntityTemplate::Box, {31, 3, 0});
     auto const decoy = create_entity(level, db, EntityTemplate::Box, {-7, 9, 0});
     set_terrain_anchor(level, db, prop, first);
     auto const overlay = surface(db, "Mud", {.2F, .15F, .09F});
-    edit_terrain_regions(
-        level, db, {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = first_asset, .reference = overlay, .entity = first});
-    auto const untouched = db.find(distant_asset)->payload_data();
+    edit_terrain_regions(level, db, {.operation = AssetOperation::SetTerrainPaintMaterial, .reference = overlay, .entity = first});
+    auto const untouched = terrain_data(level, db, distant);
     auto const authored = db;
+    auto const before_stroke = level;
     auto const stroke = [&](TerrainBrushMode mode) {
         return edit_terrain_regions(level, db,
                                     {.operation = AssetOperation::SculptTerrain,
-                                     .asset = first_asset,
                                      .entity = first,
                                      .terrain_brush = TerrainBrush{.mode = mode, .radius_m = 2, .strength_m = .1F},
                                      .terrain_stroke = {{30, 0}, {34, 0}}})
@@ -213,9 +226,9 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     };
     EXPECT_TRUE(stroke(TerrainBrushMode::Raise));
     EXPECT_TRUE(stroke(TerrainBrushMode::Paint));
-    EXPECT_EQ(db.find(distant_asset)->payload_data(), untouched);
-    auto const& left = *db.find(first_asset)->get<StaticMeshAsset>();
-    auto const& right = *db.find(second_asset)->get<StaticMeshAsset>();
+    EXPECT_EQ(terrain_data(level, db, distant), untouched);
+    auto const& left = *terrain_data(level, db, first);
+    auto const& right = *terrain_data(level, db, second);
     for (unsigned row = 0; row < 65; ++row) {
         auto const  a = row * 65 + 64, b = row * 65;
         auto const& va = left.primitives[0].mesh->vertices[a];
@@ -239,8 +252,8 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     EXPECT_FLOAT_EQ(check(level, db), 3 + height);
     ProjectAuthoringSession session;
     session.reset({}, std::make_shared<AssetDatabase>(authored));
-    auto const scene = session.add_level(level, "Valley");
-    session.commit({.database = std::make_shared<AssetDatabase>(db)});
+    auto const scene = session.add_level(before_stroke, "Valley");
+    session.commit({.level = scene, .document = level, .database = std::make_shared<AssetDatabase>(db)});
     session.restore(HistoryDirection::Undo);
     EXPECT_FLOAT_EQ(check(*session.find_level(scene)->document, *session.database()), 3.F);
     session.restore(HistoryDirection::Redo);
@@ -268,9 +281,9 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     EXPECT_TRUE(stroke(TerrainBrushMode::Cut));
     EXPECT_FLOAT_EQ(check(level, db), 7.F);
     move_terrain_region(level, db, second, 2, 0);
-    EXPECT_EQ(level.get<StaticMeshComponent>(second).mesh, second_asset);
-    EXPECT_EQ(level.get<StaticMeshComponent>(second).terrain_region->x, 3);
-    auto const& moved = *db.find(second_asset)->get<StaticMeshAsset>();
+    EXPECT_FALSE(level.get<TerrainComponent>(second).surface.mesh);
+    EXPECT_EQ(level.get<TerrainComponent>(second).surface.terrain_region->x, 3);
+    auto const& moved = *terrain_data(level, db, second);
     EXPECT_FALSE(moved.terrain->cutout_cells.empty());
     EXPECT_FALSE(moved.paint->weights.empty());
     remove_entity(level, first);
@@ -283,20 +296,16 @@ TEST(SceneOutdoor, SignedRegionImportAndSharedCorner) {
     auto                level = create_default_level();
     AssetDatabase       db;
     auto const          root = create_entity(level, db, EntityTemplate::Terrain, {});
-    auto const          id = level.get<StaticMeshComponent>(root).mesh;
     auto const          across = add_terrain_region(level, db, root, -1, -1);
     auto const          north = add_terrain_region(level, db, root, 0, -1);
     auto const          west = add_terrain_region(level, db, root, -1, 0);
     auto const          isolated = add_terrain_region(level, db, root, 8, 2);
-    auto const          asset = [&](EntityId entity) { return level.get<StaticMeshComponent>(entity).mesh; };
-    auto const          mesh = [&](EntityId entity) -> StaticMeshAsset const& { return *db.find(asset(entity))->get<StaticMeshAsset>(); };
+    auto const          mesh = [&](EntityId entity) -> StaticMeshAsset const& { return *terrain_data(level, db, entity); };
     auto const          paint = surface(db, "Mud", {.1F, .09F, .08F});
-    edit_terrain_regions(level, db,
-                         {.operation = AssetOperation::SetTerrainPaintMaterial, .asset = id, .reference = paint, .entity = root});
+    edit_terrain_regions(level, db, {.operation = AssetOperation::SetTerrainPaintMaterial, .reference = paint, .entity = root});
     auto const stroke = [&](TerrainBrushMode mode, float x, float z) {
         return edit_terrain_regions(level, db,
                                     {.operation = AssetOperation::SculptTerrain,
-                                     .asset = id,
                                      .entity = root,
                                      .terrain_brush = TerrainBrush{.mode = mode, .x_m = x, .z_m = z, .radius_m = 3.F},
                                      .terrain_stroke = {{x, z}}})
@@ -308,15 +317,13 @@ TEST(SceneOutdoor, SignedRegionImportAndSharedCorner) {
     auto const original = mesh(root);
     ASSERT_LT(original.terrain->heights.front(), 0.F);
     auto const path = directory.path() / "signed.exr";
-    export_terrain_heightmap(db, id, path);
+    export_terrain_heightmap(mesh(root), path);
     ASSERT_TRUE(stroke(TerrainBrushMode::Raise, -32, -32));
-    auto const unrelated = db.find(asset(isolated))->payload_data();
+    auto const unrelated = terrain_data(level, db, isolated);
     auto const utf8 = path.u8string();
-    ASSERT_TRUE(edit_terrain_regions(level, db,
-                                     {.operation = AssetOperation::ImportTerrainHeightmap,
-                                      .asset = id,
-                                      .value = std::string(utf8.begin(), utf8.end()),
-                                      .entity = root})
+    ASSERT_TRUE(edit_terrain_regions(
+                    level, db,
+                    {.operation = AssetOperation::ImportTerrainHeightmap, .value = std::string(utf8.begin(), utf8.end()), .entity = root})
                     .changed);
     EXPECT_EQ(mesh(root).terrain->heights, original.terrain->heights);
     EXPECT_EQ(mesh(root).terrain->cutout_cells, original.terrain->cutout_cells);
@@ -325,7 +332,7 @@ TEST(SceneOutdoor, SignedRegionImportAndSharedCorner) {
     EXPECT_EQ(mesh(across).terrain->heights.back(), corner);
     EXPECT_EQ(mesh(north).terrain->heights[64 * 65], corner);
     EXPECT_EQ(mesh(west).terrain->heights[64], corner);
-    EXPECT_EQ(db.find(asset(isolated))->payload_data(), unrelated);
+    EXPECT_EQ(terrain_data(level, db, isolated), unrelated);
     ASSERT_FALSE(mesh(root).terrain->halo[0].empty());
     unlink_terrain_region(level, db, west);
     remove_entity(level, west);

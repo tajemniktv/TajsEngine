@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/asset_id.h"
+#include "engine/entity_graph/sky_parameters.h"
 #include "engine/ecs/world.h"
 
 #include <DirectXMath.h>
@@ -18,6 +19,11 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+namespace tajs::assets {
+struct StaticMeshAsset;
+std::vector<AssetId> terrain_data_references(StaticMeshAsset const& terrain);
+}
 
 namespace tajs::scene {
 using EntityId = std::uint64_t;
@@ -79,7 +85,8 @@ struct Camera {
     float             medium_anisotropy = 0;
     // Evaluated camera transforms may reflect their film plane. The proper
     // view rotation retains X/Z; projection restores the authored Y direction.
-    bool reflected_y = false;
+    bool  reflected_y = false;
+    float aperture_f_number = 5.6F;
 
     [[nodiscard]] DirectX::XMVECTOR forward() const;
     [[nodiscard]] DirectX::XMMATRIX view() const;
@@ -99,6 +106,8 @@ struct CameraComponent {
     DirectX::XMFLOAT3 medium_absorption{};
     DirectX::XMFLOAT3 medium_scattering{};
     float             medium_anisotropy = 0;
+    bool              inherit_clipping = false;
+    float             aperture_f_number = 5.6F;
 
     bool operator==(CameraComponent const& other) const {
         return near_distance_m == other.near_distance_m && far_distance_m == other.far_distance_m &&
@@ -107,8 +116,14 @@ struct CameraComponent {
                orthographic_height_m == other.orthographic_height_m && medium_absorption.x == other.medium_absorption.x &&
                medium_absorption.y == other.medium_absorption.y && medium_absorption.z == other.medium_absorption.z &&
                medium_scattering.x == other.medium_scattering.x && medium_scattering.y == other.medium_scattering.y &&
-               medium_scattering.z == other.medium_scattering.z && medium_anisotropy == other.medium_anisotropy;
+               medium_scattering.z == other.medium_scattering.z && medium_anisotropy == other.medium_anisotropy &&
+               inherit_clipping == other.inherit_clipping && aperture_f_number == other.aperture_f_number;
     }
+};
+
+struct CameraClipping {
+    float near_distance_m = Camera::near_clip;
+    float far_distance_m = Camera::far_clip;
 };
 
 struct LightProperties {
@@ -139,6 +154,10 @@ struct SkyClock {
 // The returned playback state stops at the upper calendar limit.
 [[nodiscard]] SkyClock advance_sky_clock(SkyClock clock, double minutes);
 
+enum class EnvironmentSource { None, ProceduralAtmosphere, Texture, SolidColor };
+std::string_view environment_source_key(EnvironmentSource source);
+EnvironmentSource parse_environment_source(std::string_view key);
+
 struct Environment {
     float                   strength = 1; // cd/m² per source unit.
     float                   yaw_degrees = 0;
@@ -151,6 +170,11 @@ struct Environment {
     float                   fog_base_height_m = 0;
     float                   fog_height_falloff_m = 12;
     float                   fog_range_m = 1000;
+    EnvironmentSource       source = EnvironmentSource::None;
+    ProceduralSkyParameters procedural_sky{};
+    std::array<float, 3>    solid_color{.2F, .2F, .2F};
+
+    [[nodiscard]] constexpr EnvironmentSource sky_source() const { return texture ? EnvironmentSource::Texture : source; }
 
     bool operator==(Environment const&) const = default;
 };
@@ -175,6 +199,16 @@ struct StaticMeshComponent {
     // The parent is the supporting placement. Keep the unmodified local pose as the fallback over holes.
     std::optional<float> anchor_height_m{};
 };
+
+struct TerrainComponent {
+    // The shared data asset ID is stored in surface.mesh. Local data has no catalog entry.
+    StaticMeshComponent                            surface;
+    std::shared_ptr<assets::StaticMeshAsset const> local{};
+};
+
+// Geometry backends consume the common material, visibility and collision settings.
+class EntityWorld;
+StaticMeshComponent const* geometry_component(EntityWorld const& graph, EntityId entity);
 
 enum class LightKind { Point, Spot, Directional };
 
@@ -232,6 +266,7 @@ struct EntityComponents {
     std::optional<VisibilityComponent>      visibility;
     std::optional<AnimationPlayerComponent> animation_player;
     std::optional<AnimationNodeComponent>   animation_node;
+    std::optional<TerrainComponent>         terrain;
 };
 
 struct EntityRecord {

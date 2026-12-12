@@ -48,6 +48,7 @@ scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
     if (distance < 0.25 || far_distance > Camera::far_clip) {
         camera.near_distance_m = static_cast<float>(std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
         camera.far_distance_m = static_cast<float>(far_distance);
+        camera.inherit_clipping = false;
         validate_camera_clip(camera);
         opened.document.set<CameraComponent>(opened.document.active_camera, camera);
     }
@@ -180,8 +181,8 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
     out << L'\n';
 }
 
-FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, FrameOptions frame, const std::filesystem::path& stem,
-                          const CaptureOptions& options) {
+FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,
+                          const std::filesystem::path& stem, const CaptureOptions& options) {
     const bool        reference = frame_uses_path_transport(frame);
     auto const        requested_rate = frame.reference_samples_per_frame;
     CaptureRefinement refinement(frame);
@@ -197,6 +198,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
         .display = stem,
         .camera = camera,
         .upscaling = renderer.upscaling_status(),
+        .camera_entity = camera_entity,
     };
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());
@@ -258,8 +260,10 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             renderer.emplace(*graphics, assets, nullptr, opened.render_settings.descriptor_binding);
             renderer->resize(options.width, options.height);
         }
-        auto       world = scene::extract_render_world(opened.document, opened.assets);
+        auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr, nullptr,
+                                                 {.entity = options.camera_entity, .clipping = opened.render_settings.camera_clipping()});
         const auto camera = world.camera;
+        const auto camera_entity = world.camera_entity;
         const auto frames = capture_frames(options, opened.render_settings);
         const auto uploads =
             renderer->set_world(std::move(world), options.publish_ray_scene && std::ranges::any_of(frames, frame_needs_ray_scene));
@@ -278,7 +282,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         std::filesystem::create_directories(destination / level.artifact_name.parent_path());
         for (const auto& frame : frames) {
             const auto& captured = report.captures.emplace_back(
-                capture_frame(*renderer, camera, frame, destination / artifact_stem(level.artifact_name, frame), options));
+                capture_frame(*renderer, camera, camera_entity, frame, destination / artifact_stem(level.artifact_name, frame), options));
             if (progress) {
                 print_frame_report(*progress, captured, options.timings);
             }

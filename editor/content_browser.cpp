@@ -1,4 +1,5 @@
 #include "editor/content_browser.h"
+#include "engine/assets/engine_content.h"
 
 #include "editor/scene_tools.h"
 #include "engine/platform/native_file_transaction.h"
@@ -49,7 +50,7 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     startup_ = startup;
     selection_.reconcile([this](ContentSelection const& entry) {
         if (auto const* doc = std::get_if<scene::DocumentKey>(&entry)) {
-            return doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
+            return assets::engine_asset(doc->id) || doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
                    std::ranges::contains(asset_paths_, doc->id, &ContentAssetPath::id);
         }
         std::error_code error;
@@ -95,6 +96,16 @@ void ContentBrowser::remap(fs::path const& source, fs::path const& destination) 
     });
 }
 
+void ContentBrowser::show_engine_content(bool show) {
+    if (engine_ == show) {
+        return;
+    }
+    reset_selection();
+    engine_ = show;
+    search_.clear();
+    filter_ = ContentFilter::All;
+}
+
 void ContentBrowser::reset_selection() {
     selection_.clear();
     collection_ = {};
@@ -135,6 +146,7 @@ bool ContentBrowser::navigate_history(bool forward) {
 }
 
 void ContentBrowser::enter_folder(fs::path path) {
+    show_engine_content(false);
     folder_ = std::move(path);
     if (auto const* mount = mount_for(folder_)) {
         auto const relative = folder_.lexically_relative(*mount);
@@ -235,6 +247,8 @@ bool ContentBrowser::allows(assets::AssetKind kind) const {
             return kind == Composition;
         case ContentFilter::Levels:
             return false;
+        case ContentFilter::Terrain:
+            return kind == Terrain;
     }
     return false;
 }
@@ -272,7 +286,7 @@ void ContentBrowser::scan(bool recursive) {
 }
 
 std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& database) {
-    bool const                   mounted = !folder_.empty();
+    bool const                   mounted = !engine_ && !folder_.empty();
     bool const                   recursive = !search_.empty();
     std::vector<ContentEntry>    result;
     std::unordered_set<fs::path> native_paths, folders;
@@ -299,7 +313,11 @@ std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& d
                               .subtitle = wide(assets::asset_kind_name(record.kind()))});
         }
     };
-    if (mounted) {
+    if (engine_) {
+        for (auto const& record : assets::engine_content()) {
+            add_asset(record, record.folder);
+        }
+    } else if (mounted) {
         for (auto const& entry : asset_paths_) {
             native_paths.insert(entry.path);
             if (auto const* record = database.find(entry.id); record && !record->scene_document) {
@@ -313,16 +331,18 @@ std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& d
             }
         }
     }
-    for (auto const& level : levels_) {
-        native_paths.insert(level.path);
-        if (include(level.path) && (filter_ == ContentFilter::All || filter_ == ContentFilter::Levels)) {
-            bool const canonical = scene::is_native_scene(level.path);
-            result.push_back({.path = level.path,
-                              .kind = ContentEntryKind::Level,
-                              .id = level.metadata.id,
-                              .name = wide(level.metadata.name),
-                              .subtitle = canonical ? (level.metadata.id == startup_ ? L"Startup Scene" : L"Scene")
-                                                    : (level.metadata.id == startup_ ? L"Startup Level" : L"Level")});
+    if (!engine_) {
+        for (auto const& level : levels_) {
+            native_paths.insert(level.path);
+            if (include(level.path) && (filter_ == ContentFilter::All || filter_ == ContentFilter::Levels)) {
+                bool const canonical = scene::is_native_scene(level.path);
+                result.push_back({.path = level.path,
+                                  .kind = ContentEntryKind::Level,
+                                  .id = level.metadata.id,
+                                  .name = wide(level.metadata.name),
+                                  .subtitle = canonical ? (level.metadata.id == startup_ ? L"Startup Scene" : L"Scene")
+                                                        : (level.metadata.id == startup_ ? L"Startup Level" : L"Level")});
+            }
         }
     }
     if (mounted) {

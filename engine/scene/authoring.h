@@ -101,10 +101,11 @@ inline constexpr std::array entity_template_descriptors{
     primitive_entity_template(EntityTemplate::Cylinder, assets::PrimitiveKind::Cylinder),
     primitive_entity_template(EntityTemplate::Cone, assets::PrimitiveKind::Cone),
     primitive_entity_template(EntityTemplate::Capsule, assets::PrimitiveKind::Capsule),
-    EntityTemplateDescriptor{EntityTemplate::Terrain, "terrain", "Terrain", ComponentKind::StaticMesh},
+    component_entity_template(EntityTemplate::Terrain, ComponentKind::Terrain),
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
+EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
 // Duplicate an authored subtree in one transaction, retaining shared asset and Composition references.
 // The new root keeps its parent and affine placement. Only persistent EntityRecord components are
 // duplicated; transient extension components on existing entities survive the staged world replacement.

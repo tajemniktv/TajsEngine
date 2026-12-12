@@ -46,7 +46,8 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
     };
     if (session_.project() && session_.project()->path() == *descriptor) {
         auto const path = level_path(*session_.project());
-        return {path ? session_.open_level(*path) : assets::AssetId{}, false, project_file, !path};
+        return {path ? session_.open_level(*path) : assets::AssetId{}, false, project_file,
+                !path && static_cast<bool>(session_.project()->descriptor().startup_level)};
     }
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
     auto const                     path = level_path(*project);
@@ -54,7 +55,7 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
     next.reset(std::move(project));
     auto const level = path ? next.open_level(*path) : assets::AssetId{};
     replace(std::move(next));
-    return {level, true, project_file, !path};
+    return {level, true, project_file, !path && static_cast<bool>(session_.project()->descriptor().startup_level)};
 }
 
 assets::AssetId EditorProject::load_level(assets::AssetId id) {
@@ -73,13 +74,17 @@ assets::AssetId EditorProject::load_level(assets::AssetId id) {
     return session_.open_level(std::move(snapshot));
 }
 
-assets::AssetId EditorProject::create_level() {
+assets::AssetId EditorProject::create_level(fs::path const& folder) {
     std::wstring name = L"Untitled";
     fs::path     destination;
     if (auto const* project = session_.project()) {
-        auto const directory = project->descriptor().scene_format
+        auto const directory = !folder.empty() ? project->checked_content_path(folder)
+                               : project->descriptor().scene_format
                                    ? project->path().parent_path() / project->descriptor().layout.content_roots.front() / L"Scenes"
                                    : project->levels_directory();
+        if (!folder.empty() && !fs::is_directory(directory)) {
+            throw std::invalid_argument("Choose an existing Content folder for the new Level.");
+        }
         auto const extension = project->descriptor().scene_format ? L".tscene" : L".tlevel";
         destination = directory / (name + extension);
         for (unsigned suffix = 2U; fs::exists(destination) || std::ranges::contains(levels_, destination, &scene::NativeLevelEntry::path);

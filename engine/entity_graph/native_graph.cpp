@@ -4,6 +4,71 @@
 #include <utility>
 #include <limits>
 
+namespace tajs::scene::native_graph_json {
+using namespace document_json;
+
+// Versions one and two omitted these fields. Their on-disk meaning stays
+// fixed when the defaults for newly created skies change.
+static constexpr ProceduralSkyParameters pre_v3_sky{
+    .cloud_coverage = 0.0F, .cloud_height_m = 2'200.0F, .cloud_drift_mps = 8.0F, .star_strength = 1.0F, .night_exposure_ev = 0.0F};
+
+Json write_sky(ProceduralSkyParameters const& sky) {
+    validate_procedural_sky(sky);
+    Json recipe{{"version", 2U},
+                {"rayleigh_density", sky.rayleigh_density},
+                {"mie_density", sky.mie_density},
+                {"mie_anisotropy", sky.mie_anisotropy},
+                {"observer_altitude_m", sky.observer_altitude_m},
+                {"ground_albedo", sky.ground_albedo},
+                {"ozone_density", sky.ozone_density},
+                {"multiple_scattering", sky.multiple_scattering},
+                {"width", sky.width},
+                {"height", sky.height}};
+    if (sky.cloud_coverage != pre_v3_sky.cloud_coverage || sky.cloud_height_m != pre_v3_sky.cloud_height_m ||
+        sky.cloud_drift_mps != pre_v3_sky.cloud_drift_mps || sky.star_strength != pre_v3_sky.star_strength ||
+        sky.night_exposure_ev != pre_v3_sky.night_exposure_ev) {
+        recipe["version"] = 3U;
+        recipe["cloud_coverage"] = sky.cloud_coverage;
+        recipe["cloud_height_m"] = sky.cloud_height_m;
+        recipe["cloud_drift_mps"] = sky.cloud_drift_mps;
+        recipe["star_strength"] = sky.star_strength;
+        recipe["night_exposure_ev"] = sky.night_exposure_ev;
+    }
+    return recipe;
+}
+
+ProceduralSkyParameters read_sky(Json const& recipe) {
+    auto const version = read_unsigned<unsigned>(recipe.at("version"));
+    if (version == 0U || version > 3U) {
+        throw std::runtime_error("Unsupported native sky recipe version.");
+    }
+    ProceduralSkyParameters result{.rayleigh_density = read_number(recipe.at("rayleigh_density")),
+                                   .mie_density = read_number(recipe.at("mie_density")),
+                                   .mie_anisotropy = read_number(recipe.at("mie_anisotropy")),
+                                   .observer_altitude_m = read_number(recipe.at("observer_altitude_m")),
+                                   .ground_albedo = recipe.at("ground_albedo").get<std::array<float, 3U>>(),
+                                   .width = read_unsigned<unsigned>(recipe.at("width")),
+                                   .height = read_unsigned<unsigned>(recipe.at("height")),
+                                   .ozone_density = version >= 2U ? read_number(recipe.at("ozone_density")) : 0.F,
+                                   .multiple_scattering = version >= 2U ? recipe.at("multiple_scattering").get<bool>() : false,
+                                   .cloud_coverage = pre_v3_sky.cloud_coverage,
+                                   .cloud_height_m = pre_v3_sky.cloud_height_m,
+                                   .cloud_drift_mps = pre_v3_sky.cloud_drift_mps,
+                                   .star_strength = pre_v3_sky.star_strength,
+                                   .night_exposure_ev = pre_v3_sky.night_exposure_ev};
+    if (version >= 3U) {
+        result.cloud_coverage = read_number(recipe.at("cloud_coverage"));
+        result.cloud_height_m = read_number(recipe.at("cloud_height_m"));
+        result.cloud_drift_mps = read_number(recipe.at("cloud_drift_mps"));
+        result.star_strength = read_number(recipe.at("star_strength"));
+        result.night_exposure_ev = read_number(recipe.at("night_exposure_ev"));
+    }
+    validate_procedural_sky(result);
+    return result;
+}
+
+} // namespace tajs::scene::native_graph_json
+
 namespace tajs::scene {
 namespace {
 using namespace document_json;
@@ -54,6 +119,12 @@ void read_basis(Json const& object, std::string_view key, XMFLOAT4X4& basis) {
 Json write_camera(CameraComponent const& camera) {
     Json result = {
         {"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
+    if (camera.inherit_clipping) {
+        result["inherit_clipping"] = true;
+    }
+    if (camera.aperture_f_number != CameraComponent{}.aperture_f_number) {
+        result["aperture_f_number"] = camera.aperture_f_number;
+    }
     if (camera.projection_kind == CameraProjection::Orthographic) {
         result["projection"] = "orthographic";
         result["orthographic_width_m"] = camera.orthographic_width_m;
@@ -73,10 +144,13 @@ Json write_camera(CameraComponent const& camera) {
 
 CameraComponent read_camera(Json const& value) {
     require_fields(value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m",
-                           "orthographic_height_m", "medium_absorption", "medium_scattering", "medium_anisotropy"});
+                           "orthographic_height_m", "medium_absorption", "medium_scattering", "medium_anisotropy", "inherit_clipping",
+                           "aperture_f_number"});
     CameraComponent camera;
     read_field(value, "near_m", camera.near_distance_m);
     read_field(value, "far_m", camera.far_distance_m);
+    read_field(value, "inherit_clipping", camera.inherit_clipping);
+    read_field(value, "aperture_f_number", camera.aperture_f_number);
     read_field(value, "vertical_fov_degrees", camera.vertical_fov_degrees);
     read_field(value, "aspect_ratio", camera.aspect_ratio);
     read_field(value, "orthographic_width_m", camera.orthographic_width_m);
@@ -162,11 +236,22 @@ Json write_environment(Environment const& environment) {
     if (environment.texture) {
         value["texture"] = assets::asset_id_string(environment.texture);
     }
+    // Keep None explicit so a linked override can suppress a later source texture.
+    if (!environment.texture || environment.source != EnvironmentSource::None) {
+        value["source"] = environment_source_key(environment.sky_source());
+    }
+    if (environment.source == EnvironmentSource::ProceduralAtmosphere || environment.procedural_sky != defaults.procedural_sky) {
+        value["procedural_sky"] = native_graph_json::write_sky(environment.procedural_sky);
+    }
+    if (environment.source == EnvironmentSource::SolidColor || environment.solid_color != defaults.solid_color) {
+        value["solid_color"] = environment.solid_color;
+    }
     return value;
 }
 
 Environment read_environment(Json const& value) {
-    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees", "sky_clock", "aerial_strength", "fog"});
+    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees", "sky_clock", "aerial_strength", "fog",
+                           "source", "procedural_sky", "solid_color"});
     Environment environment;
     read_field(value, "strength", environment.strength);
     read_field(value, "yaw_degrees", environment.yaw_degrees);
@@ -196,6 +281,20 @@ Environment read_environment(Json const& value) {
     }
     if (auto const texture = value.find("texture"); texture != value.end()) {
         environment.texture = read_id(*texture);
+    }
+    if (auto const source = value.find("source"); source != value.end()) {
+        environment.source = parse_environment_source(source->get_ref<std::string const&>());
+        if (environment.source != EnvironmentSource::Texture) {
+            // A sparse instance override may have inherited the source Scene's texture.
+            environment.texture = {};
+        }
+    }
+    if (auto const recipe = value.find("procedural_sky"); recipe != value.end()) {
+        environment.procedural_sky = native_graph_json::read_sky(*recipe);
+    }
+    if (auto const color = value.find("solid_color"); color != value.end()) {
+        auto const rgb = read_point(*color);
+        environment.solid_color = {rgb.x, rgb.y, rgb.z};
     }
     return environment;
 }
@@ -230,7 +329,10 @@ ColliderComponent read_collider(Json const& value) {
 }
 
 Json write_mesh(StaticMeshComponent const& component) {
-    Json value = {{"mesh", assets::asset_id_string(component.mesh)}};
+    Json value = Json::object();
+    if (component.mesh) {
+        value["mesh"] = assets::asset_id_string(component.mesh);
+    }
     if (!component.visible) {
         value["visible"] = false;
     }
@@ -255,10 +357,12 @@ Json write_mesh(StaticMeshComponent const& component) {
     return value;
 }
 
-StaticMeshComponent read_mesh(Json const& value) {
+StaticMeshComponent read_mesh(Json const& value, bool local = false) {
     require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled", "anchor_height_m", "region"});
     StaticMeshComponent component;
-    component.mesh = read_id(value.at("mesh"));
+    if (!local || value.contains("mesh")) {
+        component.mesh = read_id(value.at("mesh"));
+    }
     read_field(value, "visible", component.visible);
     read_field(value, "casts_shadows", component.casts_shadows);
     read_field(value, "collision_enabled", component.collision_enabled);
@@ -284,6 +388,24 @@ StaticMeshComponent read_mesh(Json const& value) {
             component.materials.push_back({.slot = slot, .material = read_id(id)});
         }
     }
+    return component;
+}
+
+Json write_terrain(TerrainComponent const& component, std::filesystem::path const& project_root) {
+    auto value = write_mesh(component.surface);
+    if (component.local) {
+        value["data"] = assets::encode_local_terrain(*component.local, project_root);
+    }
+    return value;
+}
+
+TerrainComponent read_terrain(Json value, std::filesystem::path const& project_root) {
+    TerrainComponent component;
+    if (auto const local = value.find("data"); local != value.end()) {
+        component.local = assets::decode_local_terrain(*local, project_root);
+        value.erase(local);
+    }
+    component.surface = read_mesh(value, bool(component.local));
     return component;
 }
 
@@ -364,7 +486,7 @@ CompositionInstance read_composition(Json const& value) {
     return instance;
 }
 
-Json write_entity(EntityRecord const& entity) {
+Json write_entity(EntityRecord const& entity, std::filesystem::path const& project_root = {}) {
     Json value = {{"id", entity.id}, {"name", entity.name}, {"position", write_point(entity.position)}};
     if (entity.parent != 0U) {
         value["parent"] = entity.parent;
@@ -377,6 +499,9 @@ Json write_entity(EntityRecord const& entity) {
     auto const& parts = entity.components;
     if (parts.static_mesh) {
         components["static_mesh"] = write_mesh(*parts.static_mesh);
+    }
+    if (parts.terrain) {
+        components["terrain"] = write_terrain(*parts.terrain, project_root);
     }
     if (parts.light) {
         components["light"] = write_light(*parts.light);
@@ -422,7 +547,7 @@ Json write_entity(EntityRecord const& entity) {
     return value;
 }
 
-EntityRecord read_entity(Json const& value) {
+EntityRecord read_entity(Json const& value, std::filesystem::path const& project_root = {}) {
     require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "components", "composition"});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
@@ -439,6 +564,8 @@ EntityRecord read_entity(Json const& value) {
         for (auto const& [kind, data] : components->items()) {
             if (kind == "static_mesh") {
                 parts.static_mesh = read_mesh(data);
+            } else if (kind == "terrain") {
+                parts.terrain = read_terrain(data, project_root);
             } else if (kind == "light") {
                 parts.light = read_light(data);
             } else if (kind == "camera") {
@@ -499,10 +626,10 @@ EntityRecord read_entity(Json const& value) {
     return entity;
 }
 
-Json write_graph(EntityWorld const& document) {
+Json write_graph(EntityWorld const& document, std::filesystem::path const& project_root) {
     Json entities = Json::array();
     for (auto const id : document.entities()) {
-        entities.push_back(write_entity(document.record(id)));
+        entities.push_back(write_entity(document.record(id), project_root));
     }
     return {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
 }
@@ -518,12 +645,12 @@ Json const& graph_entities(Json const& graph) {
     return entities;
 }
 
-void read_graph(Json const& graph, EntityWorld& document) {
+void read_graph(Json const& graph, EntityWorld& document, std::filesystem::path const& project_root) {
     auto const& entities = graph_entities(graph);
     auto const  next = read_unsigned(graph.at("next_entity_id"));
     document.reserve(entities.size());
     for (auto const& entity : entities) {
-        auto value = read_entity(entity);
+        auto value = read_entity(entity, project_root);
         if (value.id == 0) {
             throw std::invalid_argument("A saved entity needs a nonzero persistent ID.");
         }
@@ -555,17 +682,29 @@ GraphReferences inspect_graph(Json const& graph) {
             continue;
         }
         require_object(*components);
-        if (auto const mesh = components->find("static_mesh"); mesh != components->end()) {
+        for (auto const key : {"static_mesh", "terrain"}) {
+            auto const mesh = components->find(key);
+            if (mesh == components->end()) {
+                continue;
+            }
             require_object(*mesh);
-            auto const mesh_id = read_id(mesh->at("mesh"));
-            result.dependencies.push_back(mesh_id);
+            assets::AssetId mesh_id;
+            if (auto const data = mesh->find("data"); data != mesh->end()) {
+                auto const dependencies = assets::inspect_local_terrain(*data);
+                result.dependencies.insert(result.dependencies.end(), dependencies.begin(), dependencies.end());
+            } else {
+                mesh_id = read_id(mesh->at("mesh"));
+                result.dependencies.push_back(mesh_id);
+            }
             if (auto const materials = mesh->find("materials"); materials != mesh->end()) {
                 require_object(*materials);
                 auto const entity_id = read_unsigned(entity.at("id"));
                 for (auto const& [slot, material] : materials->items()) {
                     auto const material_id = read_id(material);
                     result.dependencies.push_back(material_id);
-                    result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
+                    if (mesh_id) {
+                        result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
+                    }
                 }
             }
         }
@@ -588,17 +727,17 @@ GraphReferences inspect_graph(Json const& graph) {
 } // namespace
 
 namespace native_graph_json {
-document_json::Json encode(EntityWorld const& graph) {
+document_json::Json encode(EntityWorld const& graph, std::filesystem::path const& project_root) {
     if (graph.composition_projection) {
         throw std::invalid_argument("Store Composition edits before saving an expanded graph.");
     }
     static_cast<void>(validate_graph(graph));
-    return write_graph(graph);
+    return write_graph(graph, project_root);
 }
 
-EntityWorld decode(document_json::Json const& value) {
+EntityWorld decode(document_json::Json const& value, std::filesystem::path const& project_root) {
     EntityWorld graph;
-    read_graph(value, graph);
+    read_graph(value, graph, project_root);
     static_cast<void>(validate_graph(graph));
     return graph;
 }
@@ -624,23 +763,30 @@ std::vector<assets::AssetId> composition_override_references(CompositionInstance
             auto const  value = document_json::parse_json(*property.value);
             auto const& path = property.property;
             auto const  add = [&](Json const& id) { references.push_back(document_json::read_id(id)); };
-            if (path == "/components/static_mesh/mesh" || path == "/components/environment/texture" ||
+            if (path == "/components/static_mesh/mesh" || path == "/components/terrain/mesh" || path == "/components/environment/texture" ||
                 path == "/components/collider/mesh" || path == "/components/animation_player/source" ||
-                path.starts_with("/components/static_mesh/materials/")) {
+                path.starts_with("/components/static_mesh/materials/") || path.starts_with("/components/terrain/materials/")) {
                 add(value);
-            } else if (path == "/components/static_mesh/materials") {
+            } else if (path == "/components/static_mesh/materials" || path == "/components/terrain/materials") {
                 document_json::require_object(value);
                 for (auto const& id : value) {
                     add(id);
                 }
-            } else if (path == "/components/static_mesh" || path == "/components/collider") {
+            } else if (path == "/components/static_mesh" || path == "/components/terrain" || path == "/components/collider") {
                 collect_reference(value, "mesh", references);
-                if (path == "/components/static_mesh" && value.contains("materials")) {
+                if (value.contains("materials")) {
                     document_json::require_object(value.at("materials"));
                     for (auto const& id : value.at("materials")) {
                         add(id);
                     }
                 }
+                if (path == "/components/terrain" && value.contains("data")) {
+                    auto const dependencies = assets::inspect_local_terrain(value.at("data"));
+                    references.insert(references.end(), dependencies.begin(), dependencies.end());
+                }
+            } else if (path == "/components/terrain/data") {
+                auto const dependencies = assets::inspect_local_terrain(value);
+                references.insert(references.end(), dependencies.begin(), dependencies.end());
             } else if (path == "/components/environment") {
                 collect_reference(value, "texture", references);
             }

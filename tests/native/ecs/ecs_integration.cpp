@@ -1,7 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/native_level.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
@@ -43,7 +43,7 @@ struct Fixture {
     std::array<EntityId, 3> lights{};
 
     Fixture() {
-        auto const mesh = ensure_primitive_asset(database, assets::PrimitiveKind::Box);
+        auto const mesh = tajs::assets::engine_primitive_id(assets::PrimitiveKind::Box);
         for (std::size_t index = 0; index < meshes.size(); ++index) {
             auto const x = static_cast<float>(index + 1U);
             meshes[index] = place_mesh(document, mesh, "Box", {x, 0, 0});

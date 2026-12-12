@@ -324,21 +324,6 @@ std::shared_ptr<AtmosphereTables const> atmosphere_tables(ProceduralSkyParameter
 }
 } // namespace
 
-void validate_procedural_sky(ProceduralSkyParameters const& parameters) {
-    auto const in_range = [](float value, float minimum, float maximum) {
-        return std::isfinite(value) && value >= minimum && value <= maximum;
-    };
-    if (!in_range(parameters.rayleigh_density, 0.0F, 20.0F) || !in_range(parameters.mie_density, 0.0F, 20.0F) ||
-        !in_range(parameters.ozone_density, 0.0F, 20.0F) || !in_range(parameters.mie_anisotropy, 0.0F, 0.95F) ||
-        !in_range(parameters.observer_altitude_m, 0.01F, 70'000.0F) || !in_range(parameters.cloud_coverage, 0.0F, 1.0F) ||
-        !in_range(parameters.cloud_height_m, 100.0F, 15'000.0F) || !in_range(parameters.cloud_drift_mps, -100.0F, 100.0F) ||
-        !in_range(parameters.star_strength, 0.0F, 16.0F) || !in_range(parameters.night_exposure_ev, -8.0F, 12.0F) ||
-        !std::ranges::all_of(parameters.ground_albedo, [&](float value) { return in_range(value, 0.0F, 1.0F); }) ||
-        parameters.width < 16U || parameters.width > 1024U || parameters.height < 8U || parameters.height > 512U) {
-        throw std::invalid_argument("Procedural sky parameters are outside their finite supported ranges.");
-    }
-}
-
 ProceduralSkyParameters procedural_sky_bake_key(ProceduralSkyParameters parameters) {
     parameters.star_strength = 0.0F;
     return parameters;

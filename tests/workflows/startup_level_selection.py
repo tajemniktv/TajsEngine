@@ -162,6 +162,12 @@ assert project.read_bytes() == missing_descriptor and not second_path.exists()
 
 execute("missing-with-survivor", [
     warning,
+    "assert\tworkspace.overview\tlabel\tProject overview",
+    "assert\toutliner.empty\tlabel\tNo hierarchy to display",
+    "assert\tdetails.empty\tlabel\tSelect an asset in Content.",
+    f"assert\toverview.level.{first['id']}\tlabel\tMain",
+    "snapshot\tProject overview with missing startup",
+
     "assert-missing\tdocument.tab.1",
     browse,
     search("Main"),
@@ -185,10 +191,18 @@ first_path.unlink()
 execute("missing-without-levels", [
     warning,
     "assert-missing\tdocument.tab.1",
+    "assert\toverview.empty\tlabel\tNo Levels yet",
+    "perform\tcommand.609\tactivate",
+    "assert\tdock.log\tlabel\tOutput Log",
+    "perform\tcommand.631\tactivate",
+    "assert\tdiagnostics.workspace\tlabel\tDiagnostics",
     browse,
     "perform\tcommand.100\tactivate",
-    "perform\tcommand.103.menu\tactivate",
-    "assert\tdocument.tab.1\tlabel\tUntitled *",
+    "perform\tcommand.646.menu\tactivate",
+    "assert\tproject.settings.document\tlabel\tProject Settings",
+    "perform\tdocument.close.1\tactivate",
+    "perform\toverview.new\tactivate",
+    "assert\tdocument.tab.2\tlabel\tUntitled *",
     "perform\tcommand.100\tactivate",
     "perform\tcommand.101.menu\tactivate",
     "assert\tstatus.save\tlabel\tSaved",
@@ -209,3 +223,19 @@ execute("recover-with-replacement", [
 assert read(project) == {**initial_descriptor, "startup_level": replacement["id"]}
 execute("reopen-recovered", ["assert\tdocument.tab.1\tlabel\tUntitled"])
 print("PASS: Missing startup recovery opens both projects; a saved replacement takes effect only after selection.", flush=True)
+
+execute("choose-overview", [
+    browse, search("Untitled"), f"click\t{replacement_tile}\tright",
+    "perform\tbrowser.clear_startup\tactivate",
+    f"assert\t{replacement_tile}\tvalue\tLevel",
+])
+assert read(project)["startup_level"] is None
+execute("overview-by-choice", [
+    "assert-missing\tdocument.tab.1",
+    "assert\tworkspace.overview\tlabel\tProject overview",
+    f"perform\toverview.level.{replacement['id']}\tactivate",
+    "perform\tdocument.close.1\tactivate",
+    f"perform\toverview.recent.{replacement['id']}\tactivate",
+    "assert\tdocument.tab.2\tlabel\tUntitled",
+])
+assert read(project)["startup_level"] is None

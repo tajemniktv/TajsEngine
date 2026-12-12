@@ -4,7 +4,7 @@
 #include "engine/core/units.h"
 #include "engine/platform/exr_image.h"
 #include "engine/platform/heightmap_image.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,7 +46,9 @@ void terrain_parameter(assets::TerrainSource& source, std::string_view property,
     assets::validate_terrain(source);
 }
 
-void sky_parameter(assets::ProceduralSkyParameters& source, std::string_view property, std::optional<std::string> const& value) {
+} // namespace
+
+void edit_sky_parameter(assets::ProceduralSkyParameters& source, std::string_view property, std::optional<std::string> const& value) {
     assets::ProceduralSkyParameters const defaults;
     if (property == "width" || property == "height") {
         bool const width = property == "width";
@@ -86,16 +88,19 @@ void sky_parameter(assets::ProceduralSkyParameters& source, std::string_view pro
     }
     assets::validate_procedural_sky(source);
 }
-} // namespace
 
-assets::AssetId create_terrain_asset(assets::AssetDatabase& database, std::string name) {
+assets::StaticMeshAsset create_terrain_data() {
     assets::TerrainSource   recipe;
-    auto const              material = ensure_default_material_asset(database);
+    auto const              material = assets::engine_material_id;
     assets::StaticMeshAsset mesh{.primitives = {},
                                  .slots = {{.name = "Surface", .material = material, .id = "surface", .source_key = {}}},
                                  .collision = assets::SharedCollision::MeshTriangles};
     assets::rebuild_terrain_geometry(mesh, std::move(recipe));
-    return database.create(std::move(name), std::move(mesh), L"Meshes/Terrain");
+    return mesh;
+}
+
+assets::AssetId create_terrain_asset(assets::AssetDatabase& database, std::string name) {
+    return database.create(std::move(name), create_terrain_data());
 }
 
 assets::AssetId create_sky_asset(assets::AssetDatabase& database, std::string name) {
@@ -220,7 +225,7 @@ AssetEditResult paint_terrain(assets::AssetDatabase& database, AssetEdit const& 
         auto       brush = *edit.terrain_brush;
         auto const erase = brush.mode == assets::TerrainBrushMode::ErasePaint;
         brush.mode = assets::TerrainBrushMode::Paint;
-        assets::PaintedMeshSurface influence{.columns = modifiers.columns, .rows = modifiers.rows};
+        assets::PaintedMeshSurface influence{.material = {}, .columns = modifiers.columns, .rows = modifiers.rows};
         if (!assets::paint_terrain_stroke(influence, *current.terrain, brush, edit.terrain_stroke, edit.terrain_stroke_breaks))
             return {.selected = edit.asset, .changed = false};
         auto rgba = modifiers.rgba;
@@ -360,10 +365,17 @@ AssetEditResult edit_terrain_asset(assets::AssetDatabase& database, AssetEdit co
 void export_terrain_heightmap(assets::AssetDatabase const& database, assets::AssetId asset, std::filesystem::path const& path) {
     auto const* record = database.find(asset);
     auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
-    if (!mesh || !mesh->terrain) {
+    if (!mesh) {
         throw std::invalid_argument("Select a generated Terrain asset.");
     }
-    auto const& source = *mesh->terrain;
+    export_terrain_heightmap(*mesh, path);
+}
+
+void export_terrain_heightmap(assets::StaticMeshAsset const& mesh, std::filesystem::path const& path) {
+    if (!mesh.terrain) {
+        throw std::invalid_argument("Select a heightfield.");
+    }
+    auto const& source = *mesh.terrain;
     auto const  flat =
         source.heights.empty() ? std::vector<float>(static_cast<std::size_t>(source.columns) * source.rows) : std::vector<float>{};
     auto const& samples = source.heights.empty() ? flat : source.heights;
@@ -374,10 +386,17 @@ void export_terrain_paint_weights(assets::AssetDatabase const& database, assets:
                                   unsigned layer) {
     auto const* record = database.find(asset);
     auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
-    if (!mesh || !mesh->terrain || !mesh->paint || layer > 1U || (layer == 1U && mesh->paint_layers.empty())) {
+    if (!mesh) {
+        throw std::invalid_argument("Select a generated Terrain asset.");
+    }
+    export_terrain_paint_weights(*mesh, path, layer);
+}
+
+void export_terrain_paint_weights(assets::StaticMeshAsset const& mesh, std::filesystem::path const& path, unsigned layer) {
+    if (!mesh.terrain || !mesh.paint || layer > 1U || (layer == 1U && mesh.paint_layers.empty())) {
         throw std::invalid_argument("Choose a terrain with a paint material.");
     }
-    auto const&        paint = layer == 0U ? *mesh->paint : mesh->paint_layers.front();
+    auto const&        paint = layer == 0U ? *mesh.paint : mesh.paint_layers.front();
     std::vector<float> samples(static_cast<std::size_t>(paint.columns) * paint.rows);
     std::ranges::transform(paint.weights, samples.begin(), [](auto weight) { return static_cast<float>(weight) / 255.F; });
     platform::write_scalar_exr(path, {.width = paint.columns, .height = paint.rows}, samples);
@@ -456,9 +475,7 @@ std::vector<TerrainFoliageInstance> scatter_foliage(std::span<TerrainFoliageInst
 } // namespace
 
 static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
-    auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
-    auto const* terrain_record = placement ? database.find(placement->mesh) : nullptr;
-    auto const* ground = terrain_record ? terrain_record->get<assets::StaticMeshAsset>() : nullptr;
+    auto const* ground = entity_mesh(document, database, stroke.terrain);
     auto const* flora_record = database.find(stroke.mesh);
     auto const* flora = flora_record ? flora_record->get<assets::StaticMeshAsset>() : nullptr;
     if (!ground || !ground->terrain || !flora || flora->terrain || stroke.terrain >= first_composition_entity_id) {
@@ -495,7 +512,7 @@ static bool edit_region_foliage(LevelDocument& document, assets::AssetDatabase c
 }
 
 bool edit_terrain_foliage(LevelDocument& document, assets::AssetDatabase const& database, TerrainFoliageStroke const& stroke) {
-    auto const* placement = document.try_get<StaticMeshComponent>(stroke.terrain);
+    auto const* placement = geometry_component(document, stroke.terrain);
     if (!placement || !placement->terrain_region) {
         return edit_region_foliage(document, database, stroke);
     }
@@ -530,7 +547,7 @@ AssetEditResult edit_sky_asset(assets::AssetDatabase& database, AssetEdit const&
         throw std::invalid_argument("Select a generated Sky asset.");
     }
     auto recipe = *current->sky;
-    sky_parameter(recipe, edit.property, edit.value);
+    edit_sky_parameter(recipe, edit.property, edit.value);
     if (recipe == *current->sky) {
         return {.selected = edit.asset, .changed = false};
     }

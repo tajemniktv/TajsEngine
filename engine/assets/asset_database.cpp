@@ -1,4 +1,5 @@
 #include "engine/assets/asset_database.h"
+#include "engine/assets/engine_content.h"
 #include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
@@ -354,7 +355,7 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                 throw std::invalid_argument("A linked Composition instance needs a Composition source asset.");
             }
             if (auto const& mesh = entity.components.static_mesh; mesh.has_value()) {
-                if (require_input(mesh->mesh) != AssetKind::StaticMesh) {
+                if (!has_mesh_geometry(require_input(mesh->mesh))) {
                     throw std::invalid_argument("A Composition mesh component needs a Static Mesh asset.");
                 }
                 if (!mesh->materials.empty()) {
@@ -367,8 +368,20 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                     }
                 }
             }
+            if (auto const& terrain = entity.components.terrain) {
+                if (terrain->surface.mesh && require_input(terrain->surface.mesh) != AssetKind::Terrain) {
+                    throw std::invalid_argument("A shared terrain placement needs a Terrain asset.");
+                }
+                if (terrain->local) {
+                    for (auto reference : terrain_data_references(*terrain->local)) {
+                        if (!is_material(require_input(reference))) {
+                            throw std::invalid_argument("Terrain surface references must be materials.");
+                        }
+                    }
+                }
+            }
             if (auto const& collider = entity.components.collider;
-                collider && collider->mesh && require_input(collider->mesh) != AssetKind::StaticMesh) {
+                collider && collider->mesh && !has_mesh_geometry(require_input(collider->mesh))) {
                 throw std::invalid_argument("A Composition mesh collider needs a Static Mesh asset.");
             }
             if (auto const& environment = entity.components.environment;
@@ -579,9 +592,14 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
-    constexpr std::array<std::string_view, 7U> names{"Static Mesh",         "Material",    "Material Instance", "Texture 2D",
-                                                     "Environment Texture", "Composition", "Animation Set"};
+    constexpr std::array<std::string_view, 8U> names{"Static Mesh",         "Material",    "Material Instance", "Texture 2D",
+                                                     "Environment Texture", "Composition", "Animation Set",     "Terrain"};
     return names.at(static_cast<std::size_t>(kind));
+}
+
+static AssetKind payload_kind(AssetPayload const& payload) {
+    auto const* mesh = std::get_if<StaticMeshAsset>(&payload);
+    return mesh && mesh->terrain ? AssetKind::Terrain : static_cast<AssetKind>(payload.index());
 }
 
 DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies, Loader loader,
@@ -592,7 +610,7 @@ std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
     std::call_once(load_once_, [this] {
         try {
             auto value = loader_();
-            if (!value || static_cast<AssetKind>(value->index()) != kind) {
+            if (!value || payload_kind(*value) != kind) {
                 throw std::runtime_error("Asset payload does not match its indexed type.");
             }
             check_payload(*value);
@@ -620,7 +638,7 @@ AssetKind AssetRecord::kind() const {
     if (!payload) {
         throw std::logic_error("The asset has no payload.");
     }
-    return static_cast<AssetKind>(payload->index());
+    return payload_kind(*payload);
 }
 
 TextureCompression AssetRecord::texture_compression() const {
@@ -688,7 +706,7 @@ std::vector<AssetId> AssetRecord::dependencies() const {
 
 AssetRecord const* AssetDatabase::find(AssetId const id) const {
     auto const index = indices_.find(id);
-    return index == indices_.end() ? nullptr : &records_[index->second];
+    return index == indices_.end() ? engine_asset(id) : &records_[index->second];
 }
 
 AssetRecord const* AssetDatabase::find(std::filesystem::path const& source, std::string_view const source_key) const {
@@ -717,6 +735,9 @@ AssetRecord const& AssetDatabase::require(AssetId const id) const {
 }
 
 void AssetDatabase::check_edit(AssetRecord const& record) const {
+    if (reserved_engine_id(record.id)) {
+        throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
+    }
     check_metadata(record);
     if (auto const* original = find(record.id); original == nullptr || !original->shares_payload(record)) {
         check_payload(*record.payload_data());
@@ -747,6 +768,9 @@ AssetDatabase AssetDatabase::from_records(std::span<AssetRecord const> records) 
 }
 
 void AssetDatabase::insert(AssetRecord record) {
+    if (reserved_engine_id(record.id)) {
+        throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
+    }
     auto const [index, added] = indices_.emplace(record.id, records_.size());
     if (!added) {
         throw std::runtime_error("Duplicate asset identity.");
@@ -802,7 +826,7 @@ AssetId AssetDatabase::create_with_id(AssetId const id, std::string name, AssetP
 
 void AssetDatabase::replace(AssetId const id, AssetPayload payload) {
     auto record = require(id);
-    if (record.kind() != static_cast<AssetKind>(payload.index())) {
+    if (record.kind() != payload_kind(payload)) {
         throw std::invalid_argument("An existing asset cannot change type.");
     }
     record.revision = next_revision(record.revision);
@@ -883,6 +907,9 @@ std::vector<AssetId> AssetDatabase::references_to(AssetId const id) const {
 }
 
 void AssetDatabase::erase(AssetId const id) {
+    if (reserved_engine_id(id)) {
+        throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
+    }
     static_cast<void>(require(id));
     if (!references_to(id).empty()) {
         throw std::invalid_argument("Assets that are still referenced cannot be deleted.");

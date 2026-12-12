@@ -57,6 +57,9 @@ public:
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return frame_; }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    [[nodiscard]] scene::Camera const& display_camera(LevelDocumentViewState const& view) const {
+        return world_.camera_entity ? world_.camera : view.camera;
+    }
     [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
     [[nodiscard]] unsigned path_samples() const { return renderer_ ? renderer_->path_samples() : 0U; }
     [[nodiscard]] unsigned probes_pending() const { return renderer_ ? renderer_->probes_pending() : 0U; }
@@ -102,7 +105,8 @@ private:
                  std::unique_ptr<renderer::Renderer> replacement = {});
     void sync_sky_clock(scene::LevelDocument const& document, assets::AssetDatabase const& database);
     [[nodiscard]] bool sky_clock_playing() const;
-    scene::RenderWorldSnapshot extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database);
+    scene::RenderWorldSnapshot extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                                                  LevelDocumentViewState const& view);
 
     std::unique_ptr<renderer::Renderer>  renderer_;
     ViewportScene                        visibility_;

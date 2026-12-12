@@ -1,4 +1,5 @@
 #include "engine/assets/native_asset_store.h"
+#include "engine/assets/engine_content.h"
 
 #include "engine/entity_graph/native_graph.h"
 #include "engine/platform/native_file_transaction.h"
@@ -95,6 +96,9 @@ void NativeAssetStore::scan() {
     std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming;
     for (std::size_t i = 0U; i < entries.size(); ++i) {
         auto const& entry = entries[i];
+        if (reserved_engine_id(entry.metadata.id)) {
+            throw std::invalid_argument("Project asset uses a reserved Engine Content identity.");
+        }
         if (auto const [position, added] = indices.emplace(entry.metadata.id, i); !added) {
             throw std::runtime_error(std::format("Duplicate asset ID {} in {} and {}", asset_id_string(entry.metadata.id),
                                                  path_text(entries[position->second].path), path_text(entry.path)));
@@ -226,7 +230,7 @@ std::vector<AssetRecord> NativeAssetStore::load_closure(std::span<AssetId const>
         std::unordered_set<AssetId, AssetIdHash> visited;
         for (std::size_t i = 0U; i < pending.size(); ++i) {
             auto const id = pending[i];
-            if (!id || !visited.insert(id).second) {
+            if (!id || engine_asset(id) || !visited.insert(id).second) {
                 continue;
             }
             auto const& entry = require(id);
@@ -359,7 +363,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     std::vector<AssetId>                                  validate;
     for (auto const& edit : assets) {
         auto record = edit.record;
-        if (!record.id || record.revision == 0U || !record.has_payload()) {
+        if (!record.id || reserved_engine_id(record.id) || record.revision == 0U || !record.has_payload()) {
             throw std::invalid_argument("A .tasset write requires a reusable asset, identity, and revision.");
         }
         if (removed.contains(record.id)) {
@@ -414,6 +418,10 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     }
 
     auto const has_slot = [&](AssetId const mesh, std::string_view const slot) {
+        if (auto const* builtin = engine_asset(mesh)) {
+            auto const* record = builtin->get<StaticMeshAsset>();
+            return record && std::ranges::contains(record->slots, slot, &MaterialSlot::identifier);
+        }
         if (auto const edit = pending.find(mesh); edit != pending.end()) {
             auto const* record = staged[edit->second].get<StaticMeshAsset>();
             return record != nullptr && std::ranges::contains(record->slots, slot, &MaterialSlot::identifier);
@@ -432,7 +440,9 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             }
             auto const  edit = pending.find(reference.material);
             auto const* entry = find(reference.material);
-            auto const  kind = edit != pending.end()                                       ? std::optional(staged[edit->second].kind())
+            auto const* builtin = engine_asset(reference.material);
+            auto const  kind = builtin                                                     ? std::optional(builtin->kind())
+                               : edit != pending.end()                                     ? std::optional(staged[edit->second].kind())
                                : entry != nullptr && !removed.contains(reference.material) ? std::optional(entry->metadata.kind)
                                                                                            : std::nullopt;
             if (kind != AssetKind::Material && kind != AssetKind::MaterialInstance) {
@@ -448,7 +458,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             check_slots(graph.mesh_slots, files[i].destination);
         }
         auto const* original = find(record.id);
-        if (original == nullptr || record.kind() != AssetKind::StaticMesh) {
+        if (original == nullptr || !has_mesh_geometry(record.kind())) {
             continue;
         }
         for (auto const& slot : original->metadata.mesh_slots) {
@@ -475,7 +485,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             if (removed.contains(dependency)) {
                 throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(document.path));
             }
-            if (!pending.contains(dependency)) {
+            if (!engine_asset(dependency) && !pending.contains(dependency)) {
                 static_cast<void>(require(dependency));
             }
         }
@@ -498,7 +508,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     std::unordered_set<AssetId, AssetIdHash> visited;
     for (std::size_t i = 0U; i < validate.size(); ++i) {
         auto const id = validate[i];
-        if (!visited.insert(id).second) {
+        if (engine_asset(id) || !visited.insert(id).second) {
             continue;
         }
         if (removed.contains(id)) {

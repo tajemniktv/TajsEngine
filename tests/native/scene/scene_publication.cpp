@@ -1,7 +1,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 
 #include <algorithm>
 #include <iostream>
@@ -52,7 +52,7 @@ void run(const std::filesystem::path& assets, bool validate) {
     const renderer::FrameOptions frame{.technique = renderer::Technique::RayTraced, .ambient_occlusion = false};
 
     assets::AssetDatabase library;
-    const auto            mesh = scene::ensure_primitive_asset(library, assets::PrimitiveKind::Box);
+    const auto            mesh = tajs::assets::engine_primitive_id(assets::PrimitiveKind::Box);
     assets::MaterialAsset smooth;
     smooth.surface.roughness = .15f;
     smooth.surface.metallic = .75f;

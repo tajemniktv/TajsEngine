@@ -6,15 +6,35 @@
 #include <unordered_map>
 
 namespace tajs::scene {
-namespace {
-assets::StaticMeshAsset const* mesh_for(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId entity) {
-    auto const* placement = entity ? graph.try_get<StaticMeshComponent>(entity) : nullptr;
+assets::StaticMeshAsset const* entity_mesh(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId entity) {
+    if (!entity || !graph.contains(entity)) {
+        return nullptr;
+    }
+    if (auto const* terrain = graph.try_get<TerrainComponent>(entity); terrain && terrain->local) {
+        return terrain->local.get();
+    }
+    auto const* placement = geometry_component(graph, entity);
     auto const* record = placement ? database.find(placement->mesh) : nullptr;
     return record ? record->get<assets::StaticMeshAsset>() : nullptr;
 }
 
+std::shared_ptr<assets::StaticMeshAsset const> terrain_data(EntityWorld const& graph, assets::AssetDatabase const& database,
+                                                            EntityId entity) {
+    if (!entity || !graph.contains(entity)) {
+        return {};
+    }
+    if (auto const* terrain = graph.try_get<TerrainComponent>(entity); terrain && terrain->local) {
+        return terrain->local;
+    }
+    auto const* placement = geometry_component(graph, entity);
+    auto const* record = placement ? database.find(placement->mesh) : nullptr;
+    auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    return mesh && mesh->terrain ? std::shared_ptr<assets::StaticMeshAsset const>{record->payload_data(), mesh} : nullptr;
+}
+
+namespace {
 void evaluate_anchor(EntityWorld& graph, assets::AssetDatabase const& database, EntityId id, float reference) {
-    auto const* mesh = mesh_for(graph, database, graph.get<ParentComponent>(id).entity);
+    auto const* mesh = entity_mesh(graph, database, graph.get<ParentComponent>(id).entity);
     if (!mesh || !mesh->terrain) {
         return;
     }
@@ -43,8 +63,8 @@ void evaluate_terrain_anchors(EntityWorld& graph, assets::AssetDatabase const& d
 }
 
 void set_terrain_anchor(EntityWorld& graph, assets::AssetDatabase const& database, EntityId prop, EntityId terrain) {
-    auto const* asset = mesh_for(graph, database, prop);
-    auto const* target = mesh_for(graph, database, terrain);
+    auto const* asset = entity_mesh(graph, database, prop);
+    auto const* target = entity_mesh(graph, database, terrain);
     if (!asset || asset->terrain || (terrain && (!target || !target->terrain))) {
         throw std::invalid_argument("Choose a mesh prop and a placed terrain.");
     }
@@ -81,11 +101,12 @@ WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase
     WorldCellIndex                            index;
     std::unordered_map<EntityId, std::size_t> owners;
     std::optional<EntityTransforms>           transforms;
-    graph.each<StaticMeshComponent>([&](EntityId id, StaticMeshComponent const& component) {
-        if (!component.terrain_region) {
-            return;
+    for (auto const id : graph.entities()) {
+        auto const* component = geometry_component(graph, id);
+        if (!component || !component->terrain_region) {
+            continue;
         }
-        auto const* asset = mesh_for(graph, database, id);
+        auto const* asset = entity_mesh(graph, database, id);
         if (!asset || !asset->terrain) {
             throw std::invalid_argument("A terrain region requires a native heightfield.");
         }
@@ -103,7 +124,7 @@ WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase
         }
         owners.emplace(id, index.cells.size());
         index.cells.push_back({id, bounds, bytes, {id}});
-    });
+    }
     if (!owners.empty()) {
         for (auto id : graph.entities()) {
             if (owners.contains(id)) {

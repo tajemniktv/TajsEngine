@@ -11,7 +11,7 @@ struct StaticMeshPlacement {
 
 StaticMeshPlacement resolve_static_mesh_placement(EntityRecord const& entity, assets::AssetDatabase const& database);
 StaticMeshPlacement resolve_static_mesh_placement(EntityId entity, StaticMeshComponent const& component,
-                                                  assets::AssetDatabase const& database);
+                                                  assets::AssetDatabase const& database, assets::StaticMeshAsset const* local = nullptr);
 void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDatabase const& database);
 void validate_entity_asset_types(EntityWorld const& world, EntityId entity, assets::AssetDatabase const& database);
 void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase const& database);

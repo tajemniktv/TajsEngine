@@ -277,8 +277,8 @@ void history_and_reopen(std::filesystem::path const& root) {
     auto       catalog = std::make_shared<AssetDatabase>(*session.database());
     auto const initial_entities = document.size();
     auto const initial_assets = catalog->records().size();
-    auto const entity = create_entity(document, *catalog, EntityTemplate::Terrain, {});
-    auto const terrain_id = document.get<StaticMeshComponent>(entity).mesh;
+    auto const terrain_id = create_terrain_asset(*catalog, "Shared terrain");
+    auto const entity = place_asset(document, *catalog, terrain_id);
     auto const second = place_asset(document, *catalog, terrain_id, {16, 0, 0});
     for (auto const& [property, value] :
          std::array{std::pair{"columns", "17"}, std::pair{"rows", "17"}, std::pair{"width_m", "16 m"}, std::pair{"depth_m", "16 m"}}) {
@@ -367,6 +367,29 @@ void history_and_reopen(std::filesystem::path const& root) {
             "Reopened ECS publication must reproduce every terrain placement and the saved active-sun sky.");
     std::cout << "Procedural authoring fixture: " << directory.string() << '\n';
 }
+TEST(AssetsProceduralAuthoring, LinkedSkySelectionSurvivesNewSourceTexture) {
+    AssetDatabase database;
+    EntityWorld   source;
+    auto const    sky = create_entity(source, database, EntityTemplate::Environment, {});
+    auto const    asset = database.create("Sky", CompositionAsset{.graph = scene::SceneDocument{source}});
+    EntityWorld   placed;
+    auto const    solid = place_composition_instance(placed, database, asset);
+    auto const    disabled = place_composition_instance(placed, database, asset);
+    auto const    before = resolve_compositions(placed, database);
+    auto          edited = before.graph;
+    apply_property_edit(edited, {solid, "environment.source", "solid_color"});
+    apply_property_edit(edited, {disabled, "environment.source", "none"});
+    ASSERT_TRUE(store_composition_edits(placed, before, edited));
+    auto const texture = create_sky_asset(database, "Shared sky");
+    assign_entity_environment_texture(source, database, sky, texture);
+    replace_composition_graph(database, asset, source);
+    auto const inherited = place_composition_instance(placed, database, asset);
+    auto const resolved = resolve_compositions(placed, database);
+    EXPECT_EQ(resolved.graph.get<Environment>(solid).sky_source(), EnvironmentSource::SolidColor);
+    EXPECT_EQ(resolved.graph.get<Environment>(disabled).sky_source(), EnvironmentSource::None);
+    EXPECT_EQ(resolved.graph.get<Environment>(inherited).texture, texture);
+}
+
 } // namespace
 
 TEST(AssetsProceduralAuthoring, HeightmapPrecision) { heightmap_precision(); }

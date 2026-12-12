@@ -50,12 +50,16 @@ void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId c
                 add(target, "Composition override");
             }
         }
-        if (auto const* mesh = world.try_get<StaticMeshComponent>(entity)) {
-            add(mesh->mesh, "Static Mesh");
+        if (auto const* mesh = geometry_component(world, entity)) {
+            auto const* terrain = world.try_get<TerrainComponent>(entity);
+            add(mesh->mesh, terrain ? "Terrain data" : "Static Mesh");
             for (auto const& material : mesh->materials) {
                 if (material.material == target) {
                     add(material.material, "Material slot " + material.slot);
                 }
+            }
+            if (terrain && terrain->local && std::ranges::contains(assets::terrain_data_references(*terrain->local), target)) {
+                add(target, "Local terrain material");
             }
         }
         if (auto const* animation = world.try_get<AnimationPlayerComponent>(entity)) {
@@ -172,7 +176,7 @@ PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeL
     level.revision = next_revision(source.level.revision);
     project::NativeDocumentWrite write{.path = project.checked_level_path(destination),
                                        .expected_contents = source.contents,
-                                       .contents = encode_native_level(level),
+                                       .contents = encode_native_level(level, project.path().parent_path()),
                                        .previous_path = project.checked_level_path(source.path)};
     return {.level = std::move(level), .write = std::move(write)};
 }

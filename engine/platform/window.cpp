@@ -2,18 +2,22 @@
 #include <shellapi.h>
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
+#include "engine/platform/wic_apartment.h"
 #include "engine/platform/window_appearance.h"
 
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <hidusage.h>
 #include <imm.h>
+#include <shobjidl.h>
 #include <windowsx.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -31,12 +35,12 @@ constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tscene;
                              L"TajsEngine Scenes\0*.tscene;*.tlevel\0"
                              L"Models (*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt)\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0";
 constexpr auto capture_filter = L"PNG image (*.png)\0*.png\0";
-constexpr auto environment_filter = L"HDR environments (*.hdr, *.pfm, *.exr)\0*.hdr;*.pfm;*.exr\0";
-constexpr auto mesh_asset_filter = L"Models (*.gltf, *.glb, *.obj, *.fbx, *.blend, *.pbrt)\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0";
-constexpr auto texture_filter =
-    L"Images (*.png, *.jpg, *.jpeg, *.tga, *.dds, *.webp, *.ktx2, *.exr, *.hdr, *.pfm, *.tif, *.bmp)\0*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0";
 constexpr auto heightmap_filter =
     L"Heightmaps (*.png, *.tif, *.tiff, *.pfm, *.hdr, *.exr, *.jpg, *.tga)\0*.png;*.tif;*.tiff;*.pfm;*.hdr;*.exr;*.jpg;*.jpeg;*.tga\0";
+constexpr auto asset_source_filter =
+    L"Supported source files\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt;*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0"
+    L"Model sources\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0"
+    L"Image sources\0*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0";
 
 bool acquire_pointer_capture(HWND window) {
     // SetCapture returns the previous target. GetCapture confirms the new target.
@@ -373,9 +377,35 @@ void Window::title(std::wstring const& text) const {
 
 std::filesystem::path Window::select_document_file() const { return file_dialog(false, open_filter, nullptr, {}); }
 
-std::filesystem::path Window::select_mesh_asset() const { return file_dialog(false, mesh_asset_filter, L"gltf", {}); }
+std::filesystem::path Window::select_asset_source() const { return file_dialog(false, asset_source_filter, nullptr, {}); }
 
-std::filesystem::path Window::select_material_texture() const { return file_dialog(false, texture_filter, nullptr, {}); }
+std::filesystem::path Window::select_folder(std::filesystem::path const& initial) const {
+    WicApartment const                      apartment{"Could not initialize COM for the folder picker."};
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    FILEOPENDIALOGOPTIONS                   options{};
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
+        FAILED(dialog->GetOptions(&options)) || FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM))) {
+        throw std::runtime_error("Could not open the folder picker.");
+    }
+    if (!initial.empty()) {
+        Microsoft::WRL::ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+            static_cast<void>(dialog->SetFolder(folder.Get()));
+        }
+    }
+    auto const result = dialog->Show(window_);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        return {};
+    }
+    Microsoft::WRL::ComPtr<IShellItem> selected;
+    PWSTR                              path = nullptr;
+    if (FAILED(result) || FAILED(dialog->GetResult(&selected)) || FAILED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        throw std::runtime_error("Could not read the selected folder.");
+    }
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> const owned(path, CoTaskMemFree);
+    return owned.get();
+}
+
 std::filesystem::path Window::select_heightmap() const { return file_dialog(false, heightmap_filter, nullptr, {}); }
 std::filesystem::path Window::select_exr_destination(std::wstring const& filename) const {
     return file_dialog(true, L"OpenEXR image (*.exr)\0*.exr\0", L"exr", filename);
@@ -391,8 +421,6 @@ std::filesystem::path Window::select_level_destination(std::wstring const& filen
 std::filesystem::path Window::select_project_destination(std::wstring const& filename) const {
     return select_project_descriptor(window_, true, filename);
 }
-
-std::filesystem::path Window::select_environment() const { return file_dialog(false, environment_filter, L"hdr", {}); }
 
 std::filesystem::path Window::select_capture(std::wstring const& filename) const {
     return file_dialog(true, capture_filter, L"png", filename);

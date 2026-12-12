@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/settings.h"
+#include "engine/entity_graph/entity_graph.h"
 #include "engine/scene/diagnostics_settings.h"
 
 #include <optional>
@@ -84,6 +85,10 @@ struct RenderSettings {
     float                  fsr_sharpness = 0.2F;
     bool                   frame_generation = false;
     float                  exposure_ev = 0;
+    float                  camera_near_m = Camera::near_clip;
+    float                  camera_far_m = Camera::far_clip;
+
+    [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
 
     bool operator==(RenderSettings const&) const = default;
 };
@@ -98,7 +103,8 @@ enum class RenderSettingGroup {
     Reconstruction,
     Presentation,
     Display,
-    Implementation
+    Implementation,
+    Camera
 };
 
 struct RenderSettingDefinition : core::SettingDefinition {

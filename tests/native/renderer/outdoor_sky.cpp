@@ -2,6 +2,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/platform/png.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/world_cells.h"
 
 #include <chrono>
 #include <cmath>
@@ -43,9 +44,9 @@ struct OutdoorFixture {
         assets::MaterialAsset surface{};
         surface.surface.base_color = color;
         surface.surface.roughness = .9F;
-        auto const material = assets.create(std::move(name), std::move(surface));
-        auto const mesh = level.get<scene::StaticMeshComponent>(entity).mesh;
-        auto const slot = assets.find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
+        auto const  material = assets.create(std::move(name), std::move(surface));
+        auto const* mesh = scene::entity_mesh(level, assets, entity);
+        auto const  slot = mesh->slots.front().identifier();
         scene::set_material_slot(level, entity, slot, material);
     }
 

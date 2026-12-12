@@ -1,4 +1,4 @@
-"""Create primitives, assign and edit materials, rename built-ins, and reopen through the Windows editor."""
+"""Create primitives, assign and edit materials, duplicate read-only built-ins, and reopen through the Windows editor."""
 
 import argparse
 import json
@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 
 
-DEFAULT_MATERIAL = "bd12e3b0-7345-561b-aac2-f6871ca274cf"
-SPHERE_MESH = "1131f99c-d0b9-5ef4-ac99-fbe404c9cf6c"
+DEFAULT_MATERIAL = "54414a53-454e-0001-8001-000000000001"
+SPHERE_MESH = "54414a53-454e-0001-8001-000000000104"
 MATERIAL_SLOT = "details.mesh_component.material.0"
 ROUGHNESS = "asset_inspector.material.roughness"
 ALPHA_BLEND = "asset_inspector.material.alpha_blend"
@@ -104,14 +104,27 @@ for index, shape in enumerate(shapes):
     assert "static_mesh" in entity["components"] and not entity.get("composition"), entity
 assert entities[child]["parent"] == first and entities[child]["position"] == [0, 0, 0], entities[child]
 records = asset_records()
-assert len(records) == len(shapes) + 1, records
-assert records[DEFAULT_MATERIAL][1]["kind"] == "material", records[DEFAULT_MATERIAL]
-for _, record in records.values():
-    if record["kind"] == "static_mesh":
-        assert record["payload"]["material_slots"][0]["material"] == DEFAULT_MATERIAL, record
+assert not records, records
+assert entities[sphere]["components"]["static_mesh"]["mesh"] == SPHERE_MESH
 print("PASS creation: six primitive types, automatic selection, child placement, undo/redo, shared material, and Save.", flush=True)
 
+execute("explicit-duplicates", [
+    perform("command.126"), perform("content.options"), perform("content.namespace"),
+    perform("content.asset_search", "set-value", "Sphere"),
+    f"click\tcontent.asset.{SPHERE_MESH}\tright", "assert-missing\tasset.rename", "assert-missing\tasset.delete",
+    perform("asset.duplicate"), "edit-activate\tmodal.asset_value\tWorkshop Sphere\tmodal.apply",
+    perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
+    "assert\tasset_inspector.engine\tlabel\tEngine Content · Read-only", f"assert-missing\t{ROUGHNESS}",
+    perform("asset_inspector.engine.duplicate"), "edit-activate\tmodal.asset_value\tProject Finish\tmodal.apply",
+    *menu_command(101)
+])
+records = asset_records()
+assert len(records) == 2 and DEFAULT_MATERIAL not in records and SPHERE_MESH not in records, records
+copy_material = next(record["id"] for _,record in records.values() if record["name"] == "Project Finish")
+copy_mesh = next(record["id"] for _,record in records.values() if record["name"] == "Workshop Sphere")
+assert records[copy_mesh][1]["payload"]["material_slots"][0]["material"] == DEFAULT_MATERIAL
 execute("edit-and-assign-materials", [
+    perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform(f"asset.choice.{copy_material}"),
     perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
     assert_value(ROUGHNESS, "0.5"),
     assert_value(ALPHA_BLEND, "Off"), f"assert\t{OPACITY}\tenabled\tfalse",
@@ -134,40 +147,44 @@ execute("edit-and-assign-materials", [
 ])
 records = asset_records()
 instance = next(record for _, record in records.values() if record["name"] == "Sphere finish")
-assert instance["kind"] == "material_instance" and instance["payload"]["parent"] == DEFAULT_MATERIAL, instance
+assert instance["kind"] == "material_instance" and instance["payload"]["parent"] == copy_material, instance
 assert math.isclose(instance["payload"]["overrides"]["roughness"], .18, abs_tol=1e-6), instance
-assert math.isclose(records[DEFAULT_MATERIAL][1]["payload"]["parameters"]["roughness"], .64, abs_tol=1e-6)
+assert math.isclose(records[copy_material][1]["payload"]["parameters"]["roughness"], .64, abs_tol=1e-6)
 authored = read(level)
 entities = {entity["id"]: entity for entity in authored["graph"]["entities"]}
 assert entities[sphere]["components"]["static_mesh"]["materials"]["surface"] == instance["id"], entities[sphere]
 assert all(not entities[first + index]["components"]["static_mesh"].get("materials")
            for index, shape in enumerate(shapes) if shape != "sphere"), entities
-print("PASS material authoring: edit the shared default, create and assign an instance, save each, and retain entity-only assignment.", flush=True)
+print("PASS material authoring: edit the explicit copy, create and assign an instance, save each, and retain entity-only assignment.", flush=True)
 
 capsule = authored["graph"]["next_entity_id"]
 second_sphere = capsule + 1
 execute("rename-and-reuse", [
-    perform("command.126"), perform("content.asset_search", "set-value", "Default Surface"),
-    f"click\tcontent.asset.{DEFAULT_MATERIAL}\tright", perform("asset.rename"),
+    perform("command.126"), perform("content.asset_search", "set-value", "Project Finish"),
+    f"click\tcontent.asset.{copy_material}\tright", perform("asset.rename"),
     "edit-activate\tmodal.asset_value\tWorkshop Surface\tmodal.apply",
     perform("content.asset_search", "set-value", "Sphere"),
-    f"click\tcontent.asset.{SPHERE_MESH}\tright", perform("asset.rename"),
+    f"click\tcontent.asset.{copy_mesh}\tright", perform("asset.rename"),
     "edit-activate\tmodal.asset_value\tRound Form\tmodal.apply",
     *add_primitive("capsule"), assert_value("details.field.0", "Capsule"),
-    f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tDefault Surface",
     *add_primitive("sphere"), assert_value("details.field.0", "Sphere"),
+    "assert\tdetails.mesh_component.open\tlabel\tSphere",
+    f"assert\t{MATERIAL_SLOT}\tlabel\tDefault Surface",
+    perform("details.mesh_component.change"),perform(f"asset.choice.{copy_mesh}"),
+    perform(MATERIAL_SLOT), perform(f"asset.choice.{copy_material}"),
     "assert\tdetails.mesh_component.open\tlabel\tRound Form",
     f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
     *menu_command(101),
-    "snapshot\tRenamed built-ins reused by new entities",
+    "snapshot\tExplicitly selected project copies",
 ])
 records = asset_records()
-assert len(records) == len(shapes) + 3, records
-assert records[DEFAULT_MATERIAL][1]["name"] == "Workshop Surface", records[DEFAULT_MATERIAL]
-assert records[SPHERE_MESH][1]["name"] == "Round Form", records[SPHERE_MESH]
+assert len(records) == 3, records
+assert records[copy_material][1]["name"] == "Workshop Surface", records[copy_material]
+assert records[copy_mesh][1]["name"] == "Round Form", records[copy_mesh]
 entities = {entity["id"]: entity for entity in read(level)["graph"]["entities"]}
-assert entities[second_sphere]["components"]["static_mesh"]["mesh"] == SPHERE_MESH, entities[second_sphere]
-assert not entities[second_sphere]["components"]["static_mesh"].get("materials"), entities[second_sphere]
+assert entities[second_sphere]["components"]["static_mesh"]["mesh"] == copy_mesh, entities[second_sphere]
+assert entities[second_sphere]["components"]["static_mesh"]["materials"]["surface"] == copy_material, entities[second_sphere]
 assert entities[capsule]["name"] == "Capsule" and entities[capsule]["position"][1] >= 1, entities[capsule]
 print("PASS reuse: renaming shared material and geometry keeps their identities; new shapes and placements create no redundant defaults.", flush=True)
 

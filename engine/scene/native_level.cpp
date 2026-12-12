@@ -37,7 +37,7 @@ NativeLevelMetadata read_header(Json const& level) {
 
 } // namespace
 
-std::string encode_native_level(NativeLevel const& level) {
+std::string encode_native_level(NativeLevel const& level, std::filesystem::path const& project_root) {
     if (!level.id || level.revision == 0U) {
         throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");
     }
@@ -49,14 +49,14 @@ std::string encode_native_level(NativeLevel const& level) {
                         {"name", level.name},
                         {"revision", level.revision},
                         {"settings", native_graph_json::encode_scene_settings(level.document)},
-                        {"graph", native_graph_json::encode(level.document)}};
+                        {"graph", native_graph_json::encode(level.document, project_root)}};
     return value.dump(2) + '\n';
 }
 
-NativeLevel decode_native_level(std::string_view const source) {
+NativeLevel decode_native_level(std::string_view const source, std::filesystem::path const& project_root) {
     auto const    level = parse_json(source);
     auto          header = read_header(level);
-    LevelDocument document{native_graph_json::decode(level.at("graph"))};
+    LevelDocument document{native_graph_json::decode(level.at("graph"), project_root)};
     native_graph_json::decode_scene_settings(level.at("settings"), document);
     validate_active_components(document);
     validate_level_foliage(document);

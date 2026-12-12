@@ -85,6 +85,13 @@ struct RenderWorldSnapshot {
     std::shared_ptr<RenderCellSource const> cell_source{};
     std::vector<EntityId>                   excluded_cells{};
     std::size_t                             resident_terrain_bytes = 0;
+    EntityId                                camera_entity = 0;
+};
+
+struct CameraViewSelection {
+    // Unspecified uses the Scene runtime camera. Zero leaves the view to the host.
+    std::optional<EntityId> entity{};
+    CameraClipping          clipping{};
 };
 
 // Republish only when moving to a different resident set. The viewport and picking share this snapshot.
@@ -92,7 +99,7 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
 RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
-                                         SkyClock const* playback_clock = nullptr);
+                                         SkyClock const* playback_clock = nullptr, CameraViewSelection view = {});
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

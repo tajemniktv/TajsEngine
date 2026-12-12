@@ -17,9 +17,10 @@ enum class ComponentKind {
     Collider,
     Script,
     AnimationPlayer,
-    AnimationNode
+    AnimationNode,
+    Terrain
 };
-enum class ComponentFamily { StaticMesh, Light, Camera, Environment, Collider, Script, AnimationPlayer, AnimationNode };
+enum class ComponentFamily { StaticMesh, Light, Camera, Environment, Collider, Script, AnimationPlayer, AnimationNode, Terrain };
 
 struct ComponentDescriptor {
     ComponentKind    kind;
@@ -40,6 +41,7 @@ inline constexpr std::array component_descriptors{
     ComponentDescriptor{ComponentKind::Script, ComponentFamily::Script, "script", "Script Reference"},
     ComponentDescriptor{ComponentKind::AnimationPlayer, ComponentFamily::AnimationPlayer, "animation-player", "Animation Player"},
     ComponentDescriptor{ComponentKind::AnimationNode, ComponentFamily::AnimationNode, "animation-node", "Animation Node"},
+    ComponentDescriptor{ComponentKind::Terrain, ComponentFamily::Terrain, "terrain", "Terrain"},
 };
 
 constexpr ComponentDescriptor const& component_descriptor(ComponentKind kind) {
@@ -50,6 +52,9 @@ bool has_component(EntityComponents const& parts, ComponentFamily family);
 void attach_component(EntityComponents& parts, ComponentKind kind, assets::AssetId reference = {},
                       std::filesystem::path const& source = {});
 
+// Replace one attached component, preserving the entity and its Level roles.
+// A null snapshot restores defaults while retaining required resource bindings.
+void set_component_values(EntityWorld& graph, EntityId entity, std::string_view kind, EntityComponents const* snapshot);
 void edit_entity_component(EntityWorld& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, std::filesystem::path const& source = {});
 void edit_entity_component(LevelDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,

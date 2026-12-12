@@ -44,11 +44,9 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
     }
 }
 
-void EditorWindow::set_file_import_handler(std::function<void(std::vector<std::filesystem::path>)> handler) {
+void EditorWindow::set_file_import_handler(std::function<void(core::Point, std::vector<std::filesystem::path>)> handler) {
     window.set_file_drop_handler([this, handler = std::move(handler)](POINT point, std::vector<std::filesystem::path> paths) {
-        if (workspace.content_interactive(dip_point(point))) {
-            handler(std::move(paths));
-        }
+        handler(dip_point(point), std::move(paths));
     });
 }
 

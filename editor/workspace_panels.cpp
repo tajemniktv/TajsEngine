@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <format>
 #include <numeric>
 #include <type_traits>
@@ -64,8 +65,9 @@ std::optional<scene::LightKind> light_kind(scene::EntityRecord const& object) {
 }
 
 constexpr std::array category_names{L"Geometry",       L"Shadows",        L"Global illumination", L"Reflections", L"Ambient occlusion",
-                                    L"Path transport", L"Reconstruction", L"Presentation",        L"Display",     L"Implementation"};
-static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Implementation) + 1U);
+                                    L"Path transport", L"Reconstruction", L"Presentation",        L"Display",     L"Implementation",
+                                    L"Camera"};
+static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Camera) + 1U);
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
                                  L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y",     L"Scale Z"};
@@ -201,6 +203,7 @@ void Workspace::set_source_edit_name(std::wstring name) {
 void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uint8_t const> hidden) {
     auto& s = *state_;
     s.outliner.clear();
+    s.scene_cameras.clear();
     s.outliner.reserve(document.size());
     s.entity_parents.clear();
     s.entity_parents.reserve(document.size());
@@ -214,8 +217,11 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
     for (auto const& entry : scene_outliner(document)) {
         auto const object = document.record_at(entry.object);
         auto       title = object.name.empty() ? L"Entity " + std::to_wstring(object.id) : wide(object.name);
-        auto       glyph = State::Icon::Group;
-        if (object.components.static_mesh) {
+        if (object.components.camera) {
+            s.scene_cameras.emplace_back(object.id, title);
+        }
+        auto glyph = State::Icon::Group;
+        if (object.components.static_mesh || object.components.terrain) {
             glyph = State::Icon::Mesh;
         } else if (auto const kind = light_kind(object)) {
             glyph = *kind == scene::LightKind::Directional ? State::Icon::Sun
@@ -230,9 +236,6 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
             linked != s.composition_context.end() && linked->second.instance == object.id) {
             glyph = State::Icon::Link;
         }
-        auto const has_components = std::ranges::any_of(scene::component_descriptors, [&](auto const& descriptor) {
-            return scene::has_component(object.components, descriptor.family);
-        });
         bool const hidden_in_viewport = entry.object < hidden.size() && hidden[entry.object] != 0U;
         s.outliner.push_back({.entity = object.id,
                               .object = static_cast<int>(entry.object),
@@ -241,48 +244,64 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
                               .glyph = glyph,
                               .hidden = hidden_in_viewport,
                               .mesh = object.components.static_mesh ? object.components.static_mesh->mesh : assets::AssetId{},
-                              .expandable = has_components || parents.contains(object.id)});
-        for (auto const& descriptor : scene::component_descriptors) {
-            if (!scene::has_component(object.components, descriptor.family)) {
-                continue;
-            }
-            if (descriptor.family == scene::ComponentFamily::Light) {
-                auto const kind = object.components.light->kind;
-                if ((descriptor.kind == scene::ComponentKind::PointLight && kind != scene::LightKind::Point) ||
-                    (descriptor.kind == scene::ComponentKind::SpotLight && kind != scene::LightKind::Spot) ||
-                    (descriptor.kind == scene::ComponentKind::DirectionalLight && kind != scene::LightKind::Directional)) {
-                    continue;
-                }
-            }
-            auto const component_glyph = descriptor.family == scene::ComponentFamily::StaticMesh     ? State::Icon::Mesh
-                                         : descriptor.kind == scene::ComponentKind::DirectionalLight ? State::Icon::Sun
-                                         : descriptor.kind == scene::ComponentKind::SpotLight        ? State::Icon::Spot
-                                         : descriptor.kind == scene::ComponentKind::PointLight       ? State::Icon::Light
-                                         : descriptor.family == scene::ComponentFamily::Camera       ? State::Icon::Camera
-                                         : descriptor.family == scene::ComponentFamily::Environment  ? State::Icon::Globe
-                                                                                                     : State::Icon::List;
-            s.outliner.push_back({.entity = object.id,
-                                  .object = static_cast<int>(entry.object),
-                                  .depth = entry.depth + 1U,
-                                  .name = descriptor.family == scene::ComponentFamily::StaticMesh ? L"Static Mesh" : wide(descriptor.label),
-                                  .glyph = component_glyph,
-                                  .hidden = hidden_in_viewport,
-                                  .component = std::string(descriptor.key)});
-        }
+                              .expandable = parents.contains(object.id),
+                              .terrain = object.components.terrain.has_value()});
     }
     s.refresh_outliner();
+}
+
+void Workspace::State::build_camera_toolbar(Item& root, Box bounds) {
+    auto& toolbar = region(root, "viewport.camera", Role::Group, bounds, L"Viewport camera", ui::rgb(0x181829, .88F));
+    toolbar.block_input = true;
+    auto const  preview = level_view().preview_camera;
+    auto const  camera = std::ranges::find_if(scene_cameras, [preview](auto const& entry) { return entry.first == preview; });
+    auto const  name = camera == scene_cameras.end() ? L"Editor camera" : camera->second + L" — Preview";
+    bool const  compact = preview && bounds.width < 200.F;
+    float const exit_width = preview ? (compact ? 43.F : 86.F) : 0.F;
+    auto&       selector = button(
+        toolbar, "viewport.camera.select", {.x = 3.F, .y = 3.F, .width = bounds.width - exit_width - 6.F, .height = bounds.height - 6.F},
+        name, [this] {
+            auto const* widget = tree.find("viewport.camera.select");
+            if (!widget) {
+                return;
+            }
+            auto const            preview = level_view().preview_camera;
+            std::vector<MenuItem> items;
+            items.push_back({.id = "viewport.camera.editor", .label = L"Editor camera", .choose = [this] {
+                                 send_asset({.action = AssetAction::ViewFromCamera});
+                             }});
+            for (auto const& [entity, title] : scene_cameras) {
+                items.push_back({.id = "viewport.camera.entity." + std::to_string(entity),
+                                 .label = entity == preview ? L"✓ " + title : title,
+                                 .choose = [this, entity] { send_asset({.action = AssetAction::ViewFromCamera, .entity = entity}); }});
+            }
+            open_menu("menu.viewport.camera", widget->bounds, std::move(items), false, true);
+        });
+    style_button(selector, Icon::Camera, preview != 0, false, false, true);
+    tooltips[selector.id] = name;
+    if (preview) {
+        auto& exit = button(toolbar, "viewport.camera.exit",
+                            {.x = bounds.width - exit_width - 3.F, .y = 3.F, .width = exit_width, .height = bounds.height - 6.F},
+                            compact ? L"Exit" : L"Exit preview", [this] { send_asset({.action = AssetAction::ViewFromCamera}); });
+        tooltips[exit.id] = L"Exit camera preview";
+    }
 }
 
 void Workspace::State::build_outliner(Item& root, Box b) {
     auto&      dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
     bool const level = static_cast<bool>(active_document(scene::DocumentKind::Level));
-    auto&      heading =
-        label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F}, L"Outliner", text, true);
+    auto&      heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
+                               active_tab() && active_tab()->level_state ? active_tab()->title : L"Hierarchy", text, true);
     heading.on_paint = [](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::Hierarchy, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
     };
+    if (!active_tab() || !active_tab()->level_state) {
+        label(dock, "outliner.empty", {12.F, 46.F, b.width - 24.F, 26.F}, L"No hierarchy to display", muted);
+        label(dock, "outliner.hint", {12.F, 73.F, b.width - 24.F, 26.F}, L"Open a Scene to edit entities.", muted);
+        return;
+    }
     auto& more =
         button(dock, "outliner.more", {.x = b.width - 36.0F, .y = 6.0F, .width = 26.0F, .height = 26.0F}, L"Outliner actions", [this, b] {
             open_menu("menu.outliner.actions", {.x = b.right() - 36.0F, .y = b.y + 6.0F, .width = 26.0F, .height = 26.0F},
@@ -350,27 +369,22 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         caption(out, {.x = b.x + 24.0F, .y = b.y, .width = 51.0F, .height = b.height}, self.label);
     };
     auto const shown = visible_objects.size();
-    auto const entity_count = std::ranges::count_if(outliner, [](auto const& row) { return row.component.empty(); });
-    auto       count = std::format(L"{} entities", entity_count);
+    auto       count = std::format(L"{} entities", outliner.size());
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
-    constexpr float row_height = outliner_row_height;
-    Box const       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
-    auto const      count_rows = level_view().expand_objects ? shown : 0ULL;
-    auto const      row_id = [](OutlinerRow const& row) {
-        return row.component.empty() ? key("outliner.entity", row.entity) : key("outliner.component", row.entity) + "." + row.component;
-    };
-    std::vector<ui::CollectionItem>                  model_items;
+    constexpr float                 row_height = outliner_row_height;
+    Box const                       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
+    auto const                      count_rows = level_view().expand_objects ? shown : 0ULL;
+    auto const                      row_id = [](OutlinerRow const& row) { return key("outliner.entity", row.entity); };
+    std::vector<ui::CollectionItem> model_items;
     std::unordered_map<scene::EntityId, std::size_t> parents;
     model_items.reserve(count_rows);
     for (std::size_t index = 0; index < count_rows; ++index) {
         auto const& row = outliner[visible_objects[index]];
         auto const  ancestor = entity_parents.find(row.entity);
-        auto const  parent_id = !row.component.empty() ? row.entity : ancestor == entity_parents.end() ? 0 : ancestor->second;
+        auto const  parent_id = ancestor == entity_parents.end() ? 0 : ancestor->second;
         auto const  parent = parents.find(parent_id);
         model_items.push_back({row_id(row), row.name, parent == parents.end() ? std::nullopt : std::optional(parent->second)});
-        if (row.component.empty()) {
-            parents.emplace(row.entity, index);
-        }
+        parents.emplace(row.entity, index);
     }
     outliner_model.update(std::move(model_items), 1U, row_height, view.height, level_view().outliner_y);
     float const content = outliner_model.extent();
@@ -392,7 +406,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     list.semantics.selection.emplace();
     for (std::size_t index = 0; index < count_rows; ++index) {
         auto const& row = outliner[visible_objects[index]];
-        if (selection == row.object && level_view().selected_component == row.component) {
+        if (selection == row.object) {
             list.semantics.selection->selected.push_back(row_id(row));
             break;
         }
@@ -404,7 +418,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
             pending_focus = outliner_model.items()[index].id;
             graph_input_focus = GraphInputFocus::Outliner;
-            send({.action = Action::SelectObject, .index = row.object, .value = wide(row.component), .entity = row.entity});
+            send({.action = Action::SelectObject, .index = row.object, .entity = row.entity});
             request();
         },
         true);
@@ -414,7 +428,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         [this, id = list.id](std::size_t index) {
             auto const&   row = outliner[visible_objects[index]];
             ui::Semantics capabilities{};
-            capabilities.item = ui::ItemSemantics{id, selection == row.object && level_view().selected_component == row.component};
+            capabilities.item = ui::ItemSemantics{id, selection == row.object};
             auto actions = std::vector{ui::Action::Activate, ui::Action::Focus, ui::Action::Select, ui::Action::ScrollIntoView};
             if (row.expandable) {
                 capabilities.expansion =
@@ -441,7 +455,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 }
                 request();
             } else if (action == ui::Action::Select || action == ui::Action::Activate) {
-                send({.action = Action::SelectObject, .index = row.object, .value = wide(row.component), .entity = row.entity});
+                send({.action = Action::SelectObject, .index = row.object, .entity = row.entity});
             } else if (row.expandable && (action == ui::Action::Expand || action == ui::Action::Collapse)) {
                 if (action == ui::Action::Expand) {
                     level_view().collapsed_entities.erase(row.entity);
@@ -459,19 +473,16 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         float const y = static_cast<float>(i) * row_height - level_view().outliner_y;
         auto const  indent = static_cast<float>(std::min(row.depth, 9U)) * 12.0F;
         auto const  inset = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view.width - 115.0F));
-        auto const  select = [this, index = row.object, id = row.entity, component = row.component](Action action) {
+        auto const  select = [this, index = row.object, id = row.entity](Action action) {
             graph_input_focus = GraphInputFocus::Outliner;
-            send({.action = action, .index = index, .value = wide(component), .entity = id});
+            send({.action = action, .index = index, .entity = id});
         };
-        bool const component = !row.component.empty();
-        bool const current = selection == row.object && level_view().selected_component == row.component;
+        bool const current = selection == row.object;
         auto const widget_id = row_id(row);
         auto&      widget = button(
             list, widget_id, {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F}, row.name,
             [select] { select(Action::SelectObject); }, true, current, Role::TreeItem,
-            component    ? L"Component"
-            : row.hidden ? L"Hidden in viewport"
-                         : L"Visible in viewport");
+            row.hidden ? L"Hidden in viewport" : L"Visible in viewport");
         widget.tab_stop = false;
         ui::bind_selection_item(
             widget, list.id, current,
@@ -485,7 +496,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             if (!popup_menu.open() && !modal && event.type == InputType::KeyDown) {
                 auto const action = resolve_shortcut(event, ShortcutScope::Outliner, keybindings);
                 if (action == Action::DuplicateObject) {
-                    if (!event.repeat && row.component.empty() && structure_editable(row.entity)) {
+                    if (!event.repeat && structure_editable(row.entity)) {
                         select(Action::SelectObject);
                         select(Action::DuplicateObject);
                     }
@@ -497,17 +508,14 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     return InputReply::Handled;
                 }
                 if (action == Action::DeleteObject && !event.repeat) {
-                    if (!row.component.empty()) {
-                        select(Action::SelectObject);
-                        send_asset({.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
-                    } else if (structure_editable(row.entity)) {
+                    if (structure_editable(row.entity)) {
                         select(Action::SelectObject);
                         select(Action::DeleteObject);
                     }
                     return InputReply::Handled;
                 }
             }
-            if (row.component.empty() && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
                 select(Action::FrameSelection);
                 return InputReply::Handled;
             }
@@ -543,16 +551,6 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                          send_asset({.action = AssetAction::DetachComposition, .entity = context.instance});
                                      }});
                 }
-                if (!row.component.empty()) {
-                    items.push_back({.id = "outliner.context.remove_component",
-                                     .label = command_menu_label(Action::DeleteObject, keybindings, L"Remove component"),
-                                     .choose = [this, row] {
-                                         send_asset(
-                                             {.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
-                                     }});
-                    open_menu("menu.outliner", anchor, std::move(items));
-                    return;
-                }
                 if (row.object >= 0) {
                     bool const local_parent = structure_editable(row.entity);
                     items.push_back({.id = "outliner.context.add_child",
@@ -560,9 +558,6 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      .enabled = local_parent,
                                      .tooltip = local_parent ? L"" : L"Edit Source or Detach before adding children to inherited entities.",
                                      .children = entity_creation_items(row.entity)});
-                    items.push_back({.id = "outliner.context.add_component",
-                                     .label = L"Add component\u2026",
-                                     .children = component_creation_items(row.entity, key("outliner.entity", row.entity))});
                     items.push_back({.id = "outliner.context.duplicate",
                                      .label = command_menu_label(Action::DuplicateObject, keybindings),
                                      .choose =
@@ -622,9 +617,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             },
             L"Right-click or press Shift+F10 for entity actions.");
         auto const glyph = row.glyph;
-        widget.on_paint = [this, id = row.entity, current, glyph, component](Item const& self, DrawList& out) {
+        widget.on_paint = [this, id = row.entity, current, glyph](Item const& self, DrawList& out) {
             auto const b = self.bounds;
-            bool const target = !component && hierarchy_target == id;
+            bool const target = hierarchy_target == id;
             if (current || self.hovered || self.focused || target) {
                 surface(out, b, current || target ? selected : field, current || self.focused || target);
             }
@@ -632,9 +627,6 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             caption(out, {.x = b.x + 32.0F, .y = b.y, .width = b.width - 64.0F, .height = b.height}, self.label,
                     self.value == L"Hidden in viewport" ? muted : text);
         };
-        if (component) {
-            continue;
-        }
         if (row.expandable) {
             bool const expanded = !level_view().collapsed_entities.contains(row.entity);
             auto&      disclosure = button(
@@ -672,9 +664,6 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 return scene::EntityId{};
             }
             for (auto const& candidate : outliner) {
-                if (!candidate.component.empty()) {
-                    continue;
-                }
                 if (auto const* target = tree.find(key("outliner.entity", candidate.entity));
                     target && target->bounds.contains(point) && parent_allowed(source, candidate.entity)) {
                     return candidate.entity;
@@ -709,14 +698,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     constexpr float                        action_margin = 9.F;
     constexpr float                        action_gap = 6.F;
     constexpr float                        action_height = 25.F;
-    bool const                             component_selected = !level_view().selected_component.empty();
-    std::array<std::wstring, 3> const      action_names{L"Add", L"Parent", component_selected ? L"Remove" : L"Delete"};
+    std::array<std::wstring, 3> const      action_names{L"Add", L"Parent", L"Delete"};
     constexpr std::array                   actions{Action::AddMenu, Action::ChooseParent, Action::DeleteObject};
     constexpr std::array                   icons{Icon::Plus, Icon::Hierarchy, Icon::Delete};
-    std::array<bool, 3> const              enabled{true, selection >= 0 && !component_selected, selection >= 0};
+    std::array<bool, 3> const              enabled{true, selection >= 0, selection >= 0};
     std::array<std::wstring_view, 3> const hints{L"Add an entity", L"Set parent; keep the entity in place",
-                                                 component_selected ? L"Remove the selected component"
-                                                                    : L"Delete the entity; keep local children in place"};
+                                                 L"Delete the entity; keep local children in place"};
     std::array<float, 3>                   widths{};
     for (std::size_t i = 0; i < widths.size(); ++i) {
         widths[i] = std::max(40.F, TextLine(action_names[i], action_height).width() + 20.F);
@@ -743,16 +730,14 @@ void Workspace::reveal_selection() {
         return;
     }
     auto&      view = s.level_view();
-    auto const row = std::ranges::find_if(
-        s.outliner, [&](auto const& item) { return item.entity == s.object->id && item.component == view.selected_component; });
+    auto const row = std::ranges::find_if(s.outliner, [&](auto const& item) { return item.entity == s.object->id; });
     if (row == s.outliner.end()) {
         return;
     }
     auto const row_index = static_cast<std::size_t>(row - s.outliner.begin());
-    auto const target = row->component.empty() ? State::key("outliner.entity", row->entity)
-                                               : State::key("outliner.component", row->entity) + "." + row->component;
+    auto const target = State::key("outliner.entity", row->entity);
     view.expand_objects = true;
-    auto cursor = row->component.empty() ? s.entity_parents.at(row->entity) : row->entity;
+    auto cursor = s.entity_parents.at(row->entity);
     for (std::size_t remaining = s.entity_parents.size(); cursor && remaining != 0; --remaining) {
         view.collapsed_entities.erase(cursor);
         auto const parent = s.entity_parents.find(cursor);
@@ -797,27 +782,11 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
     auto const  selected = valid ? selection : no_selection;
     auto const  entity = object ? object->id : scene::EntityId{};
     auto&       view = s.level_view();
-    if (!view.selected_component.empty()) {
-        auto const descriptor = std::ranges::find(scene::component_descriptors, view.selected_component, &scene::ComponentDescriptor::key);
-        if (!object || descriptor == scene::component_descriptors.end() || !scene::has_component(object->components, descriptor->family)) {
-            view.selected_component.clear();
-        } else if (descriptor->family == scene::ComponentFamily::Light) {
-            auto const kind = descriptor->kind == scene::ComponentKind::PointLight  ? scene::LightKind::Point
-                              : descriptor->kind == scene::ComponentKind::SpotLight ? scene::LightKind::Spot
-                                                                                    : scene::LightKind::Directional;
-            if (object->components.light->kind != kind) {
-                view.selected_component.clear();
-            }
-        }
-    }
-    bool const component_changed = view.inspected_component != view.selected_component;
-    if (view.inspected_entity != entity || component_changed) {
+    if (view.inspected_entity != entity) {
         view.inspected_entity = entity;
-        view.inspected_component = view.selected_component;
-        view.focus_component = !view.selected_component.empty();
         view.details_y = 0.0F;
     }
-    if (s.selection != selected || component_changed || (object && (!s.object || object->id != s.object->id))) {
+    if (s.selection != selected || (object && (!s.object || object->id != s.object->id))) {
         s.commit_edit(true);
         s.tree.focus({});
         s.tree.cancel();
@@ -869,14 +838,41 @@ void Workspace::update_drag(scene::EntityRecord const& object, bool const dirty)
 }
 
 void Workspace::State::build_details(Item& root, Box b) {
+    auto const* tab = active_tab();
+    if (tab && tab->asset_state && !tab->level_state) {
+        build_asset_inspector(root, b, *tab);
+        return;
+    }
     auto& dock = region(root, "dock.details", Role::Panel, b, L"Details");
-    auto& heading =
-        label(dock, "details.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 22.0F, .height = 29.0F}, L"Details", text, true);
+    auto& heading = label(dock, "details.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 22.0F, .height = 29.0F},
+                          tab && tab->level_state ? L"Entity" : L"Asset", text, true);
     heading.on_paint = [](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
     };
+    if (!tab || !tab->level_state) {
+        auto const  selected = content.single_selection();
+        auto const* key = selected ? std::get_if<scene::DocumentKey>(&*selected) : nullptr;
+        auto const* record = key ? native_assets().find(key->id) : nullptr;
+        auto const  level = std::ranges::find_if(content.levels(), [&](auto const& entry) {
+            return key && key->kind == scene::DocumentKind::Level && entry.metadata.id == key->id;
+        });
+        if (record || level != content.levels().end()) {
+            label(dock, "details.asset.name", {12.F, 46.F, b.width - 24.F, 26.F}, wide(record ? record->name : level->metadata.name), text,
+                  true);
+            label(dock, "details.asset.type", {12.F, 73.F, b.width - 24.F, 26.F},
+                  !record                  ? L"Level"
+                  : record->scene_document ? L"Scene"
+                                           : wide(assets::asset_kind_name(record->kind())),
+                  muted);
+            button(dock, "details.asset.open", {12.F, 110.F, b.width - 24.F, 28.F}, L"Open document",
+                   [this, doc = *key] { open_document(doc.kind, doc.id); });
+        } else {
+            label(dock, "details.empty", {12.F, 46.F, b.width - 24.F, 26.F}, L"Select an asset in Content.", muted);
+        }
+        return;
+    }
     float properties_y = 42.F;
     if (!source_edit_name.empty()) {
         label(dock, "details.source_edit", {.x = 10.F, .y = properties_y, .width = b.width - 22.F, .height = 23.F},
@@ -941,7 +937,6 @@ void Workspace::State::build_details(Item& root, Box b) {
             std::array const coordinates{position_fields.x, position_fields.y, position_fields.z};
             auto const       meters = coordinates[index - static_cast<unsigned>(Field::X)];
             value = format_display_distance(meters, distance_unit);
-            bounds = distance_field_bounds(list, widget_id, bounds);
             options.initial = meters * units_per_meter;
             options.minimum = -std::numeric_limits<float>::max() * units_per_meter;
             options.maximum = std::numeric_limits<float>::max() * units_per_meter;
@@ -980,13 +975,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             });
         list.add(std::move(item));
     };
-    if (level_view().selected_component.empty()) {
-        property_field(Field::Name, {1.0F, y, w - 2.0F, 25.0F});
-    } else {
-        auto const descriptor =
-            std::ranges::find(scene::component_descriptors, level_view().selected_component, &scene::ComponentDescriptor::key);
-        label(list, "details.component_selection", {1.F, y, w - 2.F, 25.F}, wide(object->name) + L" / " + wide(descriptor->label), muted);
-    }
+    property_field(Field::Name, {1.0F, y, w - 2.0F, 25.0F});
     y += identity;
     bool const authored_visible = !parts.visibility || parts.visibility->visible;
     auto&      visible = button(
@@ -1075,17 +1064,17 @@ void Workspace::State::build_details(Item& root, Box b) {
     };
     auto const section = [&](unsigned index, std::wstring title, std::string_view component = {}) {
         finish_section();
-        if (!component.empty() && level_view().focus_component && level_view().selected_component == component) {
+        if (!component.empty() && level_view().focus_component == component) {
             level_view().sections[index] = true;
             level_view().details_y = y;
-            level_view().focus_component = false;
+            level_view().focus_component.clear();
         }
         auto card = node("", Role::None, {.y = y, .width = w});
         card.on_paint = [](Item const& self, DrawList& out) { surface(out, self.bounds, header, true); };
         section_background = &list.add(std::move(card));
         auto& widget = button(
             list, key("details.disclosure", index),
-            {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 32.0F), .height = 25.0F}, title,
+            {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 58.0F), .height = 25.0F}, title,
             [this, index] {
                 level_view().sections[index] = !level_view().sections[index];
                 request();
@@ -1103,6 +1092,44 @@ void Workspace::State::build_details(Item& root, Box b) {
             request();
         });
         if (!component.empty()) {
+            auto const actions = "details.component." + std::string(component) + ".actions";
+            auto&      more =
+                button(list, actions, {w - 54.F, y + 2.F, 25.F, 25.F}, title + L" actions",
+                       [this, entity, type = std::string(component), actions] {
+                           auto const* anchor = tree.find(actions);
+                           if (!anchor || !object || object->id != entity) {
+                               return;
+                           }
+                           open_menu("menu.component", anchor->bounds,
+                                     {{.id = "component.copy",
+                                       .label = L"Copy component values",
+                                       .choose =
+                                           [this, type, entity] {
+                                               if (object && object->id == entity) {
+                                                   copied_component = type;
+                                                   copied_values = std::make_shared<scene::EntityComponents const>(object->components);
+                                               }
+                                           }},
+                                      {.id = "component.paste",
+                                       .label = L"Paste component values",
+                                       .choose =
+                                           [this, type, entity] {
+                                               send_asset({.action = AssetAction::SetComponentValues,
+                                                           .property = type,
+                                                           .entity = entity,
+                                                           .component_values = copied_values});
+                                           },
+                                       .enabled = copied_values && copied_component == type},
+                                      {.id = "component.reset",
+                                       .label = L"Reset to defaults",
+                                       .choose =
+                                           [this, type, entity] {
+                                               send_asset({.action = AssetAction::SetComponentValues, .property = type, .entity = entity});
+                                           },
+                                       .enabled = type != "script"}});
+                       });
+            style_button(more, Icon::More, false, true, true);
+            tooltips[actions] = more.label;
             auto& remove = button(list, "details.component." + std::string(component) + ".remove",
                                   {.x = w - 28.0F, .y = y + 2.0F, .width = 25.0F, .height = 25.0F}, L"Remove " + title,
                                   [this, entity, type = std::string(component)] {
@@ -1122,11 +1149,9 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         y += row;
     };
-    if (section(0U, !level_view().selected_component.empty() ? L"Entity transform"
-                    : object->parent != 0ULL                 ? L"Local transform"
-                                                             : L"Transform")) {
+    if (section(0U, object->parent != 0ULL ? L"Local transform" : L"Transform")) {
         constexpr std::array axes{L"X", L"Y", L"Z"};
-        auto const           labels_width = std::min(77.F, .32F * w);
+        auto const           labels_width = std::min(90.F, .34F * w);
         auto const           column = (w - labels_width - 3.0F) / 3.0F;
         for (unsigned i = 0U; i < axes.size(); ++i) {
             label(list, key("transform.axis", i),
@@ -1144,7 +1169,8 @@ void Workspace::State::build_details(Item& root, Box b) {
             }
             y += row;
         };
-        transform_row(L"Position", {Field::X, Field::Y, Field::Z});
+        transform_row(L"Position (" + wide(distance_unit_names[static_cast<std::size_t>(distance_unit)]) + L")",
+                      {Field::X, Field::Y, Field::Z});
         transform_row(L"Rotation (°)", {Field::RotationX, Field::RotationY, Field::RotationZ});
         transform_row(L"Scale", {Field::ScaleX, Field::ScaleY, Field::ScaleZ});
     }
@@ -1167,6 +1193,33 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         y += row;
     };
+    using Choices = std::vector<std::pair<std::string, std::wstring>>;
+    auto const choice_field = [&](std::string property, std::wstring title, std::string selected_key, Choices choices) {
+        auto const id = "details." + property;
+        auto const selected = std::ranges::find(choices, selected_key, &Choices::value_type::first);
+        label(list, id + ".label", {.x = 4.F, .y = y, .width = w * .38F, .height = 24.F}, std::move(title));
+        auto& control = button(list, id, {.x = w * .4F, .y = y, .width = w * .58F, .height = 24.F}, selected->second,
+                               [this, entity, id, property, selected_key = std::move(selected_key), choices = std::move(choices)] {
+                                   auto const* widget = tree.find(id);
+                                   if (!widget) {
+                                       return;
+                                   }
+                                   std::vector<MenuItem> items;
+                                   for (auto const& [key, title] : choices) {
+                                       items.push_back({.id = id + ".choice." + key,
+                                                        .label = key == selected_key ? L"✓ " + title : title,
+                                                        .choose = [this, entity, property, key] {
+                                                            send_asset({.action = AssetAction::SetEntityProperty,
+                                                                        .property = property,
+                                                                        .value = wide(key),
+                                                                        .entity = entity});
+                                                        }});
+                                   }
+                                   open_menu("menu." + id, widget->bounds, std::move(items));
+                               });
+        style_button(control, Icon::None, false, false, false, true);
+        y += row;
+    };
     auto const activation = [&](std::string kind, std::wstring active_text, std::wstring action_text, bool active) {
         auto const id = "details.component." + kind + ".active";
         if (active) {
@@ -1178,7 +1231,12 @@ void Workspace::State::build_details(Item& root, Box b) {
             });
         }
     };
-    if (mesh && section(1U, L"Static Mesh Component", "static-mesh")) {
+    auto const* geometry_record = mesh ? native_assets().find(object->components.static_mesh->mesh) : nullptr;
+    bool const  terrain = object->components.terrain || (geometry_record && geometry_record->get<assets::StaticMeshAsset>() &&
+                                                         geometry_record->get<assets::StaticMeshAsset>()->terrain);
+    if (terrain && section(1U, L"Terrain", object->components.terrain ? "terrain" : "static-mesh")) {
+        y += build_mesh_slots(list, {.x = 1.0F, .y = y, .width = w - 2.0F}, *object);
+    } else if (!terrain && mesh && section(1U, L"Static Mesh Component", "static-mesh")) {
         component_button("details.mesh_component.change", L"Assign mesh…", [this, entity] {
             open_asset_choices(
                 "menu.details.assign_mesh", "details.mesh_component.change",
@@ -1219,18 +1277,37 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
     }
     if (parts.camera && section(3U, L"Camera", "camera")) {
-        bool const orthographic = parts.camera->projection_kind == scene::CameraProjection::Orthographic;
-        setting_field("camera.projection", L"Projection", orthographic ? L"orthographic" : L"perspective");
+        auto const& optics = *parts.camera;
+        bool const  orthographic = optics.projection_kind == scene::CameraProjection::Orthographic;
+        if (level) {
+            component_button("details.camera.view", L"Look through camera",
+                             [this, entity] { send_asset({.action = AssetAction::ViewFromCamera, .entity = entity}); });
+            component_button(
+                "details.camera.align", L"Align camera to viewport",
+                [this, entity] { send_asset({.action = AssetAction::AlignCameraToView, .entity = entity}); },
+                level_view().preview_camera == 0U);
+        }
+        choice_field("camera.projection", L"Projection", orthographic ? "orthographic" : "perspective",
+                     {{"perspective", L"Perspective"}, {"orthographic", L"Orthographic"}});
         if (orthographic) {
             setting_field("camera.width", L"Width", parts.camera->orthographic_width_m);
             setting_field("camera.height", L"Height", parts.camera->orthographic_height_m);
         } else {
             setting_field("camera.fov", L"Vertical FOV (°)", number(parts.camera->vertical_fov_degrees));
+            setting_field("camera.focal_length", L"Focal length (mm)",
+                          number(12.F / std::tan(DirectX::XMConvertToRadians(optics.vertical_fov_degrees * .5F))));
+            setting_field("camera.aperture", L"Aperture (f-number)", number(optics.aperture_f_number));
             setting_field("camera.aspect", L"Aspect · 0 = viewport", number(parts.camera->aspect_ratio));
         }
-        setting_field("camera.near", L"Near clip", parts.camera->near_distance_m);
-        setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity", parts.camera->far_distance_m);
-        auto const&          optics = *parts.camera;
+        choice_field("camera.clipping", L"Clipping", optics.inherit_clipping ? "project" : "custom",
+                     {{"project", L"Project defaults"}, {"custom", L"Custom"}});
+        if (!optics.inherit_clipping) {
+            setting_field("camera.near", L"Near clip", optics.near_distance_m);
+            setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity", optics.far_distance_m);
+        }
+        if (level) {
+            activation("camera", L"Runtime camera", L"Use as runtime camera", active_camera_entity == entity);
+        }
         std::array const     absorption{optics.medium_absorption.x, optics.medium_absorption.y, optics.medium_absorption.z};
         std::array const     scattering{optics.medium_scattering.x, optics.medium_scattering.y, optics.medium_scattering.z};
         constexpr std::array channels{L"R", L"G", L"B"};
@@ -1241,111 +1318,148 @@ void Workspace::State::build_details(Item& root, Box b) {
                           std::wstring(L"Medium scattering ") + channels[channel] + L" (m⁻¹)", number(scattering[channel]));
         }
         setting_field("camera.medium_anisotropy", L"Medium anisotropy", number(optics.medium_anisotropy));
-        if (level) {
-            activation("camera", L"Active Level camera", L"Set as Level camera", active_camera_entity == entity);
-            component_button("details.camera.view", L"Look through camera",
-                             [this, entity] { send_asset({.action = AssetAction::ViewFromCamera, .entity = entity}); });
-            component_button("details.camera.align", L"Align camera to viewport",
-                             [this, entity] { send_asset({.action = AssetAction::AlignCameraToView, .entity = entity}); });
-        }
     }
     if (parts.environment && section(4U, L"Environment", "environment")) {
-        auto const  map = parts.environment->texture;
-        auto const* asset = native_assets().find(map);
-        auto const  edit = [entity](assets::AssetId id) {
-            return AssetEvent{.action = AssetAction::SetEnvironment, .asset = id, .entity = entity};
-        };
-        auto const assign = [this, edit](assets::AssetId id) { send_asset(edit(id)); };
-        asset_drop_targets.push_back({"details.environment.texture", L"Preview environment",
-                                      [](assets::AssetKind kind) { return kind == assets::AssetKind::EnvironmentTexture; }, edit});
-        component_button("details.environment.texture", asset ? wide(asset->name) : L"Choose environment texture…", [this, assign] {
-            open_asset_choices(
-                "menu.details.environment", "details.environment.texture",
-                [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::EnvironmentTexture; }, assign,
-                {{.id = "details.environment.clear", .label = L"Clear environment texture", .choose = [assign] { assign({}); }}});
-        });
-        setting_field("environment.strength", L"Intensity (cd/m²)", number(parts.environment->strength));
-        setting_field("environment.yaw", L"Yaw (°)", number(parts.environment->yaw_degrees));
-        setting_field("environment.pitch", L"Pitch (°)", number(parts.environment->pitch_degrees));
-        setting_field("environment.roll", L"Roll (°)", number(parts.environment->roll_degrees));
-        if (auto const* texture = asset ? asset->get<assets::EnvironmentTextureAsset>() : nullptr; texture && texture->sky) {
-            setting_field("environment.aerial_strength", L"Aerial perspective", number(parts.environment->aerial_strength));
+        auto const& environment = *parts.environment;
+        auto const  source = environment.sky_source();
+        auto const* asset = native_assets().find(environment.texture);
+        auto const* sky = scene::environment_sky(environment, native_assets());
+        bool const  shared_sky = source == scene::EnvironmentSource::Texture && sky;
+        choice_field("environment.source", L"Sky source", std::string(scene::environment_source_key(source)),
+                     {{"procedural_atmosphere", L"Procedural atmosphere"},
+                      {"texture", shared_sky ? L"Shared procedural sky" : L"HDRI environment"},
+                      {"solid_color", L"Solid color"},
+                      {"none", L"None"}});
+        if (level && active_environment_entity != entity) {
+            activation("environment", L"", active_environment_entity ? L"Replace Scene environment" : L"Use as Scene environment", false);
         }
-        setting_field("environment.fog_density", L"Fog density (1/m)", number(parts.environment->fog_density_per_m));
-        setting_field("environment.fog_base_height", L"Fog base height", parts.environment->fog_base_height_m);
-        setting_field("environment.fog_height_falloff", L"Fog falloff height", parts.environment->fog_height_falloff_m);
-        setting_field("environment.fog_range", L"Fog range", parts.environment->fog_range_m);
-        if (level) {
-            activation("environment", L"Active Level environment", L"Set as Level environment", active_environment_entity == entity);
-            auto const* texture = asset ? asset->get<assets::EnvironmentTextureAsset>() : nullptr;
-            auto const& clock = parts.environment->sky_clock;
-            if ((texture && texture->sky) || clock) {
-                auto const edit_clock = [this, entity](std::string key, std::wstring value) {
-                    send_asset({.action = AssetAction::SetEntityProperty,
-                                .property = "environment.clock." + std::move(key),
-                                .value = std::move(value),
-                                .entity = entity});
-                };
-                auto& toggle = button(
-                    list, "details.environment.clock.enabled", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F}, L"Sky clock",
-                    [edit_clock, enabled = clock.has_value()] { edit_clock("enabled", enabled ? L"false" : L"true"); }, true, false,
-                    Role::Toggle, clock ? L"On" : L"Off");
-                style_button(toggle, Icon::None, false, false, true);
+        if (source == scene::EnvironmentSource::Texture) {
+            auto const edit = [entity](assets::AssetId id) {
+                return AssetEvent{.action = AssetAction::SetEnvironment, .asset = id, .entity = entity};
+            };
+            auto const assign = [this, edit](assets::AssetId id) { send_asset(edit(id)); };
+            asset_drop_targets.push_back({"details.environment.texture", L"Preview environment",
+                                          [](assets::AssetKind kind) { return kind == assets::AssetKind::EnvironmentTexture; }, edit});
+            component_button("details.environment.texture", asset ? wide(asset->name) : L"Choose environment texture…", [this, assign] {
+                open_asset_choices(
+                    "menu.details.environment", "details.environment.texture",
+                    [](assets::AssetRecord const& record) { return record.kind() == assets::AssetKind::EnvironmentTexture; }, assign,
+                    {{.id = "details.environment.clear", .label = L"Clear environment texture", .choose = [assign] { assign({}); }}});
+            });
+            setting_field("environment.yaw", L"Yaw (°)", number(environment.yaw_degrees));
+            setting_field("environment.pitch", L"Pitch (°)", number(environment.pitch_degrees));
+            setting_field("environment.roll", L"Roll (°)", number(environment.roll_degrees));
+        }
+        if (source == scene::EnvironmentSource::SolidColor) {
+            setting_field("environment.color.r", L"Red", number(environment.solid_color[0]));
+            setting_field("environment.color.g", L"Green", number(environment.solid_color[1]));
+            setting_field("environment.color.b", L"Blue", number(environment.solid_color[2]));
+        }
+        if (sky) {
+            auto const& clock = environment.sky_clock;
+            auto const  edit_clock = [this, entity](std::string key, std::wstring value) {
+                send_asset({.action = AssetAction::SetEntityProperty,
+                            .property = "environment.clock." + std::move(key),
+                            .value = std::move(value),
+                            .entity = entity});
+            };
+            auto& toggle = button(
+                list, "details.environment.clock.enabled", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F}, L"Sky clock",
+                [edit_clock, enabled = clock.has_value()] { edit_clock("enabled", enabled ? L"false" : L"true"); }, true, false,
+                Role::Toggle, clock ? L"On" : L"Off");
+            style_button(toggle, Icon::None, false, false, true);
+            y += row;
+            if (clock) {
+                bool const live = level && active_environment_entity == entity;
+                auto const date = clock->date;
+                setting_field("environment.clock.date", clock->playing ? L"Start date" : L"Date",
+                              std::format(L"{:04}-{:02}-{:02}", date / 10000U, date / 100U % 100U, date % 100U));
+                auto const hour_title = clock->playing ? L"Start hour (local)" : L"Time of day (hours)";
+                label(list, "details.environment.clock.hours.label", {.x = 4.F, .y = y, .width = w * .55F, .height = 24.F}, hour_title);
+                auto       hour = node("details.environment.clock.hours", Role::TextField,
+                                       {.x = w * .57F, .y = y, .width = w * .41F, .height = 24.F}, hour_title);
+                auto const view = active_tab() ? active_tab()->view : ViewId{};
+                controls.bind_numeric(
+                    hour, number(clock->hours), {.minimum = 0, .maximum = std::nextafter(24.F, 0.F), .step = .1},
+                    [edit_clock](std::wstring value) { edit_clock("hours", std::move(value)); },
+                    [this, entity, view, live](std::optional<std::wstring> value) {
+                        if (property_preview && live) {
+                            property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
+                                                                              .property = "environment.clock.hours",
+                                                                              .value = std::move(value),
+                                                                              .entity = entity,
+                                                                              .view = view})
+                                                   : std::nullopt);
+                        }
+                    });
+                list.add(std::move(hour));
                 y += row;
-                if (clock) {
-                    bool const live = active_environment_entity == entity && texture && texture->sky;
-                    auto const date = clock->date;
-                    setting_field("environment.clock.date", clock->playing ? L"Start date" : L"Date",
-                                  std::format(L"{:04}-{:02}-{:02}", date / 10000U, date / 100U % 100U, date % 100U));
-                    auto const hour_title = clock->playing ? L"Start hour (local)" : L"Hour (local)";
-                    label(list, "details.environment.clock.hours.label", {.x = 4.F, .y = y, .width = w * .55F, .height = 24.F}, hour_title);
-                    auto       hour = node("details.environment.clock.hours", Role::TextField,
-                                           {.x = w * .57F, .y = y, .width = w * .41F, .height = 24.F}, hour_title);
-                    auto const view = active_tab() ? active_tab()->view : ViewId{};
-                    controls.bind_numeric(
-                        hour, number(clock->hours), {.minimum = 0, .maximum = std::nextafter(24.F, 0.F), .step = .1},
-                        [edit_clock](std::wstring value) { edit_clock("hours", std::move(value)); },
-                        [this, entity, view, live](std::optional<std::wstring> value) {
-                            if (property_preview && live) {
-                                property_preview(value ? std::optional(AssetEvent{.action = AssetAction::SetEntityProperty,
-                                                                                  .property = "environment.clock.hours",
-                                                                                  .value = std::move(value),
-                                                                                  .entity = entity,
-                                                                                  .view = view})
-                                                       : std::nullopt);
-                            }
-                        });
-                    list.add(std::move(hour));
+                float const step_width = (w - 12.F) * .5F;
+                button(
+                    list, "details.environment.clock.previous", {.x = 4.F, .y = y, .width = step_width, .height = 24.F}, L"−5 min",
+                    [edit_clock] { edit_clock("step_minutes", L"-5"); }, !clock->playing);
+                button(
+                    list, "details.environment.clock.next", {.x = step_width + 8.F, .y = y, .width = step_width, .height = 24.F}, L"+5 min",
+                    [edit_clock] { edit_clock("step_minutes", L"5"); }, !clock->playing);
+                y += row;
+                bool const finished = live && clock->playing && level_view().sky_clock_finished;
+                if (finished) {
+                    label(list, "details.environment.clock.finished", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F},
+                          L"Playback stopped at the end of 2100", muted);
                     y += row;
-                    float const step_width = (w - 12.F) * .5F;
-                    button(
-                        list, "details.environment.clock.previous", {.x = 4.F, .y = y, .width = step_width, .height = 24.F}, L"−5 min",
-                        [edit_clock] { edit_clock("step_minutes", L"-5"); }, !clock->playing);
-                    button(
-                        list, "details.environment.clock.next", {.x = step_width + 8.F, .y = y, .width = step_width, .height = 24.F},
-                        L"+5 min", [edit_clock] { edit_clock("step_minutes", L"5"); }, !clock->playing);
-                    y += row;
-                    bool const finished = live && clock->playing && level_view().sky_clock_finished;
-                    if (finished) {
-                        label(list, "details.environment.clock.finished", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F},
-                              L"Playback stopped at the end of 2100", muted);
-                        y += row;
-                    }
-                    component_button(
-                        "details.environment.clock.playing",
-                        finished         ? L"Use final clock time"
-                        : clock->playing ? L"Pause sky clock"
-                                         : L"Play sky clock",
-                        [edit_clock, playing = clock->playing] { edit_clock("playing", playing ? L"false" : L"true"); },
-                        live || clock->playing);
-                    setting_field("environment.clock.minutes_per_second", L"Minutes per second", number(clock->minutes_per_second));
-                    setting_field("environment.clock.latitude", L"Latitude (°)", number(clock->latitude_degrees));
-                    setting_field("environment.clock.longitude", L"Longitude (° E)", number(clock->longitude_degrees));
-                    setting_field("environment.clock.utc_offset", L"UTC offset (h)", number(clock->utc_offset_hours));
-                    setting_field("environment.clock.sun_lux", L"Sun intensity (lx)", number(clock->sun_lux));
-                    setting_field("environment.clock.moon_lux", L"Full moon intensity (lx)", number(clock->moon_lux));
                 }
+                component_button(
+                    "details.environment.clock.playing",
+                    finished         ? L"Use final clock time"
+                    : clock->playing ? L"Pause sky clock"
+                                     : L"Play sky clock",
+                    [edit_clock, playing = clock->playing] { edit_clock("playing", playing ? L"false" : L"true"); },
+                    live || clock->playing);
+                setting_field("environment.clock.minutes_per_second", L"Minutes per second", number(clock->minutes_per_second));
+                setting_field("environment.clock.latitude", L"Latitude (°)", number(clock->latitude_degrees));
+                setting_field("environment.clock.longitude", L"Longitude (° E)", number(clock->longitude_degrees));
+                setting_field("environment.clock.utc_offset", L"UTC offset (h)", number(clock->utc_offset_hours));
+                setting_field("environment.clock.sun_lux", L"Sun intensity (lx)", number(clock->sun_lux));
+                setting_field("environment.clock.moon_lux", L"Full moon intensity (lx)", number(clock->moon_lux));
             }
+        }
+        auto const environment_section = [&](unsigned index, std::string id, std::wstring title) {
+            bool const expanded = level_view().environment_sections.at(index);
+            auto&      disclosure = button(
+                list, "details.environment." + id, {4.F, y, w - 8.F, 24.F}, std::move(title),
+                [this, index] {
+                    auto& open = level_view().environment_sections.at(index);
+                    open = !open;
+                    request();
+                },
+                true, false, Role::Toggle, expanded ? L"Expanded" : L"Collapsed");
+            style_button(disclosure, expanded ? Icon::ChevronDown : Icon::ChevronRight, false, false, true);
+            y += row;
+            return expanded;
+        };
+        if (sky && environment_section(0U, "atmosphere", L"Atmosphere")) {
+            setting_field("environment.aerial_strength", L"Aerial perspective", number(environment.aerial_strength));
+            if (!shared_sky) {
+                setting_field("environment.sky.rayleigh_density", L"Rayleigh density", number(sky->rayleigh_density));
+                setting_field("environment.sky.mie_density", L"Mie density", number(sky->mie_density));
+                setting_field("environment.sky.mie_anisotropy", L"Mie anisotropy", number(sky->mie_anisotropy));
+                setting_field("environment.sky.ozone_density", L"Ozone density", number(sky->ozone_density));
+                setting_field("environment.sky.observer_altitude_m", L"Observer altitude", sky->observer_altitude_m);
+            }
+        }
+        if (sky && !shared_sky && environment_section(1U, "clouds", L"Clouds")) {
+            setting_field("environment.sky.cloud_coverage", L"Coverage", number(sky->cloud_coverage));
+            setting_field("environment.sky.cloud_height_m", L"Height", sky->cloud_height_m);
+            setting_field("environment.sky.cloud_drift_mps", L"Drift (m/s)", number(sky->cloud_drift_mps));
+        }
+        if (environment_section(2U, "fog", L"Fog")) {
+            setting_field("environment.fog_density", L"Density (1/m)", number(environment.fog_density_per_m));
+            setting_field("environment.fog_base_height", L"Base height", environment.fog_base_height_m);
+            setting_field("environment.fog_height_falloff", L"Falloff height", environment.fog_height_falloff_m);
+            setting_field("environment.fog_range", L"Range", environment.fog_range_m);
+        }
+        if (source != scene::EnvironmentSource::None) {
+            setting_field("environment.strength", L"Intensity (cd/m²)", number(environment.strength));
         }
     }
     if (parts.collider && section(5U, L"Collider", "collider")) {
@@ -1800,6 +1914,21 @@ void Workspace::show_color_picker(DirectX::XMFLOAT3 value, std::function<void(Di
     s.request();
 }
 
+void Workspace::show_import(ImportRequest request, std::function<void(ImportRequest const&)> validate,
+                            std::function<void(std::optional<ImportRequest>)> respond) {
+    auto& s = *state_;
+    auto& form = s.begin_modal();
+    form.title = request.relink ? L"Relink source" : request.existing ? L"Reimport assets" : L"Import assets";
+    form.accept_button = request.relink ? L"Relink" : request.existing ? L"Reimport" : L"Import";
+    form.alternate_button.clear();
+    form.import.emplace(std::move(request));
+    form.validate_import = std::move(validate);
+    form.respond_import = std::move(respond);
+    s.refresh_import_defaults();
+    s.pending_focus = form.import->source.empty() ? "import.source" : "modal.save";
+    s.request();
+}
+
 Workspace::State::Modal& Workspace::State::begin_modal(bool discard) {
     auto const* focus = tree.focused();
     modal_invoker = focus && !popup_menu.open() ? focus->id : pending_focus;
@@ -1819,8 +1948,19 @@ void Workspace::State::finish_modal(unsigned const choice) {
         return;
     }
     commit_edit(choice != 0U);
-    if (choice == 0U && !modal->error.empty()) {
-        return;
+    if (choice == 0U) {
+        if (modal->import) {
+            try {
+                modal->validate_import(*modal->import);
+                modal->error.clear();
+            } catch (std::exception const& error) {
+                modal->error = wide(error.what());
+                request();
+                return;
+            }
+        } else if (!modal->error.empty()) {
+            return;
+        }
     }
     tree.focus({});
     close_menu();
@@ -1828,7 +1968,9 @@ void Workspace::State::finish_modal(unsigned const choice) {
     auto finished = std::exchange(modal, std::nullopt);
     pending_focus = std::exchange(modal_invoker, {});
     request();
-    if (finished->respond) {
+    if (finished->respond_import) {
+        finished->respond_import(choice == 0U ? std::move(finished->import) : std::nullopt);
+    } else if (finished->respond) {
         finished->respond(choice);
     } else if (choice == 0U && finished->apply_color) {
         finished->apply_color(finished->color);
@@ -2243,6 +2385,144 @@ void Workspace::State::build_preferences(Item& root, Box bounds) {
            });
 }
 
+void Workspace::State::refresh_import_defaults() {
+    auto& form = *modal;
+    form.import_managed = false;
+    form.import_allow_missing_textures = false;
+    auto const& request = *form.import;
+    if (request.source.empty() && !request.existing) {
+        return;
+    }
+    assets::NativeImportOptions options;
+    options.existing = request.existing;
+    try {
+        form.import_managed = assets::native_import_reads_managed_source(native_assets(), request.source, options);
+        form.import_allow_missing_textures =
+            assets::native_import_model_options(native_assets(), request.source, options).allow_missing_textures;
+    } catch (std::filesystem::filesystem_error const&) {
+        // The confirmation validates paths and reports failures inside the dialog.
+    }
+}
+
+void Workspace::State::build_import_options(Item& dialog, float const w) {
+    auto const& form = *modal->import;
+    bool const  editing_source = !form.existing || form.relink;
+    bool const  editing_destination = project_open && !form.existing;
+    auto const  source_kind = assets::native_import_source_kind(form.source);
+    bool const  model = source_kind == assets::AssetKind::StaticMesh;
+    bool const  hdr = source_kind == assets::AssetKind::EnvironmentTexture;
+    auto        format = form.source.extension().wstring();
+    if (source_kind) {
+        format.erase(0U, 1U);
+        std::ranges::transform(format, format.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towupper(ch)); });
+        if (format == L"GLB" || format == L"GLTF") {
+            format = L"glTF (" + format + L")";
+        }
+    } else {
+        format = form.source.empty() ? L"Choose a source file" : L"Unsupported source format";
+    }
+    auto const source_changed = [this](std::filesystem::path path) {
+        modal->import->source = std::move(path);
+        if (!modal->import->existing) {
+            modal->import->kind.reset();
+        }
+        modal->error.clear();
+        refresh_import_defaults();
+        request();
+    };
+    auto const destination_changed = [this](std::filesystem::path path) {
+        modal->import->destination = std::move(path);
+        modal->error.clear();
+        request();
+    };
+    auto const browse = [this](auto const& picker, auto const& apply) {
+        try {
+            if (auto path = picker(); !path.empty()) {
+                apply(std::move(path));
+            }
+        } catch (std::exception const& error) {
+            modal->error = wide(error.what());
+            request();
+        }
+    };
+    float const field_x = 126.F;
+    float const field_width = w - field_x - 17.F;
+    auto const  field_label = [&](std::string id, float y, std::wstring name) {
+        label(dialog, std::move(id), {17.F, y, field_x - 23.F, 27.F}, std::move(name), muted);
+    };
+    field_label("import.source.label", 48.F, L"Source");
+    if (editing_source) {
+        edit_field(dialog, "import.source", {field_x, 48.F, field_width - 81.F, 27.F}, L"Source file", form.source.wstring(),
+                   source_changed);
+        button(dialog, "import.source.browse", {w - 92.F, 48.F, 75.F, 27.F}, L"Browse…",
+               [this, browse, source_changed] { browse([this] { return window.select_asset_source(); }, source_changed); });
+    } else {
+        label(dialog, "import.source", {field_x, 48.F, field_width, 27.F}, form.source.filename().wstring());
+        tooltips["import.source"] = form.source.wstring();
+    }
+    field_label("import.format.label", 80.F, L"Format");
+    label(dialog, "import.format", {field_x, 80.F, field_width, 27.F}, std::move(format));
+    field_label("import.destination.label", 112.F, L"Destination");
+    if (editing_destination) {
+        edit_field(dialog, "import.destination", {field_x, 112.F, field_width - 81.F, 27.F}, L"Content folder", form.destination.wstring(),
+                   destination_changed);
+        button(dialog, "import.destination.browse", {w - 92.F, 112.F, 75.F, 27.F}, L"Browse…", [this, browse, destination_changed] {
+            browse([this] { return window.select_folder(modal->import->destination); }, destination_changed);
+        });
+    } else {
+        label(dialog, "import.destination", {field_x, 112.F, field_width, 27.F},
+              form.existing ? L"Existing asset folders" : L"Unsaved project");
+    }
+
+    field_label("import.mode.label", 144.F, L"Source handling");
+    using enum assets::ImportSourceMode;
+    auto const  managed = form.mode ? *form.mode == Managed : modal->import_managed;
+    float const half = (field_width - 6.F) * .5F;
+    button(
+        dialog, "import.mode.reference", {field_x, 144.F, half, 27.F}, L"Reference original",
+        [this] {
+            modal->import->mode = Standalone;
+            request();
+        },
+        true, !managed, Role::Toggle, !managed ? L"On" : L"Off");
+    button(
+        dialog, "import.mode.managed", {field_x + half + 6.F, 144.F, half, 27.F}, L"Store project copy",
+        [this] {
+            modal->import->mode = Managed;
+            request();
+        },
+        project_open, managed, Role::Toggle, managed ? L"On" : L"Off");
+
+    if (model) {
+        bool const allow_missing = form.allow_missing_textures.value_or(modal->import_allow_missing_textures);
+        button(
+            dialog, "import.allow_missing_textures", {17.F, 185.F, w - 34.F, 27.F}, L"Allow missing textures",
+            [this, allow_missing] {
+                modal->import->allow_missing_textures = !allow_missing;
+                request();
+            },
+            true, allow_missing, Role::Toggle, allow_missing ? L"On" : L"Off");
+        if (form.placement) {
+            button(
+                dialog, "import.place", {17.F, 217.F, w - 34.F, 27.F}, L"Place linked instance in Level",
+                [this] {
+                    modal->import->place = !modal->import->place;
+                    request();
+                },
+                true, form.place, Role::Toggle, form.place ? L"On" : L"Off");
+        }
+    } else if (hdr && !form.existing) {
+        bool const environment = form.kind != assets::AssetKind::Texture2D;
+        button(
+            dialog, "import.as_environment", {17.F, 185.F, w - 34.F, 27.F}, L"Import as environment map",
+            [this, environment] {
+                modal->import->kind = environment ? assets::AssetKind::Texture2D : assets::AssetKind::EnvironmentTexture;
+                request();
+            },
+            true, environment, Role::Toggle, environment ? L"On" : L"Off");
+    }
+}
+
 void Workspace::State::build_modal(Item& root) {
     if (!modal) {
         return;
@@ -2253,13 +2533,15 @@ void Workspace::State::build_modal(Item& root) {
     auto const w = std::min(490.F, width - 24.0F);
     auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
-    auto const h = pick ? 208.F : prompt_height;
+    auto const h = modal->import ? 326.F : pick ? 208.F : prompt_height;
     auto&      dialog =
         ui::add_modal_dialog(root, "modal", {.width = width, .height = height},
                              {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title, editor_theme);
     label(dialog, "modal.title", {.x = 16.0F, .y = 10.0F, .width = w - 32.0F, .height = 28.0F}, modal->title, accent, true);
     float y = 48.0F;
-    if (pick) {
+    if (modal->import) {
+        build_import_options(dialog, w);
+    } else if (pick) {
         float const             column = (w - 32.0F) / 3.0F;
         std::array const        channels{&DirectX::XMFLOAT3::x, &DirectX::XMFLOAT3::y, &DirectX::XMFLOAT3::z};
         std::array const        names{L"Red", L"Green", L"Blue"};

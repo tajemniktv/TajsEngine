@@ -8,6 +8,11 @@ namespace tajs::scene {
 inline constexpr std::size_t default_world_cell_budget = 32U * 1024U * 1024U;
 
 std::size_t terrain_cell_bytes(assets::StaticMeshAsset const& mesh);
+assets::StaticMeshAsset const* entity_mesh(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId entity);
+std::shared_ptr<assets::StaticMeshAsset const> terrain_data(EntityWorld const& graph, assets::AssetDatabase const& database,
+                                                            EntityId entity);
+assets::AssetId save_terrain_asset(EntityWorld const& graph, assets::AssetDatabase& database, EntityId entity, std::string name,
+                                   std::filesystem::path folder = {});
 
 struct WorldCellSelection {
     std::unordered_set<EntityId> excluded{};
@@ -36,8 +41,8 @@ void set_terrain_anchor(EntityWorld& graph, assets::AssetDatabase const& databas
 
 EntityId add_terrain_region(EntityWorld& graph, assets::AssetDatabase& database, EntityId origin, int dx, int dz);
 // Update neighboring edge derivatives in the same transaction as removing the placement.
-void unlink_terrain_region(EntityWorld const& graph, assets::AssetDatabase& database, EntityId entity);
+void unlink_terrain_region(EntityWorld& graph, assets::AssetDatabase& database, EntityId entity);
 void move_terrain_region(EntityWorld& graph, assets::AssetDatabase& database, EntityId entity, int dx, int dz);
 bool same_terrain_grid(EntityWorld const& graph, EntityId a, EntityId b);
-AssetEditResult edit_terrain_regions(EntityWorld const& graph, assets::AssetDatabase& database, AssetEdit const& edit);
+AssetEditResult edit_terrain_regions(EntityWorld& graph, assets::AssetDatabase& database, AssetEdit const& edit);
 } // namespace tajs::scene

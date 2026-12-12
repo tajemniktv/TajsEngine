@@ -39,16 +39,18 @@ def main():
         assert any(line.startswith(b'{"op":"complete"') for line in result.stdout.splitlines()), trace
 
     execute("author", [
-        perform("viewport.navigation.settings"),
+        "assert-missing\tviewport.navigation.bake",
+        perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
         perform("modal.asset_value", "set-value", "-2 -1 -2  2 3 2  0.5 1.8 0.3 0.3 45"),
         perform("modal.apply"), perform("viewport.navigation.bake"),
         perform("command.663"), "wait\t200", perform("command.663"),
+        perform("viewport.mode"),perform("mode.select"),"assert-missing\tviewport.navigation.settings",
         perform("command.100"), perform("command.101.menu"),
     ])
     saved = json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"]
     assert saved["cell_m"] == 0.5 and saved["bounds"]["min"] == [-2, -1, -2], saved
     assert saved["bake"]["column_starts"] and "source_key" in saved["bake"], saved
-    execute("reopen", [perform("viewport.navigation.settings"),
+    execute("reopen", [perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
                        "assert\tmodal.asset_value\tvalue\t-2 -1 -2  2 3 2  0.5 1.8 0.3 0.3 45",
                        perform("modal.cancel"), perform("command.663"), "wait\t200", perform("command.663")])
     assert json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"] == saved

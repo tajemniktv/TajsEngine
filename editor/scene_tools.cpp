@@ -290,12 +290,21 @@ std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph,
     return result;
 }
 
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden) {
+ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
+                             scene::EntityId preview_camera) {
     ViewportScene result{.preview = {}, .hidden = hidden_graph_entities(authored, hidden)};
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
-    auto&       preview = result.preview.emplace(authored);
+    auto&                               preview = result.preview.emplace(authored);
+    std::unordered_set<scene::EntityId> camera_ancestors;
+    if (authored.has<scene::CameraComponent>(preview_camera)) {
+        for (auto entity = preview_camera; entity;) {
+            camera_ancestors.insert(entity);
+            auto const* parent = authored.try_get<scene::ParentComponent>(entity);
+            entity = parent ? parent->entity : 0U;
+        }
+    }
     auto const* environment = scene::authored_environment(authored);
     bool const  clock_binds_sun = environment && environment->sky_clock && !result.is_hidden(*authored.index(authored.active_environment));
     for (std::size_t remaining = authored.size(); remaining != 0; --remaining) {
@@ -309,6 +318,11 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
         }
         if (id == preview.active_environment) {
             preview.active_environment = 0;
+        }
+        if (camera_ancestors.contains(id)) {
+            // A hidden camera still needs its authored pose and complete parent transform.
+            preview.set<scene::VisibilityComponent>(id, {false});
+            continue;
         }
         if (id == preview.active_sun && clock_binds_sun) {
             // Retain the binding so a hidden authored sun does not become an unbound, generated light.

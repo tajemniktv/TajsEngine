@@ -58,11 +58,13 @@ struct SourceEditContext {
 
 struct LevelDocumentViewState {
     scene::EntityId                     selected_entity = 0;
-    std::string                         selected_component;
     scene::Camera                       camera{}, bookmark{};
+    scene::EntityId                     preview_camera = 0;
+    scene::CameraClipping               camera_clipping{};
     std::unordered_set<scene::EntityId> hidden;
     std::unordered_set<scene::EntityId> collapsed_entities;
     TransformTool                       transform_tool = TransformTool::Select;
+    bool                                navigation_tools = false;
     bool                                terrain_sculpt = false;
     bool                                terrain_sculpt_available = false;
     assets::TerrainBrush                terrain_brush{};
@@ -78,9 +80,9 @@ struct LevelDocumentViewState {
     bool                                expand_objects = true;
     OutlinerFilter                      outliner_filter = OutlinerFilter::All;
     std::array<bool, 9>                 sections{true, true, true, true, true, false, false, true, false};
+    std::array<bool, 3>                 environment_sections{};
     scene::EntityId                     inspected_entity = 0;
-    std::string                         inspected_component;
-    bool                                focus_component = false;
+    std::string                         focus_component;
     std::optional<SourceEditContext>    source_edit{};
 
     [[nodiscard]] renderer::Output render_output() const { return reference_override ? renderer::Output::PathReference : output; }

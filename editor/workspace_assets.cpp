@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "engine/assets/engine_content.h"
 
 #include "editor/scene_tools.h"
 #include "engine/platform/image.h"
@@ -24,13 +25,13 @@ using assets::AssetRecord;
 namespace {
 std::wstring_view kind_label(AssetKind kind) {
     constexpr std::array labels{L"Static mesh",         L"Material",    L"Material instance", L"Texture 2D",
-                                L"Environment texture", L"Composition", L"Animation set"};
+                                L"Environment texture", L"Composition", L"Animation set",     L"Terrain"};
     return labels.at(static_cast<unsigned>(kind));
 }
 
 bool material_kind(AssetKind kind) { return kind == AssetKind::Material || kind == AssetKind::MaterialInstance; }
 
-bool placeable_kind(AssetKind kind) { return kind == AssetKind::StaticMesh || kind == AssetKind::Composition; }
+bool placeable_kind(AssetKind kind) { return assets::has_mesh_geometry(kind) || kind == AssetKind::Composition; }
 
 std::array<float, 2> texture_pair(std::wstring_view const text) {
     auto const value = utf8(text);
@@ -272,8 +273,12 @@ assets::AssetDatabase const& Workspace::State::native_assets() const {
 void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> assets, AssetId selected, bool const reset_selection) {
     auto& s = *state_;
     if (reset_selection) {
+        s.content.show_engine_content(false);
         s.content.set_filter(ContentFilter::All);
         s.content.reset_selection();
+        s.recent_documents.clear();
+        s.copied_values.reset();
+        s.overview_scroll = 0.F;
         s.tree.cancel();
         s.tree.focus({});
         s.texture_metadata.clear();
@@ -290,17 +295,21 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
         static_cast<void>(s.thumbnail_assets.erase(entry.second));
         return true;
     });
-    for (auto const& record : database.records()) {
-        if (!s.asset_thumbnails.contains(record.id)) {
-            auto const token = s.next_asset_thumbnail++;
-            s.asset_thumbnails.emplace(record.id, token);
-            s.thumbnail_assets.emplace(token, record.id);
+    for (auto const catalog : {database.records(), assets::engine_content()}) {
+        for (auto const& record : catalog) {
+            if (!s.asset_thumbnails.contains(record.id)) {
+                auto const token = s.next_asset_thumbnail++;
+                s.asset_thumbnails.emplace(record.id, token);
+                s.thumbnail_assets.emplace(token, record.id);
+            }
         }
     }
-    if (selected && database.find(selected)) {
+    if (auto const* record = selected ? database.find(selected) : nullptr) {
+        s.content.show_engine_content(assets::reserved_engine_id(selected));
         // Selection in Content is not an editing session. Never replace the
         // visible document as a side effect of catalog publication.
-        s.content.select(ContentSelection{scene::DocumentKey{scene::DocumentKind::Asset, selected}}, {}, false, false);
+        auto const kind = record->scene_document ? scene::DocumentKind::Scene : scene::DocumentKind::Asset;
+        s.content.select(ContentSelection{scene::DocumentKey{kind, selected}}, {}, false, false);
     }
     s.request();
 }
@@ -362,20 +371,25 @@ void Workspace::State::ask_asset_text(std::wstring title, std::wstring initial, 
 void Workspace::State::open_asset_choices(std::string popup_id, std::string_view const anchor,
                                           std::function<bool(AssetRecord const&)> const& filter, std::function<void(AssetId)> const& choose,
                                           std::vector<MenuItem> extra) {
-    for (auto const& record : native_assets().records()) {
-        if (!filter(record)) {
-            continue;
+    for (auto const catalog : {native_assets().records(), assets::engine_content()}) {
+        for (auto const& record : catalog) {
+            if (!filter(record)) {
+                continue;
+            }
+            auto const id = record.id;
+            auto const kind = record.kind();
+            MenuItem   option{
+                .id = "asset.choice." + assets::asset_id_string(id), .label = wide(record.name), .choose = [choose, id] { choose(id); }};
+            if (assets::has_mesh_geometry(kind) || material_kind(kind)) {
+                option.thumbnail = [this, id, icon = assets::has_mesh_geometry(kind) ? Icon::Box : Icon::Material](DrawList& out, Box at) {
+                    paint_asset_preview(out, at, id, icon, 22.F);
+                };
+            }
+            if (assets::reserved_engine_id(id)) {
+                option.label += L" · Engine";
+            }
+            extra.push_back(std::move(option));
         }
-        auto const id = record.id;
-        auto const kind = record.kind();
-        MenuItem   option{
-            .id = "asset.choice." + assets::asset_id_string(id), .label = wide(record.name), .choose = [choose, id] { choose(id); }};
-        if (kind == AssetKind::StaticMesh || material_kind(kind)) {
-            option.thumbnail = [this, id, icon = kind == AssetKind::StaticMesh ? Icon::Box : Icon::Material](DrawList& out, Box at) {
-                paint_asset_preview(out, at, id, icon, 22.F);
-            };
-        }
-        extra.push_back(std::move(option));
     }
     if (extra.empty()) {
         extra.push_back({.id = "asset.choice.empty", .label = L"No compatible assets", .choose = {}, .enabled = false});
@@ -417,22 +431,33 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
                          .choose = [send_intent] { send_intent(AssetAction::SetEnvironment); },
                          .enabled = static_cast<bool>(active_document(scene::DocumentKind::Level))});
     }
+    auto const destination = content.folder();
     if (material_kind(kind)) {
-        items.push_back(
-            {.id = "asset.instance", .label = L"Create material instance", .choose = [this, id, name] {
-                 ask_asset_text(L"Create material instance", name + L" Instance", [this, id](std::wstring value) {
-                     send_asset(
-                         {.action = AssetAction::Create, .reference = id, .kind = AssetKind::MaterialInstance, .value = std::move(value)});
-                 });
-             }});
+        items.push_back({.id = "asset.instance", .label = L"Create material instance", .choose = [this, id, name, destination] {
+                             ask_asset_text(L"Create material instance", name + L" Instance", [this, id, destination](std::wstring value) {
+                                 send_asset({.action = AssetAction::Create,
+                                             .reference = id,
+                                             .kind = AssetKind::MaterialInstance,
+                                             .value = std::move(value),
+                                             .destination = destination});
+                             });
+                         }});
     }
     auto const prompt_value = [this, id](AssetAction action, std::wstring title, std::wstring initial) {
         ask_asset_text(std::move(title), std::move(initial),
                        [this, id, action](std::wstring value) { send_asset({.action = action, .asset = id, .value = std::move(value)}); });
     };
-    items.push_back({.id = "asset.duplicate", .label = L"Duplicate", .choose = [prompt_value, name] {
-                         prompt_value(AssetAction::Duplicate, L"Duplicate asset", name + L" Copy");
+    items.push_back({.id = "asset.duplicate", .label = L"Duplicate", .choose = [this, id, name, destination] {
+                         ask_asset_text(L"Duplicate asset", name + L" Copy", [this, id, destination](std::wstring value) {
+                             send_asset(
+                                 {.action = AssetAction::Duplicate, .asset = id, .value = std::move(value), .destination = destination});
+                         });
                      }});
+    if (assets::reserved_engine_id(id)) {
+        items.back().label = L"Duplicate into project…";
+        open_menu("menu.asset.actions", at, std::move(items));
+        return;
+    }
     items.push_back({.id = "asset.rename", .label = L"Rename", .choose = [prompt_value, name] {
                          prompt_value(AssetAction::Rename, L"Rename asset", name);
                      }});
@@ -469,70 +494,36 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
 void Workspace::State::open_content_create(Box anchor) {
     auto const destination = content.folder();
     auto const entity = object ? object->id : 0ULL;
-    auto const create = [this, entity](AssetKind kind, std::wstring name, std::string property = {}) {
+    auto const create = [this, entity, destination](AssetKind kind, std::wstring name, std::string property = {}) {
         auto const title = L"Create " + (property.empty() ? std::wstring(kind_label(kind)) : name);
-        ask_asset_text(title, std::move(name), [this, kind, entity, property = std::move(property)](std::wstring value) {
-            send_asset({.action = AssetAction::Create, .kind = kind, .property = property, .value = std::move(value), .entity = entity});
+        ask_asset_text(title, std::move(name), [this, kind, entity, destination, property = std::move(property)](std::wstring value) {
+            send_asset({.action = AssetAction::Create,
+                        .kind = kind,
+                        .property = property,
+                        .value = std::move(value),
+                        .entity = entity,
+                        .destination = destination});
         });
     };
     std::vector<MenuItem> items{
         {.id = "content.asset_new.material", .label = L"New material", .choose = [create] { create(AssetKind::Material, L"Material"); }},
-        {.id = "content.asset_new.terrain",
-         .label = L"New terrain",
-         .choose = [create] { create(AssetKind::StaticMesh, L"Terrain", "terrain"); }},
-        {.id = "content.asset_new.sky", .label = L"New sky", .choose = [create] { create(AssetKind::EnvironmentTexture, L"Sky", "sky"); }},
+        {.id = "content.asset_new.terrain", .label = L"New terrain", .choose = [create] { create(AssetKind::Terrain, L"Terrain"); }},
+        {.id = "content.asset_new.sky",
+         .label = L"New shared sky…",
+         .choose = [create] { create(AssetKind::EnvironmentTexture, L"Sky", "sky"); }},
         {.id = "content.asset_new.composition",
          .label = L"Save Selection as Scene",
          .choose = [create] { create(AssetKind::Composition, L"Scene"); },
          .enabled = entity != 0ULL},
         {.id = "content.import",
-         .label = L"Import asset",
-         .enabled = !assets_busy,
-         .children = {{.id = "content.asset_import.mesh",
-                       .label = L"Model (glTF / GLB / OBJ / FBX / Blend / PBRT)",
-                       .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); }},
-                      {.id = "content.asset_import.image",
-                       .label = L"Texture",
-                       .choose =
-                           [this, destination] {
-                               send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .destination = destination});
-                           }},
-                      {.id = "content.asset_import.hdr",
-                       .label = L"Environment map",
-                       .choose =
-                           [this, destination] {
-                               send_asset(
-                                   {.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .destination = destination});
-                           }}}},
-        {.id = "content.import_managed",
-         .label = L"Import with managed source",
-         .enabled = project_open && !assets_busy,
-         .children = {{.id = "content.asset_import.managed_mesh",
-                       .label = L"Model (glTF / GLB / OBJ / FBX / Blend / PBRT)",
-                       .choose =
-                           [this, destination] {
-                               send_asset({.action = AssetAction::Import, .managed_source = true, .destination = destination});
-                           }},
-                      {.id = "content.asset_import.managed_image",
-                       .label = L"Texture",
-                       .choose =
-                           [this, destination] {
-                               send_asset({.action = AssetAction::Import,
-                                           .kind = AssetKind::Texture2D,
-                                           .managed_source = true,
-                                           .destination = destination});
-                           }},
-                      {.id = "content.asset_import.managed_hdr",
-                       .label = L"Environment map",
-                       .choose =
-                           [this, destination] {
-                               send_asset({.action = AssetAction::Import,
-                                           .kind = AssetKind::EnvironmentTexture,
-                                           .managed_source = true,
-                                           .destination = destination});
-                           }}}},
+         .label = L"Import…",
+         .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); },
+         .enabled = !assets_busy},
     };
     if (content.mount_for(destination)) {
+        items.insert(items.begin(), {.id = "content.new_level", .label = L"New Level", .choose = [this, destination] {
+                                         send_asset({.action = AssetAction::CreateLevel, .destination = destination});
+                                     }});
         items.insert(items.begin(),
                      {.id = "content.new_folder", .label = L"New folder…", .choose = [this, destination] {
                           ask_asset_text(L"New folder", L"New Folder", [this, destination](std::wstring value) {
@@ -544,23 +535,19 @@ void Workspace::State::open_content_create(Box anchor) {
 }
 
 std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_items(scene::EntityId const entity, std::string anchor) {
-    std::unordered_set<scene::ComponentFamily> present;
-    for (auto const& row : outliner) {
-        if (row.entity != entity || row.component.empty()) {
-            continue;
-        }
-        auto const descriptor = std::ranges::find(scene::component_descriptors, row.component, &scene::ComponentDescriptor::key);
-        if (descriptor != scene::component_descriptors.end()) {
-            present.insert(descriptor->family);
-        }
+    if (!object || object->id != entity) {
+        return {};
     }
-    auto const            mesh_asset = [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; };
-    bool const            have_mesh = std::ranges::any_of(native_assets().records(), mesh_asset);
+    auto const mesh_asset = [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; };
+    bool const have_mesh =
+        std::ranges::any_of(assets::engine_content(), mesh_asset) || std::ranges::any_of(native_assets().records(), mesh_asset);
     std::vector<MenuItem> items;
     items.reserve(scene::component_descriptors.size());
     for (auto const& descriptor : scene::component_descriptors) {
         auto const family = descriptor.family;
-        bool const attached = present.contains(family);
+        bool const attached = scene::has_component(object->components, family);
+        bool const geometry_conflict = (family == scene::ComponentFamily::StaticMesh && object->components.terrain) ||
+                                       (family == scene::ComponentFamily::Terrain && object->components.static_mesh);
         bool const needs_mesh = family == scene::ComponentFamily::StaticMesh && !have_mesh;
         auto const send = [this, entity, key = descriptor.key](AssetId reference = {}, std::optional<std::wstring> value = std::nullopt) {
             send_asset({.action = AssetAction::AddComponent,
@@ -586,10 +573,11 @@ std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_ite
                                      send();
                                  }
                              },
-                         .enabled = !attached && !needs_mesh,
-                         .tooltip = attached     ? L"This entity already has this component family."
-                                    : needs_mesh ? L"Create or import a Static Mesh asset first."
-                                                 : L""});
+                         .enabled = !attached && !needs_mesh && !geometry_conflict,
+                         .tooltip = attached            ? L"This entity already has this component family."
+                                    : needs_mesh        ? L"Create or import a Static Mesh asset first."
+                                    : geometry_conflict ? L"Remove the existing geometry component first."
+                                                        : L""});
     }
     return items;
 }
@@ -606,24 +594,150 @@ void Workspace::State::build_add_component(Item& parent, Box area, scene::Entity
     style_button(add, Icon::Plus, false, false, true, true);
 }
 
-float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object) {
-    auto const& component = *selected_object.components.static_mesh;
-    auto const* record = native_assets().find(component.mesh);
-    if (!record) {
-        return 0.0F;
+float Workspace::State::build_terrain_properties(Item& list, float w, float y, assets::StaticMeshAsset const* mesh, AssetId id,
+                                                 scene::EntityId entity, std::wstring name) {
+    constexpr float   row = 28.F;
+    auto const&       terrain = *mesh->terrain;
+    std::string const base = entity ? "details.terrain" : "asset_inspector.terrain";
+    std::string const field_base = entity ? base : "asset_inspector.procedural";
+    auto const        procedural_parameter = [&](AssetAction action, std::string property, std::wstring title,
+                                                 std::variant<std::wstring, float> value) {
+        auto const key = field_base + "." + property;
+        label(list, key + ".label", {.x = 3.F, .y = y, .width = w * .5F - 6.F, .height = 25.F}, title);
+        Box const bounds{.x = w * .5F, .y = y, .width = w * .5F, .height = 25.F};
+        auto      commit = [this, id, entity, action, property = std::move(property)](std::wstring next) {
+            send_asset({.action = action, .asset = id, .property = property, .value = std::move(next), .entity = entity});
+        };
+        if (auto const* meters = std::get_if<float>(&value)) {
+            distance_field(list, key, bounds, std::move(title), *meters, std::move(commit));
+        } else {
+            edit_field(list, key, bounds, std::move(title), std::get<std::wstring>(std::move(value)), std::move(commit));
+        }
+        y += row;
+    };
+    auto const readout = [&](std::string const& key, std::wstring title, std::wstring value) {
+        label(list, key + ".label", {.x = 3.F, .y = y, .width = w * .5F, .height = 25.F}, std::move(title), muted);
+        label(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.F}, std::move(value));
+        y += row;
+    };
+    procedural_parameter(AssetAction::SetTerrainParameter, "columns", L"Samples X", std::to_wstring(terrain.columns));
+    procedural_parameter(AssetAction::SetTerrainParameter, "rows", L"Samples Z", std::to_wstring(terrain.rows));
+    procedural_parameter(AssetAction::SetTerrainParameter, "width_m", L"Width", terrain.width_m);
+    procedural_parameter(AssetAction::SetTerrainParameter, "depth_m", L"Depth", terrain.depth_m);
+    procedural_parameter(AssetAction::SetTerrainParameter, "height_scale_m", L"Height scale", terrain.height_scale_m);
+    procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size", terrain.uv_tile_m);
+    procedural_parameter(AssetAction::SetTerrainParameter, "chunk_cells", L"Chunk cells", std::to_wstring(terrain.chunk_cells));
+    tooltips[field_base + ".chunk_cells"] = L"Cells per chunk edge: a power of two from 8 to 1024.";
+    procedural_parameter(AssetAction::SetTerrainParameter, "lod_error_pixels", L"LOD error (px)", number(terrain.lod_error_pixels));
+    tooltips[field_base + ".lod_error_pixels"] =
+        L"Maximum projected height error. Zero keeps full detail. Collision, picking and Path Reference always use full detail.";
+    readout(base + ".chunks", L"Chunks", std::to_wstring(mesh->primitives.size()));
+    button(list, base + ".import", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Import heightmap…",
+           [this, id, entity] { send_asset({.action = AssetAction::ImportTerrainHeightmap, .asset = id, .entity = entity}); });
+    tooltips[base + ".import"] =
+        L"PNG/TIFF retain 16-bit samples; PFM/HDR/EXR/TIFF can retain floating-point heights. Image values are height data.";
+    y += row;
+    button(list, base + ".export", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Export heightmap…",
+           [this, id, entity] { send_asset({.action = AssetAction::ExportTerrainHeightmap, .asset = id, .entity = entity}); });
+    tooltips[base + ".export"] = L"Save the signed height samples as an OpenEXR image.";
+    y += row;
+    button(list, base + ".bake", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Bake static mesh…", [this, id, entity, name] {
+        ask_asset_text(L"Bake terrain to static mesh", name + L" Mesh", [this, id, entity](std::wstring next) {
+            send_asset({.action = AssetAction::BakeTerrainMesh, .asset = id, .value = std::move(next), .entity = entity});
+        });
+    });
+    tooltips[base + ".bake"] = L"Create a separate static mesh from the current terrain surface and cutouts.";
+    y += row;
+    for (unsigned layer = 0U; layer < 2U; ++layer) {
+        auto const  layer_material = layer == 0U ? (mesh->paint ? mesh->paint->material : AssetId{})
+                                                 : (mesh->paint_layers.empty() ? AssetId{} : mesh->paint_layers.front().material);
+        auto const* layer_record = native_assets().find(layer_material);
+        auto const  key = base + ".paint_material." + std::to_string(layer);
+        auto const  property = std::to_string(layer);
+        auto&       paint =
+            button(list, key, {.x = 0.F, .y = y, .width = w, .height = 25.F},
+                   layer_record ? L"Layer " + std::to_wstring(layer + 1U) + L" · " + wide(layer_record->name)
+                                : L"Choose layer " + std::to_wstring(layer + 1U) + L"…",
+                   [this, id, entity, key, property, layer_material] {
+                       auto const choose = [this, id, entity, property](AssetId material) {
+                           send_asset({.action = AssetAction::SetTerrainPaintMaterial,
+                                       .asset = id,
+                                       .reference = material,
+                                       .property = property,
+                                       .entity = entity});
+                       };
+                       std::vector<MenuItem> extra;
+                       if (layer_material)
+                           extra.push_back(
+                               {.id = "asset.terrain.clear_paint", .label = L"Remove paint layer", .choose = [choose] { choose({}); }});
+                       open_asset_choices(
+                           "menu.terrain.paint_material", key, [](AssetRecord const& material) { return material_kind(material.kind()); },
+                           choose, std::move(extra));
+                   });
+        paint.value = layer_record ? wide(layer_record->name) : L"None";
+        y += row;
+        if (layer_material) {
+            auto const& authored = layer == 0U ? *mesh->paint : mesh->paint_layers.front();
+            auto const  prefix = "paint" + property + ".";
+            button(list, key + ".slope", {.x = 0.F, .y = y, .width = w, .height = 25.F},
+                   authored.slope_enabled ? L"Slope blend · On" : L"Slope blend · Off",
+                   [this, id, entity, prefix, enabled = authored.slope_enabled] {
+                       send_asset({.action = AssetAction::SetTerrainParameter,
+                                   .asset = id,
+                                   .property = prefix + "slope_enabled",
+                                   .value = enabled ? L"false" : L"true",
+                                   .entity = entity});
+                   });
+            y += row;
+            if (authored.slope_enabled) {
+                procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_low", L"Slope start (deg)",
+                                     number(authored.slope_low_degrees));
+                procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_high", L"Slope end (deg)",
+                                     number(authored.slope_high_degrees));
+            }
+            float const half = (w - 4.F) * .5F;
+            button(list, key + ".import", {.x = 0.F, .y = y, .width = half, .height = 25.F}, L"Import weights…",
+                   [this, id, entity, property] {
+                       send_asset({.action = AssetAction::ImportTerrainPaintWeights, .asset = id, .property = property, .entity = entity});
+                   });
+            button(list, key + ".export", {.x = half + 4.F, .y = y, .width = half, .height = 25.F}, L"Export weights…",
+                   [this, id, entity, property] {
+                       send_asset({.action = AssetAction::ExportTerrainPaintWeights, .asset = id, .property = property, .entity = entity});
+                   });
+            y += row;
+        }
     }
-    auto const* mesh = record->get<assets::StaticMeshAsset>();
+    if (mesh->paint && !mesh->paint_layers.empty()) {
+        button(list, base + ".paint_swap", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Swap layer order", [this, id, entity] {
+            send_asset({.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .property = "swap", .entity = entity});
+        });
+        y += row;
+    }
+    return y;
+}
+
+float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object) {
+    auto const& terrain = selected_object.components.terrain;
+    auto const& component = terrain ? terrain->surface : *selected_object.components.static_mesh;
+    auto const* record = native_assets().find(component.mesh);
+    auto const* mesh = terrain && terrain->local ? terrain->local.get() : record ? record->get<assets::StaticMeshAsset>() : nullptr;
     if (!mesh) {
         return 0.0F;
     }
     auto const mesh_id = component.mesh;
     auto const entity = selected_object.id;
-    auto&      slots = region(parent, "details.mesh_component", Role::Group, area, L"Static Mesh Component", header);
-    style_button(button(
-                     slots, "details.mesh_component.open", {.x = 4.0F, .y = 2.0F, .width = area.width - 8.0F, .height = 26.0F},
-                     wide(record->name), [this, mesh_id] { open_asset_document(mesh_id); }, true, false, Role::Button,
-                     L"Inspect mesh asset"),
-                 Icon::Box, false, false, true);
+    auto& slots = region(parent, "details.mesh_component", Role::Group, area, mesh->terrain ? L"Terrain Surface" : L"Static Mesh", header);
+    if (record) {
+        style_button(button(
+                         slots, "details.mesh_component.open", {.x = 4.0F, .y = 2.0F, .width = area.width - 8.0F, .height = 26.0F},
+                         mesh->terrain ? L"Shared · " + wide(record->name) : wide(record->name),
+                         [this, mesh_id] { open_asset_document(mesh_id); }, true, false, Role::Button,
+                         mesh->terrain ? L"Open shared terrain asset" : L"Open mesh asset"),
+                     Icon::Box, false, false, true);
+    } else {
+        label(slots, "details.terrain.local", {.x = 4.F, .y = 2.F, .width = area.width - 8.F, .height = 26.F}, L"Terrain data · Local",
+              muted);
+    }
     for (unsigned i = 0U; i < mesh->slots.size(); ++i) {
         auto const& slot = mesh->slots[i];
         auto const  current = std::ranges::find(component.materials, slot.identifier(), &scene::MaterialSlotOverride::slot);
@@ -685,23 +799,39 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
         y += 28.0F;
     }
     if (mesh->terrain) {
-        auto const region_button = [&](AssetAction action, std::string key, std::wstring name) {
-            button(slots, key, {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F}, name, [this, action, entity] {
-                ask_asset_text(L"Region offset (X, Z)", L"1, 0", [this, entity, action](std::wstring input) {
-                    auto const [x, z] = texture_pair(input);
-                    if (std::trunc(x) != x || std::trunc(z) != z || std::abs(x) > 65535 || std::abs(z) > 65535) {
-                        throw std::invalid_argument("Enter two whole region offsets.");
-                    }
-                    send_asset({.action = action, .entity = entity, .region_dx = static_cast<int>(x), .region_dz = static_cast<int>(z)});
+        auto const name = wide(selected_object.name);
+        auto const destination = content.folder();
+        button(
+            slots, "details.terrain.save_asset", {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F}, L"Save Terrain as Asset…",
+            [this, entity, name, destination] {
+                ask_asset_text(L"Save Terrain as Asset", name, [this, entity, destination](std::wstring next) {
+                    send_asset(
+                        {.action = AssetAction::SaveTerrainAsset, .value = std::move(next), .entity = entity, .destination = destination});
                 });
+            });
+        y += 28.F;
+        bool const make_local = mesh_id && !component.terrain_region;
+        auto const region_button = [&](AssetAction action, std::string key, std::wstring name) {
+            button(slots, key, {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F}, name, [this, action, entity, make_local] {
+                ask_asset_text(
+                    make_local ? L"Make terrain local and add region (X, Z)" : L"Region offset (X, Z)", L"1, 0",
+                    [this, entity, action](std::wstring input) {
+                        auto const [x, z] = texture_pair(input);
+                        if (std::trunc(x) != x || std::trunc(z) != z || std::abs(x) > 65535 || std::abs(z) > 65535) {
+                            throw std::invalid_argument("Enter two whole region offsets.");
+                        }
+                        send_asset(
+                            {.action = action, .entity = entity, .region_dx = static_cast<int>(x), .region_dz = static_cast<int>(z)});
+                    });
             });
             y += 28.F;
         };
-        region_button(AssetAction::AddTerrainRegion, "details.region.add", L"Add region…");
+        region_button(AssetAction::AddTerrainRegion, "details.region.add", make_local ? L"Make local and add region…" : L"Add region…");
         if (auto const& cell = component.terrain_region) {
             region_button(AssetAction::MoveTerrainRegion, "details.region.move", std::format(L"Move region ({}, {})…", cell->x, cell->z));
             tooltips["details.region.move"] = L"Move in whole cells. Delete the selected entity to remove this region.";
         }
+        y = build_terrain_properties(slots, area.width - 5.F, y, mesh, mesh_id, entity, std::move(name));
     } else {
         button(slots, "details.terrain.anchor", {.x = 4.F, .y = y, .width = area.width - 8.F, .height = 26.F},
                component.anchor_height_m ? L"Detach from terrain" : L"Anchor to terrain…",
@@ -717,7 +847,7 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
                    for (auto const& row : outliner) {
                        auto const* placement = row.mesh ? native_assets().find(row.mesh) : nullptr;
                        auto const* surface = placement ? placement->get<assets::StaticMeshAsset>() : nullptr;
-                       if (surface && surface->terrain && row.component.empty() && row.entity < scene::first_composition_entity_id) {
+                       if ((row.terrain || (surface && surface->terrain)) && row.entity < scene::first_composition_entity_id) {
                            items.push_back({.id = "anchor." + std::to_string(row.entity),
                                             .label = std::format(L"{} · {}", row.name, row.entity),
                                             .choose = [choose, id = row.entity] { choose(id); }});
@@ -780,6 +910,8 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                         .y = body_top,
                         .width = (side_width > 0.F ? side_width : b.width) - 14.F,
                         .height = side_width > 0.F ? body_height : top_height};
+    bool const  docked_inspector =
+        !detached_document && (box(regions_.details).width > 0.F || floating_panels.test(static_cast<unsigned>(DockPanel::Details)));
     if (composition && detached_document) {
         constexpr float gap = 7.F;
         if (b.width >= 680.F) {
@@ -797,7 +929,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                                      body_height - preview_height - gap});
             preview.height = preview_height;
         }
-    } else if (composition) {
+    } else if (composition || docked_inspector) {
         preview.width = b.width - 14.F;
         preview.height = body_height;
     }
@@ -940,7 +1072,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         return InputReply::Ignored;
     };
     document.add(std::move(item));
-    if (!composition) {
+    if (!composition && !docked_inspector) {
         build_asset_inspector(
             document,
             {.x = side_width + 6.F, .y = body_top + top_height, .width = b.width - side_width - 12.F, .height = body_height - top_height},
@@ -967,6 +1099,19 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                         }),
                  Icon::More, false, true, true);
 
+    if (assets::reserved_engine_id(id)) {
+        label(dock, "asset_inspector.engine", {11.F, 42.F, b.width - 22.F, 26.F}, L"Engine Content · Read-only", accent);
+        label(dock, "asset_inspector.engine.name", {11.F, 72.F, b.width - 22.F, 26.F}, wide(record->name), text, true);
+        label(dock, "asset_inspector.engine.kind", {11.F, 99.F, b.width - 22.F, 26.F}, std::wstring(kind_label(record->kind())), muted);
+        button(dock, "asset_inspector.engine.duplicate", {11.F, 135.F, b.width - 22.F, 26.F}, L"Duplicate into project…",
+               [this, id, name = wide(record->name)] {
+                   ask_asset_text(L"Duplicate into project", name + L" Copy", [this, id](std::wstring value) {
+                       send_asset(
+                           {.action = AssetAction::Duplicate, .asset = id, .value = std::move(value), .destination = content.folder()});
+                   });
+               });
+        return;
+    }
     auto const            kind = record->kind();
     bool const            material = material_kind(kind);
     assets::MaterialAsset authored;
@@ -1072,10 +1217,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     }
     visual.on_paint = [this, id, kind](Item const& item, DrawList& out) {
         auto const b = item.bounds;
-        auto const glyph = material_kind(kind)              ? Icon::Material
-                           : kind == AssetKind::StaticMesh  ? Icon::Box
-                           : kind == AssetKind::Composition ? Icon::Hierarchy
-                                                            : Icon::Image;
+        auto const glyph = material_kind(kind)               ? Icon::Material
+                           : assets::has_mesh_geometry(kind) ? Icon::Box
+                           : kind == AssetKind::Composition  ? Icon::Hierarchy
+                                                             : Icon::Image;
         surface(out, b, panel, true);
         paint_asset_preview(out, b, id, glyph, 25.F);
     };
@@ -1129,94 +1274,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         auto const& terrain = *mesh->terrain;
         label(list, "asset_inspector.terrain.title", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Terrain", text, true);
         y += row;
-        procedural_parameter(AssetAction::SetTerrainParameter, "columns", L"Samples X", std::to_wstring(terrain.columns));
-        procedural_parameter(AssetAction::SetTerrainParameter, "rows", L"Samples Z", std::to_wstring(terrain.rows));
-        procedural_parameter(AssetAction::SetTerrainParameter, "width_m", L"Width", terrain.width_m);
-        procedural_parameter(AssetAction::SetTerrainParameter, "depth_m", L"Depth", terrain.depth_m);
-        procedural_parameter(AssetAction::SetTerrainParameter, "height_scale_m", L"Height scale", terrain.height_scale_m);
-        procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size", terrain.uv_tile_m);
-        procedural_parameter(AssetAction::SetTerrainParameter, "chunk_cells", L"Chunk cells", std::to_wstring(terrain.chunk_cells));
-        tooltips["asset_inspector.procedural.chunk_cells"] = L"Cells per chunk edge: a power of two from 8 to 1024.";
-        procedural_parameter(AssetAction::SetTerrainParameter, "lod_error_pixels", L"LOD error (px)", number(terrain.lod_error_pixels));
-        tooltips["asset_inspector.procedural.lod_error_pixels"] =
-            L"Maximum projected height error. Zero keeps full detail. Collision, picking and Path Reference always use full detail.";
-        readout("asset_inspector.terrain.chunks", L"Chunks", std::to_wstring(mesh->primitives.size()));
-        button(list, "asset_inspector.terrain.import", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Import heightmap…",
-               [this, id] { send_asset({.action = AssetAction::ImportTerrainHeightmap, .asset = id}); });
-        tooltips["asset_inspector.terrain.import"] =
-            L"PNG/TIFF retain 16-bit samples; PFM/HDR/EXR/TIFF can retain floating-point heights. Image values are height data.";
-        y += row;
-        button(list, "asset_inspector.terrain.export", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Export heightmap…",
-               [this, id] { send_asset({.action = AssetAction::ExportTerrainHeightmap, .asset = id}); });
-        tooltips["asset_inspector.terrain.export"] = L"Save the signed height samples as an OpenEXR image.";
-        y += row;
-        button(list, "asset_inspector.terrain.bake", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Bake static mesh…",
-               [this, id, name = wide(record->name)] {
-                   ask_asset_text(L"Bake terrain to static mesh", name + L" Mesh", [this, id](std::wstring next) {
-                       send_asset({.action = AssetAction::BakeTerrainMesh, .asset = id, .value = std::move(next)});
-                   });
-               });
-        tooltips["asset_inspector.terrain.bake"] = L"Create a separate static mesh from the current terrain surface and cutouts.";
-        y += row;
-        for (unsigned layer = 0U; layer < 2U; ++layer) {
-            auto const  layer_material = layer == 0U ? (mesh->paint ? mesh->paint->material : AssetId{})
-                                                     : (mesh->paint_layers.empty() ? AssetId{} : mesh->paint_layers.front().material);
-            auto const* layer_record = native_assets().find(layer_material);
-            auto const  key = "asset_inspector.terrain.paint_material." + std::to_string(layer);
-            auto const  property = std::to_string(layer);
-            auto&       paint = button(
-                list, key, {.x = 0.F, .y = y, .width = w, .height = 25.F},
-                layer_record ? L"Layer " + std::to_wstring(layer + 1U) + L" · " + wide(layer_record->name)
-                             : L"Choose layer " + std::to_wstring(layer + 1U) + L"…",
-                [this, id, key, property, layer_material] {
-                    auto const choose = [this, id, property](AssetId material) {
-                        send_asset(
-                            {.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .reference = material, .property = property});
-                    };
-                    std::vector<MenuItem> extra;
-                    if (layer_material)
-                        extra.push_back(
-                            {.id = "asset.terrain.clear_paint", .label = L"Remove paint layer", .choose = [choose] { choose({}); }});
-                    open_asset_choices(
-                        "menu.terrain.paint_material", key, [](AssetRecord const& material) { return material_kind(material.kind()); },
-                        choose, std::move(extra));
-                });
-            paint.value = layer_record ? wide(layer_record->name) : L"None";
-            y += row;
-            if (layer_material) {
-                auto const& authored = layer == 0U ? *mesh->paint : mesh->paint_layers.front();
-                auto const  prefix = "paint" + property + ".";
-                button(list, key + ".slope", {.x = 0.F, .y = y, .width = w, .height = 25.F},
-                       authored.slope_enabled ? L"Slope blend · On" : L"Slope blend · Off",
-                       [this, id, prefix, enabled = authored.slope_enabled] {
-                           send_asset({.action = AssetAction::SetTerrainParameter,
-                                       .asset = id,
-                                       .property = prefix + "slope_enabled",
-                                       .value = enabled ? L"false" : L"true"});
-                       });
-                y += row;
-                if (authored.slope_enabled) {
-                    procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_low", L"Slope start (deg)",
-                                         number(authored.slope_low_degrees));
-                    procedural_parameter(AssetAction::SetTerrainParameter, prefix + "slope_high", L"Slope end (deg)",
-                                         number(authored.slope_high_degrees));
-                }
-                float const half = (w - 4.F) * .5F;
-                button(list, key + ".import", {.x = 0.F, .y = y, .width = half, .height = 25.F}, L"Import weights…", [this, id, property] {
-                    send_asset({.action = AssetAction::ImportTerrainPaintWeights, .asset = id, .property = property});
-                });
-                button(list, key + ".export", {.x = half + 4.F, .y = y, .width = half, .height = 25.F}, L"Export weights…",
-                       [this, id, property] {
-                           send_asset({.action = AssetAction::ExportTerrainPaintWeights, .asset = id, .property = property});
-                       });
-                y += row;
-            }
-        }
-        if (mesh->paint && !mesh->paint_layers.empty()) {
-            button(list, "asset_inspector.terrain.paint_swap", {.x = 0.F, .y = y, .width = w, .height = 25.F}, L"Swap layer order",
-                   [this, id] { send_asset({.action = AssetAction::SetTerrainPaintMaterial, .asset = id, .property = "swap"}); });
-            y += row;
-        }
+        y = build_terrain_properties(list, w, y, mesh, id, 0U, wide(record->name));
         label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
         y += row;
         constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};

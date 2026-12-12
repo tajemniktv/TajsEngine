@@ -23,11 +23,11 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
     std::unordered_set<std::string>                         animation_nodes;
     std::set<std::tuple<EntityId, int, int>>                regions;
-    auto const                                              validate_placement = [&](EntityId id, StaticMeshComponent const& component) {
-        if (component.materials.empty() && !checked_meshes.insert(component.mesh).second) {
+    auto const validate_placement = [&](EntityId id, StaticMeshComponent const& component, StaticMeshAsset const* local = nullptr) {
+        if (!local && component.materials.empty() && !checked_meshes.insert(component.mesh).second) {
             return;
         }
-        auto const placement = resolve_static_mesh_placement(id, component, database);
+        auto const placement = resolve_static_mesh_placement(id, component, database, local);
         for (auto const& primitive : placement.mesh.primitives) {
             if (!primitive.mesh || (primitive.mesh->indices.empty() && !placement.mesh.terrain)) {
                 throw std::invalid_argument("A mesh placement needs triangle geometry.");
@@ -54,15 +54,18 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
                 throw std::invalid_argument("An Animation Player cannot bind a source transform to more than one entity.");
             }
         }
-        if (auto const* component = graph.try_get<StaticMeshComponent>(id)) {
+        if (auto const* component = geometry_component(graph, id)) {
+            auto const* terrain = graph.try_get<TerrainComponent>(id);
+            auto const* mesh = entity_mesh(graph, database, id);
+            if (terrain && (!mesh || !mesh->terrain)) {
+                throw std::invalid_argument("A Terrain component requires a native heightfield.");
+            }
             if (component->terrain_region) {
                 auto const [x, z] = *component->terrain_region;
                 auto const parent = graph.get<ParentComponent>(id).entity;
                 if (!parent || !regions.emplace(parent, x, z).second) {
                     throw std::invalid_argument("Each terrain region needs a unique cell under its grid parent.");
                 }
-                auto const* record = database.find(component->mesh);
-                auto const* mesh = record ? record->get<StaticMeshAsset>() : nullptr;
                 if (!mesh || !mesh->terrain) {
                     throw std::invalid_argument("A terrain region requires a native heightfield.");
                 }
@@ -76,7 +79,7 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
                         "A region exceeds the 32 MiB geometry budget. Reduce its sample count before adding it to a grid.");
                 }
             }
-            validate_placement(id, *component);
+            validate_placement(id, *component, terrain ? terrain->local.get() : nullptr);
         }
     }
     std::unordered_set<AssetId, AssetIdHash> foliage_meshes;
@@ -104,6 +107,7 @@ template <typename T, typename Equals> bool same_component(std::optional<T> cons
 bool same_mesh(StaticMeshComponent const& first, StaticMeshComponent const& second) {
     return first.mesh == second.mesh && first.terrain_region == second.terrain_region && first.anchor_height_m == second.anchor_height_m &&
            first.visible == second.visible && first.casts_shadows == second.casts_shadows &&
+           first.collision_enabled == second.collision_enabled &&
            std::ranges::equal(first.materials, second.materials,
                               [](auto const& a, auto const& b) { return a.slot == b.slot && a.material == b.material; });
 }
@@ -122,6 +126,8 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
            std::ranges::equal(first.local_basis.m, second.local_basis.m,
                               [](auto const& a, auto const& b) { return std::ranges::equal(a, b); }) &&
            same_component(first.components.static_mesh, second.components.static_mesh, same_mesh) &&
+           same_component(first.components.terrain, second.components.terrain,
+                          [](auto const& a, auto const& b) { return a.local == b.local && same_mesh(a.surface, b.surface); }) &&
            same_component(first.components.camera, second.components.camera, same_camera) &&
            same_component(first.components.light, second.components.light, same_light) &&
            first.components.environment == second.components.environment && first.components.visibility == second.components.visibility &&
@@ -131,13 +137,17 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
 } // namespace
 
 StaticMeshPlacement resolve_static_mesh_placement(EntityRecord const& entity, assets::AssetDatabase const& database) {
+    if (entity.components.terrain) {
+        auto const& terrain = *entity.components.terrain;
+        return resolve_static_mesh_placement(entity.id, terrain.surface, database, terrain.local.get());
+    }
     return resolve_static_mesh_placement(entity.id, entity.components.static_mesh.value(), database);
 }
 
 StaticMeshPlacement resolve_static_mesh_placement(EntityId entity, StaticMeshComponent const& component,
-                                                  assets::AssetDatabase const& database) {
-    auto const* record = database.find(component.mesh);
-    auto const* mesh = record != nullptr ? record->get<assets::StaticMeshAsset>() : nullptr;
+                                                  assets::AssetDatabase const& database, assets::StaticMeshAsset const* local) {
+    auto const* record = local ? nullptr : database.find(component.mesh);
+    auto const* mesh = local ? local : record != nullptr ? record->get<assets::StaticMeshAsset>() : nullptr;
     if (mesh == nullptr) {
         throw std::invalid_argument(std::format("Missing or incompatible Static Mesh asset {}.", assets::asset_id_string(component.mesh)));
     }
@@ -179,8 +189,9 @@ void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDataba
         environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
         throw std::invalid_argument("An environment needs an Environment Texture asset.");
     }
-    if (auto const& collider = entity.components.collider;
-        collider && collider->mesh && !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh)) {
+    if (auto const& collider = entity.components.collider; collider && collider->mesh &&
+                                                           !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh) &&
+                                                           !is_kind(database, collider->mesh, assets::AssetKind::Terrain)) {
         throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
     }
 }
@@ -222,7 +233,8 @@ void validate_entity_asset_types(EntityWorld const& world, EntityId entity, asse
         throw std::invalid_argument("An environment needs an Environment Texture asset.");
     }
     if (auto const* collider = world.try_get<ColliderComponent>(entity);
-        collider && collider->mesh && !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh)) {
+        collider && collider->mesh && !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh) &&
+        !is_kind(database, collider->mesh, assets::AssetKind::Terrain)) {
         throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
     }
 }
@@ -246,6 +258,7 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
         return false;
     }
     switch (before.kind()) {
+        case assets::AssetKind::Terrain:
         case assets::AssetKind::StaticMesh:
             return true;
         case assets::AssetKind::Material:

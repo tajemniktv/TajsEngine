@@ -111,7 +111,7 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
         perform("modal.save"),
         "assert-missing\tdocument.tab.2",
         perform("document.close.1"),
-        "assert\tworkspace.no_document\tlabel\tOpen a Level or asset from Content.",
+        "assert\tworkspace.no_document\tlabel\tProject overview",
     ])
     closed = read(material_path)
     assert closed["id"] == after["id"] and closed["revision"] == after["revision"] + 1, closed
@@ -158,8 +158,8 @@ execute(case, project, "cancel-close", [
     *browse,
     perform(tile),
     "drag\tdocument.tab.2\tworkspace.status",
-    edit_other_host("0.52", "command.107"),
-    "assert\tmodal.title\tlabel\tUnsaved changes",
+    edit_other_host("0.52", "title.close"),
+    "wait-for\tmodal.title\tlabel\tUnsaved changes",
     perform("modal.cancel"),
     "snapshot\tClose cancelled",
 ])

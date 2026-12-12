@@ -151,11 +151,9 @@ public:
         for (auto const dependency : graph_asset_references(resolved.graph)) {
             require(dependency);
         }
-        resolved.graph.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
-            for (auto const& material : mesh.materials) {
-                require_slot(mesh.mesh, material.slot);
-            }
-        });
+        for (auto const& slot : graph_references(resolved.graph).mesh_slots) {
+            require_slot(slot.mesh, slot.slot);
+        }
     }
 
     AssetIds finish() {
