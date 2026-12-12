@@ -58,9 +58,11 @@ add_library(tajs_native_tests OBJECT
     native/renderer/atmosphere_view.cpp
     native/renderer/bump_mapping.cpp
     native/renderer/camera_projection.cpp
+    native/renderer/caustic_comparison.cpp
     native/renderer/capture_report.cpp
     native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
+    native/renderer/direct_light_comparison.cpp
     native/renderer/directional_cascades.cpp
     native/renderer/frame_plan.cpp
     native/renderer/fsr_upscaling.cpp
