@@ -1,8 +1,12 @@
 #include "engine/renderer/emitters/mesh_lights.h"
+#include "engine/renderer/transport/path_data.h"
+#include "engine/assets/absorption_spectrum.h"
+#include "engine/assets/density_grid.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <iostream>
 #include <numbers>
@@ -56,6 +60,38 @@ TEST(RendererMeshLights, WorldAreaAndEmittedPower) {
     EXPECT_EQ(lights[3].origin.x, 2.5F);
     EXPECT_EQ(lights[3].origin.y, 2.F);
     EXPECT_EQ(lights[3].origin.z, 4.F);
+}
+
+TEST(RendererMeshLights, SharedMediumSamplesKeepSeparateBoundaryTransforms) {
+    // Native reload decodes a shared Bulk separately for each material.
+    auto const boundary = [](scene::EntityId id, float last) {
+        auto  section = square(id, true);
+        auto& material = section.material;
+        material.null_interface = material.medium_interface = true;
+        auto grid = std::make_shared<assets::DensityGrid const>(assets::DensityGrid::Extent{1, 1, 3}, std::vector<float>{0, 1, last});
+        material.medium_inside_density = std::make_shared<assets::DensityField const>(assets::DensityField{grid, section.transform});
+        assets::AbsorptionSpectrum::Samples samples{};
+        samples.back() = last;
+        material.medium_inside_spectrum = std::make_shared<assets::AbsorptionSpectrum const>(samples);
+        material.medium_inside_absorption = material.medium_inside_spectrum->rgb();
+        return section;
+    };
+    std::array sections{boundary(1, 2.F), boundary(2, 2.F), boundary(3, 3.F)};
+    test::set_translation(sections[1], {0, 0, 4});
+    auto const words = renderer::build_path_data(sections, {});
+    // Header, three field pointers, three placements and two distinct sample sets.
+    ASSERT_EQ(words.size(), 1U + 3U + 3U * 4U + 2U * (1U + assets::pbrt_spectrum::wavelength_count));
+    auto const first = words[1][0], second = words[2][0], third = words[3][0];
+    ASSERT_LT(first, words.size() - 3U);
+    ASSERT_LT(second, words.size() - 3U);
+    ASSERT_LT(third, words.size());
+    EXPECT_EQ(words[first][3], words[second][3]);
+    EXPECT_NE(words[first][3], words[third][3]);
+    EXPECT_FLOAT_EQ(std::bit_cast<float>(words[first + 3][3]), 0.F);
+    EXPECT_FLOAT_EQ(std::bit_cast<float>(words[second + 3][3]), -4.F);
+    EXPECT_NE(words[1][2], 0U);
+    EXPECT_EQ(words[1][2], words[2][2]);
+    EXPECT_NE(words[1][2], words[3][2]);
 }
 
 struct Estimate {

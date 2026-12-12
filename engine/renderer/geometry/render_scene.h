@@ -52,7 +52,7 @@ public:
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
-    [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list);
+    [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters);
     PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait) {
         return culling_.poll_pipeline(worker, plan, wait);
     }

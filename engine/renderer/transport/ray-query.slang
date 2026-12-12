@@ -189,6 +189,13 @@ uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
             coverage_hash(o.z + 2u) ^ coverage_hash(d.x + 3u) ^ coverage_hash(d.y + 4u) ^ coverage_hash(d.z + 5u));
 }
 
+// Mix the instance before the triangle. XORing both hashed indices into
+// the same seed cancels equal indices and aliases swapped pairs of layers.
+uint instance_coverage_seed(RaySegment world, uint instance_slot)
+{
+    return coverage_hash(world.coverage_seed ^ coverage_hash(instance_slot + 0x9e3779b9u));
+}
+
 public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
 {
     ray_counter_add(2u);
@@ -394,7 +401,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
     // Do not normalize the transformed direction. The local intersection uses world-ray t.
     const float3 direction = mul(float4(world.direction, 0.0), instance.world_to_local).xyz;
-    const RaySegment ray = ray_segment(origin, direction, world.minimum, world.coverage_seed ^ coverage_hash(instance_slot));
+    const RaySegment ray = ray_segment(origin, direction, world.minimum, instance_coverage_seed(world, instance_slot));
     float entry;
     const bool deformed = instance.deformed != 0u;
     if (!ray_intersects_bounds(ray, ray_blas_node(instance.blas_root, deformed), candidate.distance, entry))
@@ -578,7 +585,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                 }
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
-                        world.coverage_seed ^ coverage_hash(instance_slot));
+                        instance_coverage_seed(world, instance_slot));
                 material = ray_materials[instance_slot];
                 deformed = instance.deformed != 0u;
                 blas_stack[blas_pending++] = instance.blas_root;

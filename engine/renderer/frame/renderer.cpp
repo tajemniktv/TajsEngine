@@ -860,9 +860,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     // Bits 26-27 select direct lighting. Bits 30-31 mark spectra and grids.
     bool const     grids = plan.path_transport && scene_.has_ray_geometry() && scene_.has_density_fields();
     bool const     spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
-    unsigned const available_lights =
-        grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry()) ? scene_.prepare_path_data(list) : 0U;
-    unsigned const mesh_lights = options.mesh_light_sampling ? available_lights : 0U;
+    unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry())
+                                     ? scene_.prepare_path_data(list, options.mesh_light_sampling)
+                                     : 0U;
     frame.path_options = {history_.path_samples(), options.reference_bounces,
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |

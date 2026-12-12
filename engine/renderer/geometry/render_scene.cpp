@@ -330,12 +330,18 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
 
-unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list) {
-    if (mesh_light_count_) {
-        return *mesh_light_count_;
+unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters) {
+    // A media-only upload leaves the emitter count unknown until first use.
+    // A complete table can serve both modes by hiding the emitter count.
+    if (mesh_light_count_ || (!sample_emitters && path_data_)) {
+        return sample_emitters ? *mesh_light_count_ : 0U;
     }
-    auto const lights = build_mesh_lights(instances_);
+    auto const lights = sample_emitters ? build_mesh_lights(instances_) : std::vector<MeshLight>{};
     auto const count = static_cast<unsigned>(lights.size());
+    if (lights.empty() && path_data_) {
+        mesh_light_count_ = 0U;
+        return 0U;
+    }
     auto const words = build_path_data(instances_, lights);
     if (!words.empty()) {
         auto const bytes = std::as_bytes(std::span(words));
@@ -346,11 +352,17 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list) {
         graphics_.retain_upload_targets(resources);
         list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, bytes.size());
         graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (path_data_) {
+            ID3D12Resource* retired[]{path_data_.Get()};
+            graphics_.defer_release(retired);
+        }
         structured_view(graphics_.native(), buffer.Get(), static_cast<unsigned>(words.size()), graphics::d3d_uint<sizeof(PathWord)>(),
                         srvs_.cpu(path_data_srv));
         path_data_ = std::move(buffer);
     }
-    mesh_light_count_ = count;
+    if (sample_emitters) {
+        mesh_light_count_ = count;
+    }
     return count;
 }
 
@@ -832,7 +844,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     std::vector<ID3D12Resource*> retiring;
-    bool const                   invalidate_path_data = mesh_light_count_ && (geometry_changed || surfaces_changed || materials_changed);
+    bool const invalidate_path_data = (path_data_ || mesh_light_count_) && (geometry_changed || surfaces_changed || materials_changed);
     if (invalidate_path_data && path_data_) {
         retiring.push_back(path_data_.Get());
     }
