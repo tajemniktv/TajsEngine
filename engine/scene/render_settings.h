@@ -63,10 +63,13 @@ struct RenderSettings {
     DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
+    float                  static_mesh_lod_error_pixels = 0;
+    bool                   mesh_cluster_culling = false;
     LightingTransport      lighting_transport = LightingTransport::Composable;
     ShadowMethod           shadow_method = ShadowMethod::Hard;
     float                  shadow_filter_scale = 1;
     float                  hybrid_shadow_distance_m = default_hybrid_shadow_distance_m;
+    bool                   paged_local_shadows = false;
     bool                   ao_enabled = true;
     AmbientOcclusionMethod ao_method = AmbientOcclusionMethod::ScreenSpace;
     float                  ao_radius = 1.15F;
@@ -86,6 +89,7 @@ struct RenderSettings {
     unsigned               path_max_bounces = default_path_bounces;
     float                  path_samples_per_frame = 1;
     bool                   path_denoise = false;
+    bool                   mesh_light_sampling = false;
     bool                   path_continuous = false;
     ReconstructionMethod   reconstruction_method = ReconstructionMethod::None;
     FsrQuality             fsr_quality = FsrQuality::Quality;

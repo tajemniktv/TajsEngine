@@ -96,6 +96,7 @@ assert set(project.parent.rglob("*.tasset")) == assets_before, "Creating an enti
 print("PASS creation: blank hierarchy Add, Add child at the parent's origin, selection, undo/redo, and save.", flush=True)
 
 root_light = authored["payload"]["graph"]["next_entity_id"]
+layer = root_light + 1
 execute("reopen-and-root", [
     f"assert\toutliner.entity.{parent}\tlabel\tFixture parent",
     f"assert\toutliner.entity.{child}\tlabel\tPoint Light",
@@ -108,10 +109,25 @@ execute("reopen-and-root", [
     assert_value("details.field.0", "Point Light"),
     *menu_command(101),
     "snapshot\tBlank hierarchy adds an independent root",
+    perform("outliner.more"), perform("outliner.action.add"), perform("create.entity.data-layer"),
+    perform("details.field.0", "set-value", "Night"),
+    perform(f"outliner.entity.{parent}"),
+    perform("details.layer.member"), perform(f"details.layer.member.choice.{layer}"),
+    perform(f"outliner.entity.{layer}"),
+    perform("details.layer.active"),
+    assert_value(f"outliner.entity.{child}", "Inactive data layer"),
+    *menu_command(109),
+    assert_value(f"outliner.entity.{child}", "Visible in viewport"),
+    *menu_command(110),
+    assert_value(f"outliner.entity.{child}", "Inactive data layer"),
+    *menu_command(101),
+    "snapshot\tDisabled layer preserves its hierarchy",
 ])
 authored = read(level)
 entities = {item["id"]: item for item in authored["payload"]["graph"]["entities"]}
-assert len(entities) == len(initial["payload"]["graph"]["entities"]) + 3, authored
+assert len(entities) == len(initial["payload"]["graph"]["entities"]) + 4, authored
+assert entities[layer]["components"]["data_layer"]["active"] is False, entities[layer]
+assert entities[parent]["components"]["layer_membership"]["layer"] == layer, entities[parent]
 assert not entities[root_light].get("parent"), "Blank hierarchy creation must not inherit the current selection"
 assert entities[root_light]["components"]["light"]["kind"] == "point", entities[root_light]
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]

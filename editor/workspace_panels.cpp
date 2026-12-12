@@ -261,7 +261,9 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
                               .hidden = hidden_in_viewport,
                               .mesh = object.components.static_mesh ? object.components.static_mesh->mesh : assets::AssetId{},
                               .expandable = parents.contains(object.id),
-                              .terrain = object.components.terrain.has_value()});
+                              .terrain = object.components.terrain.has_value(),
+                              .data_layer = object.components.data_layer.has_value(),
+                              .layer_active = scene::entity_layer_active(document, object.id)});
     }
     s.refresh_outliner();
 }
@@ -497,7 +499,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         auto&      widget = button(
             list, widget_id, {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F}, row.name,
             [select] { select(Action::SelectObject); }, true, current, Role::TreeItem,
-            row.hidden ? L"Hidden in viewport" : L"Visible in viewport");
+            !row.layer_active ? L"Inactive data layer"
+            : row.hidden      ? L"Hidden in viewport"
+                              : L"Visible in viewport");
         widget.tab_stop = false;
         ui::bind_selection_item(
             widget, list.id, current,
@@ -639,7 +643,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             }
             draw_icon(out, {.x = b.x + 4.0F, .y = b.y, .width = 22.0F, .height = b.height}, glyph, muted, 15.0F);
             caption(out, {.x = b.x + 32.0F, .y = b.y, .width = b.width - 64.0F, .height = b.height}, self.label,
-                    self.value == L"Hidden in viewport" ? muted : text);
+                    self.value == L"Visible in viewport" ? text : muted);
         };
         if (row.expandable) {
             bool const expanded = !level_view().collapsed_entities.contains(row.entity);
@@ -1239,6 +1243,25 @@ void Workspace::State::build_details(Item& root, Box b) {
         style_button(control, Icon::None, false, false, false, true);
         y += row;
     };
+    if (!parts.data_layer) {
+        // References on an inherited member must stay within its own placement.
+        auto const placement = [this](scene::EntityId id) -> scene::EntityId {
+            auto const found = scene_instance_context.find(id);
+            return found == scene_instance_context.end() || found->second.instance == id ? 0 : found->second.instance;
+        };
+        auto const owner = placement(entity);
+        auto const selected_layer = parts.layer_membership ? parts.layer_membership->layer : 0;
+        Choices    layers{{"0", L"None"}};
+        for (auto const& candidate : outliner) {
+            if (candidate.data_layer && placement(candidate.entity) == owner) {
+                layers.emplace_back(std::to_string(candidate.entity), candidate.name);
+            }
+        }
+        if (layers.size() > 1 && std::ranges::contains(layers, std::to_string(selected_layer), &Choices::value_type::first)) {
+            choice_field("layer.member", L"Data layer", std::to_string(selected_layer), std::move(layers));
+            tooltips["details.layer.member"] = L"An inactive layer also disables this entity's children.";
+        }
+    }
     auto const activation = [&](std::string kind, std::wstring active_text, std::wstring action_text, bool active) {
         auto const id = "details.component." + kind + ".active";
         if (active) {
@@ -1616,6 +1639,23 @@ void Workspace::State::build_details(Item& root, Box b) {
                 break;
             case AnimationNode:
                 inspect(8U, inspect_animation_node, false);
+                break;
+            case DataLayer:
+                if (section("details.disclosure.data-layer", L"Data Layer", &descriptor)) {
+                    bool const active = parts.data_layer->active;
+                    auto&      toggle = button(
+                        list, "details.layer.active", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F}, L"Active",
+                        [this, entity, active] {
+                            send_asset({.action = AssetAction::SetEntityProperty,
+                                        .property = "layer.active",
+                                        .value = active ? L"false" : L"true",
+                                        .entity = entity});
+                        },
+                        true, false, Role::Toggle, active ? L"On" : L"Off");
+                    style_button(toggle, Icon::None, false, false, true);
+                    tooltips[toggle.id] = L"Enable member geometry, lights, collision and navigation.";
+                    y += row;
+                }
                 break;
             default:
                 section("details.disclosure." + std::string(descriptor.key), wide(descriptor.label), &descriptor, false);

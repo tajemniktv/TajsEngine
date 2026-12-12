@@ -11,12 +11,20 @@
           "sha256": "f03037ca7bad1e3eb7f4a63fa6084a8baabd5ba30d3c239a9a7f35705d873e26"
         },
         {
+          "path": "src/clusterizer.cpp",
+          "sha256": "a2775edf77d86a9a5f0ca82f4635ce6ce741bbda79fd9a652ffc8c5dd61d3b0e"
+        },
+        {
           "path": "src/indexcodec.cpp",
           "sha256": "2b98ede67ab4731e8ab54da794c46b735d659ea360666fe66bc5725c027fff6e"
         },
         {
           "path": "src/meshoptimizer.h",
           "sha256": "e3688ef553f603391747895a5c221ef1528574cc7f8173782417a96cb531f61b"
+        },
+        {
+          "path": "src/simplifier.cpp",
+          "sha256": "719303b6970398631e30724e8eebc6cd2e7e08b67fe8ab7cbf7eecafdaa08616"
         },
         {
           "path": "src/vertexcodec.cpp",

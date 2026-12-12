@@ -67,6 +67,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/light_visibility.cpp
     native/renderer/local_lighting.cpp
     native/renderer/material_extensions.cpp
+    native/renderer/mesh_lights.cpp
     native/renderer/metric_rendering.cpp
     native/renderer/motion_surface.cpp
     native/renderer/outdoor_sky.cpp
@@ -80,11 +81,13 @@ add_library(tajs_native_tests OBJECT
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp
     native/renderer/screen_diffuse.cpp
+    native/renderer/shadow_segment.cpp
     native/renderer/terrain_rendering.cpp
     native/renderer/texture_sampling.cpp
     native/renderer/textured_scene.cpp
     native/renderer/view_layers.cpp
     native/renderer/visibility_pipeline.cpp
+    native/renderer/mesh_lod.cpp
     native/renderer/volume_sampling.cpp
     native/runtime/level_simulation.cpp
     native/runtime/play_session.cpp
@@ -106,6 +109,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/sky_bake.cpp
     native/scene/terrain_lod.cpp
     native/scene/outdoor.cpp
+    native/scene/world_layers.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp
 )

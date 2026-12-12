@@ -340,7 +340,9 @@ NavigationSurface bake_navigation(SceneDocument const& level, assets::AssetDatab
     CollisionRaster raster(grid, stop);
     for (auto const id : graph.entities()) {
         check_cancelled(stop);
-        raster_entity(raster, graph, id, database, transforms);
+        if (entity_layer_active(graph, id)) {
+            raster_entity(raster, graph, id, database, transforms);
+        }
     }
 
     NavigationSurface result;

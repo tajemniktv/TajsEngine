@@ -114,14 +114,18 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.reflection_strength);
         mix(o.shadow_filter_scale);
         mix(o.hybrid_shadow_distance_m);
+        mix(o.paged_local_shadows);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
+        mix(o.static_mesh_lod_error_pixels);
+        mix(o.mesh_cluster_culling);
         mix(o.visibility_buffer);
         mix(o.reference_samples);
         mix(o.continuous_reference);
         mix(o.reference_bounces);
         mix(o.reference_samples_per_frame);
         mix(o.reference_denoise);
+        mix(o.mesh_light_sampling);
         mix(o.diffuse_probes);
         mix(o.diffuse_indirect_off);
         mix(o.screen_space_diffuse);
@@ -490,14 +494,18 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .reflection_strength = settings.reflection_strength,
             .shadow_filter_scale = settings.shadow_filter_scale,
             .hybrid_shadow_distance_m = settings.hybrid_shadow_distance_m,
+            .paged_local_shadows = settings.paged_local_shadows,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
+            .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
+            .mesh_cluster_culling = settings.mesh_cluster_culling,
             .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
             .reference_samples = settings.path_sample_limit,
             .continuous_reference = settings.path_continuous,
             .reference_bounces = settings.path_max_bounces,
             .reference_samples_per_frame = settings.path_samples_per_frame,
             .reference_denoise = settings.path_denoise,
+            .mesh_light_sampling = settings.mesh_light_sampling,
             .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes,
             .diffuse_indirect_off = settings.diffuse_indirect == scene::DiffuseIndirect::Off,
             .screen_space_diffuse = settings.diffuse_indirect == scene::DiffuseIndirect::ScreenSpace,
@@ -520,17 +528,23 @@ SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool cons
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.SetWorld", diagnostics::Category::Scene);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
-    if (std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
+    auto const&                               options = last_plan_.requested;
+    auto                                      meshes =
+        mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices);
+    if (!meshes.choices.empty() ||
+        std::ranges::any_of(world.sections, [](auto const& section) { return section.terrain_lods != nullptr; })) {
         source = world;
         selection = select_terrain_lods(world, world.camera, targets_.display_width_, targets_.display_height_,
-                                        last_plan_.requested.output == Output::PathReference);
+                                        options.output == Output::PathReference);
         apply_terrain_lods(world, selection.levels);
+        apply_mesh_lods(world, meshes.choices);
     }
     auto const stats = publish_world(std::move(world), ray_queries);
-    terrain_source_ = std::move(source);
+    lod_source_ = std::move(source);
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
-    terrain_ray_queries_ = ray_queries;
+    mesh_selection_ = std::move(meshes);
+    lod_ray_queries_ = ray_queries;
     return stats;
 }
 
@@ -569,19 +583,31 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
-    if (terrain_source_) {
+    if (!lod_source_ && needs_mesh_lods(requested) && scene_.has_instances()) {
+        lod_source_ = scene_.snapshot_for_lods(camera);
+        terrain_levels_.resize(lod_source_->sections.size());
+    }
+    if (lod_source_) {
         // Independent reference renders retain the authored geometry. Other
         // providers share one selected publication, including rays and shadows.
-        auto selection = select_terrain_lods(*terrain_source_, camera, targets_.display_width_, targets_.display_height_,
+        auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
                                              requested.output == Output::PathReference);
-        if (selection.levels != terrain_levels_) {
-            auto world = *terrain_source_;
+        auto meshes =
+            mesh_cache_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_, requested, mesh_selection_.choices);
+        if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
+            auto world = *lod_source_;
             world.camera = camera;
             apply_terrain_lods(world, selection.levels);
-            static_cast<void>(publish_world(std::move(world), terrain_ray_queries_));
+            apply_mesh_lods(world, meshes.choices);
+            static_cast<void>(publish_world(std::move(world), lod_ray_queries_));
             terrain_levels_ = std::move(selection.levels);
         }
         terrain_lod_status_ = selection.status;
+        mesh_selection_ = std::move(meshes);
+        if (selection.status.chunks == 0 && !needs_mesh_lods(requested)) {
+            lod_source_.reset();
+            terrain_levels_.clear();
+        }
     }
     static_cast<void>(fsr_.prepare(targets_.display_width_, targets_.display_height_, camera, requested));
     auto const& status = fsr_.status();
@@ -706,6 +732,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
     auto                    frame_availability = availability(camera);
     auto                    plan = make_frame_plan(requested, frame_availability);
+    shadows_.begin_frame(plan.effective.paged_local_shadows);
     if (plan.pass(Stage::Shadow).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
         frame_availability.directional_shadow_cached = shadows_.directional_ready();
@@ -732,7 +759,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     if (plan.pass(Stage::Reference).required) {
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
-        history_.begin_path(stable_view_projection, camera, options.reference_bounces, plan.raster_path_primary);
+        history_.begin_path(stable_view_projection, camera, options.reference_bounces, plan.raster_path_primary,
+                            options.mesh_light_sampling);
         samples_this_frame = history_.schedule_path_samples(options);
         plan.set_reference_cached(samples_this_frame == 0U);
     }
@@ -814,7 +842,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
             frame.sky_night_controls.w = std::exp2(sky.night_exposure_ev * frame.sky_night_controls.x);
         }
     }
-    frame.path_options = {history_.path_samples(), options.reference_bounces, scene_.has_ray_geometry() ? 1U : 0U, samples_this_frame};
+    // Bit zero identifies a populated ray scene. Remaining bits carry the
+    // optional mesh-light table size, bounded by the 24-bit sampler.
+    unsigned const mesh_lights = options.mesh_light_sampling && scene_.has_ray_geometry() ? scene_.prepare_mesh_lights(list) : 0U;
+    frame.path_options = {history_.path_samples(), options.reference_bounces, (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U),
+                          samples_this_frame};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     bool const accumulate = plan.executes(Stage::Reference);
     frame.previous_view_projection = history_.previous_view();

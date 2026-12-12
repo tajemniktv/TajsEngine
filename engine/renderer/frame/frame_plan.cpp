@@ -332,6 +332,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         // A view-local reference selection preserves authored settings while using
         // independent camera rays and unfiltered accumulated radiance.
         requested.software_primary = true;
+        requested.static_mesh_lod_error_pixels = 0;
         requested.visibility_buffer = false;
         requested.path_transport = true;
         requested.reference_denoise = false;
@@ -341,6 +342,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
+    plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && requested.reference_bounces >= 2U;
     if (plan.path_transport) {
         using Limits = scene::RenderSettings;
         // Bound requested scattering work per pixel in a single submission. Actual
@@ -393,6 +395,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         plan.output_producer.effective = Provider::Unavailable;
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
+    plan.effective.mesh_cluster_culling =
+        plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
         schedule(plan, Stage::Preview, Product::None, Product::DisplayImage);
         return plan;

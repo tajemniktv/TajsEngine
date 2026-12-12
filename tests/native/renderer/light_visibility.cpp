@@ -727,6 +727,105 @@ TEST(RendererLightVisibilityHardware, HeightfieldAndGlobalControls) {
     verify_clear_slope(renderer);
 }
 
+TEST(RendererShadowPages, ConservativeProjection) {
+    using Maps = renderer::LocalShadowMaps;
+    DirectX::XMFLOAT4X4 identity;
+    DirectX::XMStoreFloat4x4(&identity, DirectX::XMMatrixIdentity());
+    EXPECT_EQ(Maps::caster_pages(identity, {{-2, -2, .5F}, {-1.5F, -1.5F, 1}}), 0U);
+    EXPECT_EQ(Maps::caster_pages(identity, {{-.9F, .8F, .5F}, {-.8F, .9F, 1}}), 1U);
+    EXPECT_EQ(Maps::caster_pages(identity, {{.8F, -.9F, .5F}, {.9F, -.8F, 1}}), std::uint64_t{1} << 63);
+    // Both neighbors at each exact tile edge need refreshing.
+    EXPECT_EQ(Maps::caster_pages(identity, {{0, 0, .5F}, {0, 0, .5F}}), std::uint64_t{0x303} << 27);
+    EXPECT_EQ(Maps::caster_pages(identity, {{1, 0, 0}, {-1, 0, 0}}), Maps::all_pages);
+    DirectX::XMFLOAT4X4 projection;
+    DirectX::XMStoreFloat4x4(&projection, DirectX::XMMatrixPerspectiveFovLH(DirectX::XM_PIDIV2, 1, .1F, 10));
+    EXPECT_EQ(Maps::caster_pages(projection, {{-.5F, -.5F, -1}, {.5F, .5F, 1}}), Maps::all_pages);
+}
+
+TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
+    using namespace renderer;
+    graphics::Device device(false, test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         full(device, test::shader_assets(), resources), paged(device, test::shader_assets(), resources);
+    auto             world = cascade_world();
+    world.lights.clear();
+    scene::EvaluatedLight light;
+    light.entity = 40;
+    light.position = {-2, 4, -1};
+    light.properties.intensity = 120;
+    light.properties.range = 15;
+    light.properties.shadows = true;
+    world.lights.push_back(light);
+    light.entity = 41;
+    light.kind = scene::LightKind::Spot;
+    light.properties.direction = {0, -1, 0};
+    light.properties.inner_degrees = 35;
+    light.properties.outer_degrees = 55;
+    light.position = {2, 5, 1};
+    world.lights.push_back(light);
+    FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
+    auto const   draw = [&](Renderer& view) {
+        frame.paged_local_shadows = &view == &paged;
+        test::publish(view, world, false);
+        view.draw(world.camera, frame);
+        return view.capture_linear();
+    };
+    auto const compare = [&] {
+        auto const control = draw(full);
+        auto const cached = draw(paged);
+        require_same_radiance(cached, control, "Local page update versus full shadow maps");
+        return cached;
+    };
+    full.resize(width, height);
+    paged.resize(width, height);
+    compare();
+    auto const resident = paged.local_shadow_pages().resident_pages;
+    ASSERT_EQ(resident, 7U * LocalShadowMaps::pages_per_slice);
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
+    compare();
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, 0U);
+    std::array<double, 5> full_ms{}, paged_ms{};
+    unsigned              updates = 0;
+    for (unsigned index = 0; index < full_ms.size(); ++index) {
+        SCOPED_TRACE(index);
+        test::set_translation(world.sections.back(), {static_cast<float>(index) * .6F - 1.1F, .65F, 1});
+        compare();
+        EXPECT_GT(paged.local_shadow_pages().updated_pages, 0U);
+        EXPECT_LT(paged.local_shadow_pages().updated_pages, resident);
+        EXPECT_EQ(full.local_shadow_pages().updated_pages, resident);
+        EXPECT_TRUE(full.timings().measured(Stage::Shadow) && paged.timings().measured(Stage::Shadow));
+        full_ms[index] = full.timings().stage(Stage::Shadow);
+        paged_ms[index] = paged.timings().stage(Stage::Shadow);
+        updates += paged.local_shadow_pages().updated_pages;
+    }
+    std::ranges::sort(full_ms);
+    std::ranges::sort(paged_ms);
+    std::cout << "Moving caster, median whole shadow stage (5 frames), full " << full_ms[2] << " ms, paged " << paged_ms[2]
+              << " ms, refreshed " << updates << "/" << resident * full_ms.size() << " pages, "
+              << resident * LocalShadowMaps::page_extent * LocalShadowMaps::page_extent * sizeof(float) << " depth bytes in each atlas, "
+              << paged.local_shadow_pages().mask_bytes << " CPU mask bytes.\n";
+
+    // Multiple changes may accumulate before the next map consumer.
+    test::set_translation(world.sections.back(), {-2, .65F, 1});
+    test::publish(paged, world, false);
+    test::set_translation(world.sections.back(), {0, .65F, 1});
+    auto const shadowed = compare();
+    auto const ids = paged.capture_surface_ids().pixels;
+    world.sections.back().casts_shadows = false;
+    auto const lit = compare();
+    require_receiver_shadow(lit, shadowed, ids, "Cached moving caster");
+    world.sections.back().casts_shadows = true;
+    compare();
+    world.lights.front().position.z += 1;
+    compare();
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
+    std::ranges::reverse(world.lights);
+    compare();
+    EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
+    world.sections.pop_back();
+    compare();
+}
+
 TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
     using namespace renderer;
     graphics::Device device(false, test::validation());

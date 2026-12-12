@@ -3,6 +3,7 @@
 #include "engine/assets/mesh_asset.h"
 
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -114,6 +115,9 @@ struct RayQuery {
     DirectX::XMFLOAT3 direction;
     float             minimum = 0;
     float             maximum = std::numeric_limits<float>::max();
+
+    // Unknown or invalid bounds cannot rule out coverage.
+    [[nodiscard]] bool may_intersect(DirectX::XMFLOAT3 minimum_corner, DirectX::XMFLOAT3 maximum_corner) const;
 };
 
 struct RayHit {
@@ -121,6 +125,7 @@ struct RayHit {
     std::uint32_t     triangle;
     float             distance;
     DirectX::XMFLOAT2 barycentrics;
+    bool              front_face = false; // Mesh-space winding before instance mirroring.
 };
 
 class RayAcceleration {
@@ -134,13 +139,17 @@ public:
         return geometry_ ? geometry_->triangles() : std::span<RayGeometryTriangle const>{};
     }
     [[nodiscard]] std::span<RayGpuInstance const> instances() const { return instances_; }
+    [[nodiscard]] bool has_blas(std::size_t row) const { return sources_[row].blas != nullptr; }
 
     // Geometry-only queries. Surface evaluation, sidedness and cutout are supplied by the consumer.
     [[nodiscard]] std::optional<RayHit> trace_nearest(RayQuery const& ray) const;
     [[nodiscard]] bool trace_any(RayQuery const& ray) const;
+    // Invoked synchronously. Rejecting a candidate leaves the full interval open.
+    using HitFilter = std::function<bool(RayHit const&)>;
+    [[nodiscard]] bool trace_any(RayQuery const& ray, HitFilter const& accept) const;
 
 private:
-    [[nodiscard]] std::optional<RayHit> trace(RayQuery const& ray, bool first_hit) const;
+    [[nodiscard]] std::optional<RayHit> trace(RayQuery const& ray, bool first_hit, HitFilter const* accept = nullptr) const;
 
     std::vector<RayInstanceInput>            sources_;
     std::shared_ptr<PackedRayGeometry const> geometry_;

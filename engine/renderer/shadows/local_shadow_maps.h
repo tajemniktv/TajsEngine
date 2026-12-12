@@ -24,6 +24,13 @@ std::vector<DirectX::XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLi
 class LocalShadowMaps {
 public:
     static constexpr unsigned extent = 512;
+    static constexpr unsigned page_extent = 64;
+    static constexpr unsigned pages_per_axis = extent / page_extent;
+    static constexpr unsigned pages_per_slice = pages_per_axis * pages_per_axis;
+    static_assert(pages_per_slice == 64);
+    static constexpr std::uint64_t all_pages = ~std::uint64_t{0};
+    // Row-major page mask of the caster projected into one local depth slice.
+    static std::uint64_t caster_pages(DirectX::XMFLOAT4X4 const& view_projection, scene::Bounds const& caster);
     static constexpr unsigned max_layers = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
     static unsigned layer_budget(graphics::Device const& device);
 

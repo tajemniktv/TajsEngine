@@ -159,11 +159,41 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
     return value;
 }
 
+// Sum the same reflection proposals for both sides of the MIS estimator.
+// Delta transmission and opposite-side paths have no mesh-light proposal.
+float reflection_density(PbrSurface material, float3 view, float3 direction,
+        float probabilities[path_lobe_count], float optical_density)
+{
+    const float nl = dot(material.normal, direction);
+    float density = probabilities[path_optical_interface] * optical_density;
+    if (dot(material.coat_normal, direction) > 0.0)
+    {
+        density += probabilities[path_coat_reflection] * pbr_ggx_reflection_pdf(
+                material.coat_normal, view, direction, pbr_roughness_alpha(material.coat_roughness));
+    }
+    if (nl > 0.0)
+    {
+        density += probabilities[path_diffuse_reflection] * (nl / pbr_pi) +
+                probabilities[path_gloss_reflection] * pbr_base_reflection_pdf(material, view, direction) +
+                probabilities[path_sheen_reflection] * pbr_charlie_reflection_pdf(material.normal, view,
+                        direction, material.sheen_roughness);
+    }
+    return density;
+}
+
+public float path_reflection_pdf(PbrSurface material, PathBoundary boundary, float3 view, float3 outgoing)
+{
+    float probabilities[path_lobe_count];
+    path_lobe_probabilities(material, boundary, view, probabilities);
+    return reflection_density(material, view, outgoing, probabilities, 0.0);
+}
+
 public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         float3 geometric_normal,
         float3 view, float choice, float2 xi, float interface_event,
-        out float3 direction, out float3 weight, out bool refracts)
+        out float3 direction, out float3 weight, out bool refracts, out float reflection_pdf)
 {
+    reflection_pdf = 0.0;
     direction = 0.0;
     weight = 0.0;
     refracts = false;
@@ -298,20 +328,8 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     }
     else
     {
-        density = probabilities[path_optical_interface] * optical.density;
-        if (coat_nl > 0.0)
-        {
-            density += probabilities[path_coat_reflection] *
-                       pbr_ggx_reflection_pdf(material.coat_normal, view, direction, coat_alpha);
-        }
-        if (nl > 0.0)
-        {
-            density += probabilities[path_diffuse_reflection] *(nl / pbr_pi) +
-            probabilities[path_gloss_reflection] * pbr_base_reflection_pdf(material, view, direction) +
-            probabilities[path_sheen_reflection] * pbr_charlie_reflection_pdf(material.normal, view,
-                    direction,
-                    material.sheen_roughness);
-        }
+        density = reflection_density(material, view, direction, probabilities, optical.density);
+        reflection_pdf = density;
         contribution =
         lobes.layers + optical.scattering *(boundary.fraction * pbr_substrate_transmittance(
                         material, view, direction));
@@ -327,4 +345,13 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     }
     weight = contribution / density;
     return all(isfinite(weight));
+}
+
+public bool path_scatter_surface(PbrSurface material, PathBoundary boundary, float3 geometric_normal,
+        float3 view, float choice, float2 xi, float interface_event,
+        out float3 direction, out float3 weight, out bool refracts)
+{
+    float pdf;
+    return path_scatter_surface(material, boundary, geometric_normal, view, choice, xi, interface_event,
+            direction, weight, refracts, pdf);
 }

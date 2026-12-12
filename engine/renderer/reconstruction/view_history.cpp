@@ -104,7 +104,7 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
 }
 
 void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera const& camera, unsigned const bounces,
-                             bool const raster_primary) {
+                             bool const raster_primary, bool const mesh_light_sampling) {
     ensure_path_history();
     std::array const medium{camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z, camera.medium_scattering.x,
                             camera.medium_scattering.y, camera.medium_scattering.z, camera.medium_anisotropy};
@@ -112,11 +112,13 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     if (medium_changed) {
         lighting_changed();
     }
-    if (path_bounces_ != bounces || path_raster_primary_ != raster_primary || path_near_ != camera.near_distance_m ||
-        path_far_ != camera.far_distance_m || medium_changed || !same_view(path_view_, view_projection)) {
+    if (path_bounces_ != bounces || path_raster_primary_ != raster_primary || path_mesh_light_sampling_ != mesh_light_sampling ||
+        path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m || medium_changed ||
+        !same_view(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_bounces_ = bounces;
         path_raster_primary_ = raster_primary;
+        path_mesh_light_sampling_ = mesh_light_sampling;
         path_near_ = camera.near_distance_m;
         path_far_ = camera.far_distance_m;
         path_camera_medium_ = medium;
@@ -206,6 +208,7 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     unsigned const next = path_frames_ % 2U;
     auto&          target = *path_history_[next].Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
+    list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(mesh_lights_srv));
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     XMFLOAT4X4 matrix{};

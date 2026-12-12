@@ -7,6 +7,7 @@
 #include "engine/renderer/geometry/primitive_pipeline.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/ray_scene.h"
+#include "engine/renderer/transport/shadow_segment.h"
 #include "engine/renderer/visibility/frustum_culling.h"
 
 namespace tajs::renderer {
@@ -44,6 +45,7 @@ public:
                 unsigned material_capacity);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
     void prepare_visibility(ID3D12GraphicsCommandList& list);
+    [[nodiscard]] unsigned prepare_mesh_lights(ID3D12GraphicsCommandList& list);
     PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
         return culling_.poll_pipeline(worker, required, wait);
     }
@@ -64,6 +66,8 @@ public:
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
+    // Used only when enabling mesh LODs on an already published world.
+    [[nodiscard]] scene::RenderWorldSnapshot snapshot_for_lods(scene::Camera const& camera) const;
     [[nodiscard]] std::size_t light_count() const { return lights_.size(); }
     [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
     [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
@@ -72,6 +76,10 @@ public:
     [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
     [[nodiscard]] bool has_thin_path_transport() const { return thin_path_transport_; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
+    // Borrowed until the next publication attempt.
+    [[nodiscard]] ShadowSegmentView shadow_segment_view(ShadowPublication publication) const {
+        return {publication, rays_.prepared_acceleration(), instances_, excluded_cells_, cell_source_.get()};
+    }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
     [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
     [[nodiscard]] bool has_blended_refractive_layers() const { return blended_refractive_layers_; }
@@ -80,22 +88,27 @@ public:
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }
 
 private:
-    RenderResources&                         resources_;
-    graphics::Device&                        graphics_;
-    graphics::DescriptorHeap const&          srvs_;
-    MaterialTextures                         material_textures_;
-    FrustumCulling                           culling_;
-    std::shared_ptr<RenderEnvironment const> environment_texture_;
-    scene::EvaluatedEnvironment              environment_;
-    scene::Bounds                            world_bounds_{};
-    std::vector<AnalyticLight>               lights_;
-    RayScene                                 rays_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, light_tree_buffer_, local_shadow_matrices_;
+    RenderResources&                               resources_;
+    graphics::Device&                              graphics_;
+    graphics::DescriptorHeap const&                srvs_;
+    MaterialTextures                               material_textures_;
+    FrustumCulling                                 culling_;
+    std::shared_ptr<RenderEnvironment const>       environment_texture_;
+    scene::EvaluatedEnvironment                    environment_;
+    scene::Bounds                                  world_bounds_{};
+    std::vector<AnalyticLight>                     lights_;
+    std::vector<scene::EvaluatedLight>             source_lights_;
+    RayScene                                       rays_;
+    std::shared_ptr<scene::RenderCellSource const> cell_source_;
+    std::vector<scene::EntityId>                   excluded_cells_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>         light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
     void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling, bool opaque_only = false,
                       PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
                       GeometryDrawCounts* recorded_draws = nullptr) const;
     std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    mesh_lights_;
+    std::optional<unsigned>                                                   mesh_light_count_;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
     NonTriangleTopologies                                                     nontriangles_;

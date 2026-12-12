@@ -333,19 +333,78 @@ void Camera::turn(float const yaw_delta, float const pitch_delta) {
     pitch = std::clamp(pitch + pitch_delta, -1.55F, 1.55F);
 }
 
-bool entity_visible(EntityWorld const& document, EntityId entity) {
+bool set_layer_active(EntityWorld& document, EntityId layer, bool active) {
+    auto const* current = document.try_get<DataLayerComponent>(layer);
+    if (!current) {
+        throw std::invalid_argument("Select a data layer.");
+    }
+    if (current->active == active) {
+        return false;
+    }
+    document.set<DataLayerComponent>(layer, {active});
+    return true;
+}
+
+bool assign_data_layer(EntityWorld& document, EntityId entity, EntityId layer) {
+    if (!document.contains(entity) || document.has<DataLayerComponent>(entity)) {
+        throw std::invalid_argument("Select a member entity. A data layer cannot belong to another layer.");
+    }
+    if (!layer) {
+        return document.remove<LayerMembershipComponent>(entity);
+    }
+    if (!document.contains(layer) || !document.has<DataLayerComponent>(layer)) {
+        throw std::invalid_argument("Layer membership requires a data layer in this Scene.");
+    }
+    if (auto const* current = document.try_get<LayerMembershipComponent>(entity); current && current->layer == layer) {
+        return false;
+    }
+    document.set<LayerMembershipComponent>(entity, {layer});
+    return true;
+}
+
+void require_unreferenced_layer(EntityWorld const& document, EntityId layer) {
+    if (document.has<DataLayerComponent>(layer)) {
+        document.each<LayerMembershipComponent>([&](EntityId member, LayerMembershipComponent const& value) {
+            if (value.layer == layer) {
+                throw std::invalid_argument(std::format("Unassign entity {} before removing its data layer.", member));
+            }
+        });
+    }
+}
+
+namespace {
+bool active_in_hierarchy(EntityWorld const& document, EntityId entity, bool visual) {
+    bool const layers = document.registry().count<DataLayerComponent>() != 0;
+    if (!visual && !layers) {
+        return true;
+    }
     std::size_t remaining = document.size();
     while (entity != 0U) {
         if (remaining-- == 0U) {
             throw std::invalid_argument("Visibility cannot traverse a cyclic hierarchy.");
         }
-        if (auto const* local = document.try_get<VisibilityComponent>(entity); local && !local->visible) {
-            return false;
+        if (layers) {
+            if (auto const* owner = document.try_get<DataLayerComponent>(entity); owner && !owner->active) {
+                return false;
+            }
+            if (auto const* member = document.try_get<LayerMembershipComponent>(entity);
+                member && !document.get<DataLayerComponent>(member->layer).active) {
+                return false;
+            }
+        }
+        if (visual) {
+            if (auto const* local = document.try_get<VisibilityComponent>(entity); local && !local->visible) {
+                return false;
+            }
         }
         entity = document.get<ParentComponent>(entity).entity;
     }
     return true;
 }
+} // namespace
+
+bool entity_visible(EntityWorld const& document, EntityId entity) { return active_in_hierarchy(document, entity, true); }
+bool entity_layer_active(EntityWorld const& document, EntityId entity) { return active_in_hierarchy(document, entity, false); }
 
 EntityId allocate_entity_id(EntityWorld& document) {
     if (document.next_entity_id == 0U || document.next_entity_id >= first_inherited_entity_id) {
@@ -614,6 +673,8 @@ void validate_value(ScriptComponent const& script) {
     }
 }
 void validate_value(VisibilityComponent const&) {}
+void validate_value(DataLayerComponent const&) {}
+void validate_value(LayerMembershipComponent const&) {}
 #ifdef TAJS_SCENE_TEST_COMPONENT
 void validate_value(TestLinkComponent const& link) {
     if (link.weight < 0) {
@@ -622,8 +683,18 @@ void validate_value(TestLinkComponent const& link) {
 }
 #endif
 
-template <class T> void validate_registered(EntityWorld const& graph, T const& value) {
+template <class T> void validate_registered(EntityWorld const& graph, EntityId id, T const& value) {
     validate_value(value);
+    if constexpr (std::is_same_v<T, DataLayerComponent>) {
+        if (graph.has<LayerMembershipComponent>(id)) {
+            throw std::invalid_argument("A data layer cannot belong to another layer.");
+        }
+    } else if constexpr (std::is_same_v<T, LayerMembershipComponent>) {
+        if (!value.layer || !graph.contains(value.layer) || !graph.has<DataLayerComponent>(value.layer) ||
+            graph.has<DataLayerComponent>(id)) {
+            throw std::invalid_argument(std::format("Invalid data layer {} for entity {}.", value.layer, id));
+        }
+    }
     for (auto const& [name, member] : AuthoredComponent<T>::entity_fields()) {
         if (auto target = value.*member; target && !graph.contains(target)) {
             throw std::invalid_argument(std::format("Unknown entity {} in {}.{}.", target, AuthoredComponent<T>::field, name));
@@ -679,7 +750,7 @@ void validate_authored_component(EntityWorld const& graph, EntityId id, EntityCo
     validate_geometry_pair(components.static_mesh.has_value(), components.terrain.has_value());
     for_each_authored_component([&](auto d) {
         if (auto const& value = components.*d.member) {
-            validate_registered(graph, *value);
+            validate_registered(graph, id, *value);
         }
     });
 }
@@ -691,7 +762,7 @@ void validate_components(EntityWorld const& document) {
             if constexpr (std::is_same_v<T, TerrainComponent>) {
                 validate_geometry_pair(document.has<StaticMeshComponent>(id), true);
             }
-            validate_registered(document, value);
+            validate_registered(document, id, value);
         });
     });
 }

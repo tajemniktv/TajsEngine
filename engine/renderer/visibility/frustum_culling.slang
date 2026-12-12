@@ -13,6 +13,8 @@ struct Batch
     uint first;
     uint count;
     uint index_count;
+    uint source_first;
+    uint first_index;
 };
 
 cbuffer Cull : register(b0)
@@ -172,15 +174,15 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             uint prefix = word == 0 ? countbits(lower &(bit - 1)) : countbits(lower) + countbits(
                     upper &(bit - 1));
-            copy_instance(source, batch.first + visible_count + prefix);
+            copy_instance(batch.source_first + offset, batch.first + visible_count + prefix);
         }
         visible_count += countbits(lower) + countbits(upper);
     }
     if (lane == 0)
     {
-        // The batch's bound index buffer starts at its own zero. Vertex rows use the batch's reserved range.
+        // Each command has its own range in the mesh and in the compacted stream.
         uint address = group.x * 20u;
-        draw_arguments.Store4(address, uint4(batch.index_count, visible_count, 0, 0));
+        draw_arguments.Store4(address, uint4(batch.index_count, visible_count, batch.first_index, 0));
         draw_arguments.Store(address + 16u, batch.first);
     }
 }

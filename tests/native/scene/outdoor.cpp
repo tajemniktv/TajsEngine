@@ -294,7 +294,8 @@ TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     auto const index = index_world_cells(level, db);
     ASSERT_EQ(index.cells.size(), 3U);
     auto const budget = index.cells.front().bytes;
-    EXPECT_EQ(budget, 402504U);
+    EXPECT_EQ(index.cells.front().terrain_bytes, 402504U);
+    EXPECT_GT(budget, index.cells.front().terrain_bytes);
     for (float x : {0.F, 64.F, 0.F}) {
         EXPECT_TRUE(stream_render_cells(world, {x, 10, 0}, budget));
         EXPECT_LE(world.resident_terrain_bytes, budget);
@@ -478,13 +479,26 @@ TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     }
     auto const cells = index_world_cells(sample.level, sample.db);
     auto const budget = std::ranges::max(cells.cells, {}, &WorldCell::bytes).bytes;
+    auto const both = world.resident_cell_bytes;
+    EXPECT_GT(both, budget);
+    auto const all_meshes = test::publish(viewer, world, true).meshes_in_use;
+    bool       first = true;
     // Keep the camera inside the clear trail so foliage cannot obscure the ground probe.
     for (auto x : {-1.25F, 1.25F, -1.25F}) {
         SCOPED_TRACE(x);
         world.camera.position.x = x;
         ASSERT_TRUE(stream_render_cells(world, world.camera.position, budget));
-        EXPECT_LE(world.resident_terrain_bytes, budget);
-        static_cast<void>(test::publish(viewer, world, true));
+        EXPECT_LE(world.resident_cell_bytes, budget);
+        EXPECT_GT(world.resident_cell_bytes, world.resident_terrain_bytes);
+        EXPECT_EQ(world.resident_cell_count, 1U);
+        auto const uploads = test::publish(viewer, world, true);
+        EXPECT_LT(uploads.meshes_in_use, all_meshes);
+        if (!first) {
+            // The previous cell released its terrain. Shared pines remain resident.
+            EXPECT_GT(uploads.mesh_uploads, 0U);
+            EXPECT_LT(uploads.mesh_uploads, uploads.meshes_in_use);
+        }
+        first = false;
         auto const absent = x < 0 ? sample.east : sample.west;
         for (auto const& instance : sample.level.foliage) {
             if (instance.terrain == absent) {

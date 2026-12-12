@@ -199,6 +199,9 @@ void edit_graph_component(EntityWorld& graph, SceneDocument* scene, EntityId ent
                 }
                 break;
             case ComponentOperation::Remove:
+                if constexpr (std::is_same_v<Component, DataLayerComponent>) {
+                    require_unreferenced_layer(graph, entity);
+                }
                 graph.remove<Component>(entity);
                 if (removal_slot && *removal_slot == entity) {
                     *removal_slot = 0U;

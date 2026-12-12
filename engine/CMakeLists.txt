@@ -35,6 +35,7 @@ add_library(tajs_engine STATIC
         assets/material_edit.cpp
         assets/material_animation.cpp
         assets/mesh_deformation.cpp
+        assets/mesh_detail.cpp
         assets/native_import.cpp
         assets/obj.cpp
         assets/pbrt.cpp
@@ -104,6 +105,7 @@ add_library(tajs_engine STATIC
         platform/native_file_transaction.cpp
         renderer/emitters/lights.cpp
         renderer/emitters/light_tree.cpp
+        renderer/emitters/mesh_lights.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
         renderer/frame/frame_pipelines.cpp
@@ -115,6 +117,7 @@ add_library(tajs_engine STATIC
         renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp
         renderer/geometry/terrain_lod.cpp
+        renderer/geometry/mesh_lod.cpp
         renderer/materials/material_textures.cpp
         renderer/postprocess/eye_adaptation.cpp
         renderer/reconstruction/view_history.cpp

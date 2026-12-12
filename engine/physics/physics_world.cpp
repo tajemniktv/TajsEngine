@@ -186,7 +186,8 @@ struct PhysicsWorld::Impl {
     Impl(scene::SceneDocument const& level, assets::AssetDatabase const& db, std::size_t cell_budget)
         : database(db), resolved(scene::resolve_scene_instances(level, database)), budget(cell_budget) {
         scene::evaluate_terrain_anchors(resolved.graph, database);
-        cells = scene::index_world_cells(resolved.graph, database);
+        resolved.foliage.insert(resolved.foliage.end(), level.foliage.begin(), level.foliage.end());
+        cells = scene::index_world_cells(resolved.graph, database, resolved.foliage);
         system.Init(65536, 0, 65536, 10240, layers, broad_filter, pair_filter);
         system.SetContactListener(&listener);
     }
@@ -322,7 +323,7 @@ void PhysicsWorld::update_streaming(XMFLOAT3 focus) {
         } else
             ++it;
     }
-    p.resident_bytes = selected.resident_bytes;
+    p.resident_bytes = selected.terrain_bytes;
     p.excluded = std::move(selected.excluded);
     p.selection_ready = true;
 }

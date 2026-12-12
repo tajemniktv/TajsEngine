@@ -29,6 +29,9 @@ public:
 
     void invalidate() { ready_ = false; }
     [[nodiscard]] bool ready() const { return ready_; }
+    // prepare() can update the CPU tree before GPU upload succeeds. Only a
+    // matching publish() makes that tree queryable until the next prepare().
+    [[nodiscard]] RayAcceleration const* prepared_acceleration() const { return ready_ && !rebuild_buffers_ ? &acceleration_ : nullptr; }
     [[nodiscard]] bool has_geometry() const { return ready_ && resources_.front() != nullptr; }
 
 private:

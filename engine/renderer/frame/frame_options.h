@@ -112,14 +112,18 @@ struct FrameOptions {
     float                    reflection_strength = 0.35F;
     float                    shadow_filter_scale = 1;
     float                    hybrid_shadow_distance_m = scene::RenderSettings::default_hybrid_shadow_distance_m;
+    bool                     paged_local_shadows = false;
     bool                     gpu_frustum_culling = true;
     bool                     gpu_occlusion_culling = false;
+    float                    static_mesh_lod_error_pixels = 0;
+    bool                     mesh_cluster_culling = false;
     bool                     visibility_buffer = false;
     unsigned                 reference_samples = scene::RenderSettings::default_path_samples;
     bool                     continuous_reference = false;
     unsigned                 reference_bounces = scene::RenderSettings::default_path_bounces;
     float                    reference_samples_per_frame = 1;
     bool                     reference_denoise = false;
+    bool                     mesh_light_sampling = false;
     bool                     diffuse_probes = false;
     bool                     diffuse_indirect_off = false;
     bool                     screen_space_diffuse = false;
@@ -136,6 +140,13 @@ struct FrameOptions {
     bool                     frame_generation = false;
     scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic;
 };
+
+// Visibility-buffer primitive IDs are draw-relative. Their resolve requires
+// a single draw for the entire section until a base primitive is encoded.
+[[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
+    return options.mesh_cluster_culling && options.output != Output::PathReference && options.output != Output::ShadowMap &&
+           !options.visibility_buffer && !options.software_primary && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
+}
 
 // Hybrid resolves both providers at the same reconstructed primary surface.
 [[nodiscard]] constexpr bool uses_primary_visibility_pass(FrameOptions const& options) {

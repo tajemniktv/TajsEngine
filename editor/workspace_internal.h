@@ -125,6 +125,8 @@ struct Workspace::State {
         assets::AssetId mesh{};
         bool            expandable = false;
         bool            terrain = false;
+        bool            data_layer = false;
+        bool            layer_active = true;
     };
 
     struct SceneInstanceContext {

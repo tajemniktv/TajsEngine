@@ -245,6 +245,23 @@ bool edit_environment_source_property(EntityWorld& document, PropertyEdit const&
 } // namespace
 
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
+    if (edit.property == "layer.active") {
+        if (edit.value && *edit.value != "true" && *edit.value != "false") {
+            throw std::invalid_argument("Layer activation must be true or false.");
+        }
+        return set_layer_active(document, edit.entity, !edit.value || *edit.value == "true");
+    }
+    if (edit.property == "layer.member") {
+        EntityId layer = 0;
+        if (edit.value) {
+            auto const& value = *edit.value;
+            auto const [end, error] = std::from_chars(value.data(), value.data() + value.size(), layer);
+            if (error != std::errc{} || end != value.data() + value.size()) {
+                throw std::invalid_argument("Enter a data layer entity ID or zero to clear membership.");
+            }
+        }
+        return assign_data_layer(document, edit.entity, layer);
+    }
     if (edit.property.starts_with("animation.") || edit.property.starts_with("animation_node.")) {
         auto const boolean = [](std::string_view value) {
             if (value != "true" && value != "false") {

@@ -62,6 +62,9 @@
     "light_half_life_s": 0.25,
     "lighting_transport": "composable",
     "low_light_desaturation": 0.75,
+    "mesh_light_sampling": false,
+    "mesh_cluster_culling": false,
+    "paged_local_shadows": false,
     "path_continuous": false,
     "path_denoise": false,
     "path_max_bounces": 3,
@@ -80,7 +83,8 @@
     "shadow_filter_scale": 1.0,
     "shadow_method": "hard",
     "ssil_radius_m": 3.0,
-    "ssil_strength": 1.0
+    "ssil_strength": 1.0,
+    "static_mesh_lod_error_pixels": 0.0
   },
   "schema_version": 4,
   "startup_scene": "839f97fc-285a-4c9c-bf8d-d1dc013c017a"

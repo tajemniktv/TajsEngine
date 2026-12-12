@@ -158,6 +158,7 @@ void check_render() {
 
     scene::edit_render_setting(settings, "shadow_method", "hybrid");
     scene::edit_render_setting(settings, "hybrid_shadow_distance_m", "725 cm");
+    scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ao_method", "ray_traced");
     scene::edit_render_setting(settings, "ao_enabled", "false");
     expect(!settings.ao_enabled && settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
@@ -173,7 +174,7 @@ void check_render() {
     auto const reopened = scene::decode_render_settings(scene::encode_render_settings(settings));
     expect(reopened == settings, "Concrete path, retained method and scheduling values must round-trip exactly.");
     auto const frame = renderer::frame_options(reopened);
-    expect(frame.technique == renderer::Technique::Hybrid && frame.hybrid_shadow_distance_m == 7.25F,
+    expect(frame.technique == renderer::Technique::Hybrid && frame.hybrid_shadow_distance_m == 7.25F && frame.paged_local_shadows,
            "Hybrid shadows must preserve view depth in meters across a settings round trip.");
     expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
                frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&

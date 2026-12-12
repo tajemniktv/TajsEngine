@@ -19,6 +19,8 @@ struct TerrainLodSelection {
 // placement, including the perspective denominator's depth variation.
 double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width,
                                unsigned height, float local_error_m);
+double mesh_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
+                            float local_error_m);
 TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,
                                         unsigned height, bool full_resolution = false);
 void apply_terrain_lods(scene::RenderWorldSnapshot& world, std::span<unsigned const> levels);

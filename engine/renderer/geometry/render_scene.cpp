@@ -1,4 +1,6 @@
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/assets/mesh_detail.h"
+#include "engine/assets/terrain.h"
 #include "engine/core/log.h"
 
 #include "engine/graphics/d3d12/device.h"
@@ -7,7 +9,9 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/shadows/shadow_system.h"
 #include "engine/renderer/emitters/light_tree.h"
+#include "engine/renderer/emitters/mesh_lights.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
+#include "engine/scene/document.h"
 
 #include <algorithm>
 #include <bit>
@@ -87,6 +91,52 @@ bool same_shadow_caster(SceneInstance const& left, SceneInstance const& right) {
     return same_geometry(left, right) && sidedness(left) == sidedness(right) && a.alpha_cutoff == b.alpha_cutoff &&
            a.alpha_blend == b.alpha_blend &&
            ((!a.alpha_blend && a.alpha_cutoff == 0.0F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
+}
+
+void camera_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
+                     std::vector<CullingCommand>& commands) {
+    // Reserve room for one full-mesh draw per remaining batch. If a heavily
+    // instanced mesh would overflow either budget, cull whole instances.
+    constexpr std::size_t command_limit = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    constexpr std::size_t row_limit = std::numeric_limits<UINT>::max() / sizeof(InstanceData);
+    std::size_t           extra_commands = command_limit - std::min(batches.size(), command_limit);
+    std::size_t           extra_rows = std::min(row_limit - sections.size(), 64U * 1024U * 1024U / sizeof(InstanceData));
+    bounds.reserve(sections.size());
+    commands.reserve(batches.size());
+    for (auto& batch : batches) {
+        batch.first_command = static_cast<unsigned>(commands.size());
+        auto const  rows = sections.subspan(batch.first, batch.count);
+        auto const& clustered = rows.front().mesh_clusters;
+        auto const  count = clustered ? clustered->clusters.size() : 0U;
+        if (count < 2 || count - 1 > extra_commands || count - 1 > extra_rows / batch.count) {
+            commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
+            for (auto const& row : rows) {
+                bounds.push_back({row.bounds.min, row.bounds.max});
+            }
+            continue;
+        }
+        extra_commands -= count - 1;
+        extra_rows -= (count - 1) * batch.count;
+        batch.command_count = static_cast<unsigned>(count);
+        assets::MeshAsset local_box;
+        unsigned          end = 0;
+        for (auto const& cluster : clustered->clusters) {
+            if (cluster.first_index != end || cluster.index_count > batch.index_count - end) {
+                throw std::invalid_argument("Mesh clusters must partition the source index buffer.");
+            }
+            end += cluster.index_count;
+            commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, cluster.index_count, batch.first, cluster.first_index});
+            local_box.min = cluster.min;
+            local_box.max = cluster.max;
+            for (auto const& row : rows) {
+                auto const box = scene::mesh_bounds(local_box, XMLoadFloat4x4(&row.transform));
+                bounds.push_back({box.min, box.max});
+            }
+        }
+        if (end != batch.index_count) {
+            throw std::invalid_argument("Mesh clusters must cover the entire index buffer.");
+        }
+    }
 }
 
 std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const batches, std::span<SceneInstance const> const sections) {
@@ -274,7 +324,30 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
+    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
+}
+
+unsigned RenderScene::prepare_mesh_lights(ID3D12GraphicsCommandList& list) {
+    if (mesh_light_count_) {
+        return *mesh_light_count_;
+    }
+    auto const lights = build_mesh_lights(instances_);
+    auto const count = static_cast<unsigned>(lights.size());
+    if (count != 0U) {
+        auto const bytes = std::as_bytes(std::span(lights));
+        auto       buffer = graphics::create_buffer(graphics_.native(), bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                                    L"Emissive triangles", graphics::MemorySubsystem::RayTracing);
+        auto       staging = graphics_.upload(bytes);
+        ID3D12Resource* resources[]{buffer.Get(), staging.Get()};
+        graphics_.retain_upload_targets(resources);
+        list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, bytes.size());
+        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        structured_view(graphics_.native(), buffer.Get(), count, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
+        mesh_lights_ = std::move(buffer);
+    }
+    mesh_light_count_ = count;
+    return count;
 }
 
 void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
@@ -311,6 +384,119 @@ void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_p
     if (instance_buffer_) {
         culling_.record(list, view_projection, *instance_buffer_.Get(), depth, frustum);
     }
+}
+
+ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitter_m, std::optional<ShadowPublication> expected) const {
+    using Status = ShadowSegmentStatus;
+    // Keep t in [0,1] so the endpoint remains finite under nonuniform instance scale.
+    RayQuery ray{.origin = receiver_m, .direction = {}, .maximum = 1.F};
+    XMStoreFloat3(&ray.direction, XMLoadFloat3(&emitter_m) - XMLoadFloat3(&receiver_m));
+    auto const finite = [](XMFLOAT3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
+    if (!finite(receiver_m) || !finite(emitter_m) || !finite(ray.direction) ||
+        (ray.direction.x == 0 && ray.direction.y == 0 && ray.direction.z == 0)) {
+        return {.status = Status::InvalidSegment, .publication = publication};
+    }
+    if (publication.scene_revision == 0) {
+        return {.status = Status::Unprepared, .publication = publication};
+    }
+    if (expected && *expected != publication) {
+        return {.status = Status::Stale, .publication = publication};
+    }
+    if (!acceleration || acceleration->instances().size() != sections.size()) {
+        return {.status = Status::Unavailable, .publication = publication};
+    }
+    auto const participates = [](SceneInstance const& section) {
+        return section.casts_shadows && (!section.material.null_interface || (section.mesh && fiber_surface(section)));
+    };
+    auto const coarse = [](SceneInstance const& section) {
+        return section.static_mesh_lod != 0 || (section.terrain_lods && (section.terrain_lods->levels.empty() ||
+                                                                         section.mesh != section.terrain_lods->levels.front().mesh));
+    };
+    ShadowSegmentResult result{.status = Status::Clear, .publication = publication};
+    // Only accepted source triangles establish binary occlusion. Rejecting a
+    // proxy or uncertain alpha hit must not hide another, proven blocker.
+    bool const blocked = acceleration->trace_any(ray, [&](RayHit const& hit) {
+        auto const& section = sections[hit.instance];
+        // The shadow segment runs from receiver to light. Single-sided
+        // casters therefore use the reverse of camera-ray winding.
+        if (!participates(section) || !section.mesh || coarse(section) || (sidedness(section) == 0U && hit.front_face)) {
+            return false;
+        }
+        auto const& triangle = acceleration->triangles()[hit.triangle];
+        auto const& m = section.material;
+        if (m.alpha_blend || m.alpha_cutoff > 0) {
+            // GPU texture sampling and stochastic coverage have no exact CPU
+            // counterpart. Constant cutouts and vertex alpha are deterministic.
+            auto const  uv = hit.barycentrics;
+            float const vertex_alpha =
+                triangle.color_a.w + uv.x * (triangle.color_b.w - triangle.color_a.w) + uv.y * (triangle.color_c.w - triangle.color_a.w);
+            float const alpha = std::clamp(m.opacity * vertex_alpha, 0.F, 1.F);
+            if (alpha == 0.F || (!m.base_color_texture.image && alpha < m.alpha_cutoff)) {
+                return false;
+            }
+            if (!std::isfinite(alpha) || m.base_color_texture.image || (m.alpha_blend && alpha < 1.F)) {
+                result = {.status = Status::Incomplete,
+                          .publication = publication,
+                          .omission = ShadowOmission::AlphaCoverage,
+                          .entity = section.id,
+                          .primitive = section.primitive,
+                          .source_triangle = triangle.source_triangle};
+                return false;
+            }
+        }
+        result = {.status = Status::Blocked,
+                  .publication = publication,
+                  .entity = section.id,
+                  .primitive = section.primitive,
+                  .source_triangle = triangle.source_triangle};
+        return true;
+    });
+    if (blocked || result.status == Status::Incomplete) {
+        return result;
+    }
+
+    auto const relevant = [&](SceneInstance const& section) {
+        return participates(section) && ray.may_intersect(section.bounds.min, section.bounds.max);
+    };
+    for (std::size_t row = 0; row < sections.size(); ++row) {
+        auto const& section = sections[row];
+        bool const  proxy = coarse(section);
+        if ((proxy || !section.mesh || !acceleration->has_blas(row)) && relevant(section)) {
+            return {.status = Status::Incomplete,
+                    .publication = publication,
+                    .omission = proxy ? ShadowOmission::CoarseGeometry : ShadowOmission::MissingTriangles,
+                    .entity = section.id,
+                    .primitive = section.primitive};
+        }
+    }
+    if (!excluded_cells.empty()) {
+        if (!cell_source || !std::ranges::is_sorted(excluded_cells)) {
+            return {.status = Status::Incomplete, .publication = publication, .omission = ShadowOmission::UnknownBounds};
+        }
+        // Streaming selects foliage with its owner, but tree canopies can
+        // extend far outside the terrain's AABB. Test the actual section.
+        for (auto const& section : scene::render_cell_sections(*cell_source)) {
+            auto const owner = section.foliage_owner ? section.foliage_owner : section.id;
+            if (std::ranges::binary_search(excluded_cells, owner) && relevant(section)) {
+                return {.status = Status::Incomplete,
+                        .publication = publication,
+                        .omission = ShadowOmission::ExcludedCell,
+                        .entity = section.id,
+                        .primitive = section.primitive};
+            }
+        }
+    }
+    return result;
+}
+
+scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& camera) const {
+    return {.sections = instances_,
+            .lights = source_lights_,
+            .camera = camera,
+            .environment = environment_,
+            .bounds = world_bounds_,
+            .cell_source = cell_source_,
+            .excluded_cells = excluded_cells_};
 }
 
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows) {
@@ -412,13 +598,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const casters_changed = !std::ranges::equal(instances_, sections, same_shadow_caster);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
-    std::vector<CullingBounds> culling_bounds;
-    std::vector<CullingBatch>  batches;
+    std::vector<CullingBounds>  culling_bounds;
+    std::vector<CullingCommand> commands;
+    std::vector<CullingBatch>   batches;
     if (batches_changed) {
-        culling_bounds.reserve(sections.size());
-        for (auto const& instance : sections) {
-            culling_bounds.push_back({.min = instance.bounds.min, .max = instance.bounds.max});
-        }
         std::size_t first = 0U;
         while (first < sections.size()) {
             std::size_t end = first + 1U;
@@ -432,6 +615,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 {.first = static_cast<unsigned>(first), .count = static_cast<unsigned>(end - first), .index_count = index_count});
             first = end;
         }
+        camera_commands(sections, batches, culling_bounds, commands);
     }
     std::vector<CullingBatch> shadow_batches;
     if (batches_changed || caster_flags_changed) {
@@ -601,7 +785,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     std::optional<FrustumCulling::Publication> culling_publication;
     if (batches_changed) {
-        culling_publication = culling_.prepare(culling_bounds, batches);
+        culling_publication = culling_.prepare(culling_bounds, commands, sections.size());
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
@@ -617,6 +801,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     std::vector<ID3D12Resource*> retiring;
+    bool const                   invalidate_mesh_lights = mesh_light_count_ && (geometry_changed || surfaces_changed || materials_changed);
+    if (invalidate_mesh_lights && mesh_lights_) {
+        retiring.push_back(mesh_lights_.Get());
+    }
     if (visibility_sources_changed) {
         retiring.push_back(visibility_geometry_->buffer.Get());
     }
@@ -655,6 +843,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.retiring_resources(*ray_publication, retiring);
     }
     graphics_.defer_release(retiring);
+    if (invalidate_mesh_lights) {
+        mesh_light_count_.reset();
+        static_cast<void>(mesh_lights_.Reset());
+        structured_view(graphics_.native(), nullptr, 1U, graphics::d3d_uint<sizeof(MeshLight)>(), srvs_.cpu(mesh_lights_srv));
+    }
     if (visibility_sources_changed) {
         visibility_geometry_.reset();
         D3D12_SHADER_RESOURCE_VIEW_DESC const view{
@@ -724,6 +917,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.invalidate();
     }
     world_bounds_ = world.bounds;
+    source_lights_ = std::move(world.lights);
 
     if (batches_changed) {
         batches_ = std::move(batches);
@@ -784,15 +978,40 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
         return !fiber_surface(instance) && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
     });
+    // Keep both footprints until publication. A removed caster must erase
+    // its previous shadow even after several edits without a shadow draw.
+    bool const                    reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
+    std::array<scene::Bounds, 64> changed_casters;
+    std::size_t                   changed_count = 0;
+    if (casters_changed && !reset_atlas && shadows.tracks_local_pages()) {
+        for (std::size_t row = 0; row < std::max(instances_.size(), sections.size()); ++row) {
+            if (row < instances_.size() && row < sections.size() && same_shadow_caster(instances_[row], sections[row])) {
+                continue;
+            }
+            if (changed_count + 2 > changed_casters.size()) {
+                // Bound CPU projection work on large or reordered publications.
+                changed_count = 0;
+                break;
+            }
+            if (row < instances_.size() && instances_[row].casts_shadows) {
+                changed_casters[changed_count++] = instances_[row].bounds;
+            }
+            if (row < sections.size() && sections[row].casts_shadows) {
+                changed_casters[changed_count++] = sections[row].bounds;
+            }
+        }
+    }
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);
     advanced_materials_ = std::move(new_advanced);
     if (ray_publication) {
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
+    excluded_cells_ = std::move(world.excluded_cells);
+    cell_source_ = !excluded_cells_.empty() && rays_.prepared_acceleration() ? std::move(world.cell_source) : nullptr;
 
-    shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters_changed,
-                    local_views_changed || (lights_changed && local_storage_changed));
+    shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters_changed, reset_atlas,
+                    std::span(changed_casters).first(changed_count));
     return {.stats = stats,
             .radiance_changed = radiance_changed,
             .temporal_changed = temporal_changed,
@@ -943,7 +1162,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
         list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
         if (use_culling) {
-            culling_.draw(list, index);
+            culling_.draw(list, batch.first_command, batch.command_count);
         } else {
             list.DrawIndexedInstanced(batch.index_count, batch.count, 0U, 0, batch.first);
         }
@@ -959,7 +1178,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
                     ++recorded_draws->points;
                     break;
             }
-            recorded_draws->indirect += use_culling ? 1U : 0U;
+            recorded_draws->indirect += use_culling ? batch.command_count : 0U;
         }
     }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

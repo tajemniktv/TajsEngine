@@ -6,6 +6,7 @@
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/visibility/depth_pyramid.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -28,7 +29,9 @@ constexpr auto compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto indirect_state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 
 static_assert(sizeof(CullingBounds) == 24U);
-static_assert(sizeof(CullingBatch) == 12U);
+static_assert(sizeof(CullingCommand) == 20U);
+static_assert(offsetof(CullingCommand, source_first) == 12U);
+static_assert(offsetof(CullingCommand, first_index) == 16U);
 static_assert(argument_stride == 20U);
 
 struct CullConstants {
@@ -161,15 +164,16 @@ PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, b
         [&](NativePipeline result) { pipeline_ = std::move(result); });
 }
 
-FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> const bounds,
-                                                    std::span<CullingBatch const> const  batches) {
-    if (bounds.size() > std::numeric_limits<unsigned>::max() / instance_stride_ ||
+FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> const  bounds,
+                                                    std::span<CullingCommand const> const batches, std::size_t source_count) {
+    if (std::max(bounds.size(), source_count) > std::numeric_limits<unsigned>::max() / instance_stride_ ||
         batches.size() > graphics::d3d_uint<D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION>()) {
         throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
     }
     std::size_t published = 0U;
     for (auto const& batch : batches) {
-        if (batch.first != published || batch.count == 0U || batch.index_count == 0U || batch.count > bounds.size() - published) {
+        if (batch.first != published || batch.count == 0U || batch.index_count == 0U || batch.count > bounds.size() - published ||
+            batch.source_first > source_count || batch.count > source_count - batch.source_first) {
             throw std::invalid_argument("Culling batches must cover contiguous nonempty ranges of the instance stream.");
         }
         published += batch.count;
@@ -213,6 +217,7 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
             .visible_instances = std::move(next_instances),
             .draw_arguments = std::move(next_arguments),
             .stream_bytes = stream_bytes,
+            .input_bytes = static_cast<unsigned>(source_count * instance_stride_),
             .batch_count = batch_count,
             .resized = resized};
 }
@@ -228,6 +233,7 @@ void FrustumCulling::publish(Publication publication) {
     visible_instances_ = std::move(publication.visible_instances);
     draw_arguments_ = std::move(publication.draw_arguments);
     stream_bytes_ = publication.stream_bytes;
+    input_bytes_ = publication.input_bytes;
     batch_count_ = publication.batch_count;
     if (publication.resized) {
         recorded_ = false;
@@ -239,7 +245,7 @@ void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& v
     if (batch_count_ == 0U) {
         return;
     }
-    if (auto const input = instances.GetDesc(); input.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input.Width < stream_bytes_) {
+    if (auto const input = instances.GetDesc(); input.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input.Width < input_bytes_) {
         throw std::invalid_argument("The GPU instance stream does not contain all published culling bounds.");
     }
     Device::transition(list, instances, original_state, compute_input_state);
@@ -298,10 +304,10 @@ D3D12_VERTEX_BUFFER_VIEW FrustumCulling::vertex_view() const {
     return {.BufferLocation = visible_instances_->GetGPUVirtualAddress(), .SizeInBytes = stream_bytes_, .StrideInBytes = instance_stride_};
 }
 
-void FrustumCulling::draw(ID3D12GraphicsCommandList& list, unsigned const batch_index) const {
-    if (!recorded_ || batch_index >= batch_count_) {
+void FrustumCulling::draw(ID3D12GraphicsCommandList& list, unsigned const batch_index, unsigned const command_count) const {
+    if (!recorded_ || batch_index >= batch_count_ || command_count == 0 || command_count > batch_count_ - batch_index) {
         throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
     }
-    list.ExecuteIndirect(signature_.Get(), 1U, draw_arguments_.Get(), std::uint64_t{batch_index} * argument_stride, nullptr, 0U);
+    list.ExecuteIndirect(signature_.Get(), command_count, draw_arguments_.Get(), std::uint64_t{batch_index} * argument_stride, nullptr, 0U);
 }
 } // namespace tajs::renderer

@@ -225,7 +225,7 @@ bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum
 }
 
 bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle, float const maximum, float& distance,
-                        XMFLOAT2& barycentrics) {
+                        XMFLOAT2& barycentrics, bool& front_face) {
     auto const  a = XMLoadFloat3(&triangle.a);
     auto const  edge_ab = XMLoadFloat3(&triangle.b) - a;
     auto const  edge_ac = XMLoadFloat3(&triangle.c) - a;
@@ -245,6 +245,7 @@ bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle
     }
     distance = t;
     barycentrics = {u, v};
+    front_face = determinant > 0;
     return true;
 }
 
@@ -498,7 +499,16 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     return {.blas_changed = geometry_changed, .tlas_rebuilt = true, .instances_changed = true};
 }
 
-std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const first_hit) const {
+bool RayQuery::may_intersect(XMFLOAT3 const minimum_corner, XMFLOAT3 const maximum_corner) const {
+    if (!finite(minimum_corner) || !finite(maximum_corner) || minimum_corner.x > maximum_corner.x || minimum_corner.y > maximum_corner.y ||
+        minimum_corner.z > maximum_corner.z) {
+        return true;
+    }
+    float entry{};
+    return intersect_bounds(*this, {minimum_corner, 0, maximum_corner, 0}, maximum, entry);
+}
+
+std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const first_hit, HitFilter const* accept) const {
     if (tlas_nodes_.empty() || !finite(ray.origin) || !finite(ray.direction) ||
         (ray.direction.x == 0.0F && ray.direction.y == 0.0F && ray.direction.z == 0.0F) || !std::isfinite(ray.minimum) ||
         std::isnan(ray.maximum) || ray.minimum > ray.maximum) {
@@ -511,10 +521,12 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
         auto const  local = local_ray(ray, instance.world_to_local);
         return walk(geometry_->nodes(), instance.blas_root, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
             for (std::uint32_t index = first; index < first + count; ++index) {
-                XMFLOAT2 uv{};
-                if (float distance = 0.0F; intersect_triangle(local, geometry_->triangles()[index], maximum, distance, uv)) {
-                    hit = RayHit{.instance = instance_index, .triangle = index, .distance = distance, .barycentrics = uv};
-                    maximum = distance;
+                RayHit candidate{.instance = instance_index, .triangle = index, .distance = 0, .barycentrics = {}};
+                if (intersect_triangle(local, geometry_->triangles()[index], maximum, candidate.distance, candidate.barycentrics,
+                                       candidate.front_face) &&
+                    (!accept || (*accept)(candidate))) {
+                    hit = candidate;
+                    maximum = candidate.distance;
                     if (first_hit) {
                         return true;
                     }
@@ -529,4 +541,8 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
 std::optional<RayHit> RayAcceleration::trace_nearest(RayQuery const& ray) const { return trace(ray, false); }
 
 bool RayAcceleration::trace_any(RayQuery const& ray) const { return trace(ray, true).has_value(); }
+
+bool RayAcceleration::trace_any(RayQuery const& ray, HitFilter const& accept) const {
+    return trace(ray, true, accept ? &accept : nullptr).has_value();
+}
 } // namespace tajs::renderer

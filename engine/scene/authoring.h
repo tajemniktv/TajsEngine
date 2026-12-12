@@ -65,7 +65,8 @@ enum class EntityTemplate {
     Cylinder,
     Cone,
     Capsule,
-    Terrain
+    Terrain,
+    DataLayer
 };
 
 struct EntityTemplateDescriptor {
@@ -102,6 +103,7 @@ inline constexpr std::array entity_template_descriptors{
     primitive_entity_template(EntityTemplate::Cone, assets::PrimitiveKind::Cone),
     primitive_entity_template(EntityTemplate::Capsule, assets::PrimitiveKind::Capsule),
     component_entity_template(EntityTemplate::Terrain, ComponentKind::Terrain),
+    component_entity_template(EntityTemplate::DataLayer, ComponentKind::DataLayer),
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);

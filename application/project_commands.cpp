@@ -47,6 +47,8 @@ void write_property_list(std::ostream& out) {
         }
     }
     out << "visibility.visible\tboolean\t-\tfalse\n"
+           "layer.active\tboolean\t-\ttrue\n"
+           "layer.member\tentity\t-\ttrue\n"
            "camera.near\tnumber\tm\tfalse\n"
            "camera.far\tnumber\tm\tfalse\n"
            "camera.fov\tnumber\tdegrees\tfalse\n"
@@ -188,6 +190,8 @@ void write_entities_list(std::filesystem::path const& source) {
         component(parts.environment.has_value(), "environment");
         component(parts.collider.has_value(), "collider");
         component(parts.script.has_value(), "script");
+        component(parts.data_layer.has_value(), "data-layer");
+        component(parts.layer_membership.has_value(), "layer-membership");
         auto const* origin = scene::scene_origin(resolved, entity.id);
         auto const  instance = scene::scene_instance(opened.get<assets::SceneAsset>()->graph, resolved, entity.id);
         if (instance != 0) {

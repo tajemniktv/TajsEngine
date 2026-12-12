@@ -11,6 +11,7 @@
 #include "engine/renderer/frame/frame_targets.h"
 #include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 #include "engine/renderer/postprocess/eye_adaptation.h"
@@ -46,6 +47,13 @@ public:
 
     // Independent views can reuse immutable resources published on the same device.
     SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
+    // Synchronous CPU diagnostic for a closed receiver-to-emitter segment in
+    // meters. A terrain LOD publication also advances the scene revision.
+    [[nodiscard]] ShadowPublication shadow_publication() const { return {diagnostics_id_, scene_revision_}; }
+    [[nodiscard]] ShadowSegmentResult trace_shadow_segment(DirectX::XMFLOAT3 receiver_m, DirectX::XMFLOAT3 emitter_m,
+                                                           std::optional<ShadowPublication> expected = {}) const {
+        return scene_.shadow_segment_view(shadow_publication()).trace(receiver_m, emitter_m, expected);
+    }
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
     // Resolve internal rendering size and reconstruction resources before opening a list.
@@ -94,6 +102,8 @@ public:
     FramePlan const& frame_plan() const { return last_plan_; }
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
+    MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
+    LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }
     void set_diagnostic_context(RenderDiagnosticContext value) noexcept { diagnostic_context_ = value; }
     void collect_diagnostics();
     [[nodiscard]] std::shared_ptr<CompletedRenderFrame const> latest_completed_frame() const;
@@ -144,11 +154,13 @@ private:
     PreviewInputs                            last_preview_inputs_{};
     scene::Camera                            last_camera_{};
     // Authoring/collision snapshots stay full resolution. Only the renderer's
-    // transactional publication substitutes a camera-selected terrain mesh.
-    std::optional<scene::RenderWorldSnapshot> terrain_source_;
+    // transactional publication substitutes camera-selected meshes.
+    std::optional<scene::RenderWorldSnapshot> lod_source_;
     std::vector<unsigned>                     terrain_levels_;
     TerrainLodStatus                          terrain_lod_status_{};
-    bool                                      terrain_ray_queries_ = false;
+    MeshLodCache                              mesh_cache_;
+    MeshLodSelection                          mesh_selection_;
+    bool                                      lod_ray_queries_ = false;
 
     struct FrameSlot {
         std::shared_ptr<graphics::GpuTimestamps> timestamps;

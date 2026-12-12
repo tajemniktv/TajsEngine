@@ -551,6 +551,7 @@ std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_ite
         bool const geometry_conflict = (family == scene::ComponentFamily::StaticMesh && object->components.terrain) ||
                                        (family == scene::ComponentFamily::Terrain && object->components.static_mesh);
         bool const needs_mesh = family == scene::ComponentFamily::StaticMesh && !have_mesh;
+        bool const layer_member = family == scene::ComponentFamily::DataLayer && object->components.layer_membership;
         auto const send = [this, entity, key = descriptor.key](AssetId reference = {}, std::optional<std::wstring> value = std::nullopt) {
             send_asset({.action = AssetAction::AddComponent,
                         .reference = reference,
@@ -575,10 +576,11 @@ std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_ite
                                      send();
                                  }
                              },
-                         .enabled = !attached && !needs_mesh && !geometry_conflict,
+                         .enabled = !attached && !needs_mesh && !geometry_conflict && !layer_member,
                          .tooltip = attached            ? L"This entity already has this component family."
                                     : needs_mesh        ? L"Create or import a Static Mesh asset first."
                                     : geometry_conflict ? L"Remove the existing geometry component first."
+                                    : layer_member      ? L"Clear data layer membership first."
                                                         : L""});
     }
     return items;

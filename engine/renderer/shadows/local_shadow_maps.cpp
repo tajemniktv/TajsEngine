@@ -102,6 +102,58 @@ void append_matrices(std::vector<XMFLOAT4X4>& matrices, AnalyticLight const& lig
 
 LocalShadowMaps::LocalShadowMaps(Device& device, std::vector<XMFLOAT4X4> matrices) : device_(device) { publish(std::move(matrices)); }
 
+std::uint64_t LocalShadowMaps::caster_pages(XMFLOAT4X4 const& view_projection, scene::Bounds const& caster) {
+    auto const& [low, high] = caster;
+    if (!finite(low) || !finite(high) || low.x > high.x || low.y > high.y || low.z > high.z) {
+        return all_pages;
+    }
+    auto const matrix = XMLoadFloat4x4(&view_projection);
+    float      left = 1.F, top = 1.F, right = -1.F, bottom = -1.F;
+    bool       crosses_eye = false;
+    unsigned   outside = 63U;
+    for (unsigned i = 0; i < 8; ++i) {
+        auto const corner = XMVectorSet(i & 1U ? high.x : low.x, i & 2U ? high.y : low.y, i & 4U ? high.z : low.z, 1);
+        XMFLOAT4   clip;
+        XMStoreFloat4(&clip, XMVector4Transform(corner, matrix));
+        if (!std::isfinite(clip.x) || !std::isfinite(clip.y) || !std::isfinite(clip.z) || !std::isfinite(clip.w)) {
+            return all_pages;
+        }
+        // Reject only if every corner lies beyond a common clip plane.
+        // Include a texel of guard space for rasterization and transform rounding.
+        float const guard = std::max(1e-5F, std::abs(clip.w) * (2.F / extent));
+        float const edge = clip.w + guard;
+        outside &= (clip.x < -edge ? 1U : 0U) | (clip.x > edge ? 2U : 0U) | (clip.y < -edge ? 4U : 0U) | (clip.y > edge ? 8U : 0U) |
+                   (clip.z < -guard ? 16U : 0U) | (clip.z > edge ? 32U : 0U);
+        if (clip.w <= 1e-6F) {
+            crosses_eye = true;
+            continue;
+        }
+        float const x = clip.x / clip.w, y = -clip.y / clip.w;
+        left = std::min(left, x);
+        right = std::max(right, x);
+        top = std::min(top, y);
+        bottom = std::max(bottom, y);
+    }
+    if (outside) {
+        return 0;
+    }
+    if (crosses_eye) {
+        return all_pages;
+    }
+    auto const page = [](float ndc, float guard) {
+        auto const pixel = std::clamp((ndc + 1.F) * (.5F * extent) + guard, 0.F, static_cast<float>(extent - 1));
+        return static_cast<unsigned>(pixel) / page_extent;
+    };
+    auto const    x0 = page(left, -1), x1 = page(right, 1);
+    auto const    y0 = page(top, -1), y1 = page(bottom, 1);
+    auto const    row = ((std::uint64_t{1} << (x1 - x0 + 1)) - 1) << x0;
+    std::uint64_t mask = 0;
+    for (unsigned y = y0; y <= y1; ++y) {
+        mask |= row << (y * pages_per_axis);
+    }
+    return mask;
+}
+
 unsigned LocalShadowMaps::layer_budget(Device const& device) {
     constexpr std::uint64_t bytes_per_layer = extent * extent * sizeof(float);
     if (auto const memory = device.video_memory_budget(); memory && memory->budget_bytes != 0U) {

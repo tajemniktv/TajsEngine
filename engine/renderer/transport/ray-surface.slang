@@ -143,12 +143,17 @@ float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale, boo
             frame.xyz * mapped.x + cross(normal, frame.xyz) *(frame.w * mapped.y) + normal * mapped.z, normal);
 }
 
+public float3 ray_base_emission(RayHit hit)
+{
+    const RayGpuMaterial source = ray_materials[hit.instance];
+    return max(source.emission_cutoff.rgb * ray_surface_texture(source.emissive_sided.x, hit).rgb, 0.0);
+}
+
 public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
 {
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
-    material.emission = max(source.emission_cutoff.rgb * ray_surface_texture(
-                    source.emissive_sided.x, hit).rgb, 0.0);
+    material.emission = ray_base_emission(hit);
     const float2 packed = ray_surface_texture(source.textures.y, hit).gb;
     const GpuAdvancedMaterial advanced = advanced_materials[hit.instance];
     const MaskedSurfaceSample overlay = sample_masked_surface(advanced, float4(hit.uv0, hit.uv1), true);

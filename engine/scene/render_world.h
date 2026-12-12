@@ -2,6 +2,12 @@
 
 #include "engine/scene/components.h"
 
+#include <span>
+
+namespace tajs::assets {
+struct ClusteredMesh;
+}
+
 namespace tajs::scene {
 class AnimationSystem;
 class SkyBakeQueue;
@@ -17,6 +23,8 @@ struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::TerrainChunkGeometry const> terrain_lods{};
     float                                               terrain_lod_error_pixels = 0;
     EntityId                                            foliage_owner = 0;
+    unsigned                                            static_mesh_lod = 0;
+    std::shared_ptr<assets::ClusteredMesh const>        mesh_clusters{};
 };
 
 struct EvaluatedLightProperties : LightProperties {
@@ -76,6 +84,9 @@ struct EvaluatedEnvironment {
 };
 
 struct RenderCellSource;
+// Includes nonresident sections. The immutable source owns the returned rows.
+std::span<EvaluatedStaticMeshSection const> render_cell_sections(RenderCellSource const& source);
+
 struct RenderWorldSnapshot {
     std::vector<EvaluatedStaticMeshSection> sections;
     std::vector<EvaluatedLight>             lights;
@@ -85,6 +96,8 @@ struct RenderWorldSnapshot {
     std::shared_ptr<RenderCellSource const> cell_source{};
     std::vector<EntityId>                   excluded_cells{};
     std::size_t                             resident_terrain_bytes = 0;
+    std::size_t                             resident_cell_bytes = 0;
+    std::size_t                             resident_cell_count = 0;
     EntityId                                camera_entity = 0;
 };
 

@@ -149,7 +149,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"hybrid_shadow_distance_m\": {},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
-        "         \"path_denoising\": {}, \"path_integrator\": {},\n"
+        "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
@@ -165,7 +165,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
-        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise),
+        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
         camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),

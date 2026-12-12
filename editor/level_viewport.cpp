@@ -193,7 +193,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
             if (!changed) {
                 staged = world_;
             } else {
-                staged.lights = world_.lights;
+                staged.camera_entity = world_.camera_entity;
                 staged.environment = world_.environment;
                 staged.bounds = world_.bounds;
             }

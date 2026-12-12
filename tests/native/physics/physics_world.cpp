@@ -150,4 +150,14 @@ TEST(PhysicsWorld, StreamingLoadsUnloadsAndReloadsTerrainCollision) {
     for (int i = 0; i < 60; ++i)
         world.step(1.F / 60.F);
     EXPECT_TRUE(world.character_grounded(reloaded));
+
+    auto const layer = scene::create_entity(level, database, scene::EntityTemplate::DataLayer, {});
+    ASSERT_TRUE(scene::assign_data_layer(level, original, layer));
+    ASSERT_TRUE(scene::set_layer_active(level, layer, false));
+    physics::PhysicsWorld disabled(level, database, {0, 0, 0}, budget);
+    auto const            falling = disabled.create_character({0, 1, 0});
+    for (int i = 0; i < 60; ++i) {
+        disabled.step(1.F / 60.F);
+    }
+    EXPECT_LT(disabled.character_position(falling).y, -1.F);
 }

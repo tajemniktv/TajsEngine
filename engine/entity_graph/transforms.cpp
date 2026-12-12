@@ -305,6 +305,7 @@ void reparent(EntityWorld& document, EntityId const entity, EntityId const paren
 void remove_entity(EntityWorld& document, EntityId const entity) {
     EntityTransforms const transforms(document);
     static_cast<void>(entity_index(transforms, entity));
+    require_unreferenced_layer(document, entity);
     auto const                                           parent = document.get<ParentComponent>(entity).entity;
     auto const                                           removed = local_transform(document.get<TransformComponent>(entity), entity);
     std::vector<std::pair<EntityId, TransformComponent>> children;

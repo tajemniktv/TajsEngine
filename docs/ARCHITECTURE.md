@@ -287,11 +287,23 @@ Props anchored to terrain follow the change in surface height during evaluation.
 Applying that delta to a temporary graph keeps repeated evaluation from
 accumulating the offset in the authored transform.
 
-[World cell selection](../engine/scene/world_cells.h) uses a focus position
-and a budget to choose terrain regions and their members. The budget counts
-logical terrain mesh bytes. It cannot predict total physics or GPU memory.
-Keep three decisions separate when investigating missing terrain. Scene code
-selects cells, Assets supplies payloads, and Renderer chooses visible detail.
+A **Data Layer** is a named entity whose active state is saved in the Scene.
+Assign an entity to one layer in Details. The reference uses the layer entity's
+persistent ID and remaps within each linked Scene placement. An inactive layer
+omits its members and their descendants from rendered geometry, lighting,
+collision and navigation when these products are built. Camera selection and
+the authored hierarchy remain available. Clear memberships before removing the
+layer. A viewport's eye control remains local to that view.
+
+[World cell selection](../engine/scene/world_cells.h) admits complete active
+regions nearest the focus in XZ, breaking ties by persistent ID. Local lights
+and geometry follow their terrain parent. Directional lighting stays global.
+Cell eviction leaves the source graph and cross-cell references intact.
+The default 32 MiB budget counts vertex and index bytes of full terrain meshes
+plus shared prop and foliage meshes once per backing mesh across admitted cells.
+The renderer can select lower detail and reuse live buffers across views.
+The source catalog and immutable section list remain in memory. This budget
+does not cover textures, physics allocations, derived meshes or total GPU memory.
 
 ### Play and simulation
 
@@ -366,6 +378,26 @@ Use typed queries for matching components and preserve explicit document order
 for hierarchy, stable render publication and cell traversal. Publish complete
 snapshots after evaluation so each consumer sees a consistent stage.
 
+### Geometry
+
+A positive **Static mesh LOD error** enables [per-instance selection](../engine/renderer/geometry/mesh_lod.cpp)
+for static triangle sections of at least 256 triangles. The renderer caches
+up to four simplified levels per source. Simplification locks borders and
+attribute seams and reuses original vertices. The display-pixel estimate
+accounts for placement, projection and depth variation. It is an error
+metric, not a guaranteed distance bound. Coarsening uses hysteresis.
+Reference views and near-plane crossings retain full detail. Rasterization,
+shadows and software rays share the selected mesh. Collision stays unchanged.
+
+**Mesh cluster culling** partitions eligible raster meshes into indexed
+ranges of at most 64 vertices and 124 triangles. GPU frustum or depth
+culling tests each transformed range and writes ordinary indirect draws.
+The visibility buffer keeps whole sections to preserve primitive indices.
+Exceeding the dispatch count or 64 MiB of extra instance rows falls back
+to whole-instance culling. Both geometry controls default to off.
+
+### Frame planning
+
 The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested output,
 settings and available capabilities into effective providers and their inputs.
 Check the effective plan when an image differs between adapters. A fallback
@@ -385,8 +417,22 @@ provider.
 Hybrid shadows use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
 view depth. Missing map coverage retains rays, and a view without a ray scene
-reports a filtered-map fallback. Screen-space diffuse lighting gathers the
-current frame's opaque diffuse response to direct lights and visible emission.
+reports a filtered-map fallback.
+
+The optional local shadow cache divides each 512 × 512 atlas slice into
+64 × 64 texel pages. A caster edit invalidates pages under both its previous
+and current bounds. Changes to atlas slots or projections invalidate the
+whole atlas. Scattered changes can trigger a full slice redraw to bound the
+number of scene draws. All pages stay resident.
+
+For CPU diagnostics, [finite shadow queries](../engine/renderer/transport/shadow_segment.h)
+check one published ray scene. A known opaque blocker is conclusive. A miss
+is incomplete if the segment could cross missing or coarse geometry or an
+unresolved alpha mask. Callers can pass a publication token to detect stale
+queries. Physics uses its own collision shapes.
+
+Screen-space diffuse lighting gathers the current frame's opaque diffuse
+response to direct lights and visible emission.
 It replaces the environment diffuse estimate in covered directions. Unseen
 surfaces cannot supply a bounce, and the result does not feed its own source.
 
@@ -395,6 +441,15 @@ materials, media and per-light shadow flags. The composable controls apply
 only to composable lighting. Path Lighting can use a raster first hit, and
 Path Reference requests independent camera rays. The frame plan records the
 effective primary and transport providers for each view.
+
+With at least two bounces, `mesh_light_sampling` can add one emissive
+triangle sample to eligible reflection events in vacuum. A shared table
+weights transformed area by emitted luminance. The shader converts its
+discrete probability to solid angle and combines the two directions of
+sampling with the power heuristic. Both use the same material coverage and
+nearest-hit query. Media, transmission, coated emitters and environment
+lighting retain continuation sampling. Changing the sampler restarts
+accumulation.
 
 A finite target counts accumulated samples per pixel. The sampling rate
 controls how many samples each pixel receives per rendered frame. Fractional

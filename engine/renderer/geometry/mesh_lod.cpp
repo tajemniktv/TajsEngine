@@ -1,0 +1,119 @@
+#include "engine/renderer/geometry/mesh_lod.h"
+
+#include "engine/renderer/geometry/terrain_lod.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace tajs::renderer {
+bool needs_mesh_lods(FrameOptions const& options) {
+    return options.output != Output::PathReference && (options.static_mesh_lod_error_pixels > 0 || uses_mesh_clusters(options));
+}
+
+MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
+                                      FrameOptions const& options, std::span<MeshChoice const> previous) {
+    MeshLodSelection result;
+    if (!needs_mesh_lods(options)) {
+        entries_.clear();
+        return result;
+    }
+    for (auto& pair : entries_) {
+        pair.second.seen = false;
+    }
+    auto& status = result.status;
+    result.choices.resize(world.sections.size());
+    for (std::size_t index = 0; index < world.sections.size(); ++index) {
+        auto const& section = world.sections[index];
+        if (!section.mesh || section.terrain_lods || section.static_mesh_lod != 0 || section.material.hair ||
+            section.material.medium_interface || section.material.null_interface || section.material.alpha_blend ||
+            section.material.transmission > 0 || !assets::static_mesh_candidate(*section.mesh)) {
+            continue;
+        }
+        ++status.eligible_sections;
+        status.source_triangles += section.mesh->indices.size() / 3;
+        auto& entry = entries_[section.mesh.get()];
+        entry.seen = true;
+        if (!entry.generated && options.static_mesh_lod_error_pixels > 0) {
+            entry.lods = assets::build_static_mesh_lods(section.mesh);
+            entry.generated = true;
+        } else if (entry.lods.levels.empty()) {
+            entry.lods.levels.push_back({section.mesh, 0.F});
+        }
+        auto const& levels = entry.lods.levels;
+        auto&       choice = result.choices[index];
+        choice.source = section.mesh.get();
+        choice.id = section.id;
+        choice.primitive = section.primitive;
+        if (levels.size() > 1 && options.static_mesh_lod_error_pixels > 0) {
+            double const scale = mesh_projected_error(section, camera, width, height, 1.F);
+            bool const   known = index < previous.size() && previous[index].source == choice.source && previous[index].id == choice.id &&
+                                 previous[index].primitive == choice.primitive;
+            for (unsigned level = 1; std::isfinite(scale) && level < levels.size(); ++level) {
+                // Require room to spare before coarsening. Refinement is
+                // immediate when the requested budget would be exceeded.
+                double const fraction = known && previous[index].level < level ? .85 : 1.;
+                if (scale * levels[level].error_m > options.static_mesh_lod_error_pixels * fraction) {
+                    break;
+                }
+                choice.level = level;
+            }
+            if (choice.level != 0) {
+                ++status.coarsened_sections;
+                status.maximum_error_pixels = std::max(status.maximum_error_pixels, scale * levels[choice.level].error_m);
+            }
+        }
+        choice.mesh = levels[choice.level].mesh;
+        if (uses_mesh_clusters(options) && assets::static_mesh_candidate(*choice.mesh)) {
+            entry.clusters.resize(levels.size());
+            auto& clustered = entry.clusters[choice.level];
+            if (!clustered) {
+                clustered = std::make_shared<assets::ClusteredMesh const>(assets::build_mesh_clusters(choice.mesh));
+            }
+            choice.clusters = clustered;
+            choice.mesh = clustered->mesh;
+            status.cluster_instances += clustered->clusters.size();
+        }
+        status.rendered_triangles += choice.mesh->indices.size() / 3;
+    }
+    std::erase_if(entries_, [](auto const& pair) { return !pair.second.seen; });
+    for (auto& pair : entries_) {
+        auto& entry = pair.second;
+        for (auto const& level : std::span(entry.lods.levels).subspan(1)) {
+            status.derived_bytes += assets::mesh_geometry_bytes(*level.mesh);
+        }
+        if (!uses_mesh_clusters(options)) {
+            entry.clusters.clear();
+        }
+        for (auto const& clustered : entry.clusters) {
+            if (clustered) {
+                status.derived_bytes +=
+                    assets::mesh_geometry_bytes(*clustered->mesh) + clustered->clusters.size() * sizeof(assets::MeshCluster);
+            }
+        }
+    }
+    return result;
+}
+
+void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice const> choices) {
+    if (choices.empty()) {
+        return;
+    }
+    if (choices.size() != world.sections.size()) {
+        throw std::invalid_argument("Mesh LOD selections must match their publication.");
+    }
+    for (std::size_t index = 0; index < choices.size(); ++index) {
+        auto const& choice = choices[index];
+        if (!choice.mesh) {
+            continue;
+        }
+        auto& section = world.sections[index];
+        if (choice.source != section.mesh.get() || choice.id != section.id || choice.primitive != section.primitive) {
+            throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
+        }
+        section.mesh = choice.mesh;
+        section.static_mesh_lod = choice.level;
+        section.mesh_clusters = choice.clusters;
+    }
+}
+} // namespace tajs::renderer

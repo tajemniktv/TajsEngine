@@ -21,7 +21,10 @@ namespace tajs::scene {
 struct RenderCellSource {
     WorldCellIndex                          index;
     std::vector<EvaluatedStaticMeshSection> sections;
+    std::vector<EvaluatedLight>             lights;
 };
+std::span<EvaluatedStaticMeshSection const> render_cell_sections(RenderCellSource const& source) { return source.sections; }
+
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, std::size_t budget_bytes) {
     if (!world.cell_source) {
         return false;
@@ -29,8 +32,13 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
     auto const            selection = world.cell_source->index.select(focus, budget_bytes);
     std::vector<EntityId> excluded(selection.excluded.begin(), selection.excluded.end());
     std::ranges::sort(excluded);
-    world.resident_terrain_bytes = selection.resident_bytes;
+    auto const publish_usage = [&] {
+        world.resident_terrain_bytes = selection.terrain_bytes;
+        world.resident_cell_bytes = selection.resident_bytes;
+        world.resident_cell_count = selection.resident_cells;
+    };
     if (excluded == world.excluded_cells) {
+        publish_usage();
         return false;
     }
     std::vector<EvaluatedStaticMeshSection> next;
@@ -39,7 +47,12 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
             next.push_back(section);
         }
     }
+    auto lights = world.cell_source->lights;
+    // Directional lights drive the scene-wide sky even when parented to a region.
+    std::erase_if(lights, [&](auto const& light) { return light.kind != LightKind::Directional && !selection.contains(light.entity); });
+    publish_usage();
     world.sections = std::move(next);
+    world.lights = std::move(lights);
     world.excluded_cells = std::move(excluded);
     return true;
 }
@@ -556,10 +569,6 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     }
     extract_graph(world, document, transforms, database, animation);
     extract_foliage(world, document, transforms, database);
-    if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
-        world.cell_source = std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections});
-        stream_render_cells(world, world.camera.position);
-    }
     auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     auto const& environment = scene_environment(document);
     auto const* clock = environment.sky_clock ? (playback_clock ? playback_clock : &*environment.sky_clock) : nullptr;
@@ -567,6 +576,10 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
                         atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun, clock, sky_bake);
     if (world.environment.celestial) {
         apply_celestial_lights(world, document.active_sun);
+    }
+    if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
+        world.cell_source = std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections, world.lights});
+        stream_render_cells(world, world.camera.position);
     }
     return world;
 }

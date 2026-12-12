@@ -6,10 +6,11 @@
 #include <stdexcept>
 
 namespace tajs::renderer {
-double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width,
-                               unsigned height, float local_error_m) {
+namespace {
+double projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
+                       float local_error_m, bool vertical_only) {
     if (!std::isfinite(local_error_m) || local_error_m < 0) {
-        throw std::invalid_argument("Terrain LOD error must be finite and nonnegative.");
+        throw std::invalid_argument("LOD error must be finite and nonnegative.");
     }
     if (local_error_m == 0) {
         return 0;
@@ -21,7 +22,15 @@ double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section,
     auto const view = camera.view();
     auto const world_view = XMLoadFloat4x4(&section.transform) * view;
     XMFLOAT3   displacement{};
-    XMStoreFloat3(&displacement, XMVector3TransformNormal(XMVectorSet(0, 1, 0, 0), world_view));
+    if (vertical_only) {
+        XMStoreFloat3(&displacement, XMVector3TransformNormal(XMVectorSet(0, 1, 0, 0), world_view));
+    } else {
+        // A unit displacement in an arbitrary local direction projects onto
+        // each view-space axis by at most that matrix column's length.
+        XMFLOAT4X4 m{};
+        XMStoreFloat4x4(&m, world_view);
+        displacement = {std::hypot(m._11, m._21, m._31), std::hypot(m._12, m._22, m._32), std::hypot(m._13, m._23, m._33)};
+    }
     XMFLOAT4X4 projection{};
     XMStoreFloat4x4(&projection, camera.projection(static_cast<float>(width) / static_cast<float>(height)));
     double const scale_x = .5 * width * std::abs(projection._11);
@@ -54,6 +63,18 @@ double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section,
     }
     double const projected = static_cast<double>(local_error_m) * std::hypot(scale_x * dx, scale_y * dy);
     return std::isfinite(projected) ? projected : std::numeric_limits<double>::infinity();
+}
+
+} // namespace
+
+double terrain_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width,
+                               unsigned height, float local_error_m) {
+    return projected_error(section, camera, width, height, local_error_m, true);
+}
+
+double mesh_projected_error(scene::EvaluatedStaticMeshSection const& section, scene::Camera const& camera, unsigned width, unsigned height,
+                            float local_error_m) {
+    return projected_error(section, camera, width, height, local_error_m, false);
 }
 
 TerrainLodSelection select_terrain_lods(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width,

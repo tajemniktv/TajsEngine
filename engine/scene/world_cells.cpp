@@ -1,4 +1,5 @@
 #include "engine/scene/world_cells.h"
+#include "engine/assets/mesh_detail.h"
 
 #include <algorithm>
 #include <cmath>
@@ -93,7 +94,7 @@ std::size_t terrain_cell_bytes(assets::StaticMeshAsset const& mesh) {
         if (!primitive.mesh) {
             throw std::invalid_argument("Missing region geometry.");
         }
-        bytes += primitive.mesh->vertices.size() * sizeof(assets::MeshVertex) + primitive.mesh->indices.size() * sizeof(std::uint32_t);
+        bytes += assets::mesh_geometry_bytes(*primitive.mesh);
     }
     return bytes;
 }
@@ -118,7 +119,7 @@ WorldCell terrain_cell(EntityWorld const& graph, assets::AssetDatabase const& da
         DirectX::XMStoreFloat3(&bounds.min, DirectX::XMVectorMin(DirectX::XMLoadFloat3(&box.min), DirectX::XMLoadFloat3(&bounds.min)));
         DirectX::XMStoreFloat3(&bounds.max, DirectX::XMVectorMax(DirectX::XMLoadFloat3(&box.max), DirectX::XMLoadFloat3(&bounds.max)));
     }
-    return {entity, bounds, bytes, {entity}};
+    return {entity, bounds, bytes, {entity}, bytes};
 }
 
 std::optional<std::size_t> parent_cell(EntityWorld const& graph, CellOwners const& owners, EntityId entity) {
@@ -133,20 +134,61 @@ std::optional<std::size_t> parent_cell(EntityWorld const& graph, CellOwners cons
     return std::nullopt;
 }
 
-void add_cell_members(WorldCellIndex& index, EntityWorld const& graph, CellOwners const& owners) {
+void add_cell_members(WorldCellIndex& index, EntityWorld const& graph, CellOwners const& owners, assets::AssetDatabase const& database,
+                      std::span<TerrainFoliageInstance const> foliage) {
+    // Match the renderer's immutable mesh sharing. Only slot numbers survive indexing.
+    std::unordered_map<assets::MeshAsset const*, std::size_t> slots;
+    auto const                                                add_mesh = [&](WorldCell& cell, assets::StaticMeshAsset const* mesh) {
+        if (!mesh) {
+            return;
+        }
+        for (auto const& primitive : mesh->primitives) {
+            if (!primitive.mesh) {
+                throw std::invalid_argument("Missing cell member geometry.");
+            }
+            auto const [slot, added] = slots.try_emplace(primitive.mesh.get(), slots.size());
+            if (added) {
+                index.mesh_bytes.push_back(assets::mesh_geometry_bytes(*primitive.mesh));
+            }
+            cell.mesh_slots.push_back(slot->second);
+        }
+    };
     for (auto const id : graph.entities()) {
+        if (index.inactive.contains(id)) {
+            continue;
+        }
         if (auto const owner = parent_cell(graph, owners, id)) {
-            index.cells[*owner].members.push_back(id);
+            auto& cell = index.cells[*owner];
+            cell.members.push_back(id);
+            add_mesh(cell, entity_mesh(graph, database, id));
+        }
+    }
+    for (auto const& instance : foliage) {
+        if (auto const owner = owners.find(instance.terrain); owner != owners.end()) {
+            auto const* record = database.find(instance.mesh);
+            add_mesh(index.cells[owner->second], record ? record->get<assets::StaticMeshAsset>() : nullptr);
+        }
+    }
+    for (auto& cell : index.cells) {
+        std::ranges::sort(cell.mesh_slots);
+        cell.mesh_slots.erase(std::ranges::unique(cell.mesh_slots).begin(), cell.mesh_slots.end());
+        for (auto slot : cell.mesh_slots) {
+            cell.bytes += index.mesh_bytes[slot];
         }
     }
 }
 } // namespace
 
-WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase const& database) {
+WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase const& database,
+                                 std::span<TerrainFoliageInstance const> foliage) {
     WorldCellIndex                  index;
     CellOwners                      owners;
     std::optional<EntityTransforms> transforms;
     for (auto const id : graph.entities()) {
+        if (!entity_layer_active(graph, id)) {
+            index.inactive.insert(id);
+            continue;
+        }
         auto const* component = geometry_component(graph, id);
         if (component && component->terrain_region) {
             auto cell = terrain_cell(graph, database, id, transforms);
@@ -155,7 +197,7 @@ WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase
         }
     }
     if (!owners.empty()) {
-        add_cell_members(index, graph, owners);
+        add_cell_members(index, graph, owners, database, foliage);
     }
     return index;
 }
@@ -178,12 +220,23 @@ WorldCellSelection WorldCellIndex::select(DirectX::XMFLOAT3 focus, std::size_t b
     }
     std::ranges::sort(
         queue, [](Candidate a, Candidate b) { return a.distance == b.distance ? a.cell->id < b.cell->id : a.distance < b.distance; });
-    WorldCellSelection result;
+    WorldCellSelection result{.excluded = inactive};
+    std::vector<bool>  resident(mesh_bytes.size());
     for (auto const& [cell, distance] : queue) {
-        if (cell->bytes > budget_bytes - result.resident_bytes) {
+        auto required = cell->bytes;
+        for (auto slot : cell->mesh_slots) {
+            if (resident[slot]) {
+                required -= mesh_bytes[slot];
+            }
+        }
+        if (required > budget_bytes - result.resident_bytes) {
             result.excluded.insert(cell->members.begin(), cell->members.end());
         } else {
-            result.resident_bytes += cell->bytes;
+            result.resident_bytes += required;
+            result.terrain_bytes += cell->terrain_bytes;
+            for (auto slot : cell->mesh_slots) {
+                resident[slot] = true;
+            }
             ++result.resident_cells;
         }
     }

@@ -251,6 +251,18 @@ struct VisibilityComponent {
     bool operator==(VisibilityComponent const&) const = default;
 };
 
+// A layer's name and durable identity belong to the owning entity. Membership
+// is independent of transform parenting and remaps with linked Scene placements.
+struct DataLayerComponent {
+    bool active = true;
+    bool operator==(DataLayerComponent const&) const = default;
+};
+
+struct LayerMembershipComponent {
+    EntityId layer = 0;
+    bool operator==(LayerMembershipComponent const&) const = default;
+};
+
 struct AnimationPlayerComponent {
     assets::AssetId source;
     std::uint32_t   clip = 0;
@@ -293,6 +305,8 @@ struct TestLinkComponent {
     X(Collider, ColliderComponent, collider, "collider", "Collider", Standard) \
     X(Script, ScriptComponent, script, "script", "Script Reference", Standard) \
     X(Visibility, VisibilityComponent, visibility, "visibility", "Visibility", Hidden) \
+    X(DataLayer, DataLayerComponent, data_layer, "data-layer", "Data Layer", Standard) \
+    X(LayerMembership, LayerMembershipComponent, layer_membership, "layer-membership", "Layer Membership", Hidden) \
     X(AnimationPlayer, AnimationPlayerComponent, animation_player, "animation-player", "Animation Player", Standard) \
     X(AnimationNode, AnimationNodeComponent, animation_node, "animation-node", "Animation Node", Standard) \
     TAJS_SCENE_TEST_TYPES(X)
@@ -316,6 +330,13 @@ template <class T> struct FieldDefaults {
 template <class T> struct ComponentFields : FieldDefaults<T> {};
 template <> struct ComponentFields<VisibilityComponent> : FieldDefaults<VisibilityComponent> {
     static constexpr auto scalar_fields() { return std::make_tuple(std::pair{"visible", &VisibilityComponent::visible}); }
+};
+template <> struct ComponentFields<DataLayerComponent> : FieldDefaults<DataLayerComponent> {
+    static constexpr auto scalar_fields() { return std::make_tuple(std::pair{"active", &DataLayerComponent::active}); }
+};
+template <> struct ComponentFields<LayerMembershipComponent> : FieldDefaults<LayerMembershipComponent> {
+    static constexpr auto scalar_fields() { return std::tuple{}; }
+    static constexpr auto entity_fields() { return std::array{EntityField{"layer", &LayerMembershipComponent::layer}}; }
 };
 template <> struct ComponentFields<ColliderComponent> : FieldDefaults<ColliderComponent> {
     static constexpr auto asset_fields() { return std::array{AssetField{"mesh", &ColliderComponent::mesh}}; }
@@ -528,6 +549,10 @@ private:
 };
 
 EntityId allocate_entity_id(EntityWorld& document);
+bool set_layer_active(EntityWorld& document, EntityId layer, bool active);
+bool assign_data_layer(EntityWorld& document, EntityId entity, EntityId layer); // Zero removes membership.
+bool entity_layer_active(EntityWorld const& document, EntityId entity);
+void require_unreferenced_layer(EntityWorld const& document, EntityId layer);
 // Local visibility is inherited by visual descendants. Camera selection remains usable.
 bool entity_visible(EntityWorld const& document, EntityId entity);
 void reparent(EntityWorld& document, EntityId entity, EntityId parent);

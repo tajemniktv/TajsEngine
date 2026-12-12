@@ -26,6 +26,16 @@ struct CullingBatch {
     unsigned first;
     unsigned count;
     unsigned index_count;
+    unsigned first_command = 0;
+    unsigned command_count = 1;
+};
+
+struct CullingCommand {
+    unsigned first;
+    unsigned count;
+    unsigned index_count;
+    unsigned source_first;
+    unsigned first_index;
 };
 
 class FrustumCulling {
@@ -33,6 +43,7 @@ public:
     struct Publication {
         Microsoft::WRL::ComPtr<ID3D12Resource> bounds, batches, visible_instances, draw_arguments;
         unsigned                               stream_bytes = 0;
+        unsigned                               input_bytes = 0;
         unsigned                               batch_count = 0;
         bool                                   resized = false;
     };
@@ -41,8 +52,9 @@ public:
     PipelinePreparation poll_pipeline(FramePipelineWorker* worker, bool required, bool wait);
     void retry_pipeline() { pipeline_job_.retry(); }
 
-    // Publish contiguous ranges covering the instance stream before beginning a frame.
-    Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch const> batches);
+    // Commands write disjoint output ranges. Multiple commands for one mesh
+    // can read the same source instances with distinct bounds and index ranges.
+    Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingCommand const> batches, std::size_t source_count);
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;
     void publish(Publication publication);
     // The source enters/leaves VERTEX_AND_CONSTANT_BUFFER | PIXEL_SHADER_RESOURCE.
@@ -50,7 +62,7 @@ public:
     void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
                 DepthPyramid const* depth = nullptr, bool frustum = true);
     [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
-    void draw(ID3D12GraphicsCommandList& list, unsigned batch_index) const;
+    void draw(ID3D12GraphicsCommandList& list, unsigned batch_index, unsigned command_count) const;
     // Explicit diagnostics only: submits one aggregate readback, never used by normal frames.
     [[nodiscard]] std::vector<unsigned> capture_counts();
 
@@ -62,6 +74,7 @@ private:
     graphics::DescriptorHeap                       null_depth_;
     unsigned                                       instance_stride_;
     unsigned                                       stream_bytes_ = 0;
+    unsigned                                       input_bytes_ = 0;
     unsigned                                       batch_count_ = 0;
     bool                                           recorded_ = false;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;

@@ -14,6 +14,7 @@ import transport.path_volume;
 import transport.path_medium;
 import emitters.environment;
 import emitters.lights;
+import emitters.mesh_lights;
 import materials.pbr;
 import materials.material_sampling;
 
@@ -142,6 +143,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
     const float3 primary_origin = origin;
     const float3 primary_direction = direction;
     float atmosphere_distance = -1.0;
+    const uint mesh_light_count = path_options.z >> 1u;
+    float previous_reflection_pdf = 0.0;
     float2 visible_range = float2(primary_minimum, primary_maximum);
     // Null crossings are topology traversal, not BSDF/phase events. Give them
     // an independent finite budget so a depth-one path can cross an entire fog slab.
@@ -224,6 +227,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                 throughput *= flight.weight;
                 if (flight.scattered)
                 {
+                    previous_reflection_pdf = 0.0;
                     ray_counter_add(11u);
                     const float3 collision = origin + direction * flight.distance;
                     if (primary_leg)
@@ -278,6 +282,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         const bool clipped_boundary = primary_leg && (hit.distance < visible_range.x || hit.distance > visible_range.y);
         if (medium_transport && (material.pbr.null_interface || clipped_boundary))
         {
+            previous_reflection_pdf = 0.0;
             if (++null_crossings > 64u)
             {
                 break;
@@ -295,7 +300,12 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         {
             atmosphere_distance = max(0.0, dot(hit.position - primary_origin, primary_direction));
         }
-        radiance += throughput * material.emission;
+        float emission_weight = 1.0;
+        if (previous_reflection_pdf > 0.0 && any(material.emission > 0.0))
+        {
+            emission_weight = continuation_emission_weight(mesh_light_count, hit, direction, previous_reflection_pdf);
+        }
+        radiance += throughput * material.emission * emission_weight;
         if (material.pbr.unlit)
         {
             break;
@@ -332,6 +342,21 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         {
             break;
         }
+        // Preserve the existing finite path integral: a sampled emitter
+        // replaces a possible next surface hit, never an extra final bounce.
+        // Transmission, fibers, and scattering media retain continuation.
+        const bool sample_mesh = mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
+                boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
+        if (sample_mesh)
+        {
+            uint light_seed = path_hash(random_state ^ 0x7d19a68bu);
+            float3 xi;
+            xi.x = path_random(light_seed);
+            xi.y = path_random(light_seed);
+            xi.z = path_random(light_seed);
+            radiance += throughput * mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
+                    material, boundary, view, xi, light_seed);
+        }
         float3 continuation, weight;
         bool refracts;
         const float choice = path_random(random_state);
@@ -339,9 +364,13 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         const float sample_y = path_random(random_state);
         const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
         if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
-                float2(sample_x, sample_y), interface_event, continuation, weight, refracts))
+                float2(sample_x, sample_y), interface_event, continuation, weight, refracts, previous_reflection_pdf))
         {
             break;
+        }
+        if (!sample_mesh)
+        {
+            previous_reflection_pdf = 0.0;
         }
         const bool changes_side = dot(material.geometric_normal, continuation) < 0.0;
         if (medium_transport && changes_side && !material.pbr.hair)
