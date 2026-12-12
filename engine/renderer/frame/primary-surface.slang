@@ -29,13 +29,6 @@ float4 primary_sample(uint binding, float4 uv)
     return sample_material_texture_base_level(binding, texture_uv(binding, uv));
 }
 
-public float3 primary_world(float2 pixel, float depth)
-{
-    const float2 ndc = pixel * surface_controls.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float4 world = mul(float4(ndc, depth, 1.0), surface_inverse_view_projection);
-    return world.xyz / world.w;
-}
-
 public bool load_primary(int2 pixel, out PrimarySurface output)
 {
     output = {};
@@ -48,11 +41,12 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     const RayGpuMaterial source = ray_materials[row];
     const float4 uv = primary_coordinates.Load(int3(pixel, 0));
     const float4 normal = primary_shading_normal.Load(int3(pixel, 0));
-    const float3 geometric = primary_geometric_normal.Load(int3(pixel, 0)).xyz;
+    const float4 geometry = primary_geometric_normal.Load(int3(pixel, 0));
+    const float3 geometric = normalize(geometry.xyz);
     const float4 coat_frame = primary_coat_normal.Load(int3(pixel, 0));
     const float3 coat_normal = coat_frame.xyz;
     const float depth = primary_depth.Load(int3(pixel, 0));
-    const float3 world = primary_world(float2(pixel) + 0.5, depth);
+    const float3 world = surface_position(float2(pixel) + 0.5, depth, geometry);
     const float3 view = surface_view_direction(world);
     const float4 vertex_modulation = primary_vertex_modulation.Load(int3(pixel, 0));
     const MaskedSurfaceSample overlay = sample_masked_surface(advanced_materials[row], uv, true);

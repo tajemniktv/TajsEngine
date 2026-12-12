@@ -26,7 +26,8 @@ SurfaceTargets SurfaceProducts(RasterSurface input, bool front_face : SV_IsFront
     SurfaceTargets output;
     output.shading_normal_roughness = float4(shading_normal(input.surface, front_face),
             roughness_metallic(input.surface).x);
-    output.geometric_normal = float4(material_geometric_normal(input.surface, front_face), 1.0);
+    output.geometric_normal = surface_geometry(material_geometric_normal(input.surface, front_face),
+            input.surface.world, input.surface.position.xy, input.surface.position.z);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;
     return output;
@@ -52,7 +53,7 @@ PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_I
             (input.surface.orientation >= 0.0 ? front_face : !front_face);
     PrimaryTargets output;
     output.shading_normal_roughness = float4(material.normal, material.roughness);
-    output.geometric_normal = float4(geometric, 1.0);
+    output.geometric_normal = surface_geometry(geometric, input.surface.world, input.surface.position.xy, input.surface.position.z);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;
     output.material_reference = pack_primary_reference(input.source_row, physical_front, material.base_color);

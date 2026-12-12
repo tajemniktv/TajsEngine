@@ -1,11 +1,6 @@
 import frame.frame_data;
 import transport.ray_query;
 
-cbuffer RayOcclusionCamera : register(b1)
-{
-    row_major float4x4 inverse_view_projection;
-};
-
 Texture2D<float4> geometric_normals : register(t123);
 
 static const uint ray_sample_count = 12;
@@ -41,20 +36,15 @@ float RayAmbientOcclusion(float4 position : SV_Position, float2 uv : TEXCOORD0) 
         return 1.0;
     }
 
-    const float3 normal_sample = geometric_normals.Load(pixel).xyz;
+    const float4 geometry = geometric_normals.Load(pixel);
+    const float3 normal_sample = geometry.xyz;
     const float normal_length_squared = dot(normal_sample, normal_sample);
     if (!(normal_length_squared > 1e-5) || !isfinite(normal_length_squared))
     {
         return 1.0;
     }
     const float3 normal = normal_sample * rsqrt(normal_length_squared);
-    const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float4 homogeneous = mul(float4(ndc, depth, 1.0), inverse_view_projection);
-    if (!(homogeneous.w > 0.0))
-    {
-        return 1.0;
-    }
-    const float3 world = homogeneous.xyz / homogeneous.w;
+    const float3 world = surface_position(position.xy, depth, geometry);
     const float position_scale = max(max(abs(world.x), abs(world.y)), abs(world.z));
     const float bias = max(min(camera_clip_distances.x * 0.002, 0.0001),
             position_scale * 0.00000025);

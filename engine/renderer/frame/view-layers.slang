@@ -122,7 +122,8 @@ ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFro
     const float opacity = require_view_layer_coverage(input, front_face);
     const EvaluatedMaterial material = evaluate_material(input, front_face);
     const float3 normal = material_geometric_normal(input, front_face);
-    const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale);
+    const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale,
+            material_vertex_normal(input, front_face));
     float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
             trace_shadows, filter_shadows, local_shadow_maps, 0u, true);
     if (material.pbr.unlit || pbr_specular_transmission(material.pbr) == 0.0)

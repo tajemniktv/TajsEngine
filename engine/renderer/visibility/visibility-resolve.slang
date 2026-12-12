@@ -29,7 +29,8 @@ VisibilityTargets ResolveVisibility(float4 pixel : SV_Position)
     VisibilityTargets output;
     output.shading_normal_roughness = float4(shading_normal(input.surface, front_face, derivatives),
             roughness_metallic(input.surface, derivatives).x);
-    output.geometric_normal = float4(material_geometric_normal(input.surface, front_face, derivatives), 1.0);
+    output.geometric_normal = surface_geometry(material_geometric_normal(input.surface, front_face, derivatives),
+            input.surface.world, input.surface.position.xy, input.surface.position.z);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;
     return output;
@@ -50,7 +51,8 @@ PrimaryTargets ResolveVisibilityShared(float4 pixel : SV_Position)
             (input.surface.orientation >= 0.0 ? front_face : !front_face);
     PrimaryTargets output;
     output.shading_normal_roughness = float4(material.normal, material.roughness);
-    output.geometric_normal = float4(material_geometric_normal(input.surface, front_face, derivatives), 1.0);
+    output.geometric_normal = surface_geometry(material_geometric_normal(input.surface, front_face, derivatives),
+            input.surface.world, input.surface.position.xy, input.surface.position.z);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;
     output.material_reference = pack_primary_reference(input.source_row, physical_front, material.base_color);

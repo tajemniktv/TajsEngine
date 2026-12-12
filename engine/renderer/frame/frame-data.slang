@@ -90,6 +90,29 @@ public void camera_primary_ray(float2 uv, row_major float4x4 centered_inverse_pr
     }
 }
 
+// A perspective depth sample loses precision quadratically with distance.
+// Save the signed distance from that reconstruction to the actual triangle
+// in the spare half-float normal channel. Both passes use the same pixel center
+// and arithmetic so their residual stays small even on distant slopes.
+float3 depth_position(float2 pixel, float depth)
+{
+    precise float2 ndc = pixel * surface_controls.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    precise float4 world = mul(float4(ndc, depth, 1.0), surface_inverse_view_projection);
+    precise float3 position = world.xyz / world.w;
+    return position;
+}
+
+public float4 surface_geometry(float3 normal, float3 world, float2 pixel, float depth)
+{
+    const float correction = dot(world - depth_position(pixel, depth), normal);
+    return float4(normal, isfinite(correction) ? clamp(correction, -65504.0, 65504.0) : 0.0);
+}
+
+public float3 surface_position(float2 pixel, float depth, float4 geometry)
+{
+    return depth_position(pixel, depth) + normalize(geometry.xyz) * geometry.w;
+}
+
 public float world_ray_bias(float3 position)
 {
     const float position_scale = max(max(abs(position.x), abs(position.y)), abs(position.z));

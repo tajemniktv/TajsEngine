@@ -255,7 +255,8 @@ void verify_primary_modes() {
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(plan.raster_path_primary && plan.shared_surfaces && plan.output_producer.effective == Provider::RasterPath &&
-                includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial | Product::CameraDepth) &&
+                includes(plan.pass(Stage::Reference).reads,
+                         Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals | Product::CameraDepth) &&
                 !plan.executes(Stage::Lighting) && !plan.executes(Stage::ViewLayers),
             "Raster-assisted path lighting must consume the shared first interaction and never overlay raster lighting afterward.");
     options.software_primary = true;

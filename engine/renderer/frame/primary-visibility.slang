@@ -17,6 +17,8 @@ float PrimaryVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : 
     {
         return 0.12;
     }
-    const float3 normal = primary_geometric_normal.Load(int3(pixel, 0)).xyz;
-    return directional_surface_visibility(primary_world(position.xy, depth), normal, trace_shadows, filter_shadows, filter_scale);
+    const float4 geometry = primary_geometric_normal.Load(int3(pixel, 0));
+    return directional_surface_visibility(surface_position(position.xy, depth, geometry), normalize(geometry.xyz),
+            trace_shadows, filter_shadows, filter_scale,
+            trace_shadows != 0u ? geometry.xyz : primary_shading_normal.Load(int3(pixel, 0)).xyz);
 }

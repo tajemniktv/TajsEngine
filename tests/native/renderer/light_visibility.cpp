@@ -476,6 +476,54 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
     }
 }
 
+void verify_clear_slope(renderer::Renderer& viewer) {
+    using namespace renderer;
+    auto world = cascade_world();
+    world.sections.resize(1);
+    world.camera.position = {19, 28, -81};
+    world.camera.pitch = -.32F;
+    world.camera.yaw = -.25F;
+    world.camera.near_distance_m = .05F;
+    world.camera.far_distance_m = 250.F;
+    assets::TerrainSource ground{.columns = 33U, .rows = 33U, .width_m = 64.F, .depth_m = 64.F, .heights = {}};
+    for (unsigned z = 0; z < ground.rows; ++z) {
+        for (unsigned x = 0; x < ground.columns; ++x) {
+            ground.heights.push_back(static_cast<float>(std::abs(static_cast<int>(x) - 16) + z) / 64.F);
+        }
+    }
+    auto& receiver = world.sections.front();
+    receiver = test::section(1);
+    receiver.mesh = assets::build_terrain_mesh(ground);
+    receiver.authored_outward_normals = false;
+    receiver.material.double_sided = true;
+    test::set_translation(receiver, {-4, 10, -38});
+    for (unsigned provider = 0; provider < 3; ++provider) {
+        FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
+        frame.visibility_buffer = provider == 1;
+        frame.software_primary = provider == 2;
+        for (auto technique : {Technique::Hard, Technique::Filtered, Technique::Soft, Technique::RayTraced, Technique::Off}) {
+            frame.technique = technique;
+            frame.path_transport = technique == Technique::Off;
+            world.lights.front().properties.shadows = false;
+            auto const lit = lighting_image(viewer, world, frame);
+            world.lights.front().properties.shadows = true;
+            auto const shaded = lighting_image(viewer, world, frame);
+            // Both sides of the shallow valley face the sun. Ignore sub-percent
+            // arithmetic differences, but catch even isolated self-intersections.
+            unsigned darkened = 0, covered = 0;
+            for (std::size_t i = 0; i < lit.pixels.size(); i += 4) {
+                if (lit.pixels[i] > .01F) {
+                    ++covered;
+                    darkened += shaded.pixels[i] < .99F * lit.pixels[i] ? 1U : 0U;
+                }
+            }
+            EXPECT_GT(covered, 300U);
+            EXPECT_EQ(darkened, 0U) << "primary " << provider << ", technique " << static_cast<unsigned>(technique) << ", path "
+                                    << frame.path_transport;
+        }
+    }
+}
+
 void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     using namespace renderer;
     auto                  world = cascade_world();
@@ -676,6 +724,7 @@ TEST(RendererLightVisibilityHardware, HeightfieldAndGlobalControls) {
     renderer::Renderer renderer(device, test::shader_assets());
     renderer.resize(width, height);
     verify_terrain_shadows_and_global_controls(renderer);
+    verify_clear_slope(renderer);
 }
 
 TEST(RendererLightVisibilityGpu, DirectionalLightsPathReference) {

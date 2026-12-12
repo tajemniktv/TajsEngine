@@ -419,7 +419,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (needs.visibility) {
         auto const source = plan.effective.technique == Technique::Off ? Product::None
                             : raster_visibility
-                                ? (plan.effective.software_primary ? Product::GeometricNormals : geometry) | Product::DirectionalShadow
+                                ? (plan.effective.software_primary ? Product::GeometricNormals | Product::SurfaceNormals : geometry) |
+                                      Product::DirectionalShadow
                                 : Product::RayScene | Product::GeometricNormals;
         schedule(plan, Stage::Visibility, source == Product::None ? source : source | Product::CameraDepth, Product::Visibility);
     }
@@ -427,7 +428,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         auto const source = plan.effective.ray_ambient_occlusion ? Product::RayScene | Product::GeometricNormals : Product::SurfaceNormals;
         schedule(plan, Stage::Occlusion, source | Product::CameraDepth, Product::Occlusion);
     }
-    auto const lighting_geometry = plan.effective.software_primary ? Product::SurfaceMaterial | Product::RayScene
+    auto const shared_interaction = Product::SurfaceMaterial | Product::GeometricNormals | Product::SurfaceNormals;
+    auto const lighting_geometry = plan.effective.software_primary ? shared_interaction | Product::RayScene
                                    : plan.effective.visibility_buffer
                                        ? Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene)
                                        : geometry;
@@ -449,7 +451,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (reference) {
         schedule(plan, Stage::Reference,
                  Product::RayScene | Product::RasterScene |
-                     (plan.raster_path_primary ? Product::SurfaceMaterial | Product::CameraDepth : Product::None),
+                     (plan.raster_path_primary ? shared_interaction | Product::CameraDepth : Product::None),
                  Product::ReferenceRadiance);
         plan.set_reference_cached(availability.reference_saturated);
         if (requested.reference_denoise) {

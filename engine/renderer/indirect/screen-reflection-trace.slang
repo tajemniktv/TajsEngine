@@ -82,8 +82,14 @@ public bool reflection_ray(float4 position, int2 dimensions, out float3 receiver
     {
         return false;
     }
+    const float4 geometry = reflection_geometric_normal.Load(int3(pixel, 0));
+    if (!(dot(geometry.xyz, geometry.xyz) > 1e-5))
+    {
+        return false;
+    }
+    geometric = normalize(geometry.xyz);
+    receiver = surface_position(position.xy, pass_input.Load(int3(pixel, 0)).r, geometry);
     const float3 view = surface_view_direction(receiver);
-    geometric = reflection_geometric(pixel);
     direction = reflect(-view, surface.xyz);
     return dot(surface.xyz, view) > 0.0 && dot(direction, geometric) > 0.0;
 }

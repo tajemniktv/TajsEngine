@@ -897,11 +897,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::Visibility);
     if (plan.executes(Stage::Visibility)) {
-        draw_visibility(list, options, view_projection);
+        draw_visibility(list, options);
     }
     stamp_stage(Stage::Occlusion);
     if (plan.executes(Stage::Occlusion)) {
-        draw_occlusion(list, projection, inverse_view, options);
+        draw_occlusion(list, projection, options);
     }
     stamp_stage(Stage::Probes);
     if (plan.executes(Stage::Probes)) {
@@ -1250,7 +1250,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
     }
 }
 
-void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, XMMATRIX const& view_projection) const {
+void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const {
     auto const technique = options.technique;
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     viewport(list, targets_.width_, targets_.height_);
@@ -1280,9 +1280,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         list.SetPipelineState(pipelines_.primary_visibility_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else if (ray_traced) {
-        XMFLOAT4X4 inverse{};
-        XMStoreFloat4x4(&inverse, XMMatrixInverse(nullptr, view_projection));
-        list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse, 0U);
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
@@ -1298,17 +1295,13 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& projection, XMMATRIX const& inverse_view,
-                              FrameOptions const& options) const {
+void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& projection, FrameOptions const& options) const {
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(3U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.ClearRenderTargetView(target, occlusion_background.data(), 0U, nullptr);
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     if (options.ray_ambient_occlusion) {
-        XMFLOAT4X4 matrix{};
-        XMStoreFloat4x4(&matrix, inverse_view);
-        list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
         list.SetPipelineState(pipelines_.ray_ao_pipeline_.Get());

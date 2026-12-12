@@ -6,7 +6,7 @@ import shadows.directional_cascades;
 import emitters.lights;
 
 public float directional_surface_visibility(float3 world, float3 normal, uint trace_shadows,
-        uint filter_mode, float filter_scale)
+        uint filter_mode, float filter_scale, float3 smooth_normal = float3(0.0))
 {
     if (!composable_shadows_enabled() || !directional_shadows_enabled())
     {
@@ -19,5 +19,8 @@ public float directional_surface_visibility(float3 world, float3 normal, uint tr
         return ray_shadowed(world + (side * normal + direction_to_light.xyz) * bias,
                 direction_to_light.xyz, 0.0, 3.402823e38) ? 0.0 : 1.0;
     }
-    return directional_visibility(world, side * normal, filter_mode, filter_scale);
+    // A smooth surface can bend across the shadow kernel. At a shared edge
+    // the interpolated normal roughly bisects the neighboring face normals.
+    const float bend = saturate(2.0 * length(cross(normal, smooth_normal)));
+    return directional_visibility(world, side * normal, filter_mode, filter_scale, bend);
 }

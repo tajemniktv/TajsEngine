@@ -12,7 +12,7 @@ struct DirectionalCascade
 Texture2DArray<float> directional_maps : register(t129);
 StructuredBuffer<DirectionalCascade> cascade_metadata : register(t130);
 
-float cascade_depth_gap(uint cascade, float3 receiver, float2 gradient, int2 tap)
+float cascade_depth_gap(uint cascade, float3 receiver, float4 plane, int2 tap)
 {
     const float extent = rcp(cascade_metadata[cascade].view.w);
     if (any(tap < 0) || any(tap >= int(extent)))
@@ -20,11 +20,17 @@ float cascade_depth_gap(uint cascade, float3 receiver, float2 gradient, int2 tap
         return -1.0;
     }
     const float2 center = (float2(tap) + 0.5) / extent;
-    const float depth = receiver.z + dot(gradient, center - receiver.xy);
+    const float2 offset = center - receiver.xy;
+    const float delta = dot(plane.xy, offset);
+    // Extrapolating one face across a concave edge falsely classifies the
+    // adjacent face as a blocker. Bound the depth uncertainty by the distance
+    // along the plane and the estimated bend. Flat receivers keep exact PCF.
+    const float allowance = plane.w * length(float3(offset * plane.z, delta));
+    const float depth = receiver.z + delta - allowance;
     return depth - directional_maps.Load(int4(tap, int(cascade), 0));
 }
 
-float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mode, float filter_scale, out bool inside)
+float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mode, float filter_scale, float bend, out bool inside)
 {
     const DirectionalCascade cascade = cascade_metadata[index];
     const float extent = rcp(cascade.view.w);
@@ -46,10 +52,12 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
     const float2 plane_xy = float2(dot(normal, world_x), -dot(normal, world_y));
     const float plane_z = dot(normal, world_z);
     const float2 gradient = abs(plane_z) > 1e-4 * max(abs(plane_xy.x), abs(plane_xy.y)) ? -2.0 * plane_xy / plane_z : float2(0.0);
+    const float4 plane = float4(gradient, extent * cascade.distances.z / cascade.distances.w,
+            bend / max(facing, 0.1));
     const float2 pixel = receiver.xy * extent;
     if (filter_mode == 0u)
     {
-        return cascade_depth_gap(index, receiver, gradient, int2(pixel)) <= 0.0 ? 1.0 : 0.0;
+        return cascade_depth_gap(index, receiver, plane, int2(pixel)) <= 0.0 ? 1.0 : 0.0;
     }
     float step = filter_scale;
     if (filter_mode == 2u)
@@ -63,7 +71,7 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
         {
             [unroll] for (int x = -2; x <= 2; ++x)
             {
-                const float gap = cascade_depth_gap(index, receiver, gradient, int2(floor(pixel + float2(x, y) * search_step)));
+                const float gap = cascade_depth_gap(index, receiver, plane, int2(floor(pixel + float2(x, y) * search_step)));
                 if (gap > 0.0)
                 {
                     blocker_gap += gap;
@@ -83,13 +91,13 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
         [unroll] for (int x = -2; x <= 2; ++x)
         {
             const int2 tap = int2(floor(pixel + float2(x, y) * step));
-            visibility += cascade_depth_gap(index, receiver, gradient, tap) <= 0.0 ? 1.0 : 0.0;
+            visibility += cascade_depth_gap(index, receiver, plane, tap) <= 0.0 ? 1.0 : 0.0;
         }
     }
     return visibility / 25.0;
 }
 
-public float directional_visibility(float3 world, float3 normal, uint filter_mode, float filter_scale)
+public float directional_visibility(float3 world, float3 normal, uint filter_mode, float filter_scale, float bend)
 {
     const float depth = dot(world - camera_position.xyz, cascade_metadata[0].view.xyz);
     uint index = 0u;
@@ -98,10 +106,10 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
         index += depth > cascade_metadata[candidate].distances.y ? 1u : 0u;
     }
     bool inside;
-    float value = cascade_visibility(index, world, normal, filter_mode, filter_scale, inside);
+    float value = cascade_visibility(index, world, normal, filter_mode, filter_scale, bend, inside);
     if (!inside && index < 3u)
     {
-        value = cascade_visibility(++index, world, normal, filter_mode, filter_scale, inside);
+        value = cascade_visibility(++index, world, normal, filter_mode, filter_scale, bend, inside);
     }
     if (index < 3u)
     {
@@ -109,7 +117,7 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
         const float blend = saturate((depth - lerp(split.x, split.y, 0.9)) / max((split.y - split.x) * 0.1, 1e-10));
         if (blend > 0.0)
         {
-            const float next = cascade_visibility(index + 1u, world, normal, filter_mode, filter_scale, inside);
+            const float next = cascade_visibility(index + 1u, world, normal, filter_mode, filter_scale, bend, inside);
             if (inside)
             {
                 value = lerp(value, next, blend);

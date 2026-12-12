@@ -48,7 +48,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     history.previous_clip = mul(previous_world, previous_surface_view_projection);
     history.has_previous = instance.has_previous;
     output.surface.shading_normal_roughness = float4(material.pbr.normal, material.pbr.roughness);
-    output.surface.geometric_normal = float4(material.geometric_normal, 1.0);
+    output.surface.geometric_normal = surface_geometry(material.geometric_normal, hit.position, position.xy, output.depth);
     output.surface.motion = project_motion(history);
     output.surface.entity_id = instance.entity_id;
     output.surface.material_reference = pack_primary_reference(hit.instance, hit.front_face, material.pbr.base_color);
