@@ -137,6 +137,7 @@ add_library(tajs_engine STATIC
         renderer/shadows/directional_cascades.cpp
         renderer/shadows/shadow_system.cpp
         renderer/transport/photon_caustics.cpp
+        renderer/transport/gpu_bvh.cpp
         renderer/transport/ray_acceleration.cpp
         renderer/transport/ray_build_queue.cpp
         renderer/transport/ray_layout.cpp

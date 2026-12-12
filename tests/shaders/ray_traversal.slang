@@ -258,6 +258,33 @@ uint sorted_slot(uint slot, uint lane)
     return keys[lane] == invalid ? invalid : slot - lane + (keys[lane] & 63u);
 }
 
+Result trace_query(uint index, uint mode, bool any_hit)
+{
+    const Query query = queries[index];
+    const RaySegment ray = ray_segment(query.origin, query.direction, query.minimum);
+    Result result = {};
+    result.triangle = invalid;
+    result.distance = query.maximum;
+    RayWork root;
+    root.node = 0u;
+    if (ray_intersects_bounds(ray, ray_blas_node(0u, 0u), query.maximum, root.entry))
+    {
+        if (mode == short_stack)
+        {
+            walk_short(ray, root, any_hit, result);
+        }
+        else if (mode == stackless)
+        {
+            walk_parents(ray, 0u, any_hit, result);
+        }
+        else
+        {
+            walk_stack(ray, root, mode == four_wide, any_hit, result);
+        }
+    }
+    return result;
+}
+
 [numthreads(64, 1, 1)]
 void ValidateRayTraversal(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
@@ -270,30 +297,89 @@ void ValidateRayTraversal(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIn
     {
         return;
     }
-    const Query query = queries[index];
-    const RaySegment ray = ray_segment(query.origin, query.direction, query.minimum);
-    const bool any_hit = id.z != 0u;
-    Result result = {};
-    result.triangle = invalid;
-    result.distance = query.maximum;
-    RayWork root;
-    root.node = 0u;
-    if (ray_intersects_bounds(ray, ray_blas_node(0u, 0u), query.maximum, root.entry))
-    {
-        if (id.y == short_stack)
-        {
-            walk_short(ray, root, any_hit, result);
-        }
-        else if (id.y == stackless)
-        {
-            walk_parents(ray, 0u, any_hit, result);
-        }
-        else
-        {
-            walk_stack(ray, root, id.y == four_wide, any_hit, result);
-        }
-    }
+    const Result result = trace_query(index, id.y, id.z != 0u);
     const uint row = (id.y + 5u * id.z) * 2u;
     results[uint2(index, row)] = uint4(result.triangle, asuint(result.distance), asuint(result.uv));
     results[uint2(index, row + 1u)] = uint4(result.overflows, result.visits, result.groups_of_four, id.x);
+}
+
+// Each timed pipeline has a constant traversal and hit policy. Only the sorted
+// variant uses group memory. Do not retain visit or overflow counters here.
+void measure_query(uint slot, uint lane, uint mode, bool any_hit)
+{
+    uint index = slot;
+    if (mode == sorted)
+    {
+        index = sorted_slot(slot, lane);
+    }
+    if (index >= query_count)
+    {
+        return;
+    }
+    const Result hit = trace_query(index, mode, any_hit);
+    // The test BLAS has only 128 triangles. Use the high byte to verify the
+    // producing lane after scatter, keeping one 16-byte result per ray.
+    const uint tagged_id = (hit.triangle & 0x00ffffffu) | ((lane + 1u) << 24u);
+    const uint offset = index + (mode + 5u * uint(any_hit)) * query_count;
+    results[uint2(offset % 1024u, offset / 1024u)] = uint4(tagged_id, asuint(hit.distance), asuint(hit.uv));
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayBinaryClosest(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, 0u, false);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayShortClosest(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, short_stack, false);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayStacklessClosest(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, stackless, false);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayWideClosest(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, four_wide, false);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRaySortedClosest(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, sorted, false);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayBinaryShadow(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, 0u, true);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayShortShadow(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, short_stack, true);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayStacklessShadow(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, stackless, true);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRayWideShadow(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, four_wide, true);
+}
+
+[numthreads(64, 1, 1)]
+void ValidateRaySortedShadow(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    measure_query(id.x, lane, sorted, true);
 }

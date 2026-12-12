@@ -4,6 +4,9 @@
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/renderer/geometry/scene.h"
 #include "engine/renderer/transport/ray_acceleration.h"
+#include "engine/renderer/transport/ray_build_queue.h"
+
+#include <filesystem>
 
 namespace tajs::graphics {
 class DescriptorHeap;
@@ -23,10 +26,12 @@ public:
         std::shared_ptr<RenderRayGeometry const> poses;
     };
 
-    RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs);
-    Publication prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
-                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
-                        scene::RayBuildSettings settings = {});
+    RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs, std::filesystem::path const& shaders);
+    [[nodiscard]] bool gpu_binary_active() const;
+    std::optional<Publication> prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
+                                       std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
+                                       scene::RayBuildSettings settings, bool defer);
+    void cancel_atlas() { pending_atlas_.reset(); }
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers);
 
@@ -43,7 +48,9 @@ private:
     RenderResources&                                      render_resources_;
     graphics::Device&                                     graphics_;
     graphics::DescriptorHeap const&                       srvs_;
+    std::filesystem::path                                 shaders_;
     RayAcceleration                                       acceleration_;
+    std::shared_ptr<RayBuildQueue::AtlasTicket>           pending_atlas_;
     std::vector<std::byte>                                material_bytes_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
     std::shared_ptr<RenderRayGeometry const>              geometry_;

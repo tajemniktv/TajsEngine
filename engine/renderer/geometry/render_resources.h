@@ -14,6 +14,7 @@
 
 namespace tajs::renderer {
 class FramePipelineWorker;
+class GpuBvhBuilder;
 class PackedRayGeometry;
 class PackedVisibilityGeometry;
 class RayBlas;
@@ -67,6 +68,8 @@ struct RenderRayGeometry {
     unsigned                  single_leaves;
     unsigned                  binary_fallbacks;
     unsigned                  node_count;
+    bool                      gpu_built = false;
+    bool                      gpu_refitted = false;
     // Keyed by the original CPU root. Empty for layouts retaining all offsets.
     std::unordered_map<std::uint32_t, std::uint32_t> gpu_roots;
     std::shared_ptr<PackedRayGeometry const>         atlas;
@@ -79,9 +82,19 @@ struct RenderVisibilityGeometry {
     Microsoft::WRL::ComPtr<ID3D12Resource>          buffer;
 };
 
+struct RayAtlasRequest {
+    RayAtlasKind                 kind;
+    scene::RayBuildSettings      settings;
+    std::filesystem::path const& shaders;
+    RenderRayGeometry const*     previous = nullptr;
+    bool                         defer = false;
+};
+
 struct RayGeometryBinding {
-    std::shared_ptr<RenderRayGeometry const> buffers;
+    std::shared_ptr<RenderRayGeometry const> buffers{};
     bool                                     uploaded = false;
+    bool                                     pending = false;
+    bool                                     background = false;
 };
 
 // One render thread shares immutable uploads across views of the same device. Published views
@@ -103,8 +116,8 @@ public:
     [[nodiscard]] std::shared_ptr<RenderEnvironment const>
     environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
                 std::shared_ptr<assets::ImageBasedEnvironment const> image_based = {});
-    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements, RayAtlasKind kind,
-                                                  scene::RayBuildSettings settings = {});
+    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const>            placements,
+                                                  std::shared_ptr<RayBuildQueue::AtlasTicket>& ticket, RayAtlasRequest const& request);
     [[nodiscard]] RayBuildQueue& ray_build_queue();
     // Record a lazy GPU-local upload into the caller's active list. Cached generations
     // are shared across views and never include transient per-instance transforms.
@@ -121,6 +134,7 @@ public:
 
 private:
     std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache> frame_pipelines_;
+    std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>          gpu_bvh_builders_;
 
     graphics::Device&                                                                              device_;
     std::shared_ptr<FramePipelineWorker>                                                           pipeline_worker_;
@@ -129,6 +143,7 @@ private:
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;
     std::vector<std::weak_ptr<RenderVisibilityGeometry const>>                                     visibility_geometry_;
     std::vector<std::weak_ptr<RenderRayGeometry const>>                                            ray_geometry_;
+    std::vector<std::weak_ptr<RayBuildQueue::AtlasTicket>>                                         pending_atlases_;
     std::unique_ptr<RayBuildQueue>                                                                 ray_build_queue_;
 };
 } // namespace tajs::renderer

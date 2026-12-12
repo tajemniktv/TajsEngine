@@ -4,6 +4,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <ranges>
+#include <stdexcept>
 
 namespace tajs::renderer {
 namespace {
@@ -208,5 +210,68 @@ PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraver
     }
     nodes.resize(next);
     return packed;
+}
+
+RayPartitions ray_partitions(PackedRayGeometry const& atlas) {
+    constexpr unsigned height = 8U;
+    struct Task {
+        unsigned source, output, mesh;
+    };
+    auto const            nodes = atlas.nodes();
+    RayPartitions         result;
+    std::vector<Task>     current;
+    std::vector<unsigned> cursors;
+    current.reserve(atlas.meshes().size());
+    cursors.reserve(atlas.meshes().size());
+    // Reserve the original mesh roots. All other slots are assigned in
+    // each mesh's own interval, so TLAS root offsets remain unchanged.
+    for (auto const& mesh : atlas.meshes()) {
+        auto const root = atlas.root(*mesh);
+        current.push_back({root, root, static_cast<unsigned>(cursors.size())});
+        cursors.push_back(root + 1U);
+    }
+    if (atlas.triangles().size() > (1U << 26U)) {
+        throw std::length_error("Binary GPU partitions exceed the triangle address range.");
+    }
+    result.words.reserve((nodes.size() + current.size()) / 2U);
+    std::vector<std::vector<RayPartitions::Job>> levels;
+    // A non-root task inherits its reserved output slot from its parent.
+    // The remaining slots are assigned sequentially within each mesh.
+    while (!current.empty()) {
+        auto&             jobs = levels.emplace_back();
+        std::vector<Task> next;
+        jobs.reserve(current.size());
+        for (auto const& task : current) {
+            auto const first = static_cast<unsigned>(result.words.size());
+            auto&      base = cursors[task.mesh];
+            unsigned   split = 0;
+            auto const emit = [&](auto const& self, unsigned source, unsigned depth, unsigned separator) -> void {
+                auto const& node = nodes[source];
+                if (leaf(node)) {
+                    unsigned const count = node.right_or_count & ~ray_bvh_leaf_flag;
+                    result.words.push_back((separator << 28U) | (node.left_or_first << 2U) | (count - 1U));
+                } else if (depth == height) {
+                    next.push_back({source, base + static_cast<unsigned>(result.words.size()) - first, task.mesh});
+                    result.words.push_back(0x80000000U | (separator << 28U));
+                } else {
+                    self(self, node.left_or_first, depth + 1U, depth);
+                    if (depth == 0U)
+                        split = static_cast<unsigned>(result.words.size()) - first - 1U;
+                    self(self, node.right_or_count, depth + 1U, separator);
+                }
+            };
+            emit(emit, task.source, 0U, 0U);
+            unsigned const count = static_cast<unsigned>(result.words.size()) - first;
+            jobs.push_back({first, count, task.output, base, split});
+            base += 2U * count - 2U;
+        }
+        current = std::move(next);
+    }
+    // Children must finish before the parent dispatch reads a subtree root.
+    for (auto const& level : levels | std::views::reverse) {
+        result.jobs.append_range(level);
+        result.levels.push_back(static_cast<unsigned>(result.jobs.size()));
+    }
+    return result;
 }
 } // namespace tajs::renderer

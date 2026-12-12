@@ -3,11 +3,60 @@
 #include "engine/renderer/transport/ray_acceleration.h"
 
 #include <chrono>
-#include <exception>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace tajs::renderer {
+void RayAtlasInput::include(std::shared_ptr<RayBlas const> const& blas) {
+    if (blas && included.insert(blas.get()).second) {
+        meshes.push_back(blas);
+    }
+}
+
+PreparedRayAtlas RayAtlasInput::pack() const {
+    PreparedRayAtlas result;
+    auto&            atlas = result.atlas;
+    atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    auto& alternate = result.alternate;
+    auto  nodes = atlas->nodes();
+    if (traversal != scene::RayTraversalMethod::Binary) {
+        alternate = gpu_ray_nodes(*atlas, traversal);
+        nodes = alternate.nodes;
+    } else if (partitioned && atlas->triangles().size_bytes() <= std::numeric_limits<std::uint32_t>::max()) {
+        result.partitions = ray_partitions(*atlas);
+    }
+    // Determine actual layouts once per uploaded generation. Single-leaf
+    // meshes need no traversal, even when a wide layout was requested.
+    for (auto const& mesh : atlas->meshes()) {
+        auto const  binary_root = atlas->root(*mesh);
+        auto const& root = nodes[alternate.roots.empty() ? binary_root : alternate.roots.at(binary_root)];
+        if ((root.right_or_count & ray_bvh_leaf_flag) != 0U) {
+            ++result.single_leaves;
+        } else if (traversal != scene::RayTraversalMethod::Binary && gpu_ray_traversal(root) == scene::RayTraversalMethod::Binary) {
+            ++result.binary_fallbacks;
+        }
+    }
+
+    auto const triangles = std::as_bytes(atlas->triangles());
+    auto&      positions = result.positions;
+    auto&      attributes = result.attributes;
+    if (separate) {
+        positions.resize(atlas->triangles().size() * ray_vertex_stride);
+        attributes.resize(atlas->triangles().size() * ray_attribute_stride);
+        for (std::size_t index = 0; index < atlas->triangles().size(); ++index) {
+            auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
+            std::memcpy(positions.data() + index * ray_vertex_stride, record, ray_vertex_stride);
+            std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
+        }
+    }
+    return result;
+}
+
+bool RayBuildQueue::AtlasTicket::ready() const { return result.wait_for(std::chrono::seconds::zero()) == std::future_status::ready; }
+
 bool RayBuildQueue::Ticket::ready() const { return result.wait_for(std::chrono::seconds::zero()) == std::future_status::ready; }
 
 RayBuildQueue::RayBuildQueue() {
@@ -27,15 +76,38 @@ std::shared_ptr<RayBuildQueue::Ticket> RayBuildQueue::submit(std::shared_ptr<ass
     if (!source || source->deformation_active || source->topology != assets::MeshTopology::Triangles) {
         throw std::invalid_argument("Background ray builds require a rigid triangle mesh.");
     }
-    auto const       bytes = std::span(source->vertices).size_bytes() + std::span(source->indices).size_bytes();
+    auto const bytes = std::span(source->vertices).size_bytes() + std::span(source->indices).size_bytes();
+    return enqueue(bytes, Ticket{std::move(source), method, {}}, [](Ticket const& active) {
+        auto const& mesh = *active.source;
+        return build_ray_blas(mesh.vertices, mesh.indices, {}, active.method);
+    });
+}
+
+std::shared_ptr<RayBuildQueue::AtlasTicket> RayBuildQueue::submit_atlas(RayAtlasInput input) {
+    std::size_t bytes = 0;
+    for (auto const& mesh : input.meshes) {
+        bytes += mesh->nodes().size_bytes() + mesh->triangles().size_bytes();
+    }
+    return enqueue(bytes, AtlasTicket{std::move(input), {}}, [](AtlasTicket const& active) { return active.input.pack(); });
+}
+
+template <class Job, class Build> std::shared_ptr<Job> RayBuildQueue::enqueue(std::size_t bytes, Job input, Build build) {
     std::unique_lock lock(mutex_);
-    // Permit a single large source to make progress. Count active work too.
+    // Count both BLAS and atlas jobs, including active work. A single
+    // oversize job must be able to make progress on an otherwise empty queue.
     if (sources_ >= max_sources || (sources_ && (bytes_ >= max_input_bytes || bytes > max_input_bytes - bytes_))) {
         return {};
     }
-    std::promise<Result> completion;
-    auto                 ticket = std::make_shared<Ticket>(Ticket{std::move(source), method, completion.get_future()});
-    pending_.push_back({ticket, std::move(completion), bytes});
+    auto ticket = std::make_shared<Job>(std::move(input));
+    using Output = std::invoke_result_t<Build, Job const&>;
+    std::packaged_task<Output()> task([weak = std::weak_ptr(ticket), build]() -> Output {
+        if (auto active = weak.lock()) {
+            return build(*active);
+        }
+        return {};
+    });
+    ticket->result = task.get_future();
+    pending_.push_back({std::move(task), bytes});
     ++sources_;
     bytes_ += bytes;
     lock.unlock();
@@ -49,14 +121,7 @@ void RayBuildQueue::run(std::stop_token stop) {
         auto job = std::move(pending_.front());
         pending_.pop_front();
         lock.unlock();
-        if (auto ticket = job.ticket.lock()) {
-            try {
-                auto const& mesh = *ticket->source;
-                job.completion.set_value(build_ray_blas(mesh.vertices, mesh.indices, {}, ticket->method));
-            } catch (...) {
-                job.completion.set_exception(std::current_exception());
-            }
-        }
+        job.execute();
         lock.lock();
         --sources_;
         bytes_ -= job.bytes;

@@ -151,6 +151,7 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"ray_instance_builder", scene::ray_build_names.at(static_cast<unsigned>(frame.ray_build.instance_build))},
                   {"ray_instance_rebuild_percent", frame.ray_build.instance_rebuild_percent},
                   {"split_ray_triangles", frame.ray_build.split_triangles},
+                  {"gpu_binary_bvh", frame.ray_build.gpu_binary},
                   {"ray_traversal", scene::ray_traversal_names.at(static_cast<unsigned>(frame.ray_build.traversal))},
                   {"async_software_blas", frame.ray_build.asynchronous}};
     return settings.dump();

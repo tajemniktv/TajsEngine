@@ -152,6 +152,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ray_build.instance_build);
         mix(o.ray_build.instance_rebuild_percent);
         mix(o.ray_build.split_triangles);
+        mix(o.ray_build.gpu_binary);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
                                &plan.reconstruction}) {
@@ -683,6 +684,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
                                                        : RaySceneStatus::Empty;
     auto       build = scene_.effective_ray_build();
     build.asynchronous &= defer_rays_;
+    build.gpu_binary &= scene_.gpu_binary_active();
     return {.ray_scene = ray_scene,
             .has_instances = scene_.has_instances(),
             .has_local_shadow_views = shadows_.has_local_views(),

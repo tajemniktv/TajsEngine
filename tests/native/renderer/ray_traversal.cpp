@@ -2,6 +2,8 @@
 #include "tests/support/render_fixture.h"
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/renderer/transport/ray_build_queue.h"
@@ -13,6 +15,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <format>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -302,6 +306,41 @@ TEST(RendererRayTraversal, BackgroundBuildDeliversResultsErrorsAndRetiresJobs) {
     EXPECT_TRUE(dropped.expired());
 }
 
+TEST(RendererRayTraversal, BackgroundAtlasPreservesTraversalAndSplitTriangleBytes) {
+    using namespace std::chrono_literals;
+    RayBuildQueue queue;
+    auto          sphere = assets::primitive_mesh(assets::PrimitiveKind::Sphere);
+    auto          box = assets::primitive_mesh(assets::PrimitiveKind::Box);
+    auto          first = build_ray_blas(sphere->vertices, sphere->indices);
+    auto          second = build_ray_blas(box->vertices, box->indices);
+    RayAtlasInput input{.traversal = scene::RayTraversalMethod::Wide4, .separate = true};
+    input.include(first);
+    input.include(second);
+    input.include(first);
+    auto ticket = queue.submit_atlas(std::move(input));
+    ASSERT_TRUE(ticket);
+    ASSERT_EQ(ticket->result.wait_for(5s), std::future_status::ready);
+    auto packed = ticket->result.get();
+    ASSERT_TRUE(packed.atlas);
+    ASSERT_EQ(packed.atlas->meshes().size(), 2U);
+    EXPECT_EQ(packed.atlas->root(*second), first->nodes().size());
+    auto const expected = gpu_ray_nodes(*packed.atlas, scene::RayTraversalMethod::Wide4);
+    EXPECT_EQ(packed.alternate.roots, expected.roots);
+    EXPECT_TRUE(std::ranges::equal(std::as_bytes(packed.nodes()), std::as_bytes(std::span(expected.nodes))));
+    auto const triangles = packed.atlas->triangles();
+    ASSERT_EQ(packed.triangle_bytes().size(), triangles.size() * ray_vertex_stride);
+    ASSERT_EQ(packed.attributes.size(), triangles.size() * ray_attribute_stride);
+    for (std::size_t i = 0; i < triangles.size(); ++i) {
+        auto const record = std::as_bytes(triangles.subspan(i, 1));
+        ASSERT_TRUE(
+            std::ranges::equal(packed.triangle_bytes().subspan(i * ray_vertex_stride, ray_vertex_stride), record.first(ray_vertex_stride)))
+            << i;
+        ASSERT_TRUE(std::ranges::equal(std::span(packed.attributes).subspan(i * ray_attribute_stride, ray_attribute_stride),
+                                       record.subspan(ray_vertex_stride)))
+            << i;
+    }
+}
+
 TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) {
     graphics::Device device(test::use_warp(), test::validation());
     auto             resources = std::make_shared<RenderResources>(device);
@@ -337,12 +376,16 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
         SCOPED_TRACE(split ? "split attributes" : "interleaved attributes");
         for (auto builder : {scene::RayBuildMethod::Median, scene::RayBuildMethod::BinnedSah, scene::RayBuildMethod::Morton}) {
             std::size_t binary_bytes = 0;
-            for (auto traversal : {scene::RayTraversalMethod::Binary, scene::RayTraversalMethod::Stackless,
-                                   scene::RayTraversalMethod::Wide4, scene::RayTraversalMethod::Compressed8}) {
+            using Traversal = scene::RayTraversalMethod;
+            for (auto const& [traversal, gpu] :
+                 {std::pair{Traversal::Binary, false}, std::pair{Traversal::Stackless, false}, std::pair{Traversal::Wide4, true},
+                  std::pair{Traversal::Compressed8, false}, std::pair{Traversal::Binary, true}}) {
                 SCOPED_TRACE(std::string(scene::ray_build_names.at(static_cast<unsigned>(builder))));
                 SCOPED_TRACE(std::string(scene::ray_traversal_names.at(static_cast<unsigned>(traversal))));
-                scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split};
+                SCOPED_TRACE(gpu ? "GPU build requested" : "CPU build");
+                scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split, gpu};
                 auto                          effective = selected;
+                effective.gpu_binary &= traversal == Traversal::Binary;
                 effective.split_triangles &= device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
                 auto view = std::make_unique<Renderer>(device, test::shader_assets(), resources, scene::DescriptorBinding::Automatic,
                                                        RendererLifetime::WaitForIdle, scene::RayGeometryMode::SplitDeformations, selected);
@@ -352,6 +395,8 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                 EXPECT_GT(update.ray_atlas_node_bytes, 0U);
                 EXPECT_GT(update.ray_atlas_triangle_bytes, 0U);
                 EXPECT_GE(update.ray_atlas_meshes, 3U);
+                EXPECT_EQ(update.ray_gpu_meshes, effective.gpu_binary ? update.ray_atlas_meshes : 0U);
+                EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
                 if (traversal == scene::RayTraversalMethod::Binary) {
                     binary_bytes = update.ray_atlas_node_bytes;
                 } else if (traversal == scene::RayTraversalMethod::Stackless) {
@@ -417,6 +462,19 @@ auto make_queries() {
     return queries;
 }
 
+auto sorted_order(std::span<Query const> queries) {
+    auto const octant = [&](unsigned index) {
+        auto const d = queries[index].direction;
+        return (d.x < 0 ? 1U : 0U) | (d.y < 0 ? 2U : 0U) | (d.z < 0 ? 4U : 0U);
+    };
+    std::vector<unsigned> order(queries.size());
+    std::iota(order.begin(), order.end(), 0U);
+    for (std::size_t base = 0; base < order.size(); base += 64U) {
+        std::ranges::stable_sort(std::span(order).subspan(base, std::min<std::size_t>(64U, order.size() - base)), {}, octant);
+    }
+    return order;
+}
+
 ComPtr<ID3D12RootSignature> traversal_root(graphics::Device& device) {
     std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
     constexpr std::array<unsigned, 4>   registers{4, 5, 3, 117};
@@ -444,7 +502,8 @@ ComPtr<ID3D12RootSignature> traversal_root(graphics::Device& device) {
     return root;
 }
 
-auto dispatch(graphics::Device& device, RayBlas const& mesh, std::span<Query const> queries) {
+auto dispatch(graphics::Device& device, ID3D12RootSignature& root, RayBlas const& mesh, std::span<Query const> queries, unsigned width,
+              unsigned height, auto record) {
     auto const                 nodes = mesh.nodes();
     std::vector<std::uint32_t> parents(nodes.size(), invalid);
     for (std::uint32_t i = 0; i < nodes.size(); ++i) {
@@ -453,29 +512,32 @@ auto dispatch(graphics::Device& device, RayBlas const& mesh, std::span<Query con
             parents[nodes[i].right_or_count] = i;
         }
     }
-    std::array const         inputs{device.upload(std::as_bytes(queries)), device.upload(std::as_bytes(std::span(parents))),
-                                    device.upload(std::as_bytes(mesh.triangles())), device.upload(std::as_bytes(nodes))};
+    constexpr auto                                    state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    std::array<graphics::StaticBufferUpload, 4> const uploads{{
+        {std::as_bytes(queries), state, L"Traversal queries"},
+        {std::as_bytes(std::span(parents)), state, L"Traversal parents"},
+        {std::as_bytes(mesh.triangles()), state, L"Traversal triangles"},
+        {std::as_bytes(nodes), state, L"Traversal nodes"},
+    }};
+    auto const                                        inputs = graphics::upload_static_buffers(device, uploads);
     graphics::DescriptorHeap heap(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                                   L"Ray traversal test");
-    auto output = graphics::create_texture_2d(device.native(), query_count, 4U * modes, DXGI_FORMAT_R32G32B32A32_UINT,
+    auto output = graphics::create_texture_2d(device.native(), width, height, DXGI_FORMAT_R32G32B32A32_UINT,
                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
     view.Format = DXGI_FORMAT_R32G32B32A32_UINT;
     view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device.native().CreateUnorderedAccessView(output.Get(), nullptr, &view, heap.cpu(0));
-    auto const root = traversal_root(device);
-    auto const pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateRayTraversal.dxil");
-    auto&      list = device.begin();
-    auto*      native_heap = heap.native();
+    auto& list = device.begin();
+    auto* native_heap = heap.native();
     list.SetDescriptorHeaps(1, &native_heap);
-    list.SetComputeRootSignature(root.Get());
+    list.SetComputeRootSignature(&root);
     for (unsigned i = 0; i < inputs.size(); ++i) {
         list.SetComputeRootShaderResourceView(i, inputs[i]->GetGPUVirtualAddress());
     }
-    list.SetComputeRoot32BitConstant(4, query_count, 0);
+    list.SetComputeRoot32BitConstant(4, static_cast<unsigned>(queries.size()), 0);
     list.SetComputeRootDescriptorTable(5, heap.gpu(0));
-    list.SetPipelineState(pipeline.Get());
-    list.Dispatch((query_count + 63U) / 64U, modes, 2U);
+    record(list, output.Get());
     device.submit(true);
     return device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
@@ -484,7 +546,12 @@ TEST(RendererRayTraversalGpu, MatchedQueries) {
     graphics::Device device(test::use_warp(), test::validation());
     auto const       mesh = layered_mesh();
     auto const       queries = make_queries();
-    auto const       bytes = dispatch(device, *mesh, queries);
+    auto const       root = traversal_root(device);
+    auto const       pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateRayTraversal.dxil");
+    auto const       bytes = dispatch(device, *root.Get(), *mesh, queries, query_count, 4U * modes, [&](auto& list, auto*) {
+        list.SetPipelineState(pipeline.Get());
+        list.Dispatch((query_count + 63U) / 64U, modes, 2U);
+    });
     using Pixel = std::array<std::uint32_t, 4>;
     ASSERT_EQ(bytes.size(), query_count * 4U * modes * sizeof(Pixel));
     auto const pixel = [&](unsigned index, unsigned row) { return test::read_pixel<Pixel>(bytes, index + row * query_count); };
@@ -494,15 +561,7 @@ TEST(RendererRayTraversalGpu, MatchedQueries) {
     RayAcceleration  cpu;
     std::array const instances{RayInstanceInput{mesh, identity}};
     cpu.set_instances(instances);
-    auto const octant = [&](unsigned index) {
-        auto const d = queries[index].direction;
-        return (d.x < 0 ? 1U : 0U) | (d.y < 0 ? 2U : 0U) | (d.z < 0 ? 4U : 0U);
-    };
-    std::array<unsigned, query_count> order;
-    std::iota(order.begin(), order.end(), 0U);
-    for (unsigned base = 0; base < query_count; base += 64U) {
-        std::ranges::stable_sort(std::span(order).subspan(base, std::min(64U, query_count - base)), {}, octant);
-    }
+    auto const order = sorted_order(queries);
 
     std::array<unsigned, 2> overflow{}, expanded{}, reordered{};
     unsigned                hits = 0;
@@ -546,6 +605,163 @@ TEST(RendererRayTraversalGpu, MatchedQueries) {
         EXPECT_GT(overflow[any], 0U);
         EXPECT_GT(expanded[any], 0U);
         EXPECT_GT(reordered[any], 0U);
+    }
+}
+
+constexpr unsigned   batch_size = 256U * 256U + 3U; // Exercise the final partial sort group too.
+constexpr unsigned   variants = 2U * modes;
+constexpr unsigned   warmups = 4;
+constexpr unsigned   repetitions = 20;
+constexpr std::array mode_names{"Binary", "Short", "Stackless", "Wide", "Sorted"};
+constexpr std::array policies{"Closest", "Shadow"};
+
+auto query_batch(bool mixed) {
+    auto const         probes = make_queries();
+    std::vector<Query> batch(batch_size);
+    for (unsigned i = 0; i < batch_size; ++i) {
+        float const x = (float(i % 256U) - 128.F) / 128.F;
+        float const y = (float((i / 256U) % 256U) - 128.F) / 256.F;
+        if (mixed) {
+            // Repeat the exact direction and segment pattern of the instrumented
+            // fixture across different origins, preserving its deliberate misses.
+            batch[i] = probes[i % query_count];
+            batch[i].origin.x += x;
+            batch[i].origin.y += y;
+        } else {
+            // Parallel primary rays. The outer columns miss the BLAS entirely.
+            batch[i] = {{std::abs(x) > .875F ? 9.F : x, y, -1.F}, 0.F, {0, 0, 1}, 50.F};
+        }
+    }
+    return batch;
+}
+
+// Each dispatch gets a distinct output range. Rotate the first PSO each round
+// and keep synchronization, pipeline selection and readback outside its interval.
+auto measure_queries(graphics::Device& device, ID3D12RootSignature& root, RayBlas const& mesh, std::span<Query const> queries,
+                     std::array<ComPtr<ID3D12PipelineState>, variants> const& pipelines) {
+    graphics::GpuTimestamps timer(device, 2U * repetitions * variants - 1U);
+    constexpr unsigned      width = 1024;
+    constexpr unsigned      height = (batch_size * variants + width - 1U) / width;
+    auto                    bytes = dispatch(device, root, mesh, queries, width, height, [&](auto& list, auto* output) {
+        D3D12_RESOURCE_BARRIER const barrier{
+            .Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE, .UAV = {.pResource = output}};
+        unsigned slot = 0;
+        for (unsigned round = 0; round < warmups + repetitions; ++round) {
+            for (unsigned i = 0; i < variants; ++i) {
+                list.SetPipelineState(pipelines[(round + i) % variants].Get());
+                if (round >= warmups) {
+                    timer.stamp(list, slot++);
+                }
+                list.Dispatch((batch_size + 63U) / 64U, 1U, 1U);
+                if (round >= warmups) {
+                    timer.stamp(list, slot++);
+                }
+                list.ResourceBarrier(1, &barrier);
+            }
+        }
+        timer.resolve(list);
+    });
+    return std::pair{std::move(bytes), timer.read_result()};
+}
+
+TEST(RendererRayTraversalGpu, MatchedQueryCost) {
+    if (test::use_warp()) {
+        GTEST_SKIP() << "Traversal cost requires a hardware adapter.";
+    }
+    graphics::Device device(false, test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps ||
+        device.diagnostics_status().gpu_validation) {
+        GTEST_SKIP() << "Traversal cost requires GPU timestamps without GPU validation instrumentation.";
+    }
+    auto const                                        mesh = layered_mesh();
+    auto const                                        root = traversal_root(device);
+    std::array<ComPtr<ID3D12PipelineState>, variants> pipelines;
+    for (unsigned v = 0; v < variants; ++v) {
+        auto const name = std::format("ValidateRay{}{}.dxil", mode_names[v % modes], policies[v / modes]);
+        pipelines[v] = test::compute_pipeline(device, *root.Get(), test::shader_assets() / name);
+    }
+    DirectX::XMFLOAT4X4 identity;
+    DirectX::XMStoreFloat4x4(&identity, DirectX::XMMatrixIdentity());
+    RayAcceleration  cpu;
+    std::array const instances{RayInstanceInput{mesh, identity}};
+    cpu.set_instances(instances);
+    std::cout << std::format("traversal opaque_median_layers={} node_bytes={} triangle_bytes={} parent_table_bytes={} rays={} "
+                             "input_bytes={} result_bytes_per_mode={} warmups={} samples={} api_validation={}\n",
+                             mesh->triangles().size(), mesh->nodes().size_bytes(), mesh->triangles().size_bytes(),
+                             mesh->nodes().size() * sizeof(unsigned), batch_size, batch_size * sizeof(Query), batch_size * 16U, warmups,
+                             repetitions, device.diagnostics_status().api_validation);
+    for (bool mixed : {false, true}) {
+        auto const label = mixed ? "mixed" : "parallel";
+        SCOPED_TRACE(label);
+        auto const queries = query_batch(mixed);
+        auto const order = sorted_order(queries);
+        auto const [bytes, timing] = measure_queries(device, *root.Get(), *mesh, queries, pipelines);
+        ASSERT_EQ(timing.status, diagnostics::Status::Valid);
+        using Pixel = std::array<std::uint32_t, 4>;
+        constexpr unsigned           miss = 0x00ff'ffffU;
+        std::array<std::uint64_t, 2> checksum{};
+        unsigned                     hits = 0, reordered = 0;
+        for (unsigned i = 0; i < batch_size; ++i) {
+            auto const& q = queries[i];
+            auto const  expected = cpu.trace_nearest({q.origin, q.direction, q.minimum, q.maximum});
+            hits += expected.has_value() ? 1U : 0U;
+            for (unsigned any = 0; any < 2U; ++any) {
+                Pixel baseline{};
+                for (unsigned mode = 0; mode < modes; ++mode) {
+                    auto           result = test::read_pixel<Pixel>(bytes, (any * modes + mode) * batch_size + i);
+                    unsigned const tag = result[0] >> 24U;
+                    result[0] &= miss;
+                    if (mode == 4U) {
+                        ASSERT_GE(tag, 1U);
+                        ASSERT_LE(tag, 64U);
+                        auto const slot = (i & ~63U) + tag - 1U;
+                        ASSERT_LT(slot, batch_size);
+                        ASSERT_EQ(order[slot], i);
+                        reordered += slot != i ? 1U : 0U;
+                    } else {
+                        ASSERT_EQ(tag, 1U + (i & 63U));
+                    }
+                    if (mode == 0) {
+                        baseline = result;
+                        ASSERT_EQ(result[0] != miss, expected.has_value()) << i;
+                        if (!any && expected) {
+                            ASSERT_EQ(result[0], cpu.triangle(*expected).source_triangle) << i;
+                            ASSERT_FLOAT_EQ(std::bit_cast<float>(result[1]), expected->distance) << i;
+                            // CPU and GPU arithmetic may round the reciprocal determinant differently.
+                            ASSERT_NEAR(std::bit_cast<float>(result[2]), expected->barycentrics.x, 1.e-6F) << i;
+                            ASSERT_NEAR(std::bit_cast<float>(result[3]), expected->barycentrics.y, 1.e-6F) << i;
+                        }
+                        for (auto word : result) {
+                            checksum[any] = (checksum[any] ^ word) * 1099511628211ULL;
+                        }
+                    } else {
+                        ASSERT_EQ(result, baseline) << policies[any] << " " << mode_names[mode] << " ray " << i;
+                    }
+                }
+            }
+        }
+        ASSERT_GT(hits, 0U);
+        ASSERT_LT(hits, batch_size);
+        ASSERT_EQ(reordered != 0, mixed);
+        // Logical source arrays only. Register allocation, actual scratch, occupancy
+        // and memory traffic cannot be inferred from these sizes or timestamps.
+        constexpr std::array stack_entries{32U, 2U, 0U, 32U, 32U};
+        for (unsigned v = 0; v < variants; ++v) {
+            std::array<double, repetitions> ms{};
+            for (unsigned r = 0; r < repetitions; ++r) {
+                unsigned const position = (v + variants - (r + warmups) % variants) % variants;
+                ms[r] = timing.milliseconds.at(2U * (r * variants + position));
+            }
+            std::ranges::sort(ms);
+            double const p50 = (ms[(repetitions - 1U) / 2U] + ms[repetitions / 2U]) * .5;
+            double const p95 = ms[(95U * repetitions - 1U) / 100U]; // Nearest rank.
+            ASSERT_GT(p50, 0.);
+            auto const mode = v % modes;
+            std::cout << std::format("traversal {} {} {} hits={} checksum={:016x} remapped={} logical_stack_B_per_lane={} "
+                                     "sort_B_per_group={} gpu_p50_ms={:.6f} gpu_p95_ms={:.6f} Mqueries_s={:.3f}\n",
+                                     label, policies[v / modes], mode_names[mode], hits, checksum[v / modes], mode == 4 ? reordered / 2 : 0,
+                                     stack_entries[mode] * 8U, mode == 4 ? 256U : 0U, p50, p95, batch_size / (p50 * 1000.));
+        }
     }
 }
 } // namespace

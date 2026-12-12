@@ -4,15 +4,14 @@
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
+#include "engine/renderer/transport/gpu_bvh.h"
 #include "engine/renderer/transport/ray_acceleration.h"
 #include "engine/renderer/transport/ray_layout.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 
 namespace tajs::renderer {
@@ -87,106 +86,140 @@ RayBuildQueue& RenderResources::ray_build_queue() {
     return *ray_build_queue_;
 }
 
-RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements, RayAtlasKind kind,
-                                                 scene::RayBuildSettings settings) {
+RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const      placements,
+                                                 std::shared_ptr<RayBuildQueue::AtlasTicket>& ticket, RayAtlasRequest const& request) {
+    auto const& [kind, settings, shaders, previous, defer] = request;
+    auto const gpu_requested = settings.gpu_binary && settings.traversal == scene::RayTraversalMethod::Binary;
+    auto const partitioned = gpu_requested && settings.build != scene::RayBuildMethod::Morton;
     bool const deformed = kind == RayAtlasKind::Deformed;
     bool const separate = deformed || settings.split_triangles;
     auto const needed = [deformed](auto const& input) { return input.blas && input.deformed == deformed; };
     if (std::ranges::none_of(placements, needed)) {
+        ticket.reset();
         return {};
     }
     for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
         if (auto resident = candidate->lock();
             resident && resident->kind == kind && resident->traversal == settings.traversal &&
             (resident->attributes != nullptr) == separate &&
+            resident->gpu_built == (gpu_requested && gpu_bvh_supported(*resident->atlas)) &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
+            ticket.reset();
             return {.buffers = std::move(resident)};
         }
     }
 
-    std::unordered_set<RayBlas const*>          included;
-    std::vector<std::shared_ptr<RayBlas const>> meshes;
-    auto const                                  include = [&](std::shared_ptr<RayBlas const> const& blas) {
-        if (blas && included.insert(blas.get()).second) {
-            meshes.push_back(blas);
-        }
+    // A view owns its pending work. Reuse an in-flight superset across views,
+    // transforms and material edits. Only the render thread consumes the future.
+    auto const matches = [&](RayBuildQueue::AtlasTicket const& candidate) {
+        auto const& input = candidate.input;
+        return candidate.result.valid() && input.traversal == settings.traversal && input.separate == separate &&
+               input.partitioned == partitioned &&
+               std::ranges::all_of(placements, [&](auto const& row) { return !needed(row) || input.included.contains(row.blas.get()); });
     };
-    for (auto const& input : placements) {
-        if (needed(input)) {
-            include(input.blas);
-        }
+    if (ticket && !matches(*ticket)) {
+        ticket.reset();
     }
-    // Fold in other live render meshes so a new atlas generation serves overlapping views.
-    // Meshes held only by an older atlas are excluded from this generation.
-    // Keep retired poses out of new dynamic generations.
-    if (!deformed) {
-        for (auto const& entry : meshes_) {
-            if (auto const mesh = entry.second.lock(); mesh && (kind == RayAtlasKind::Unified || !mesh->source->deformation_active)) {
-                include(mesh->ray_build(settings.build).blas);
+    if (!ticket && !deformed) {
+        for (auto const& weak : pending_atlases_) {
+            if (auto candidate = weak.lock(); candidate && matches(*candidate)) {
+                ticket = std::move(candidate);
+                break;
             }
         }
     }
 
-    auto              atlas = std::make_shared<PackedRayGeometry const>(meshes);
-    PackedGpuRayNodes alternate;
-    auto              nodes = atlas->nodes();
-    if (settings.traversal != scene::RayTraversalMethod::Binary) {
-        alternate = gpu_ray_nodes(*atlas, settings.traversal);
-        nodes = alternate.nodes;
+    PreparedRayAtlas packed;
+    bool const       background = ticket != nullptr;
+    if (ticket) {
+        if (defer && !ticket->ready()) {
+            return {.pending = true};
+        }
+        auto completed = std::move(ticket);
+        packed = completed->result.get();
+    } else {
+        RayAtlasInput input{.traversal = settings.traversal, .separate = separate, .partitioned = partitioned};
+        for (auto const& row : placements) {
+            if (needed(row)) {
+                input.include(row.blas);
+            }
+        }
+        // Fold in other live render meshes so a new atlas generation serves overlapping views.
+        // Meshes held only by an older atlas are excluded from this generation.
+        if (!deformed && !gpu_requested) {
+            for (auto const& entry : meshes_) {
+                if (auto const mesh = entry.second.lock(); mesh && (kind == RayAtlasKind::Unified || !mesh->source->deformation_active)) {
+                    input.include(mesh->ray_build(settings.build).blas);
+                }
+            }
+        }
+        if (defer) {
+            ticket = ray_build_queue().submit_atlas(std::move(input));
+            if (ticket) {
+                pending_atlases_.push_back(ticket);
+            }
+            // Backpressure also defers the entire publication.
+            return {.pending = true};
+        }
+        packed = input.pack();
     }
-    // Determine actual layouts once per uploaded generation. Single-leaf
-    // meshes need no traversal, even when a wide layout was requested.
-    unsigned single_leaves = 0, binary_fallbacks = 0;
-    for (auto const& mesh : atlas->meshes()) {
-        auto const  binary_root = atlas->root(*mesh);
-        auto const& root = nodes[alternate.roots.empty() ? binary_root : alternate.roots.at(binary_root)];
-        if ((root.right_or_count & ray_bvh_leaf_flag) != 0U) {
-            ++single_leaves;
-        } else if (settings.traversal != scene::RayTraversalMethod::Binary &&
-                   gpu_ray_traversal(root) == scene::RayTraversalMethod::Binary) {
-            ++binary_fallbacks;
+
+    auto&                        atlas = packed.atlas;
+    auto&                        alternate = packed.alternate;
+    auto const                   nodes = packed.nodes();
+    auto const                   triangles = packed.triangle_bytes();
+    auto const&                  attributes = packed.attributes;
+    constexpr auto               sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    graphics::StaticBufferUpload uploads[] = {{.bytes = triangles,
+                                               .final_state = sampled,
+                                               .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
+                                               .subsystem = graphics::MemorySubsystem::RayTracing},
+                                              {.bytes = std::as_bytes(nodes),
+                                               .final_state = sampled,
+                                               .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
+                                               .subsystem = graphics::MemorySubsystem::RayTracing},
+                                              {.bytes = attributes,
+                                               .final_state = sampled,
+                                               .name = deformed ? L"Ray pose attributes" : L"Shared ray attributes",
+                                               .subsystem = graphics::MemorySubsystem::RayTracing}};
+    // GPU builds use the packed triangle order for stable primitive identities.
+    // Upload only the triangle payload in this case, retaining the CPU tree for queries.
+    bool const gpu = gpu_requested && gpu_bvh_supported(*atlas);
+    bool const refit = gpu && previous && previous->gpu_built && previous->kind == kind && gpu_bvh_can_refit(*previous->atlas, *atlas);
+    if (gpu && separate) {
+        uploads[1] = uploads[2];
+    }
+    auto         buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(1U + unsigned(separate) + unsigned(!gpu)));
+    GpuBvhResult built;
+    if (gpu) {
+        auto& builder = gpu_bvh_builders_[shaders];
+        if (!builder) {
+            builder = std::make_shared<GpuBvhBuilder>(device_, shaders);
+        }
+        built = builder->build(*atlas, *buffers.front().Get(), separate, refit ? previous->nodes.Get() : nullptr,
+                               partitioned ? &packed.partitions : nullptr);
+    } else {
+        built.node_count = static_cast<unsigned>(nodes.size());
+        built.nodes = std::move(buffers[1]);
+        if (nodes.size() < atlas->nodes().size()) {
+            built.roots = std::move(alternate.roots);
         }
     }
-    constexpr auto         sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    auto                   triangles = std::as_bytes(atlas->triangles());
-    std::vector<std::byte> positions;
-    std::vector<std::byte> attributes;
-    if (separate) {
-        positions.resize(atlas->triangles().size() * ray_vertex_stride);
-        attributes.resize(atlas->triangles().size() * ray_attribute_stride);
-        for (std::size_t index = 0; index < atlas->triangles().size(); ++index) {
-            auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
-            std::memcpy(positions.data() + index * ray_vertex_stride, record, ray_vertex_stride);
-            std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
-        }
-        triangles = positions;
-    }
-    graphics::StaticBufferUpload const uploads[] = {{.bytes = triangles,
-                                                     .final_state = sampled,
-                                                     .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
-                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
-                                                    {.bytes = std::as_bytes(nodes),
-                                                     .final_state = sampled,
-                                                     .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
-                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
-                                                    {.bytes = attributes,
-                                                     .final_state = sampled,
-                                                     .name = deformed ? L"Ray pose attributes" : L"Shared ray attributes",
-                                                     .subsystem = graphics::MemorySubsystem::RayTracing}};
-    auto                               buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(separate ? 3U : 2U));
-    auto                               resident = std::make_shared<RenderRayGeometry const>(RenderRayGeometry{
-        .kind = kind,
-        .traversal = settings.traversal,
-        .single_leaves = single_leaves,
-        .binary_fallbacks = binary_fallbacks,
-        .node_count = static_cast<unsigned>(nodes.size()),
-        .gpu_roots = nodes.size() < atlas->nodes().size() ? std::move(alternate.roots) : std::unordered_map<std::uint32_t, std::uint32_t>{},
-        .atlas = std::move(atlas),
-        .triangles = std::move(buffers[0]),
-        .nodes = std::move(buffers[1]),
-        .attributes = separate ? std::move(buffers[2]) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});
+    auto resident = std::make_shared<RenderRayGeometry const>(
+        RenderRayGeometry{.kind = kind,
+                          .traversal = settings.traversal,
+                          .single_leaves = packed.single_leaves,
+                          .binary_fallbacks = packed.binary_fallbacks,
+                          .node_count = built.node_count,
+                          .gpu_built = gpu,
+                          .gpu_refitted = refit,
+                          .gpu_roots = std::move(built.roots),
+                          .atlas = std::move(atlas),
+                          .triangles = std::move(buffers[0]),
+                          .nodes = std::move(built.nodes),
+                          .attributes = separate ? std::move(buffers.back()) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});
     ray_geometry_.push_back(resident);
-    return {.buffers = std::move(resident), .uploaded = true};
+    return {.buffers = std::move(resident), .uploaded = true, .background = background};
 }
 
 std::shared_ptr<RenderVisibilityGeometry const>
@@ -223,6 +256,7 @@ void RenderResources::prune() {
     std::erase_if(textures_, expired);
     std::erase_if(environments_, expired);
     std::erase_if(visibility_geometry_, [](auto const& geometry) { return geometry.expired(); });
+    std::erase_if(pending_atlases_, [](auto const& ticket) { return ticket.expired(); });
     std::erase_if(ray_geometry_, [](auto const& geometry) { return geometry.expired(); });
 }
 } // namespace tajs::renderer

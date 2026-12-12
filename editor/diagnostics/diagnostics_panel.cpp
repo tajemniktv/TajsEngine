@@ -113,14 +113,28 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         std::format(L"{} instances · {} meshes · {} lights", frame.workload.instances, uploads.meshes_in_use, frame.workload.lights));
     row(rows, L"Last scene upload",
         std::format(L"{} meshes · {} textures · {} instance bytes", uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes));
-    if (uploads.ray_blas_pending || uploads.ray_atlas_meshes || renderer::frame_needs_ray_scene(frame.plan.requested)) {
+    if (uploads.ray_blas_pending || uploads.ray_atlas_pending || uploads.ray_atlas_meshes ||
+        renderer::frame_needs_ray_scene(frame.plan.requested)) {
         auto const& options = frame.plan.effective;
         auto const& build = options.ray_build;
-        heading(rows, L"Software rays", uploads.ray_blas_pending ? L"Waiting for complete geometry" : L"Last scene publication");
+        heading(rows, L"Software rays",
+                uploads.ray_atlas_pending  ? L"Packing ray geometry"
+                : uploads.ray_blas_pending ? L"Waiting for complete geometry"
+                                           : L"Last scene publication");
         row(rows, L"Mesh BVHs",
             std::format(L"{} · {} · {}", wide(scene::ray_build_labels.at(static_cast<unsigned>(build.build))),
                         wide(scene::ray_traversal_labels.at(static_cast<unsigned>(build.traversal))),
                         build.asynchronous ? L"Background" : L"Synchronous"));
+        if (frame.plan.requested.ray_build.gpu_binary) {
+            if (build.traversal != scene::RayTraversalMethod::Binary) {
+                row(rows, L"GPU node build", L"Inactive · requires binary traversal", true);
+            } else if (uploads.ray_atlas_meshes) {
+                row(rows, L"GPU node build",
+                    std::format(L"{} GPU meshes · {} refit · {} CPU fallback", uploads.ray_gpu_meshes, uploads.ray_gpu_refit_meshes,
+                                uploads.ray_gpu_fallback_meshes),
+                    uploads.ray_gpu_fallback_meshes != 0U);
+            }
+        }
         row(rows, L"Triangle attributes",
             build.split_triangles                            ? L"Separate buffers"
             : frame.plan.requested.ray_build.split_triangles ? L"Interleaved · requires extended bindings"
@@ -137,6 +151,9 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         row(rows, L"Mesh updates",
             std::format(L"{} built ({} background) · {} refit · {} pending", uploads.ray_blas_builds, uploads.ray_blas_background,
                         uploads.ray_blas_refits, uploads.ray_blas_pending));
+        if (uploads.ray_atlas_background) {
+            row(rows, L"Atlas preparation", L"Packed in background");
+        }
         if (uploads.ray_atlas_meshes) {
             auto const update = uploads.ray_tlas_quality_rebuilt ? L"Cost threshold reached"
                                 : uploads.ray_tlas_rebuilt       ? L"Rebuilt"

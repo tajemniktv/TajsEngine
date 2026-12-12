@@ -111,12 +111,31 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     EXPECT_EQ(initial.ray_blas_pending, 1U);
     EXPECT_FALSE(initial.ray_blas_uploaded);
     EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Unavailable);
+    auto await_atlas = [&] {
+        auto const deadline = std::chrono::steady_clock::now() + 10s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            auto const uploads = viewer.set_interactive_world(world, frame);
+            if (uploads.ray_atlas_pending) {
+                EXPECT_EQ(uploads.ray_blas_pending, 0U);
+                EXPECT_FALSE(uploads.ray_blas_uploaded);
+                EXPECT_TRUE(viewer.ray_build_pending());
+                EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Unavailable);
+                return true;
+            }
+            std::this_thread::yield();
+        }
+        return false;
+    };
+    ASSERT_TRUE(await_atlas());
     auto const old = viewer.shadow_publication();
     // The replacement and the first publication must not share a ticket.
-    auto const replaced = place(12, assets::PrimitiveKind::Box, 2.F);
+    auto const replaced = place(12, assets::PrimitiveKind::Box, 0.F);
     EXPECT_EQ(replaced.ray_blas_pending, 1U);
     EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter, old).status, Status::Stale);
+    ASSERT_TRUE(await_atlas());
     auto const pending = viewer.shadow_publication();
+    // Resolve transforms at publication even when the atlas was queued earlier.
+    static_cast<void>(place(12, assets::PrimitiveKind::Box, 2.F));
     auto const deadline = std::chrono::steady_clock::now() + 10s;
     while (viewer.ray_build_pending() && std::chrono::steady_clock::now() < deadline) {
         viewer.prepare(world.camera, frame);
@@ -134,6 +153,7 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     EXPECT_FALSE(viewer.ray_build_pending());
     EXPECT_EQ(viewer.trace_shadow_segment(receiver, emitter).status, Status::Blocked);
     ASSERT_EQ(place(13, assets::PrimitiveKind::Cylinder, 0.F).ray_blas_pending, 1U);
+    ASSERT_TRUE(await_atlas());
     // An explicit reference view must be complete before its first draw.
     frame.output = Output::PathReference;
     viewer.prepare(world.camera, frame);
@@ -144,7 +164,13 @@ TEST(RendererShadowSegmentHardware, BackgroundBuildPublishesOnlyCurrentSources) 
     settings.ray_traversal = scene::RayTraversalMethod::Binary;
     Renderer   exact(device, test::shader_assets(), resources, settings.descriptor_binding, RendererLifetime::WaitForIdle,
                      settings.ray_geometry_mode, settings.ray_build());
+    auto const packing = exact.set_interactive_world(world, frame_options(settings));
+    EXPECT_EQ(packing.ray_blas_pending, 0U);
+    EXPECT_TRUE(packing.ray_atlas_pending);
+    EXPECT_FALSE(packing.ray_blas_uploaded);
     auto const sync = exact.set_world(world, true);
+    EXPECT_TRUE(sync.ray_atlas_background);
+    EXPECT_FALSE(sync.ray_atlas_pending);
     EXPECT_EQ(sync.ray_blas_builds, 0U);
     EXPECT_TRUE(sync.ray_blas_uploaded);
     EXPECT_FALSE(exact.ray_build_pending());

@@ -199,8 +199,8 @@ std::array const schema{
                                        core::SettingRange{1, Settings::max_path_bounces}),
     field<&Settings::path_samples_per_frame>(
         "path_samples_per_frame", "Samples per pixel per frame",
-        "Average rate from 0.01 to 32. Raster batches share one primary hit. High bounce counts can reduce the rate.", Group::PathTransport,
-        "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
+        "Target rate from 0.01 to 32. Large batches refine over several frames. Raster batches share one primary hit.",
+        Group::PathTransport, "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
     field<&Settings::path_denoise>("path_denoise", "Denoising",
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(
@@ -250,9 +250,13 @@ std::array const schema{
         "ray_traversal", "Mesh BVH traversal",
         "Binary visits nearer nodes first. Stackless uses escape links. Wide groups four children. Compressed groups eight with conservative bounds and binary fallback.",
         Group::Implementation),
+    field<&Settings::gpu_binary_bvh>(
+        "gpu_binary_bvh", "Build binary nodes on GPU",
+        "Builds and refits binary mesh nodes on the GPU. Median and binned SAH share partitions with CPU queries. Morton sorts on the GPU.",
+        Group::Implementation),
     field<&Settings::async_software_blas>(
         "async_software_blas", "Build mesh BVHs in background",
-        "Interactive raster views use fallback lighting while rigid meshes build. Software primary, path lighting and captures wait for complete geometry.",
+        "Raster views can use fallback lighting during mesh builds and atlas packing. Primary rays, path lighting and captures wait for complete geometry.",
         Group::Implementation),
     field<&Settings::ray_geometry_mode>(
         "ray_geometry_mode", "Animated ray geometry",
@@ -370,6 +374,8 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
+            if (key == "gpu_binary_bvh" && s.ray_traversal != RayTraversalMethod::Binary)
+                return "Select Binary traversal to build nodes on the GPU.";
             if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
                 return "Select automatic descriptor binding.";
             break;

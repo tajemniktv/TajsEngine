@@ -182,6 +182,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"ray_instance_builder\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"ray_instance_rebuild_percent\": {{\"requested\": {}, \"effective\": {}}},\n"
+        "         \"gpu_binary_bvh\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"split_ray_triangles\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_traversal\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"async_software_blas\": {{\"requested\": {}, \"effective\": {}}},\n"
@@ -207,8 +208,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.instance_build)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.effective.ray_build.instance_build)),
         plan.requested.ray_build.instance_rebuild_percent, plan.effective.ray_build.instance_rebuild_percent,
-        plan.requested.ray_build.split_triangles, plan.effective.ray_build.split_triangles,
-        scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
+        plan.requested.ray_build.gpu_binary, plan.effective.ray_build.gpu_binary, plan.requested.ray_build.split_triangles,
+        plan.effective.ray_build.split_triangles, scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
         scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)), plan.requested.ray_build.asynchronous,
         plan.effective.ray_build.asynchronous, plan.requested.wave_culling, plan.effective.wave_culling,
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
@@ -283,15 +284,18 @@ void write_scene(std::ostream& out, const SceneReport& report) {
                        "                 \"ray_tlas_quality_rebuilt\": {},\n"
                        "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
                        "                 \"ray_blas_background\": {}, \"ray_blas_pending\": {}, \"ray_atlas_meshes\": {},\n"
+                       "                 \"ray_atlas_pending\": {}, \"ray_atlas_background\": {},\n"
+                       "                 \"ray_gpu_meshes\": {}, \"ray_gpu_refit_meshes\": {}, \"ray_gpu_fallback_meshes\": {},\n"
                        "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
                        "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
                        "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
                        uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,
                        uploads.ray_blas_uploaded, uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds,
                        uploads.ray_blas_refits, uploads.ray_deformed_triangles, uploads.ray_blas_background, uploads.ray_blas_pending,
-                       uploads.ray_atlas_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks,
-                       uploads.ray_atlas_node_bytes, uploads.ray_atlas_triangle_bytes, uploads.ray_static_atlas_uploaded,
-                       uploads.ray_deformed_atlas_uploaded);
+                       uploads.ray_atlas_meshes, uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_gpu_meshes,
+                       uploads.ray_gpu_refit_meshes, uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves,
+                       uploads.ray_atlas_binary_fallbacks, uploads.ray_atlas_node_bytes, uploads.ray_atlas_triangle_bytes,
+                       uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format("     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"
                        "                         \"reusable_allocations\": {}, \"reuses\": {},\n"

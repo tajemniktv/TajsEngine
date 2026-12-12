@@ -743,6 +743,12 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     settings.reflection_method = scene::ReflectionMethod::RayTraced;
     settings.descriptor_binding = scene::DescriptorBinding::Bounded;
     settings.split_ray_triangles = true;
+    EXPECT_TRUE(settings.gpu_binary_bvh);
+    EXPECT_TRUE(frame_options(settings).ray_build.gpu_binary);
+    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    settings.ray_traversal = scene::RayTraversalMethod::Compressed8;
+    EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    settings.ray_traversal = scene::RayTraversalMethod::Binary;
     settings.async_software_blas = true;
     settings.terrain_cell_proxies = true;
     EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "split_ray_triangles").empty());

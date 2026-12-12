@@ -312,7 +312,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
                          unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
       material_textures_(resources, srvs, material_texture_srv, material_capacity),
-      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs),
+      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs, assets),
       ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
       extended_bindings_(material_capacity > MaterialTextures::tier1_capacity),
       split_ray_geometry_(extended_bindings_ && ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
@@ -585,6 +585,12 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
     return placements;
 }
 
+// A unified atlas containing a new pose each tick would never finish.
+// With split geometry only the stable primary atlas can be deferred.
+static bool can_defer_atlas(std::span<SceneInstance const> sections, bool split) {
+    return split || std::ranges::none_of(sections, [](auto const& row) { return row.mesh->deformation_active; });
+}
+
 bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
     if (!ray_build_pending_ || !prepare_ray_meshes(meshes_, !wait, stats)) {
         return false;
@@ -593,12 +599,16 @@ bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
     // that queued the builds. Only immutable source data crosses threads.
     auto                                      placements = ray_placements(instances_, meshes_, stats);
     std::vector<graphics::StaticBufferUpload> uploads;
-    auto publication = rays_.prepare(placements, instance_data_, uploads, stats, split_ray_geometry_, effective_ray_build());
-    auto buffers = graphics::upload_static_buffers(graphics_, uploads);
+    auto publication = rays_.prepare(placements, instance_data_, uploads, stats, split_ray_geometry_, effective_ray_build(),
+                                     !wait && can_defer_atlas(instances_, split_ray_geometry_));
+    if (!publication) {
+        return false;
+    }
+    auto                         buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::vector<ID3D12Resource*> retiring;
-    rays_.retiring_resources(publication, retiring);
+    rays_.retiring_resources(*publication, retiring);
     graphics_.defer_release(retiring);
-    rays_.publish(std::move(publication), buffers);
+    rays_.publish(std::move(*publication), buffers);
     ray_build_pending_ = false;
     return true;
 }
@@ -811,7 +821,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
 
     bool const                    instance_count_changed = instances_.size() != sections.size();
     std::vector<RayInstanceInput> placements;
-    bool const                    pending = ray_queries && !prepare_ray_meshes(new_meshes, defer_rays && ray_build_.asynchronous, stats);
+    bool const                    background = defer_rays && ray_build_.asynchronous;
+    bool                          pending = ray_queries && !prepare_ray_meshes(new_meshes, background, stats);
     if (ray_queries && !pending) {
         placements = ray_placements(sections, new_meshes, stats);
     }
@@ -874,7 +885,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const                           ray_buffer_start = uploads.size();
     std::optional<RayScene::Publication> ray_publication;
     if (ray_queries && !pending) {
-        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_, effective_ray_build());
+        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_, effective_ray_build(),
+                                        background && can_defer_atlas(sections, split_ray_geometry_));
+        pending = !ray_publication;
+    } else {
+        rays_.cancel_atlas();
     }
     auto                           buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<LocalShadowMaps> pending_atlas;

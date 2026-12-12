@@ -47,8 +47,10 @@ public:
     [[nodiscard]] scene::RayBuildSettings effective_ray_build() const {
         auto effective = ray_build_;
         effective.split_triangles &= extended_bindings_;
+        effective.gpu_binary &= effective.traversal == scene::RayTraversalMethod::Binary;
         return effective;
     }
+    [[nodiscard]] bool gpu_binary_active() const { return rays_.gpu_binary_active(); }
     [[nodiscard]] bool ray_build_pending() const { return ray_build_pending_; }
     bool complete_ray_builds(bool wait, SceneUploadStats& stats);
     [[nodiscard]] scene::RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }

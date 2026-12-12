@@ -630,14 +630,24 @@ geometry resident across animation updates. The optional split triangle layout
 separates the 48-byte intersection record from 148 bytes of shading attributes.
 Bounded descriptors keep ordinary interleaved geometry and support refitting.
 
-Background builds are opt-in. Two workers per render resource pool consume
-immutable rigid mesh sources, bounded to 256 outstanding sources and 16 MiB of
-vertex and index data. A single larger source can run by itself. Interactive
-composable lighting can use fallback providers until all required meshes are
-ready. The render thread packs the current placements, publishes a complete
-scene and invalidates affected histories. Software primary visibility, path
-lighting and captures require complete geometry. Worker jobs own no GPU
-resources, editor documents or live instance transforms.
+Binary traversal builds mesh nodes on the GPU by default. Turn off **Build binary
+nodes on GPU** for CPU-built nodes. CPU queries keep their own hierarchy.
+Median and binned SAH share its spatial partitions through a compact stream
+of leaf ranges and split depths. Compute groups reconstruct the links and
+bounds eight levels at a time. Morton instead sorts groups of up to four
+triangles on the GPU and combines subtrees of up to 4,096 triangles.
+Both preserve leaf order on a compatible refit and insert UAV barriers
+between dependent dispatches. Atlases beyond the 32-bit byte-address range
+use CPU nodes. The other traversal layouts use their own CPU packing.
+
+Background builds are opt-in. Two workers per render resource pool build
+immutable rigid meshes and pack static atlases. Their shared queue admits
+up to 256 outstanding jobs and 16 MiB of input data. One oversize job can
+run alone. Animated poses stay synchronous. Interactive composable views can
+use fallback lighting while jobs run. The render thread checks current mesh
+membership, applies the latest placements and publishes complete geometry.
+Software primary visibility, path lighting and captures require complete
+geometry. Workers own no GPU resources, documents or live transforms.
 
 ### Frame planning
 

@@ -193,6 +193,11 @@ struct SceneUploadStats {
     unsigned    ray_blas_builds = 0;
     unsigned    ray_blas_background = 0;
     unsigned    ray_blas_pending = 0;
+    bool        ray_atlas_pending = false;
+    bool        ray_atlas_background = false;
+    unsigned    ray_gpu_meshes = 0;
+    unsigned    ray_gpu_fallback_meshes = 0;
+    unsigned    ray_gpu_refit_meshes = 0;
     // Bound atlases may also contain meshes shared with another view.
     unsigned    ray_atlas_meshes = 0;
     unsigned    ray_atlas_single_leaves = 0;

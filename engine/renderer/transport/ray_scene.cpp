@@ -17,17 +17,31 @@ constexpr unsigned strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphi
 constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray mesh instances", L"Ray instance materials"};
 } // namespace
 
-RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs)
-    : render_resources_(resources), graphics_(resources.device()), srvs_(srvs) {
+RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs, std::filesystem::path const& shaders)
+    : render_resources_(resources), graphics_(resources.device()), srvs_(srvs), shaders_(shaders) {
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         structured_view(graphics_.native(), nullptr, 1U, strides[index], srvs_.cpu(slots[index]));
     }
     bind_geometry();
 }
 
-RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const placements, std::span<InstanceData const> const instances,
-                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
-                                        scene::RayBuildSettings settings) {
+bool RayScene::gpu_binary_active() const { return ready_ && ((geometry_ && geometry_->gpu_built) || (poses_ && poses_->gpu_built)); }
+
+std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInput const> const    placements,
+                                                       std::span<InstanceData const> const        instances,
+                                                       std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats,
+                                                       bool split, scene::RayBuildSettings settings, bool defer) {
+    auto geometry = render_resources_.ray_geometry(placements, pending_atlas_,
+                                                   {.kind = split ? RayAtlasKind::Static : RayAtlasKind::Unified,
+                                                    .settings = settings,
+                                                    .shaders = shaders_,
+                                                    .previous = geometry_.get(),
+                                                    .defer = defer});
+    stats.ray_atlas_pending = geometry.pending;
+    if (geometry.pending) {
+        return std::nullopt;
+    }
+    stats.ray_atlas_background = geometry.background;
     Publication publication;
     publication.materials.reserve(instances.size() * material_stride);
     for (auto const& instance : instances) {
@@ -37,10 +51,11 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
 
     bool const restore = rebuild_buffers_;
     rebuild_buffers_ = true;
-    auto geometry = render_resources_.ray_geometry(placements, split ? RayAtlasKind::Static : RayAtlasKind::Unified, settings);
     publication.geometry = std::move(geometry.buffers);
     if (split) {
-        auto poses = render_resources_.ray_geometry(placements, RayAtlasKind::Deformed, settings);
+        auto poses = render_resources_.ray_geometry(
+            placements, pending_atlas_,
+            {.kind = RayAtlasKind::Deformed, .settings = settings, .shaders = shaders_, .previous = poses_.get()});
         stats.ray_deformed_atlas_uploaded = poses.uploaded;
         publication.poses = std::move(poses.buffers);
     }
@@ -50,7 +65,17 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
     stats.ray_deformed_triangles = acceleration_.triangles(true).size();
     for (auto const* bound : {publication.geometry.get(), publication.poses.get()}) {
         if (bound) {
-            stats.ray_atlas_meshes += static_cast<unsigned>(bound->atlas->meshes().size());
+            auto const count = static_cast<unsigned>(bound->atlas->meshes().size());
+            stats.ray_atlas_meshes += count;
+            if (bound->gpu_built) {
+                stats.ray_gpu_meshes += count;
+                bool const uploaded = bound == publication.geometry.get() ? geometry.uploaded : stats.ray_deformed_atlas_uploaded;
+                if (uploaded && bound->gpu_refitted) {
+                    stats.ray_gpu_refit_meshes += count;
+                }
+            } else if (settings.gpu_binary) {
+                stats.ray_gpu_fallback_meshes += count;
+            }
             stats.ray_atlas_single_leaves += bound->single_leaves;
             stats.ray_atlas_binary_fallbacks += bound->binary_fallbacks;
             stats.ray_atlas_node_bytes += bound->node_count * sizeof(RayBvhNode);
@@ -62,7 +87,9 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
     stats.ray_tlas_rebuilt = update.tlas_rebuilt;
     stats.ray_tlas_refitted = update.tlas_refitted;
     stats.ray_tlas_quality_rebuilt = update.quality_rebuilt;
-    bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore,
+    // Alternate layouts can move GPU roots even when packed CPU roots stay fixed.
+    bool const remap = publication.geometry != geometry_ || publication.poses != poses_;
+    bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore || remap,
                             publication.materials != material_bytes_ || restore};
     auto       gpu_instances = acceleration_.instances();
     if (changed[1] && ((publication.geometry && (publication.geometry->attributes || !publication.geometry->gpu_roots.empty())) ||

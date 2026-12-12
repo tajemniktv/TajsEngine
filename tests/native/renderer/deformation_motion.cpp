@@ -122,10 +122,11 @@ void verify_shared_atlases(graphics::Device& device, std::filesystem::path const
 }
 
 void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, scene::RayGeometryMode mode,
-                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic, bool split_attributes = false) {
+                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic, bool split_attributes = false,
+                   bool gpu_binary = false) {
     auto                          resources = std::make_shared<renderer::RenderResources>(device);
     constexpr auto                lifetime = renderer::RendererLifetime::WaitForIdle;
-    scene::RayBuildSettings const build{.split_triangles = split_attributes};
+    scene::RayBuildSettings const build{.split_triangles = split_attributes, .gpu_binary = gpu_binary};
     renderer::Renderer            direct(device, shader_assets, resources, binding, lifetime, mode, build),
         visibility(device, shader_assets, resources, binding, lifetime, mode, build),
         software(device, shader_assets, resources, binding, lifetime, mode, build);
@@ -168,15 +169,20 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     // x_current=x_rest+.25+.3*y_rest gives prior (-.42,-.1,0).
     float const y_scale = 1.0F / std::tan(scene::Camera::default_vertical_fov_degrees * std::numbers::pi_v<float> / 360.0F);
     float const x_scale = y_scale * static_cast<float>(height) / width;
+    bool const  split = mode == scene::RayGeometryMode::SplitDeformations && binding == scene::DescriptorBinding::Automatic &&
+                        device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
     for (std::size_t i = 0U; i < views.size(); ++i) {
         auto const update = publish(*views[i]);
         EXPECT_EQ(update.ray_blas_refits, i == 0U && mode != scene::RayGeometryMode::Rebuild ? 1U : 0U);
         EXPECT_EQ(update.ray_blas_builds, i == 0U && mode == scene::RayGeometryMode::Rebuild ? 1U : 0U);
-        bool const split = mode == scene::RayGeometryMode::SplitDeformations && binding == scene::DescriptorBinding::Automatic &&
-                           device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
         EXPECT_EQ(update.ray_deformed_atlas_uploaded, split && i == 0U);
         EXPECT_EQ(update.ray_static_atlas_uploaded, !split && i == 0U);
         EXPECT_EQ(update.ray_deformed_triangles, split ? 2U : 0U);
+        // A split atlas retains the two original meshes (including the rest
+        // pose). Only the first animated publication has to create a pose atlas.
+        EXPECT_EQ(update.ray_gpu_meshes, gpu_binary ? (split ? 3U : 2U) : 0U);
+        EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
+        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && !split && i == 0U ? 2U : 0U);
         EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
         EXPECT_EQ(views[i]->frame_plan().effective.ray_build.split_triangles,
@@ -193,8 +199,11 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     // immediate predecessor as if this view had actually rendered it.
     auto second = pose(rest, first, .35F, .2F);
     world.sections.front().mesh = second;
-    for (auto* view : views) {
-        static_cast<void>(publish(*view));
+    for (std::size_t i = 0U; i < views.size(); ++i) {
+        auto const update = publish(*views[i]);
+        EXPECT_EQ(update.ray_gpu_refit_meshes, gpu_binary && i == 0U ? (split ? 1U : 2U) : 0U);
+        EXPECT_EQ(update.ray_deformed_atlas_uploaded, split && i == 0U);
+        EXPECT_EQ(update.ray_static_atlas_uploaded, !split && i == 0U);
     }
     auto third = pose(rest, second, .45F, .1F);
     world.sections.front().mesh = third;
@@ -235,6 +244,14 @@ TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
         GTEST_SKIP() << "Split ray geometry requires resource binding tier 2.";
     }
     verify_shared_atlases(device, test::shader_assets());
+    device.wait_idle();
+}
+
+TEST(RendererDeformationMotionGpu, GpuNodeBuildAndRefit) {
+    graphics::Device device(test::use_warp(), test::validation());
+    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::Refit, scene::DescriptorBinding::Bounded, false, true);
+    verify_motion(device, test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Automatic, true,
+                  true);
     device.wait_idle();
 }
 

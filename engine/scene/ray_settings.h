@@ -20,6 +20,7 @@ struct RayBuildSettings {
     RayBuildMethod     instance_build = RayBuildMethod::Median;
     unsigned           instance_rebuild_percent = 0;
     bool               split_triangles = false;
+    bool               gpu_binary = true;
 
     [[nodiscard]] float instance_rebuild_ratio() const {
         return instance_rebuild_percent == 0 ? 0.F : 1.F + static_cast<float>(instance_rebuild_percent) * .01F;
