@@ -33,10 +33,17 @@ template <class T> Choices choices() {
         static constexpr std::array names{"automatic"sv, "bounded"sv};
         static constexpr std::array labels{"Automatic"sv, "Bounded descriptors"sv};
         return {names, labels};
+    } else if constexpr (std::is_same_v<T, RayGeometryMode>) {
+        static constexpr std::array names{"rebuild"sv, "refit"sv, "split_deformations"sv};
+        static constexpr std::array labels{"Rebuild"sv, "Refit"sv, "Refit and split animated meshes"sv};
+        return {names, labels};
     } else if constexpr (std::is_same_v<T, LightingTransport>) {
         static constexpr std::array names{"composable"sv, "path"sv};
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
         return {names, labels};
+    } else if constexpr (std::is_same_v<T, DirectLightSampling>) {
+        static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv};
+        return {direct_light_sampling_names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
         static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv, "hybrid"sv};
         static constexpr std::array labels{"Hard maps"sv,     "Filtered maps"sv, "Contact-hardening maps"sv,
@@ -193,6 +200,13 @@ std::array const schema{
     field<&Settings::mesh_light_sampling>(
         "mesh_light_sampling", "Sample emissive meshes",
         "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::PathTransport),
+    field<&Settings::direct_light_sampling>(
+        "direct_light_sampling", "Direct light sampling",
+        "For many analytic lights, sample eight candidates at the first surface and trace one shadow ray. Reuse proposes the preceding sample's light.",
+        Group::PathTransport),
+    field<&Settings::spectral_absorption>(
+        "spectral_absorption", "Spectral absorption",
+        "Integrates 471 wavelengths for measured, non-scattering PBRT absorption. Other segments use RGB.", Group::PathTransport),
     field<&Settings::path_continuous>(
         "path_continuous", "Continuous accumulation",
         "Keeps interactive path views accumulating up to 1,048,576 samples per pixel. Captures use a finite target.", Group::PathTransport),
@@ -222,6 +236,10 @@ std::array const schema{
     field<&Settings::low_light_desaturation>("low_light_desaturation", "Low-light desaturation",
                                              "Color lost in dark areas after adaptation. Bright lights retain their color.", Group::Display,
                                              {}, core::SettingRange{0, 1}),
+    field<&Settings::ray_geometry_mode>(
+        "ray_geometry_mode", "Animated ray geometry",
+        "Refit reuses the previous pose's hierarchy. Split keeps animated triangles in separate GPU buffers when extended descriptors are available.",
+        Group::Implementation),
     field<&Settings::descriptor_binding>(
         "descriptor_binding", "Descriptor binding",
         "Automatic uses supported direct heap indexing; bounded forces the bounded shader and binding path.", Group::Implementation),

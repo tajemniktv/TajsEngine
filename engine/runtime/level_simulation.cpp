@@ -74,6 +74,31 @@ void LevelSimulation::advance(std::chrono::nanoseconds elapsed) {
     advancing_ = false;
 }
 
+void LevelSimulation::set_light_intensity(scene::EntityId id, float intensity) {
+    if (advancing_ || faulted_ || !level_.has<scene::LightComponent>(id)) {
+        throw std::invalid_argument("Change light intensity between frames for a live light.");
+    }
+    auto light = level_.get<scene::LightComponent>(id);
+    light.properties.intensity = intensity;
+    scene::validate_light(light.kind, light.properties);
+    level_.set(id, light);
+}
+
+void LevelSimulation::set_sky_time(scene::EntityId id, std::uint32_t date, float hours, bool playing) {
+    auto const* current = level_.try_get<scene::Environment>(id);
+    if (advancing_ || faulted_ || id != level_.active_environment || !current || !current->sky_clock) {
+        throw std::invalid_argument("Change sky time between frames for the active sky clock.");
+    }
+    auto  environment = *current;
+    auto& clock = *environment.sky_clock;
+    clock.date = date;
+    clock.hours = hours;
+    clock.playing = playing;
+    scene::validate_environment(environment);
+    level_.set(id, environment);
+    sky_.reset();
+}
+
 void LevelSimulation::advance_sky(FixedTick const& tick) {
     auto const  entity = level_.active_environment;
     auto const* environment = level_.try_get<scene::Environment>(entity);

@@ -41,6 +41,57 @@ float path_random(inout uint state)
     return float(state >> 8u) *(1.0 / 16777216.0);
 }
 
+// Conditional on any previous winner, propose seven fresh light rows and
+// one copy of that winner. With no history all eight proposals are fresh.
+// The balance denominator is the sum of their PMFs, including duplicate
+// rows. No previous target, visibility or radiance survives into this sample.
+float select_direct_light(float3 position, float3 normal, uint count, uint seed, bool reuse, inout uint winner)
+{
+    const uint prior = winner;
+    const bool propose = reuse && prior < count;
+    const uint independent = propose ? 7u : 8u;
+    uint state = path_hash(seed ^ 0x4ab73c5du);
+    float total = 0.0;
+    float selected = 0.0;
+    winner = invalid_light_index;
+    ray_counter_add(15u, 8u);
+    if (propose)
+    {
+        ray_counter_add(16u);
+    }
+    [loop] for (uint i = 0u; i < 8u; ++i)
+    {
+        state = path_hash(state);
+        const uint row = i < independent ? (state >> 8u) % count : prior;
+        // Account for the exact number of 24-bit values mapped to this row.
+        const uint mass = 16777216u / count + (row < 16777216u % count ? 1u : 0u);
+        const float denominator = float(independent * mass) * (1.0 / 16777216.0) + (propose && row == prior ? 1.0 : 0.0);
+        const AnalyticLight light = scene_lights[row];
+        float3 outgoing = light.direction;
+        float3 incident = light.radiance;
+        float distance;
+        if (light.kind != 0u && !local_light_incident(light, position, outgoing, incident, distance))
+        {
+            continue;
+        }
+        // Keep support for non-Lambertian lobes on either side. The selected
+        // light still uses the full scatter evaluation and exact visibility.
+        const float score = max(0.05, abs(dot(normal, outgoing))) * max(incident.x, max(incident.y, incident.z));
+        if (!(score > 0.0))
+        {
+            continue;
+        }
+        const float weight = score / denominator;
+        total += weight;
+        if (path_random(state) * total < weight)
+        {
+            winner = row;
+            selected = score;
+        }
+    }
+    return selected > 0.0 ? total / selected : 0.0;
+}
+
 float reference_ray_bias(RayHit hit, float3 normal, float3 incoming)
 {
     // Stand clear of FP32 position and ray reconstruction error without tying transport
@@ -52,13 +103,33 @@ float reference_ray_bias(RayHit hit, float3 normal, float3 incoming)
 
 float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
         PathMedium incident_medium, PathMedium opposite_medium, PathMedium media[path_medium_capacity],
-        uint medium_count, PathMedium background, float3 view, float bias, uint coverage_seed)
+        uint medium_count, PathMedium background, float3 view, float bias, uint coverage_seed,
+        bool initial_segment, inout uint winner)
 {
     float3 result = 0.0;
     LightIterator iterator = light_iterator(hit.position);
+    const uint mode = (path_options.z >> 26u) & 3u;
+    float scale = 1.0;
+    const bool sample = initial_segment && mode != 0u && iterator.light_count > 8u && iterator.light_count <= 16777214u &&
+            (!medium_transport || !path_complex_transport());
+    if (sample)
+    {
+        scale = select_direct_light(hit.position, material.geometric_normal, iterator.light_count, coverage_seed, mode == 2u, winner);
+        if (!(scale > 0.0))
+        {
+            return 0.0;
+        }
+        iterator.linear = true;
+        iterator.cursor = winner;
+        iterator.light_count = winner + 1u;
+    }
     uint index;
     [loop] while (next_light(iterator, index))
     {
+        if (!sample)
+        {
+            ray_counter_add(15u);
+        }
         const AnalyticLight light = scene_lights[index];
         float3 outgoing = light.direction;
         float3 incident = light.radiance;
@@ -80,6 +151,10 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
         {
             // Ordinary opaque scenes need only material-aware binary visibility,
             // not nearest-hit material evaluation and copied medium stacks.
+            if (light.shadows != 0u)
+            {
+                ray_counter_add(17u);
+            }
             if (light.shadows == 0u || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(index)))
             {
                 result += response * incident;
@@ -115,15 +190,16 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
                 path_set_current_medium(connection_media, connection_count, connection_background, opposite_medium);
             }
         }
+        ray_counter_add(17u);
         result += response * incident * medium_light_connection(origin, outgoing, maximum,
                 connection_media, connection_count, connection_background,
                 light.shadows != 0u, coverage_seed ^ coverage_hash(index));
     }
-    return result;
+    return result * scale;
 }
 
 float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
-        uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel)
+        uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel, inout uint winner)
 {
     ray_counter_add(8u);
     float3 radiance = 0.0;
@@ -343,7 +419,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             material.pbr.transmission = 0.0;
         }
         radiance += throughput * path_direct_lighting<medium_transport>(hit, material, boundary, incident_medium, opposite_medium,
-                media, medium_count, background, view, bias, random_state);
+                media, medium_count, background, view, bias, random_state, initial_segment, winner);
         if (bounce + 1u == bounce_limit)
         {
             break;
@@ -439,6 +515,15 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     const bool raster_primary = temporal_controls.y != 0.0 &&
             (uint(camera_medium_scattering.w) & path_scene_medium_interfaces) == 0u &&
             !any(camera_medium_absorption.rgb > 0.0) && !any(camera_medium_scattering.rgb > 0.0);
+    // History is RGBA32F. Integer row + 2 is exact for every eligible table.
+    // Only the proposal ID can cross frames, and only while history is valid.
+    const bool reuse = ((path_options.z >> 26u) & 3u) == 2u;
+    uint winner = invalid_light_index;
+    if (reuse && first_sample != 0u)
+    {
+        const float stored = pass_input.Load(int3(pixel, 0)).a;
+        winner = stored >= 2.0 ? uint(stored) - 2u : invalid_light_index;
+    }
     float3 sum = 0.0;
     [loop] for (uint offset = 0u; offset < sample_count; ++offset)
     {
@@ -452,16 +537,17 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
         float near_distance, far_distance;
         camera_primary_ray(sample_uv, inverse_view_projection, origin, direction, near_distance, far_distance);
         sum += path_sample<optical_surface, medium_transport>(origin, direction, near_distance, far_distance,
-                bounce_limit, random_state, raster_primary, int2(pixel));
+                bounce_limit, random_state, raster_primary, int2(pixel), winner);
     }
     const float3 batch = sum / float(sample_count);
+    const float metadata = reuse && winner != invalid_light_index ? float(winner + 2u) : 1.0;
     if (first_sample == 0u)
     {
-        return float4(batch, 1.0);
+        return float4(batch, metadata);
     }
     const float3 previous = pass_input.Load(int3(pixel, 0)).rgb;
     const float weight = float(sample_count) / (float(first_sample) + float(sample_count));
-    return float4(lerp(previous, batch, weight), 1.0);
+    return float4(lerp(previous, batch, weight), metadata);
 }
 
 float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0

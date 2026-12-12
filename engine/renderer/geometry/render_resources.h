@@ -21,6 +21,7 @@ struct RayInstanceInput;
 struct RenderMesh {
     std::shared_ptr<assets::MeshAsset const> source;
     std::shared_ptr<RayBlas const>           blas;
+    std::shared_ptr<RayBlas const>           refitted_blas;
     Microsoft::WRL::ComPtr<ID3D12Resource>   vertices, indices, previous_vertices;
     D3D12_VERTEX_BUFFER_VIEW                 vertex_view;
     D3D12_VERTEX_BUFFER_VIEW                 previous_vertex_view;
@@ -54,6 +55,7 @@ struct RenderEnvironment {
 struct RenderRayGeometry {
     std::shared_ptr<PackedRayGeometry const> atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
+    Microsoft::WRL::ComPtr<ID3D12Resource>   attributes;
 };
 
 struct RenderVisibilityGeometry {
@@ -66,18 +68,16 @@ struct RayGeometryBinding {
     bool                                     uploaded = false;
 };
 
-enum class RayGeometryMode { Rebuild, Refit };
+enum class RayAtlasKind { Unified, Static, Deformed };
 
 // One render thread shares immutable uploads across views of the same device. Published views
 // hold strong references, and the device's command queue retains in-flight GPU resources.
 class RenderResources {
 public:
-    explicit RenderResources(graphics::Device& device, std::shared_ptr<FramePipelineWorker> pipeline_worker = {},
-                             RayGeometryMode ray_geometry_mode = RayGeometryMode::Rebuild)
-        : device_(device), pipeline_worker_(std::move(pipeline_worker)), ray_geometry_mode_(ray_geometry_mode) {}
+    explicit RenderResources(graphics::Device& device, std::shared_ptr<FramePipelineWorker> pipeline_worker = {})
+        : device_(device), pipeline_worker_(std::move(pipeline_worker)) {}
 
     [[nodiscard]] graphics::Device& device() const { return device_; }
-    [[nodiscard]] RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }
     [[nodiscard]] FramePipelineWorker* pipeline_worker() const { return pipeline_worker_.get(); }
     [[nodiscard]] std::shared_ptr<RenderMesh> find_mesh(assets::MeshAsset const& source) const;
     [[nodiscard]] std::shared_ptr<RenderMesh> remember_mesh(std::shared_ptr<assets::MeshAsset const> source,
@@ -89,7 +89,7 @@ public:
     [[nodiscard]] std::shared_ptr<RenderEnvironment const>
     environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
                 std::shared_ptr<assets::ImageBasedEnvironment const> image_based = {});
-    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements);
+    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements, RayAtlasKind kind);
     // Record a lazy GPU-local upload into the caller's active list. Cached generations
     // are shared across views and never include transient per-instance transforms.
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
@@ -108,7 +108,6 @@ private:
 
     graphics::Device&                                                                              device_;
     std::shared_ptr<FramePipelineWorker>                                                           pipeline_worker_;
-    RayGeometryMode                                                                                ray_geometry_mode_;
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<RenderTexture const>, RenderTextureKeyHash> textures_;
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;

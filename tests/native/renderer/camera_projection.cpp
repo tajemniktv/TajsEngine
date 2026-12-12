@@ -230,13 +230,13 @@ void history(graphics::Device& device) {
     camera.reflected_y = true;
     static_cast<void>(begin());
     require(!state.temporal_valid(), "Changing film reflection must invalidate TAA history before reconstruction.");
-    state.begin_path(matrix, camera, 1);
+    state.begin_path(matrix, camera, {.reference_bounces = 1});
     state.finish_frame(matrix, frame, 2, false);
-    state.begin_path(matrix, camera, 1);
+    state.begin_path(matrix, camera, {.reference_bounces = 1});
     require(state.path_samples() == 2, "A stable reflected camera must retain path accumulation.");
     camera.reflected_y = false;
     XMStoreFloat4x4(&matrix, camera.view() * camera.projection(1.F));
-    state.begin_path(matrix, camera, 1);
+    state.begin_path(matrix, camera, {.reference_bounces = 1});
     require(state.path_samples() == 0, "Changing film reflection must reset path accumulation without geometry publication.");
     camera.reflected_y = true;
     camera.yaw = .3F;

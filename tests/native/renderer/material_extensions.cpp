@@ -121,6 +121,74 @@ Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, render
     return on;
 }
 
+void verify_paint_order(renderer::Renderer& viewer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.lights.front().properties.direction = {.6F, 0, -1};
+    world.lights.front().properties.color = {1, 1, 1};
+    world.lights.front().properties.shadows = false;
+    auto geometry = std::make_shared<assets::MeshAsset>(*sheet());
+    for (auto& vertex : geometry->vertices) {
+        vertex.color = {.25F, .5F, .75F, 1};
+    }
+    auto row = test::section(123);
+    row.mesh = geometry;
+    world.sections = {row};
+    assets::AssetDatabase database;
+    auto const            id = database.create("Authoring fixture", assets::MaterialAsset{});
+    database.set_material_parameter(id, "color",
+                                    R"({"version":1,"nodes":[{"read":"color"},{"constant":[0.5,0,0]},{"constant":0.5},{"mix":[0,1,2]}]})");
+    auto& material = world.sections.front().material;
+    material = database.resolve_material(id);
+    material.unlit = true;
+    material.alpha_cutoff = .5F;
+    auto& lower = material.masked_layer.emplace();
+    lower.color = {.8F, .4F, .2F};
+    lower.mask.image = texel({0, 255, 255, 255});
+    lower.color_map.image = texel({255, 255, 255, 0});
+    auto& upper = material.masked_layer2.emplace();
+    upper.color = {.2F, .6F, 1};
+    upper.mask.image = lower.mask.image;
+    auto const check = [&](Rgb value, char const* label) {
+        static_cast<void>(test::publish(viewer, world, true));
+        for (auto const& mode : modes()) {
+            viewer.draw(world.camera, mode);
+            auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
+                                                                                                      : renderer::Output::Lighting;
+            expect(center(viewer.capture_linear(output)), value, .005, label);
+        }
+    };
+    check({.125, .125, .1875}, "Zero masks retain the graph-authored substrate with one vertex tint");
+    lower.mask.image = texel({255, 0, 0, 0});
+    check({.2, .2, .15}, "A zero-alpha paint texture and mask cannot cut holes in the substrate");
+    upper.mask.image = lower.mask.image;
+    check({.05, .3, .75}, "A full upper mask replaces the lower layer");
+    std::swap(lower, upper);
+    check({.2, .2, .15}, "Swapping full layers reverses the visible winner");
+    std::swap(lower, upper);
+    upper.normal_map.image = texel({191, 128, 255, 255});
+    upper.normal_scale = .65F;
+    upper.roughness = .52F;
+    upper.metallic = .72F;
+    lower.normal_map.image = texel({32, 192, 255, 255});
+    material.unlit = false;
+    auto const layered = material;
+    auto       flattened = material;
+    flattened.base_color = upper.color;
+    flattened.metallic = upper.metallic;
+    flattened.roughness = upper.roughness;
+    flattened.normal_texture = upper.normal_map;
+    flattened.normal_scale = upper.normal_scale;
+    flattened.masked_layer.reset();
+    flattened.masked_layer2.reset();
+    for (auto const& mode : modes()) {
+        material = layered;
+        auto const measured = direct(viewer, world, mode);
+        material = flattened;
+        expect(measured, direct(viewer, world, mode), .006, "Full second paint layer matches the flattened lit substrate");
+    }
+}
+
 void verify_materials(renderer::Renderer& viewer) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
@@ -354,6 +422,7 @@ TEST(RendererMaterialExtensionsGpu, Contracts) {
     viewer.resize(width, height);
     progress("material comparisons");
     verify_materials(viewer);
+    verify_paint_order(viewer);
     device.wait_idle();
     std::cout
         << "Iridescence, native specular/glossiness, anisotropic GGX, authored tangents and shared masked overlay provider parity passed.\n";

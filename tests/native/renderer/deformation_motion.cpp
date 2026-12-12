@@ -88,16 +88,21 @@ void check_motion(renderer::Renderer& view, float x, float y, bool valid) {
     require(static_pixels != 0U, "The fixture must exercise both static and previous-pose input stream strides.");
 }
 
-void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, renderer::RayGeometryMode mode) {
-    auto               resources = std::make_shared<renderer::RenderResources>(device, nullptr, mode);
-    renderer::Renderer direct(device, shader_assets, resources), visibility(device, shader_assets, resources),
-        software(device, shader_assets, resources);
+void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, scene::RayGeometryMode mode,
+                   scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic) {
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    constexpr auto     lifetime = renderer::RendererLifetime::WaitForIdle;
+    renderer::Renderer direct(device, shader_assets, resources, binding, lifetime, mode),
+        visibility(device, shader_assets, resources, binding, lifetime, mode),
+        software(device, shader_assets, resources, binding, lifetime, mode);
     std::array                             views{&direct, &visibility, &software};
     std::array<renderer::FrameOptions, 3U> options{};
     for (auto& frame : options) {
         frame.output = renderer::Output::MotionVectors;
         frame.ambient_occlusion = false;
         frame.gpu_frustum_culling = false;
+        frame.ray_geometry_mode = mode;
+        frame.descriptor_binding = binding;
     }
     options[1].visibility_buffer = true;
     options[2].software_primary = true;
@@ -130,9 +135,17 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     float const x_scale = y_scale * static_cast<float>(height) / width;
     for (std::size_t i = 0U; i < views.size(); ++i) {
         auto const update = publish(*views[i]);
-        EXPECT_EQ(update.ray_blas_refits, i == 0U && mode != renderer::RayGeometryMode::Rebuild ? 1U : 0U);
-        EXPECT_EQ(update.ray_blas_builds, i == 0U && mode == renderer::RayGeometryMode::Rebuild ? 1U : 0U);
+        EXPECT_EQ(update.ray_blas_refits, i == 0U && mode != scene::RayGeometryMode::Rebuild ? 1U : 0U);
+        EXPECT_EQ(update.ray_blas_builds, i == 0U && mode == scene::RayGeometryMode::Rebuild ? 1U : 0U);
+        bool const split = mode == scene::RayGeometryMode::SplitDeformations && binding == scene::DescriptorBinding::Automatic &&
+                           device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
+        EXPECT_EQ(update.ray_deformed_atlas_uploaded, split && i == 0U);
+        EXPECT_EQ(update.ray_static_atlas_uploaded, !split && i == 0U);
+        EXPECT_EQ(update.ray_deformed_triangles, split ? 2U : 0U);
+        EXPECT_EQ(update.ray_tlas_refitted, mode != scene::RayGeometryMode::Rebuild);
         views[i]->draw(world.camera, options[i]);
+        EXPECT_EQ(views[i]->frame_plan().effective.ray_geometry_mode,
+                  !split && mode == scene::RayGeometryMode::SplitDeformations ? scene::RayGeometryMode::Refit : mode);
         check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);
         views[i]->draw(world.camera, options[i]);
         check_motion(*views[i], 0, 0, true);
@@ -154,6 +167,27 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
         views[i]->draw(world.camera, options[i]);
         check_motion(*views[i], 0, 0, true);
     }
+
+    // Drop the static atlas entirely and resolve vertex alpha from the animated
+    // attributes. A material-only edit must reuse both geometry buffers.
+    world.sections.resize(1);
+    auto cutout = std::make_shared<assets::MeshAsset>(*third);
+    for (auto& vertex : cutout->vertices) {
+        vertex.color.w = .25F;
+    }
+    auto& surface = world.sections.front();
+    surface.mesh = cutout;
+    surface.material.double_sided = true;
+    surface.material.alpha_cutoff = .5F;
+    static_cast<void>(publish(software));
+    software.draw(world.camera, options[2]);
+    EXPECT_EQ(software.capture_surface_ids().pixels[center], 0U);
+    EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Clear);
+    surface.material.alpha_cutoff = .1F;
+    EXPECT_FALSE(publish(software).ray_blas_uploaded);
+    software.draw(world.camera, options[2]);
+    EXPECT_EQ(software.capture_surface_ids().pixels[center], moving_id);
+    EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
 }
 } // namespace
 
@@ -161,8 +195,10 @@ TEST(RendererDeformationMotionGpu, Contracts) {
     bool             warp = tajs::test::use_warp();
     bool             validation = tajs::test::validation() == graphics::ValidationMode::Gpu;
     graphics::Device device(warp, validation);
-    verify_motion(device, tajs::test::shader_assets(), renderer::RayGeometryMode::Rebuild);
-    verify_motion(device, tajs::test::shader_assets(), renderer::RayGeometryMode::Refit);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Rebuild);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::Refit);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations);
+    verify_motion(device, tajs::test::shader_assets(), scene::RayGeometryMode::SplitDeformations, scene::DescriptorBinding::Bounded);
     device.wait_idle();
     std::cout << "Raster, visibility and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
 }

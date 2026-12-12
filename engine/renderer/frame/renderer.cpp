@@ -127,6 +127,8 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.reference_samples_per_frame);
         mix(o.reference_denoise);
         mix(o.mesh_light_sampling);
+        mix(o.spectral_absorption);
+        mix(static_cast<unsigned>(o.direct_light_sampling));
         mix(o.diffuse_probes);
         mix(o.diffuse_indirect_off);
         mix(o.screen_space_diffuse);
@@ -142,6 +144,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.fsr_sharpness);
         mix(o.frame_generation);
         mix(o.descriptor_binding);
+        mix(o.ray_geometry_mode);
     }
     for (auto const* choice : {&plan.output_producer, &plan.visibility, &plan.occlusion, &plan.reflections, &plan.diffuse, &plan.primary,
                                &plan.reconstruction}) {
@@ -389,7 +392,8 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> completed_diagnostics_h
 }
 
 Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
-                   scene::DescriptorBinding const descriptor_binding, RendererLifetime const lifetime)
+                   scene::DescriptorBinding const descriptor_binding, RendererLifetime const lifetime,
+                   scene::RayGeometryMode ray_geometry_mode)
     : graphics_(graphics), diagnostic_state_(std::make_shared<RendererDiagnosticState>()),
       resources_(resources_for(graphics, std::move(resources))), lifetime_(lifetime), descriptor_binding_(descriptor_binding),
       material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
@@ -400,7 +404,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
             graphics.capabilities().gpu_descriptor_copy),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
-      scene_(*resources_, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
+      scene_(*resources_, assets, srvs_, material_capacity_, ray_geometry_mode), shadows_(graphics, dsvs_, srvs_),
       pipelines_(*resources_, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
       depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
       fsr_(graphics, assets, srvs_, fsr_output_srv), eye_adaptation_(graphics, assets, srvs_) {
@@ -509,6 +513,8 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .reference_samples_per_frame = settings.path_samples_per_frame,
             .reference_denoise = settings.path_denoise,
             .mesh_light_sampling = settings.mesh_light_sampling,
+            .spectral_absorption = settings.spectral_absorption,
+            .direct_light_sampling = settings.direct_light_sampling,
             .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes,
             .diffuse_indirect_off = settings.diffuse_indirect == scene::DiffuseIndirect::Off,
             .screen_space_diffuse = settings.diffuse_indirect == scene::DiffuseIndirect::ScreenSpace,
@@ -524,7 +530,8 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
                 settings.reconstruction_method == scene::ReconstructionMethod::Fsr ? static_cast<unsigned>(settings.fsr_quality) : 0U,
             .fsr_sharpness = settings.fsr_sharpness,
             .frame_generation = settings.frame_generation,
-            .descriptor_binding = settings.descriptor_binding};
+            .descriptor_binding = settings.descriptor_binding,
+            .ray_geometry_mode = settings.ray_geometry_mode};
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
@@ -644,7 +651,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
                                      camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
                                      camera.medium_scattering.z > 0.F,
             .has_complex_path_transport = scene_.has_complex_path_transport(),
-            .has_thin_path_transport = scene_.has_thin_path_transport()};
+            .has_thin_path_transport = scene_.has_thin_path_transport(),
+            .ray_geometry_mode = scene_.effective_ray_geometry_mode()};
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
@@ -764,8 +772,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     if (plan.pass(Stage::Reference).required) {
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
-        history_.begin_path(stable_view_projection, camera, options.reference_bounces, plan.raster_path_primary,
-                            options.mesh_light_sampling);
+        history_.begin_path(stable_view_projection, camera, options, plan.raster_path_primary);
         samples_this_frame = history_.schedule_path_samples(options);
         plan.set_reference_cached(samples_this_frame == 0U);
     }
@@ -848,13 +855,17 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         }
     }
     // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
-    // and bit 31 marks the optional density lookup indexed by ray instance.
+    // Bits 26-27 select direct lighting. Bits 30-31 mark spectra and grids.
     bool const     grids = plan.path_transport && scene_.has_ray_geometry() && scene_.has_density_fields();
+    bool const     spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
     unsigned const available_lights =
-        grids || (options.mesh_light_sampling && scene_.has_ray_geometry()) ? scene_.prepare_path_data(list) : 0U;
+        grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry()) ? scene_.prepare_path_data(list) : 0U;
     unsigned const mesh_lights = options.mesh_light_sampling ? available_lights : 0U;
     frame.path_options = {history_.path_samples(), options.reference_bounces,
-                          (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U), samples_this_frame};
+                          (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
+                              (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
+                              (spectra ? 0x40000000U : 0U),
+                          samples_this_frame};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     bool const accumulate = plan.executes(Stage::Reference);
     frame.previous_view_projection = history_.previous_view();
@@ -1716,7 +1727,14 @@ platform::LinearImage Renderer::capture_linear(Output const output) {
     }
     if ((output == Output::PathReference || output == Output::Lighting) && last_plan_.pass(Stage::Reference).required) {
         if (auto* image = history_.resolved_path()) {
-            return graphics::read_hdr_texture(graphics_, *image, sampled);
+            auto result = graphics::read_hdr_texture(graphics_, *image, sampled);
+            // The private fourth history channel can hold a proposal ID.
+            if (last_plan_.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse) {
+                for (std::size_t i = 3; i < result.pixels.size(); i += 4) {
+                    result.pixels[i] = 1.F;
+                }
+            }
+            return result;
         }
     }
     if (auto const& lighting = last_plan_.pass(Stage::Lighting);

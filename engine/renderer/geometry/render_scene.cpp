@@ -309,10 +309,12 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
 } // namespace
 
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                         unsigned material_capacity)
+                         unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
       material_textures_(resources, srvs, material_texture_srv, material_capacity),
-      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs) {
+      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs),
+      ray_geometry_mode_(ray_geometry_mode), split_ray_geometry_(material_capacity > MaterialTextures::tier1_capacity &&
+                                                                 ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
     auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,
@@ -424,7 +426,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
         if (!participates(section) || !section.mesh || coarse(section) || (sidedness(section) == 0U && hit.front_face)) {
             return false;
         }
-        auto const& triangle = acceleration->triangles()[hit.triangle];
+        auto const& triangle = acceleration->triangle(hit);
         auto const& m = section.material;
         if (m.alpha_blend || m.alpha_cutoff > 0) {
             // GPU texture sampling and stochastic coverage have no exact CPU
@@ -651,12 +653,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
     bool const advanced_changed = !std::ranges::equal(advanced_bytes, std::as_bytes(std::span(advanced_materials_)));
     bool const surfaces_changed = !std::ranges::equal(instances_, sections, same_surface);
-    bool const densities_changed = !std::ranges::equal(instances_, sections, [](auto const& a, auto const& b) {
+    bool const medium_changed = !std::ranges::equal(instances_, sections, [](auto const& a, auto const& b) {
         return a.material.medium_inside_density == b.material.medium_inside_density &&
+               a.material.medium_inside_spectrum == b.material.medium_inside_spectrum &&
+               a.material.medium_outside_spectrum == b.material.medium_outside_spectrum &&
                a.material.medium_outside_density == b.material.medium_outside_density;
     });
-    bool const materials_changed = densities_changed || advanced_changed ||
-                                   !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
+    bool const materials_changed = medium_changed || advanced_changed || !std::ranges::equal(instance_data_, new_data, same_gpu_material) ||
+                                   stats.texture_uploads != 0U;
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
     bool probes_full_invalidation = materials_changed || lights_changed || environment_changed || caster_flags_changed;
@@ -710,28 +714,36 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (ray_queries) {
         placements.reserve(sections.size());
         for (auto const& instance : sections) {
-            auto& mesh = new_meshes.at(instance.mesh.get());
-            if (mesh->blas == nullptr && instance.mesh->topology == assets::MeshTopology::Triangles) {
-                auto const& source = *instance.mesh;
-                if (resources_.ray_geometry_mode() != RayGeometryMode::Rebuild && source.deformation_active) {
+            auto&       mesh = new_meshes.at(instance.mesh.get());
+            auto const& source = *instance.mesh;
+            bool const  refit = ray_geometry_mode_ != scene::RayGeometryMode::Rebuild && source.deformation_active;
+            auto&       blas = refit ? mesh->refitted_blas : mesh->blas;
+            if (!blas && source.topology == assets::MeshTopology::Triangles) {
+                if (refit) {
                     if (auto const previous = source.previous_pose_source.lock()) {
-                        if (auto const prior = resources_.find_mesh(*previous); prior && prior->blas) {
-                            mesh->blas = prior->blas->try_refit(source);
+                        if (auto const prior = resources_.find_mesh(*previous)) {
+                            auto const& base = prior->refitted_blas ? prior->refitted_blas : prior->blas;
+                            if (base) {
+                                blas = base->try_refit(source);
+                            }
                         }
                     }
                 }
-                if (mesh->blas) {
+                if (blas) {
                     ++stats.ray_blas_refits;
                 } else {
-                    mesh->blas = build_ray_blas(source.vertices, source.indices,
-                                                source.deformation_active && source.previous_pose_valid
-                                                    ? std::span<XMFLOAT3 const>(source.previous_positions)
-                                                    : std::span<XMFLOAT3 const>{});
+                    blas = build_ray_blas(source.vertices, source.indices,
+                                          source.deformation_active && source.previous_pose_valid
+                                              ? std::span<XMFLOAT3 const>(source.previous_positions)
+                                              : std::span<XMFLOAT3 const>{});
                     ++stats.ray_blas_builds;
                 }
             }
-            placements.push_back(
-                {.blas = mesh->blas, .local_to_world = instance.transform, .key = instance.id, .casts_shadows = instance.casts_shadows});
+            placements.push_back({.blas = blas,
+                                  .local_to_world = instance.transform,
+                                  .key = instance.id,
+                                  .casts_shadows = instance.casts_shadows,
+                                  .deformed = split_ray_geometry_ && instance.mesh->deformation_active});
         }
     }
 
@@ -793,7 +805,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const                           ray_buffer_start = uploads.size();
     std::optional<RayScene::Publication> ray_publication;
     if (ray_queries) {
-        ray_publication = rays_.prepare(placements, new_data, uploads, stats);
+        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_);
     }
     auto                           buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<LocalShadowMaps> pending_atlas;
@@ -1021,6 +1033,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     has_density_fields_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
+    has_absorption_spectra_ = std::ranges::any_of(
+        sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);
     advanced_materials_ = std::move(new_advanced);

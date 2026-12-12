@@ -51,6 +51,8 @@ public:
     // Each fixed step runs the sky clock, fixed systems, then optional physics. Variable systems run once per frame.
     // Excess fixed time carries forward. A system exception faults this simulation because writes may be partial.
     void advance(std::chrono::nanoseconds elapsed);
+    void set_light_intensity(scene::EntityId id, float intensity);
+    void set_sky_time(scene::EntityId id, std::uint32_t date, float hours, bool playing);
 
 private:
     struct SkyPlayback {

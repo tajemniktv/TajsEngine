@@ -12,14 +12,16 @@ namespace tajs::scene {
 struct AnimationTransition {
     std::uint32_t from_clip = 0;
     float         duration_seconds = 0;
-    float         weight = 0; // Destination weight.
+    double        from_time_seconds = 0;
+    double        elapsed_seconds = 0;
+    [[nodiscard]] float weight() const { return duration_seconds > 0 ? static_cast<float>(elapsed_seconds / duration_seconds) : 1.F; }
 };
 
 struct AnimationPlayback {
     EntityId                           entity = 0;
     assets::AssetId                    source;
     std::uint32_t                      clip = 0;
-    float                              time_seconds = 0;
+    double                             time_seconds = 0;
     float                              duration_seconds = 0;
     bool                               playing = false;
     bool                               loop = true;
@@ -48,6 +50,8 @@ public:
     // Starts playback of the destination. Both clips advance during a fade.
     // Seek or select_clip cancels the fade. A second fade must wait for completion.
     void transition(EntityId player, std::uint32_t clip, float duration_seconds);
+    void restore_clock(EntityId player, std::uint32_t clip, double seconds, bool playing,
+                       std::optional<AnimationTransition> const& transition);
     void reset();
 
     [[nodiscard]] std::shared_ptr<assets::MeshAsset const> mesh(EntityId entity, unsigned primitive,

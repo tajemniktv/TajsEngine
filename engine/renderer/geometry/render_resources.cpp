@@ -9,6 +9,7 @@
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -31,6 +32,7 @@ std::shared_ptr<RenderMesh> RenderResources::remember_mesh(std::shared_ptr<asset
     auto mesh = std::make_shared<RenderMesh>(RenderMesh{
         .source = std::move(source),
         .blas = {},
+        .refitted_blas = {},
         .vertices = vertices,
         .indices = indices,
         .previous_vertices = previous_vertices,
@@ -79,14 +81,16 @@ std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::share
     return resident;
 }
 
-RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements) {
-    if (std::ranges::none_of(placements, [](auto const& input) { return bool(input.blas); })) {
+RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements, RayAtlasKind kind) {
+    bool const deformed = kind == RayAtlasKind::Deformed;
+    auto const needed = [deformed](auto const& input) { return input.blas && input.deformed == deformed; };
+    if (std::ranges::none_of(placements, needed)) {
         return {};
     }
     for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
-        if (auto resident = candidate->lock(); resident && std::ranges::all_of(placements, [&](auto const& input) {
-                                                   return !input.blas || resident->atlas->contains(*input.blas);
-                                               })) {
+        if (auto resident = candidate->lock();
+            resident && (resident->attributes != nullptr) == deformed &&
+            std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
             return {.buffers = std::move(resident)};
         }
     }
@@ -99,29 +103,52 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         }
     };
     for (auto const& input : placements) {
-        include(input.blas);
+        if (needed(input)) {
+            include(input.blas);
+        }
     }
     // Fold in other live render meshes so a new atlas generation serves overlapping views.
     // Meshes held only by an older atlas are excluded from this generation.
-    for (auto const& entry : meshes_) {
-        if (auto const mesh = entry.second.lock()) {
-            include(mesh->blas);
+    // Keep retired poses out of new dynamic generations.
+    if (!deformed) {
+        for (auto const& entry : meshes_) {
+            if (auto const mesh = entry.second.lock(); mesh && (kind == RayAtlasKind::Unified || !mesh->source->deformation_active)) {
+                include(mesh->blas);
+            }
         }
     }
 
-    auto                               atlas = std::make_shared<PackedRayGeometry const>(meshes);
-    constexpr auto                     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    graphics::StaticBufferUpload const uploads[] = {{.bytes = std::as_bytes(atlas->triangles()),
-                                                     .final_state = sampled,
-                                                     .name = L"Shared ray geometry",
-                                                     .subsystem = graphics::MemorySubsystem::RayTracing},
-                                                    {.bytes = std::as_bytes(atlas->nodes()),
-                                                     .final_state = sampled,
-                                                     .name = L"Shared ray mesh BLAS nodes",
-                                                     .subsystem = graphics::MemorySubsystem::RayTracing}};
-    auto                               buffers = graphics::upload_static_buffers(device_, uploads);
-    auto                               resident = std::make_shared<RenderRayGeometry const>(
-        RenderRayGeometry{.atlas = std::move(atlas), .triangles = std::move(buffers[0]), .nodes = std::move(buffers[1])});
+    auto                   atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    constexpr auto         sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    auto                   triangles = std::as_bytes(atlas->triangles());
+    std::vector<std::byte> positions;
+    std::vector<std::byte> attributes;
+    if (deformed) {
+        positions.resize(atlas->triangles().size() * ray_vertex_stride);
+        attributes.resize(atlas->triangles().size() * ray_attribute_stride);
+        for (std::size_t index = 0; index < atlas->triangles().size(); ++index) {
+            auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
+            std::memcpy(positions.data() + index * ray_vertex_stride, record, ray_vertex_stride);
+            std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);
+        }
+        triangles = positions;
+    }
+    graphics::StaticBufferUpload const uploads[] = {
+        {.bytes = triangles,
+         .final_state = sampled,
+         .name = deformed ? L"Ray pose vertices" : L"Shared ray geometry",
+         .subsystem = graphics::MemorySubsystem::RayTracing},
+        {.bytes = std::as_bytes(atlas->nodes()),
+         .final_state = sampled,
+         .name = deformed ? L"Ray pose BLAS nodes" : L"Shared ray mesh BLAS nodes",
+         .subsystem = graphics::MemorySubsystem::RayTracing},
+        {.bytes = attributes, .final_state = sampled, .name = L"Ray pose attributes", .subsystem = graphics::MemorySubsystem::RayTracing}};
+    auto buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(deformed ? 3U : 2U));
+    auto resident = std::make_shared<RenderRayGeometry const>(
+        RenderRayGeometry{.atlas = std::move(atlas),
+                          .triangles = std::move(buffers[0]),
+                          .nodes = std::move(buffers[1]),
+                          .attributes = deformed ? std::move(buffers[2]) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});
     ray_geometry_.push_back(resident);
     return {.buffers = std::move(resident), .uploaded = true};
 }

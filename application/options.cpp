@@ -112,12 +112,14 @@ Options parse_options(int argc, wchar_t** argv) {
         }
         if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--camera-route" ||
             flag == L"--save-scene" || flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" ||
-            flag == L"--project") {
+            flag == L"--project" || flag == L"--export-glb") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
             if (flag == L"--open") {
                 capture.input = argv[index];
+            } else if (flag == L"--export-glb") {
+                options.export_glb = argv[index];
             } else if (flag == L"--capture-dir") {
                 capture.capture_directory = argv[index];
             } else if (flag == L"--capture-report") {
@@ -354,6 +356,8 @@ void write_usage() {
     std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
     std::cout << "TajsEngine --list-properties\n";
     std::cout << "TajsEngine --open FILE.tproject --list-entities\n";
+    std::cout << "TajsEngine --open FILE.tproject|FILE.tscene --export-glb NEW_FILE.glb\n";
+    std::cout << "  Saves visible triangles and basic PBR materials as a static snapshot. Never replaces existing files.\n";
     std::cout << "TajsEngine --validate-project --project FILE.tproject\n";
     std::cout << "TajsEngine --open FILE.tscene --revert-instance ENTITY --save-scene FILE.tscene\n";
     std::cout << "TajsEngine --open FILE.tscene --detach-instance ENTITY --save-scene FILE.tscene\n";

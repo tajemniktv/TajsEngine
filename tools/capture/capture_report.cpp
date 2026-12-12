@@ -129,6 +129,18 @@ std::string json_provider(const ProviderChoice& provider) {
                        identifier(provider_id(provider.effective)), identifier(fallback_id(provider.fallback)));
 }
 
+std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
+    switch (mode) {
+        case scene::RayGeometryMode::Rebuild:
+            return "rebuild";
+        case scene::RayGeometryMode::Refit:
+            return "refit";
+        case scene::RayGeometryMode::SplitDeformations:
+            return "split_deformations";
+    }
+    return "unknown";
+}
+
 void write_frame(std::ostream& out, const FrameReport& report) {
     const auto& plan = report.plan;
     const auto  output = plan.requested.output;
@@ -164,9 +176,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << std::format(
         "\"output\": {}, \"technique\": {},\n"
         "         \"hybrid_shadow_distance_m\": {},\n"
+        "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
-        "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"path_integrator\": {},\n"
+        "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"spectral_absorption\": {}, \"direct_light_sampling\": \"{}\", \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
@@ -179,10 +192,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
         plan.visibility.effective == FrameProvider::HybridShadows ? std::format("{}", plan.effective.hybrid_shadow_distance_m) : "null",
+        json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
+        plan.effective.spectral_absorption,
+        scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.effective.direct_light_sampling)),
         plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
         camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
@@ -245,9 +261,12 @@ void write_scene(std::ostream& out, const SceneReport& report) {
     }
     out << "      }}";
     out << std::format(",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
-                       "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {}}},\n",
+                       "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {},\n"
+                       "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
+                       "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
                        uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,
-                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted);
+                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted, uploads.ray_blas_builds, uploads.ray_blas_refits,
+                       uploads.ray_deformed_triangles, uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format("     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"
                        "                         \"reusable_allocations\": {}, \"reuses\": {},\n"

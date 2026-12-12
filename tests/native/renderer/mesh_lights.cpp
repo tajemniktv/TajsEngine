@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <numbers>
 
 namespace {
@@ -61,6 +62,85 @@ struct Estimate {
     double mean = 0;
     double variance = 0;
 };
+
+TEST(RendererDirectReservoirGpu, FreshAndReusedProposalsMatchExhaustiveVisibility) {
+    using enum scene::DirectLightSampling;
+    graphics::Device   device(test::use_warp(), test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(48, 48);
+    scene::RenderWorldSnapshot world;
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -3};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = .02F;
+    auto receiver = square(1, false);
+    receiver.material.base_color = {1, 1, 1};
+    auto blocker = square(2, false);
+    blocker.material.double_sided = true;
+    test::set_scale(blocker, {.4F, .4F, 1.F});
+    test::set_translation(blocker, {.375F, 0, -.5F});
+    world.sections = {receiver, blocker};
+    // Exactly half the lights are blocked. Off-axis positions and different
+    // power across the two banks make stale visibility and missing weights visible.
+    for (unsigned i = 0; i < 32; ++i) {
+        scene::EvaluatedLight light;
+        light.entity = i + 3;
+        light.kind = scene::LightKind::Point;
+        light.position = {i < 16 ? .75F : -.75F, (static_cast<float>(i % 16) - 7.5F) * .03F, -1};
+        light.properties.intensity = i < 16 ? 2.F : 1.F;
+        light.properties.shadows = true;
+        light.properties.range = 0;
+        light.properties.color = {1, 1, 1};
+        world.lights.push_back(light);
+    }
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::PathReference;
+    frame.reference_bounces = 1;
+    frame.reference_samples = 32;
+    auto const estimate = [&](scene::DirectLightSampling mode, unsigned batch) {
+        frame.direct_light_sampling = mode;
+        frame.reference_samples_per_frame = static_cast<float>(batch);
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.path_samples(), batch);
+        for (unsigned i = batch; i < frame.reference_samples; i += batch) {
+            viewer.draw(world.camera, frame);
+        }
+        EXPECT_EQ(viewer.path_samples(), frame.reference_samples);
+        auto const image = viewer.capture_linear(frame.output);
+        double     mean = 0, second = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+            double const sample = image.pixels[i];
+            EXPECT_EQ(image.pixels[i + 3], 1.F);
+            mean += sample;
+            second += sample * sample;
+        }
+        double const pixels = image.width * image.height;
+        mean /= pixels;
+        return Estimate{mean, second / pixels - mean * mean};
+    };
+    test::publish(viewer, world, true);
+    auto const full = estimate(Exhaustive, 32);
+    auto const fresh = estimate(Reservoir, 8);
+    auto const reused = estimate(ReservoirReuse, 4);
+    EXPECT_GT(full.mean, 0.1);
+    EXPECT_NEAR(fresh.mean, full.mean, .02 * full.mean);
+    EXPECT_NEAR(reused.mean, full.mean, .02 * full.mean);
+    EXPECT_GT(reused.variance, full.variance + .0001);
+    std::cout << "Direct mean, 32 lights, 32 spp, full " << full.mean << ", fresh " << fresh.mean << ", reused " << reused.mean
+              << ". Variance " << full.variance << ", " << fresh.variance << ", " << reused.variance << ".\n";
+    // The light bank used as a proposal changes on the first frame after a
+    // publication. Visibility must be evaluated using the new blocker pose.
+    test::set_translation(world.sections[1], {-.375F, 0, -.5F});
+    for (unsigned i = 0; i < 16; ++i) {
+        world.lights[i].properties.intensity = .5F;
+    }
+    test::publish(viewer, world, true);
+    auto const changed = estimate(ReservoirReuse, 4);
+    auto const changed_full = estimate(Exhaustive, 32);
+    EXPECT_NEAR(changed_full.mean, full.mean * .5, full.mean * .001);
+    EXPECT_NEAR(changed.mean, changed_full.mean, .025 * changed_full.mean);
+    EXPECT_NEAR(estimate(ReservoirReuse, 32).mean, changed.mean, .00001);
+}
 
 TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     graphics::Device   device(test::use_warp(), test::validation());

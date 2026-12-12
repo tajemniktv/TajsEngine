@@ -92,6 +92,7 @@ add_executable(TajsEngine
     editor/editor_project.cpp
     editor/level_transform.cpp
     editor/level_viewport.cpp
+    editor/navigation_job.cpp
     editor/recent_projects.cpp
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
@@ -102,6 +103,7 @@ add_executable(TajsEngine
     editor/ui_script.cpp
     editor/ui_gallery_window.cpp
     editor/workspace.cpp
+    editor/workspace_animation.cpp
     editor/workspace_assets.cpp
     editor/workspace_content.cpp
     editor/workspace_keybindings.cpp
@@ -296,6 +298,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeP
 include(CTest)
 if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_counter_diagnostics.slang" ValidateRayCounters compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_traversal.slang" ValidateRayTraversal compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/descriptor_publication.slang" DescriptorPublication compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute BINDLESS)

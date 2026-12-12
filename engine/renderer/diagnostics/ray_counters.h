@@ -11,7 +11,7 @@ namespace tajs::graphics {
 class Device;
 }
 namespace tajs::renderer {
-inline constexpr unsigned                                   ray_counter_count = 16;
+inline constexpr unsigned                                   ray_counter_count = 19;
 inline constexpr std::array<char const*, ray_counter_count> ray_counter_names{"Ray.NearestQueries",
                                                                               "Ray.AnyHitQueries",
                                                                               "Ray.BoundsTests",
@@ -27,6 +27,9 @@ inline constexpr std::array<char const*, ray_counter_count> ray_counter_names{"R
                                                                               "Path.RouletteTerminations",
                                                                               "Ray.TlasStackHighWater",
                                                                               "Ray.BlasStackHighWater",
+                                                                              "Path.DirectCandidates",
+                                                                              "Path.DirectReuseProposals",
+                                                                              "Path.DirectVisibilityQueries",
                                                                               "Ray.CounterOverflow"};
 
 struct RayCounterResult {

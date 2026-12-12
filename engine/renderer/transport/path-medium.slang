@@ -34,6 +34,7 @@ public struct PathMedium
     public float3 extinction;
     public bool explicit_extinction;
     public uint density_field;
+    public uint absorption_curve;
 };
 
 public PathMedium path_air()
@@ -78,6 +79,10 @@ public float3 path_medium_extinction(PathMedium medium)
 public float3 path_medium_transmittance(PathMedium medium, float3 origin, float3 direction, float maximum)
 {
     const float distance = density_segment(medium.density_field, origin, direction, maximum, medium_infinity).x;
+    if (medium.absorption_curve != 0u)
+    {
+        return spectral_transmittance(medium.absorption_curve, distance);
+    }
     if (medium.explicit_extinction)
     {
         // Zero extinction remains one even for a ray extending to infinity.
@@ -121,7 +126,9 @@ public PathMedium path_boundary_medium(PbrSurface material, uint instance, bool 
             path_homogeneous_medium(material.medium_outside_absorption,
             material.medium_outside_scattering, material.medium_outside_anisotropy);
     result.ior = current.ior;
-    result.density_field = boundary_density_field(instance, inside);
+    const uint2 fields = boundary_fields(instance, inside);
+    result.density_field = fields.x;
+    result.absorption_curve = fields.y;
     result.instance = current.instance;
     result.entered_optically = current.entered_optically;
     return result;

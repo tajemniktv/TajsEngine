@@ -19,11 +19,12 @@ public:
         std::array<std::optional<unsigned>, 3>   counts;
         std::vector<std::byte>                   materials;
         std::shared_ptr<RenderRayGeometry const> geometry;
+        std::shared_ptr<RenderRayGeometry const> poses;
     };
 
     RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs);
     Publication prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
-                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats);
+                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split);
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers);
 
@@ -44,6 +45,7 @@ private:
     std::vector<std::byte>                                material_bytes_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
     std::shared_ptr<RenderRayGeometry const>              geometry_;
+    std::shared_ptr<RenderRayGeometry const>              poses_;
     bool                                                  ready_ = false;
     bool                                                  rebuild_buffers_ = true;
 };

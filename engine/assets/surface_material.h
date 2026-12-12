@@ -10,6 +10,7 @@
 
 namespace tajs::assets {
 struct DensityField;
+class AbsorptionSpectrum;
 struct ImageAsset {
     std::vector<std::uint8_t> encoded;
 };
@@ -131,14 +132,16 @@ struct SurfaceMaterial {
     bool  medium_interface = false;
     // Homogeneous RGB absorption and scattering coefficients in inverse metres.
     // The authored geometric normal points from the inside toward the outside.
-    DirectX::XMFLOAT3                   medium_inside_absorption{};
-    DirectX::XMFLOAT3                   medium_inside_scattering{};
-    float                               medium_inside_anisotropy = 0;
-    DirectX::XMFLOAT3                   medium_outside_absorption{};
-    DirectX::XMFLOAT3                   medium_outside_scattering{};
-    float                               medium_outside_anisotropy = 0;
-    std::shared_ptr<DensityField const> medium_inside_density{};
-    std::shared_ptr<DensityField const> medium_outside_density{};
+    DirectX::XMFLOAT3                         medium_inside_absorption{};
+    DirectX::XMFLOAT3                         medium_inside_scattering{};
+    float                                     medium_inside_anisotropy = 0;
+    DirectX::XMFLOAT3                         medium_outside_absorption{};
+    DirectX::XMFLOAT3                         medium_outside_scattering{};
+    float                                     medium_outside_anisotropy = 0;
+    std::shared_ptr<DensityField const>       medium_inside_density{};
+    std::shared_ptr<DensityField const>       medium_outside_density{};
+    std::shared_ptr<AbsorptionSpectrum const> medium_inside_spectrum{};
+    std::shared_ptr<AbsorptionSpectrum const> medium_outside_spectrum{};
 
     bool hair = false;
     // RGB absorption in inverse strand radii. Default: PBRT's 1.3 eumelanin.

@@ -43,10 +43,13 @@ struct RayGpuInstance {
     std::uint32_t       blas_root;
     std::int32_t        orientation_sign;
     std::uint32_t       casts_shadows = 1;
-    std::uint32_t       padding = 0;
+    std::uint32_t       deformed = 0;
 };
 
 static_assert(sizeof(RayGeometryTriangle) == 196);
+constexpr std::size_t ray_vertex_stride = offsetof(RayGeometryTriangle, uv0_a);
+constexpr std::size_t ray_attribute_stride = sizeof(RayGeometryTriangle) - ray_vertex_stride;
+static_assert(ray_vertex_stride == 48 && ray_attribute_stride == 148);
 static_assert(offsetof(RayGeometryTriangle, uv0_a) == 48);
 static_assert(offsetof(RayGeometryTriangle, uv1_a) == 72);
 static_assert(offsetof(RayGeometryTriangle, normal_c) == 96);
@@ -60,6 +63,7 @@ static_assert(offsetof(RayGeometryTriangle, tangent_c) == 192);
 static_assert(sizeof(RayGpuInstance) == 80);
 static_assert(offsetof(RayGpuInstance, blas_root) == 64);
 static_assert(offsetof(RayGpuInstance, casts_shadows) == 72);
+static_assert(offsetof(RayGpuInstance, deformed) == 76);
 
 class RayBlas {
 public:
@@ -87,6 +91,7 @@ struct RayInstanceInput {
     DirectX::XMFLOAT4X4            local_to_world;
     std::uint64_t                  key = 0; // Optional stable entity identity for detecting order changes.
     bool                           casts_shadows = true;
+    bool                           deformed = false; // Use the separate pose atlas.
 };
 
 // An immutable layout of mesh data. Absolute offsets in the packed buffers are
@@ -136,12 +141,20 @@ struct RayHit {
 class RayAcceleration {
 public:
     // The GPU path supplies the device atlas. Standalone CPU queries pack just the referenced meshes.
-    RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {});
+    RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {},
+                                        std::shared_ptr<PackedRayGeometry const> poses = {});
 
-    [[nodiscard]] std::span<RayBvhNode const> blas_nodes() const { return geometry_ ? geometry_->nodes() : std::span<RayBvhNode const>{}; }
+    [[nodiscard]] std::span<RayBvhNode const> blas_nodes(bool deformed = false) const {
+        auto const& atlas = deformed ? poses_ : geometry_;
+        return atlas ? atlas->nodes() : std::span<RayBvhNode const>{};
+    }
     [[nodiscard]] std::span<RayBvhNode const> tlas_nodes() const { return tlas_nodes_; }
-    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const {
-        return geometry_ ? geometry_->triangles() : std::span<RayGeometryTriangle const>{};
+    [[nodiscard]] std::span<RayGeometryTriangle const> triangles(bool deformed = false) const {
+        auto const& atlas = deformed ? poses_ : geometry_;
+        return atlas ? atlas->triangles() : std::span<RayGeometryTriangle const>{};
+    }
+    [[nodiscard]] RayGeometryTriangle const& triangle(RayHit const& hit) const {
+        return triangles(sources_[hit.instance].deformed)[hit.triangle];
     }
     [[nodiscard]] std::span<RayGpuInstance const> instances() const { return instances_; }
     [[nodiscard]] bool has_blas(std::size_t row) const { return sources_[row].blas != nullptr; }
@@ -158,6 +171,7 @@ private:
 
     std::vector<RayInstanceInput>            sources_;
     std::shared_ptr<PackedRayGeometry const> geometry_;
+    std::shared_ptr<PackedRayGeometry const> poses_;
     std::vector<RayBvhNode>                  tlas_nodes_;
     std::vector<RayGpuInstance>              instances_;
     std::vector<std::uint32_t>               tlas_parents_, tlas_leaves_;

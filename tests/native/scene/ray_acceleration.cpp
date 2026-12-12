@@ -99,7 +99,7 @@ void compare_ray(const RayAcceleration& acceleration, std::span<const WorldFixtu
     const auto hit = acceleration.trace_nearest(ray);
     require(bool(expected) == bool(hit) && bool(expected) == acceleration.trace_any(ray), "hit/miss disagrees with brute force");
     if (hit) {
-        require(expected->instance == hit->instance && expected->triangle == acceleration.triangles()[hit->triangle].source_triangle &&
+        require(expected->instance == hit->instance && expected->triangle == acceleration.triangle(*hit).source_triangle &&
                     std::abs(expected->distance - hit->distance) < 0.0002f &&
                     std::abs(expected->barycentrics.x - hit->barycentrics.x) < 0.0002f &&
                     std::abs(expected->barycentrics.y - hit->barycentrics.y) < 0.0002f,
@@ -223,6 +223,35 @@ void run() {
 } // namespace
 
 TEST(SceneRayAcceleration, BoundsAndRayQueries) { run(); }
+
+TEST(SceneRayAcceleration, StaticAndPoseAtlasesResolveIndependentOffsets) {
+    auto const       first = make_mesh(13);
+    auto const       second = make_mesh(9);
+    auto const       rest = build_ray_blas(first.vertices, first.indices);
+    auto const       pose = build_ray_blas(second.vertices, second.indices);
+    std::array       inputs{RayInstanceInput{rest, store(XMMatrixTranslation(-5, 0, 0)), 1},
+                            RayInstanceInput{pose, store(XMMatrixTranslation(5, 0, 2)), 2, true, true}};
+    std::array const worlds{WorldFixture{&first, inputs[0].local_to_world}, WorldFixture{&second, inputs[1].local_to_world}};
+    RayAcceleration  acceleration;
+    acceleration.set_instances(inputs);
+    EXPECT_EQ(acceleration.instances()[0].blas_root, 0U);
+    EXPECT_EQ(acceleration.instances()[1].blas_root, 0U);
+    EXPECT_EQ(acceleration.triangles().size(), 13U);
+    EXPECT_EQ(acceleration.triangles(true).size(), 9U);
+    check_geometry(acceleration, worlds);
+    auto const* static_nodes = acceleration.blas_nodes().data();
+    inputs[1].blas = build_ray_blas(second.vertices, second.indices);
+    acceleration.set_instances(inputs);
+    EXPECT_EQ(static_nodes, acceleration.blas_nodes().data());
+    check_geometry(acceleration, worlds);
+    acceleration.set_instances(std::span(inputs).subspan(1));
+    EXPECT_TRUE(acceleration.triangles().empty());
+    check_geometry(acceleration, std::span(worlds).subspan(1));
+    inputs[1].deformed = false;
+    acceleration.set_instances(inputs);
+    EXPECT_TRUE(acceleration.triangles(true).empty());
+    check_geometry(acceleration, worlds);
+}
 
 TEST(SceneRayAcceleration, ImmutableDeformationRefitMatchesRebuild) {
     auto fixture = make_mesh(17);

@@ -66,7 +66,8 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     options.frame_generation = false;
     bool const                   ray_queries = renderer::frame_needs_ray_scene(options);
     auto const                   surface = device.create_presentation_surface(window.handle());
-    renderer::Renderer           renderer(device, assets, resources, options.descriptor_binding);
+    renderer::Renderer           renderer(device, assets, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
+                                          options.ray_geometry_mode);
     std::optional<std::uint64_t> scene_revision;
     auto                         camera_revision = session.camera_revision();
     std::uint64_t                frames = 0;

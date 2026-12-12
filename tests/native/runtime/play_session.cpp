@@ -120,6 +120,25 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
             play.advance(20ms);
             EXPECT_GT(play.world().camera.position.z, 0.F);
             EXPECT_FLOAT_EQ(live.get<scene::Environment>(linked_sky).sky_clock->hours, 8.02F);
+            play.set_light_intensity(linked_lamp, 17.F);
+            play.advance(0ns);
+            auto const bytes = play.save_state(root_id);
+            auto       restored = PlaySession::restore_state(bytes, root_id, *authored_root, *draft_catalog, authoring.settings().values);
+            EXPECT_EQ(restored->save_state(root_id), bytes);
+            EXPECT_FALSE(restored->level().registry().valid(live_lamp));
+            EXPECT_FLOAT_EQ(restored->level().get<scene::LightComponent>(linked_lamp).properties.intensity, 17.F);
+            auto const restored_light = std::ranges::find(restored->world().lights, linked_lamp, &scene::EvaluatedLight::entity);
+            ASSERT_NE(restored_light, restored->world().lights.end());
+            EXPECT_FLOAT_EQ(restored_light->properties.intensity, 17.F);
+            EXPECT_FLOAT_EQ(restored->level().get<scene::Environment>(linked_sky).sky_clock->hours, 8.02F);
+            ASSERT_TRUE(restored->world().environment.celestial);
+            EXPECT_FLOAT_EQ(restored->world().environment.celestial->hours, 8.02F);
+            restored->advance(20ms);
+            EXPECT_FLOAT_EQ(restored->world().camera.position.z, play.world().camera.position.z);
+            EXPECT_FLOAT_EQ(restored->level().get<scene::Environment>(linked_sky).sky_clock->hours, 8.04F);
+            EXPECT_FLOAT_EQ(authored_source->get<scene::LightComponent>(source_lamp).properties.intensity, 240.F);
+            EXPECT_THROW((void)PlaySession::restore_state(bytes, source_id, *authored_root, *draft_catalog), std::invalid_argument);
+            EXPECT_THROW((void)PlaySession::restore_state(bytes.substr(1), root_id, *authored_root, *draft_catalog), std::invalid_argument);
         }
 
         EXPECT_EQ(authoring.database(), draft_catalog);
@@ -177,6 +196,13 @@ TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop
         EXPECT_EQ(events.front().trigger, trigger);
         EXPECT_TRUE(events.front().entered);
         EXPECT_FALSE(events.back().entered);
+        auto const id = assets::new_asset_id();
+        auto       restored = PlaySession::restore_state(play.save_state(id), id, level, database);
+        EXPECT_NE(&restored->enable_physics(), &world);
+        EXPECT_FLOAT_EQ(restored->world().camera.position.z, play.world().camera.position.z);
+        restored->input({.type = core::InputType::KeyDown, .key = 'W'});
+        restored->advance(100ms);
+        EXPECT_NEAR(restored->world().camera.position.z, 1.69F, .08F);
     }
     PlaySession flight(level, database);
     EXPECT_FLOAT_EQ(flight.world().camera.position.z, 0.F);
@@ -187,6 +213,28 @@ TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop
     }
     EXPECT_GT(flight.world().camera.position.z, 3.F);
     EXPECT_GT(flight.world().camera.position.y, 3.F);
+}
+
+TEST(RuntimePlaySession, CheckpointRejectsMissingLightsAndRestoresParticlePhase) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            light = level.insert({.name = "Light", .components = {.light = scene::LightComponent{}}});
+    level.insert({.name = "Embers", .components = {.particle_emitter = scene::ParticleEmitterComponent{}}});
+    PlaySession play(level, database);
+    auto const  id = assets::new_asset_id();
+    EXPECT_THROW(play.set_light_intensity(light, -1), std::runtime_error);
+    play.set_light_intensity(light, 33);
+    play.advance(120ms);
+    auto const bytes = play.save_state(id);
+    auto       restored = PlaySession::restore_state(bytes, id, level, database);
+    ASSERT_FALSE(play.world().sections.empty());
+    ASSERT_EQ(restored->world().sections.size(), play.world().sections.size());
+    EXPECT_EQ(restored->world().sections.front().primitive, play.world().sections.front().primitive);
+    EXPECT_FLOAT_EQ(restored->world().sections.front().transform._42, play.world().sections.front().transform._42);
+    auto changed = level;
+    changed.remove<scene::LightComponent>(light);
+    EXPECT_THROW((void)PlaySession::restore_state(bytes, id, changed, database), std::invalid_argument);
+    EXPECT_EQ(play.save_state(id), bytes);
 }
 
 TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene) {

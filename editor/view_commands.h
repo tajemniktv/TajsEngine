@@ -2,6 +2,7 @@
 
 #include "editor/document_views.h"
 #include "editor/editor_commands.h"
+#include "engine/assets/animation_edit.h"
 #include "engine/core/input_event.h"
 #include "engine/project/project_authoring.h"
 
@@ -62,6 +63,8 @@ enum class AssetAction {
     AddTerrainRegion,
     MoveTerrainRegion,
     PreviewAnimation,
+    CopyAnimation,
+    EditAnimationKey,
     CreateSlotInstance,
     SetMeshCollision,
     FindReferences,
@@ -118,6 +121,7 @@ struct AssetEvent {
     std::shared_ptr<scene::ComponentValues const> component_values{};
     scene::EntityId                               terrain_target = 0;
     int                                           region_dx = 0, region_dz = 0;
+    std::optional<assets::AnimationKeyEdit>       animation_key{};
 };
 
 enum class DocumentAction { Open, Activate, Close, Detach, Dock };

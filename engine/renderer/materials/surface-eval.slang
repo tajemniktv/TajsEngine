@@ -171,25 +171,24 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bo
     return mapped_normal(input, normal, binding, scale, use_supplied_tangent, raster_derivatives(input));
 }
 
-float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial advanced, float weight, float weight2, SurfaceDerivatives derivatives)
+float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial advanced, SurfacePaint paint, SurfaceDerivatives derivatives)
 {
     const float3 base = mapped_normal(input, vertex_normal, input.textures.z, input.material_factors.z, true, derivatives);
-    float3 result = base;
+    float3 lower = vertex_normal;
+    float3 upper = vertex_normal;
     if (advanced.masked_maps.x != 0u)
-        result = blend_masked_normal(result, mapped_normal(input, vertex_normal, advanced.masked_maps.w, advanced.masked_factors.y, true, derivatives), weight);
+        lower = mapped_normal(input, vertex_normal, advanced.masked_maps.w, advanced.masked_factors.y, true, derivatives);
     if (advanced.masked2_maps.x != 0u)
-        result = blend_masked_normal(result, mapped_normal(input, vertex_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true, derivatives), weight2);
-    return result;
+        upper = mapped_normal(input, vertex_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true, derivatives);
+    return painted_normal(paint, base, lower, upper);
 }
 
 public float3 shading_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
 {
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
-    const MaskedSurfaceSample overlay = sample_masked_surface(advanced, input.uv, false, derivatives.uv_x,
+    const SurfacePaint paint = sample_surface_paint(advanced, input.uv, false, derivatives.uv_x,
             derivatives.uv_y, derivatives.explicit_gradients);
-    const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced, input.uv, false, derivatives.uv_x,
-            derivatives.uv_y, derivatives.explicit_gradients);
-    return layered_normal(input, material_bumped_normal(input, front_face, derivatives), advanced, overlay.weight, overlay2.weight, derivatives);
+    return layered_normal(input, material_bumped_normal(input, front_face, derivatives), advanced, paint, derivatives);
 }
 
 public float3 material_coat_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
@@ -220,13 +219,9 @@ public float2 roughness_metallic(Surface input, SurfaceDerivatives derivatives)
         return float2(1.0, 0.0);
     }
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
-    const MaskedSurfaceSample overlay = sample_masked_surface(advanced, input.uv, false, derivatives.uv_x,
+    const SurfacePaint paint = sample_surface_paint(advanced, input.uv, false, derivatives.uv_x,
             derivatives.uv_y, derivatives.explicit_gradients);
-    const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced, input.uv, false, derivatives.uv_x,
-            derivatives.uv_y, derivatives.explicit_gradients);
-    float2 factors = lerp(lerp(base_roughness_metallic(input, derivatives, advanced), overlay.roughness_metallic, overlay.weight), overlay2.roughness_metallic, overlay2.weight);
-    factors.x = paint_roughness(factors.x, sample_paint_modifiers(advanced, input.uv, false, derivatives.uv_x, derivatives.uv_y, derivatives.explicit_gradients).a);
-    return factors;
+    return painted_factors(paint, base_roughness_metallic(input, derivatives, advanced));
 }
 
 public float2 roughness_metallic(Surface input)
@@ -238,21 +233,17 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face, Surfa
 {
     EvaluatedMaterial material;
     const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
-    const MaskedSurfaceSample overlay = sample_masked_surface(advanced, input.uv, false, derivatives.uv_x,
+    const SurfacePaint paint = sample_surface_paint(advanced, input.uv, false, derivatives.uv_x,
             derivatives.uv_y, derivatives.explicit_gradients);
-    const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced, input.uv, false, derivatives.uv_x,
-            derivatives.uv_y, derivatives.explicit_gradients);
-    material.base_color = lerp(input.color_opacity.rgb * surface_sample(input.textures.x, input, derivatives).rgb,
-            overlay.color * input.vertex_color.rgb, overlay.weight);
-    const float4 modifiers = sample_paint_modifiers(advanced, input.uv, false, derivatives.uv_x, derivatives.uv_y, derivatives.explicit_gradients);
-    material.base_color = lerp(material.base_color, overlay2.color * input.vertex_color.rgb, overlay2.weight) * modifiers.rgb;
-    const float2 parameters = lerp(lerp(base_roughness_metallic(input, derivatives, advanced), overlay.roughness_metallic, overlay.weight), overlay2.roughness_metallic, overlay2.weight);
-    material.roughness = paint_roughness(parameters.x, modifiers.a);
+    const float3 base = input.color_opacity.rgb * surface_sample(input.textures.x, input, derivatives).rgb;
+    material.base_color = painted_color(paint, base, input.vertex_color.rgb);
+    const float2 parameters = painted_factors(paint, base_roughness_metallic(input, derivatives, advanced));
+    material.roughness = parameters.x;
     material.metallic = parameters.y;
     material.ao = lerp(1.0, surface_sample(input.textures.w, input, derivatives).r, input.material_factors.w);
     material.emission = input.emission_cutoff.xyz * surface_sample(input.emissive_sided.x, input, derivatives).rgb;
     const float3 vertex_normal = material_bumped_normal(input, front_face, derivatives);
-    material.normal = layered_normal(input, vertex_normal, advanced, overlay.weight, overlay2.weight, derivatives);
+    material.normal = layered_normal(input, vertex_normal, advanced, paint, derivatives);
     const float3 coat_normal = mapped_normal(input, vertex_normal, input.maps1.x, input.coat.w, false, derivatives);
     const GpuMaterialLayers layers = surface_layers(input);
     const uint tangent_binding = material_uses_hair(layers) ? 0u : input.textures.z;

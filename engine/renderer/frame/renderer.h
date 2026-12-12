@@ -43,7 +43,8 @@ class Renderer {
 public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
              scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic,
-             RendererLifetime         lifetime = RendererLifetime::WaitForIdle);
+             RendererLifetime         lifetime = RendererLifetime::WaitForIdle,
+             scene::RayGeometryMode   ray_geometry_mode = scene::RayGeometryMode::Rebuild);
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
@@ -95,6 +96,7 @@ public:
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }
     scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
+    scene::RayGeometryMode ray_geometry_mode() const { return scene_.ray_geometry_mode(); }
     unsigned material_capacity() const { return material_capacity_; }
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }

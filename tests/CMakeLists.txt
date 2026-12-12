@@ -47,6 +47,7 @@ add_library(tajs_native_tests OBJECT
     native/editor/content_browser.cpp
     native/editor/document_views.cpp
     native/editor/editor_action_queue.cpp
+    native/editor/navigation_job.cpp
     native/editor/settings.cpp
     native/editor/viewport_picking.cpp
     native/graphics/descriptor_publication.cpp
@@ -78,6 +79,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/primitive_topology.cpp
     native/renderer/probe_lighting.cpp
     native/renderer/probe_updates.cpp
+    native/renderer/ray_traversal.cpp
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp
@@ -98,6 +100,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/camera_environment.cpp
     native/scene/composition_instances.cpp
     native/scene/entity_duplication.cpp
+    native/scene/glb_snapshot.cpp
     native/scene/material_variants.cpp
     native/scene/navigation.cpp
     native/physics/physics_world.cpp

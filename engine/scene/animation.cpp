@@ -500,10 +500,10 @@ std::vector<AnimationPlayback> AnimationSystem::playback() const {
     std::vector<AnimationPlayback> result;
     result.reserve(impl_->players.size());
     for (auto const& [entity, player] : impl_->players) {
-        result.push_back({entity, player.authored.source, player.clip, static_cast<float>(player.time),
-                          static_cast<float>(Impl::duration(player)), player.playing, player.authored.loop, player.source->clips.size()});
+        result.push_back({entity, player.authored.source, player.clip, player.time, static_cast<float>(Impl::duration(player)),
+                          player.playing, player.authored.loop, player.source->clips.size()});
         if (auto const& fade = player.fade) {
-            result.back().transition = AnimationTransition{fade->clip, static_cast<float>(fade->duration), fade->weight()};
+            result.back().transition = AnimationTransition{fade->clip, static_cast<float>(fade->duration), fade->time, fade->elapsed};
         }
     }
     std::ranges::sort(result, {}, &AnimationPlayback::entity);
@@ -570,6 +570,30 @@ void AnimationSystem::transition(EntityId player, std::uint32_t clip, float dura
     state.clip = clip;
     state.time = state.authored.speed < 0 ? Impl::duration(state) : 0;
     state.playing = true;
+}
+
+void AnimationSystem::restore_clock(EntityId player, std::uint32_t clip, double seconds, bool playing,
+                                    std::optional<AnimationTransition> const& transition) {
+    auto&       state = impl_->players.at(player);
+    auto const& clips = state.source->clips;
+    auto const  valid_time = [&](std::uint32_t index, double time) {
+        return index < clips.size() && time >= 0 && time <= clips[index].duration_seconds;
+    };
+    if (!valid_time(clip, seconds) ||
+        (transition && (!valid_time(transition->from_clip, transition->from_time_seconds) || !std::isfinite(transition->duration_seconds) ||
+                        !(transition->elapsed_seconds >= 0 && transition->elapsed_seconds < transition->duration_seconds)))) {
+        throw std::invalid_argument("Saved animation clock is outside the clip or transition.");
+    }
+    state.fade.reset();
+    if (transition) {
+        state.fade =
+            Impl::Fade{transition->from_clip, transition->from_time_seconds, transition->duration_seconds, transition->elapsed_seconds};
+    }
+    state.clip = clip;
+    state.time = seconds;
+    state.playing = playing;
+    ++state.history_epoch;
+    Impl::clamp_time(state);
 }
 
 void AnimationSystem::reset() { impl_ = std::make_unique<Impl>(); }

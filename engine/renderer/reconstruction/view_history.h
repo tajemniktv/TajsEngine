@@ -20,8 +20,8 @@ public:
     void lighting_changed();
     DirectX::XMMATRIX begin_temporal(DirectX::XMMATRIX const& view, DirectX::XMMATRIX const& projection, scene::Camera const& camera,
                                      FrameOptions const& options);
-    void begin_path(DirectX::XMFLOAT4X4 const& view_projection, scene::Camera const& camera, unsigned bounces, bool raster_primary = false,
-                    bool mesh_light_sampling = false);
+    void begin_path(DirectX::XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
+                    bool raster_primary = false);
     unsigned schedule_path_samples(FrameOptions const& options);
     DirectX::XMMATRIX jitter_path_projection(DirectX::XMMATRIX const& projection, bool accumulate) const;
     void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, unsigned accumulated_samples, bool temporal);
@@ -74,6 +74,8 @@ private:
     unsigned                                              path_bounces_ = 0;
     bool                                                  path_raster_primary_ = false;
     bool                                                  path_mesh_light_sampling_ = false;
+    bool                                                  path_spectral_absorption_ = false;
+    scene::DirectLightSampling                            path_direct_light_sampling_ = scene::DirectLightSampling::Exhaustive;
     float                                                 path_near_ = 0, path_far_ = 0;
     std::array<float, 7U>                                 path_camera_medium_{};
 };

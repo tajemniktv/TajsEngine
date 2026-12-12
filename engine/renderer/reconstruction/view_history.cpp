@@ -103,8 +103,8 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
     return XMLoadFloat4x4(&matrix);
 }
 
-void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera const& camera, unsigned const bounces,
-                             bool const raster_primary, bool const mesh_light_sampling) {
+void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
+                             bool const raster_primary) {
     ensure_path_history();
     std::array const medium{camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z, camera.medium_scattering.x,
                             camera.medium_scattering.y, camera.medium_scattering.z, camera.medium_anisotropy};
@@ -112,13 +112,16 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     if (medium_changed) {
         lighting_changed();
     }
-    if (path_bounces_ != bounces || path_raster_primary_ != raster_primary || path_mesh_light_sampling_ != mesh_light_sampling ||
-        path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m || medium_changed ||
-        !same_view(path_view_, view_projection)) {
+    if (path_bounces_ != options.reference_bounces || path_raster_primary_ != raster_primary ||
+        path_mesh_light_sampling_ != options.mesh_light_sampling || path_spectral_absorption_ != options.spectral_absorption ||
+        path_direct_light_sampling_ != options.direct_light_sampling || path_near_ != camera.near_distance_m ||
+        path_far_ != camera.far_distance_m || medium_changed || !same_view(path_view_, view_projection)) {
         path_view_ = view_projection;
-        path_bounces_ = bounces;
+        path_bounces_ = options.reference_bounces;
         path_raster_primary_ = raster_primary;
-        path_mesh_light_sampling_ = mesh_light_sampling;
+        path_mesh_light_sampling_ = options.mesh_light_sampling;
+        path_spectral_absorption_ = options.spectral_absorption;
+        path_direct_light_sampling_ = options.direct_light_sampling;
         path_near_ = camera.near_distance_m;
         path_far_ = camera.far_distance_m;
         path_camera_medium_ = medium;

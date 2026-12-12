@@ -9,22 +9,23 @@ namespace tajs::renderer {
 enum class RaySceneStatus { Unavailable, Empty, Populated };
 
 struct FrameAvailability {
-    RaySceneStatus ray_scene = RaySceneStatus::Unavailable;
-    bool           has_instances = false;
-    bool           has_local_shadow_views = false;
-    bool           directional_shadow_cached = false;
-    bool           local_shadows_cached = false;
-    bool           probes_cached = false;
-    bool           reference_saturated = false;
-    bool           probe_grid_valid = true;
-    bool           has_view_layers = false;
-    bool           fsr_available = false;
-    bool           perspective_camera = true;
-    bool           presentation_inputs = false;
-    bool           has_nontriangles = false;
-    bool           has_medium_interfaces = false;
-    bool           has_complex_path_transport = false;
-    bool           has_thin_path_transport = false;
+    RaySceneStatus         ray_scene = RaySceneStatus::Unavailable;
+    bool                   has_instances = false;
+    bool                   has_local_shadow_views = false;
+    bool                   directional_shadow_cached = false;
+    bool                   local_shadows_cached = false;
+    bool                   probes_cached = false;
+    bool                   reference_saturated = false;
+    bool                   probe_grid_valid = true;
+    bool                   has_view_layers = false;
+    bool                   fsr_available = false;
+    bool                   perspective_camera = true;
+    bool                   presentation_inputs = false;
+    bool                   has_nontriangles = false;
+    bool                   has_medium_interfaces = false;
+    bool                   has_complex_path_transport = false;
+    bool                   has_thin_path_transport = false;
+    scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)

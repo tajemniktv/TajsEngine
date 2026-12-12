@@ -102,48 +102,64 @@ public struct MaskedSurfaceSample
     public float2 roughness_metallic;
 };
 
-public MaskedSurfaceSample sample_masked_surface(GpuAdvancedMaterial material, float4 uv, bool trace,
-        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+MaskedSurfaceSample sample_masked_surface(float4 color_roughness, float metallic, uint4 maps, LayerCoordinates coordinates)
 {
     MaskedSurfaceSample result = {};
-    if (material.masked_maps.x != 0u)
+    if (maps.x != 0u)
     {
-        const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
-        result.weight = saturate(layer_sample(material.masked_maps.x, coordinates).r);
-        result.color = material.masked_color_roughness.rgb * layer_sample(material.masked_maps.y, coordinates).rgb;
-        result.roughness_metallic = saturate(float2(material.masked_color_roughness.w, material.masked_factors.x) *
-                layer_sample(material.masked_maps.z, coordinates).gb);
+        result.weight = saturate(layer_sample(maps.x, coordinates).r);
+        result.color = color_roughness.rgb * layer_sample(maps.y, coordinates).rgb;
+        result.roughness_metallic = saturate(float2(color_roughness.w, metallic) * layer_sample(maps.z, coordinates).gb);
     }
     return result;
 }
 
-public MaskedSurfaceSample sample_masked_surface2(GpuAdvancedMaterial material, float4 uv, bool trace,
-        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+// Substrate paint is ordered bottom to top. Opacity, optical boundaries,
+// emission and coat remain properties of the underlying material.
+public struct SurfacePaint
 {
-    material.masked_color_roughness = material.masked2_color_roughness;
-    material.masked_factors = material.masked2_factors;
-    material.masked_maps = material.masked2_maps;
-    return sample_masked_surface(material, uv, trace, dx, dy, explicit_gradients);
-}
+    public MaskedSurfaceSample lower;
+    public MaskedSurfaceSample upper;
+    public float4 modifiers;
+};
 
-public float4 sample_paint_modifiers(GpuAdvancedMaterial material, float4 uv, bool trace,
+public SurfacePaint sample_surface_paint(GpuAdvancedMaterial material, float4 uv, bool trace,
         float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
 {
-    if (material.paint_modifier_maps.x == 0u) return float4(1.0, 1.0, 1.0, 128.0 / 255.0);
     const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
-    return layer_sample(material.paint_modifier_maps.x, coordinates);
+    SurfacePaint paint;
+    paint.lower = sample_masked_surface(material.masked_color_roughness, material.masked_factors.x, material.masked_maps, coordinates);
+    paint.upper = sample_masked_surface(material.masked2_color_roughness, material.masked2_factors.x, material.masked2_maps, coordinates);
+    paint.modifiers = material.paint_modifier_maps.x == 0u ? float4(1.0, 1.0, 1.0, 128.0 / 255.0) :
+            layer_sample(material.paint_modifier_maps.x, coordinates);
+    return paint;
 }
 
-public float paint_roughness(float roughness, float modifier)
+public float3 painted_color(SurfacePaint paint, float3 modulated_base, float3 vertex_color)
 {
-    return saturate(roughness + (modifier * 255.0 - 128.0) / 127.0);
+    const float3 lower = lerp(modulated_base, paint.lower.color * vertex_color, paint.lower.weight);
+    return lerp(lower, paint.upper.color * vertex_color, paint.upper.weight) * paint.modifiers.rgb;
 }
 
-public float3 blend_masked_normal(float3 base_normal, float3 overlay_normal, float weight)
+public float2 painted_factors(SurfacePaint paint, float2 base)
+{
+    const float2 lower = lerp(base, paint.lower.roughness_metallic, paint.lower.weight);
+    const float2 mixed = lerp(lower, paint.upper.roughness_metallic, paint.upper.weight);
+    return float2(saturate(mixed.x + (paint.modifiers.a * 255.0 - 128.0) / 127.0), mixed.y);
+}
+
+float3 blend_masked_normal(float3 base_normal, float3 overlay_normal, float weight)
 {
     const float3 mixed = lerp(base_normal, overlay_normal, weight);
     const float length_squared = dot(mixed, mixed);
     return length_squared > 1e-12 ? mixed * rsqrt(length_squared) : base_normal;
+}
+
+public float3 painted_normal(SurfacePaint paint, float3 base, float3 lower, float3 upper)
+{
+    if (paint.lower.weight > 0.0) base = blend_masked_normal(base, lower, paint.lower.weight);
+    if (paint.upper.weight > 0.0) base = blend_masked_normal(base, upper, paint.upper.weight);
+    return base;
 }
 
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,

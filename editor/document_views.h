@@ -57,6 +57,10 @@ struct SourceEditContext {
 };
 
 struct SceneDocumentViewState {
+    struct AnimationCursor {
+        assets::AssetId source{};
+        std::size_t     clip = 0, track = 0, key = 0;
+    };
     scene::EntityId                       selected_entity = 0;
     scene::Camera                         camera{}, bookmark{};
     scene::EntityId                       preview_camera = 0;
@@ -81,6 +85,7 @@ struct SceneDocumentViewState {
     bool                                  expand_objects = true;
     OutlinerFilter                        outliner_filter = OutlinerFilter::All;
     std::unordered_map<std::string, bool> inspector_sections;
+    AnimationCursor                       animation_cursor{};
     std::array<bool, 3>                   environment_sections{};
     scene::EntityId                       inspected_entity = 0;
     std::string                           focus_component;

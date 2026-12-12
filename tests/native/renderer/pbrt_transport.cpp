@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "engine/assets/density_grid.h"
+#include "engine/assets/absorption_spectrum.h"
 #include "tests/support/render_fixture.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/graphics/resources/resource.h"
@@ -433,6 +434,46 @@ void camera_medium(renderer::Renderer& viewer) {
             "An unbounded camera medium must scatter a finite local light with no ray geometry published.");
 }
 } // namespace
+
+TEST(RendererPbrtTransportGpu, MeasuredAbsorption) {
+    graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());
+    renderer::Renderer viewer(device, tajs::test::shader_assets());
+    viewer.resize(extent, extent);
+    auto world = base_world();
+    world.environment.encoded = white_environment();
+    auto const                          white = reference(viewer, world);
+    assets::AbsorptionSpectrum::Samples samples;
+    // Narrow alternating transmission bands with a closed-form integral
+    // per wavelength. Averaging coefficients before Beer gives a darker slab.
+    for (unsigned i = 0; i < samples.size(); ++i) {
+        samples[i] = (i / 10) % 2 ? .05F : 1.4F;
+    }
+    auto const              curve = std::make_shared<assets::AbsorptionSpectrum const>(samples);
+    auto const              rgb = curve->rgb();
+    assets::SurfaceMaterial medium;
+    medium.null_interface = medium.medium_interface = true;
+    medium.medium_inside_absorption = rgb;
+    medium.medium_inside_spectrum = curve;
+    world.sections = {slab_face(1, -1, false, medium), slab_face(2, 1, true, medium)};
+    auto const control = reference(viewer, world);
+    expect(control, {white[0] * std::exp(-2 * rgb.x), white[1] * std::exp(-2 * rgb.y), white[2] * std::exp(-2 * rgb.z)}, .00002,
+           "Opting out preserves the original RGB absorption approximation");
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::PathReference;
+    frame.reference_bounces = 1;
+    frame.reference_samples = 1;
+    frame.spectral_absorption = true;
+    viewer.draw(world.camera, frame);
+    auto const filtered = mean(viewer.capture_linear(frame.output));
+    auto const exact = curve->transmittance(2);
+    expect(filtered, {white[0] * exact.x, white[1] * exact.y, white[2] * exact.z}, .00002,
+           "The optical path must apply Beer at each wavelength before D65 integration");
+    EXPECT_GT(filtered[1], control[1] + .1 * white[1]);
+    world.sections[0].material.medium_inside_absorption = {};
+    static_cast<void>(test::publish(viewer, world, true));
+    viewer.draw(world.camera, frame);
+    expect(mean(viewer.capture_linear(frame.output)), white, .00002, "An edited RGB coefficient must supersede the imported curve");
+}
 
 TEST(RendererPbrtTransportGpu, BoundedDensityField) {
     graphics::Device   device(tajs::test::use_warp(), tajs::test::validation());

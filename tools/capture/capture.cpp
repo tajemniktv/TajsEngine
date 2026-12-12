@@ -336,9 +336,11 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             renderer.reset();
             graphics.emplace(options.warp, options.validation);
         }
-        if (!renderer || renderer->descriptor_binding() != opened.render_settings.descriptor_binding) {
+        if (!renderer || renderer->descriptor_binding() != opened.render_settings.descriptor_binding ||
+            renderer->ray_geometry_mode() != opened.render_settings.ray_geometry_mode) {
             renderer.reset();
-            renderer.emplace(*graphics, assets, nullptr, opened.render_settings.descriptor_binding);
+            renderer.emplace(*graphics, assets, nullptr, opened.render_settings.descriptor_binding, RendererLifetime::WaitForIdle,
+                             opened.render_settings.ray_geometry_mode);
             renderer->resize(options.width, options.height);
         }
         auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr, nullptr,

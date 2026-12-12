@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <iostream>
 
 namespace {
 using namespace tajs;
@@ -46,6 +47,77 @@ std::array<double, 3> receiver_energy(Renderer& viewer, scene::RenderWorldSnapsh
     }
     test::require(receivers > ids.size() / 4U, "The fixture must cover a meaningful receiver area.");
     return energy;
+}
+
+TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
+    graphics::Device device(test::use_warp(), test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(64, 48);
+    auto world = corner();
+    world.camera.position = {};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 2.F;
+    world.camera.orthographic_height_m = 1.5F;
+    auto& receiver = world.sections[0];
+    test::set_translation(receiver, {0, 0, 2.F});
+    receiver.material.specular_factor = 0;
+    auto& emitter = world.sections[1];
+    DirectX::XMStoreFloat4x4(&emitter.transform, DirectX::XMMatrixIdentity());
+    test::set_scale(emitter, {6, 6, .1F});
+    test::set_translation(emitter, {0, 0, -2});
+
+    FrameOptions screen{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};
+    screen.ssil_radius = 6;
+    FrameOptions probes{.technique = Technique::RayTraced, .ambient_occlusion = false, .diffuse_probes = true};
+    probes.probe_spacing = 1;
+    probes.probe_radius = 6;
+    probes.probe_updates_per_frame = 64;
+    auto const measure = [&](char const* state) {
+        test::publish(viewer, world, true);
+        auto const ssil = receiver_energy(viewer, world, screen);
+        auto const first = receiver_energy(viewer, world, probes);
+        auto       settled = first;
+        unsigned   frames = 1;
+        while (viewer.probes_pending() && frames < 12) {
+            settled = receiver_energy(viewer, world, probes);
+            ++frames;
+        }
+        EXPECT_EQ(viewer.probes_pending(), 0U);
+        FrameOptions reference;
+        reference.output = Output::PathReference;
+        reference.reference_bounces = 2;
+        reference.reference_samples = 32;
+        reference.reference_samples_per_frame = 32;
+        reference.mesh_light_sampling = true;
+        viewer.draw(world.camera, reference);
+        auto const            image = viewer.capture_linear(reference.output);
+        std::array<double, 3> path{};
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                path[c] += image.pixels[i + c];
+            }
+        }
+        constexpr double pixels = 64 * 48;
+        std::cout << "Diffuse " << state << ", mean red, SSIL " << ssil[0] / pixels << ", first probe " << first[0] / pixels
+                  << ", settled probe " << settled[0] / pixels << ", path " << path[0] / pixels << ", probe frames " << frames << ".\n";
+        EXPECT_EQ(ssil[0], 0.) << "A source behind the camera cannot contribute to screen-space gathering";
+        return std::pair{settled[0], path[0]};
+    };
+    auto const [lit, lit_path] = measure("behind camera");
+    EXPECT_GT(lit, 1.);
+    EXPECT_GT(lit_path, 1.);
+    test::set_translation(emitter, {.3F, 0, -1.5F});
+    emitter.material.emission.x = 1.F;
+    auto const [moved, moved_path] = measure("moved and dimmed");
+    EXPECT_LT(moved, lit);
+    EXPECT_LT(moved_path, lit_path);
+    auto blocker = test::section(3);
+    test::set_scale(blocker, {12.F, 12.F, .1F});
+    test::set_translation(blocker, {0, 0, -.5F});
+    world.sections.push_back(blocker);
+    auto const [blocked, blocked_path] = measure("blocked");
+    EXPECT_EQ(blocked_path, 0.);
+    EXPECT_LT(blocked, moved * .1);
 }
 
 TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {

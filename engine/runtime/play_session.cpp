@@ -2,6 +2,7 @@
 
 #include "engine/scene/scene_instances.h"
 
+#include <stdexcept>
 #include <utility>
 
 namespace tajs::runtime {
@@ -24,6 +25,9 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                        }
                        simulation_changed_ |= animation_.advance(std::chrono::duration<float>(tick.step).count());
                        if (particles_active_) {
+                           if (particle_time_ > std::chrono::nanoseconds::max() - tick.step) {
+                               throw std::overflow_error("Particle playback exceeded its time range.");
+                           }
                            particle_time_ += tick.step;
                            simulation_changed_ = true;
                        }

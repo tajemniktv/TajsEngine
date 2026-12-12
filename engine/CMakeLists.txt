@@ -24,6 +24,7 @@ add_library(tajs_engine STATIC
         assets/engine_content.cpp
         assets/animation_asset.cpp
         assets/animation_codec.cpp
+        assets/animation_edit.cpp
         assets/animation_retarget.cpp
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
@@ -37,6 +38,7 @@ add_library(tajs_engine STATIC
         assets/material_graph.cpp
         assets/material_animation.cpp
         assets/mesh_deformation.cpp
+        assets/absorption_spectrum.cpp
         assets/density_grid.cpp
         assets/mesh_detail.cpp
         assets/mesh_displacement.cpp
@@ -140,6 +142,7 @@ add_library(tajs_engine STATIC
         input/actions.cpp
         runtime/level_simulation.cpp
         runtime/play_session.cpp
+        runtime/play_state.cpp
         runtime/navigation_agent.cpp
         runtime/player_controls.cpp
         scene/authoring.cpp
@@ -153,6 +156,7 @@ add_library(tajs_engine STATIC
         scene/document_validation.cpp
         scene/particles.cpp
         scene/render_world.cpp
+        scene/glb_snapshot.cpp
         scene/sky_bake_queue.cpp
         scene/animation.cpp
         scene/material_variants.cpp

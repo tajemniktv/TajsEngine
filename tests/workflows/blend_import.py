@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -79,6 +80,24 @@ world = bpy.data.worlds.new("StudioWorld")
 world.use_nodes = True
 world.node_tree.nodes.get("Background").inputs["Color"].default_value = (0.2,0.3,0.4,1)
 bpy.context.scene.world = world
+scene = bpy.context.scene
+scene.frame_start, scene.frame_end = 11, 15
+scene.render.fps = 24
+scene.render.fps_base = 1.001
+motion = bpy.data.objects.new("MotionRoot", None)
+scene.collection.objects.link(motion)
+cube.parent = motion
+follower = bpy.data.objects.new("Follower", None)
+scene.collection.objects.link(follower)
+follower.constraints.new("COPY_LOCATION").target = motion
+for frame, offset in ((11, 0), (15, 2)):
+    motion.location.x = offset
+    motion.keyframe_insert(data_path="location", frame=frame)
+    cube.scale.y = 1 + offset * .5
+    cube.keyframe_insert(data_path="scale", frame=frame)
+    cube.rotation_euler.z = offset * .5
+    cube.keyframe_insert(data_path="rotation_euler", frame=frame)
+scene.frame_set(13)
 bpy.ops.wm.save_as_mainfile(filepath=str(root / "Workshop.blend"))
 '''
 
@@ -94,8 +113,31 @@ def run(command, *, environment, name, root):
 
 
 def catalog(project):
-    return {record["id"]: record for file in project.parent.rglob("*.tasset")
+    return {record["id"]: record for pattern in ("*.tasset", "*.tscene") for file in project.parent.rglob(pattern)
             if (record := json.loads(file.read_bytes()))}
+
+
+def animation_set(records):
+    animations = [record for record in records.values() if record.get("source", {}).get("object") == "animation:set"]
+    assert len(animations) == 1, animations
+    animation = animations[0]["payload"]
+    nodes = animation["nodes"]
+    assert len(animation["clips"]) == 1
+    clip = animation["clips"][0]
+    assert math.isclose(clip["duration_seconds"], 4 * 1.001 / 24, abs_tol=1e-6)
+    tracks = {(nodes[track["index"]]["name"], track["property"]): track for track in clip["tracks"]}
+    moving = tracks["MotionRoot", "translation"]
+    copied = tracks["Follower", "translation"]
+    assert len(moving["times"]) == 5 and moving["times"][0] == 0
+    assert all(math.isclose(a, i * 1.001 / 24, abs_tol=1e-6) for i, a in enumerate(moving["times"]))
+    assert all(math.isclose(a, b, abs_tol=1e-5) for a, b in zip(moving["values"], copied["values"], strict=True))
+    assert math.isclose(moving["values"][-3], 2, abs_tol=1e-5)
+    scale = tracks["EvaluatedCube", "scale"]
+    assert nodes[nodes[scale["index"]]["parent"]]["name"] == "MotionRoot"
+    assert math.isclose(scale["values"][-1], 2, abs_tol=1e-5)
+    rotation = tracks["EvaluatedCube", "rotation"]
+    assert math.isclose(abs(rotation["values"][-1]), math.cos(.5), abs_tol=1e-5)
+    return animation
 
 
 def main():
@@ -119,6 +161,7 @@ def main():
     run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source"],
         environment=environment, name="import", root=root)
     initial = catalog(project)
+    animation = animation_set(initial)
     imported = [record for record in initial.values() if record.get("source", {}).get("importer") == "blend"]
     compositions = [record for record in imported if record["source"]["object"] == "prefab"]
     assert len(compositions) == 1 and any(record["source"]["object"].startswith("environment:") for record in imported), imported
@@ -135,6 +178,7 @@ def main():
     run([args.exe, "--project", project, "--reimport-asset", composition["id"]], environment=environment,
         name="offline-reimport", root=root)
     reopened = catalog(project)
+    assert animation_set(reopened) == animation, "Offline reimport changed evaluated clip timing, hierarchy or poses."
     assert set(initial) == set(reopened), "A stable Blender reimport changed native asset identities."
     assert initial[composition["id"]]["payload"] == reopened[composition["id"]]["payload"], "Offline reimport changed the scene hierarchy."
     assert {record["source"]["fingerprint"] for record in imported} == {
@@ -143,7 +187,7 @@ def main():
     # Catalog/native closure reads must not invoke Blender after import.
     offline = dict(environment, TAJS_BLENDER_EXECUTABLE=str(root / "NoBlender.exe"))
     run([args.exe, "--project", project, "--list-assets"], environment=offline, name="native-reopen", root=root)
-    print(f"Blender evaluated import, managed offline reimport, native IDs and reopen passed: {root}")
+    print(f"Blender evaluated geometry and clip, managed offline reimport, native IDs and reopen passed: {root}")
 
 
 if __name__ == "__main__":

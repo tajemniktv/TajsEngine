@@ -127,6 +127,8 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"reference_samples_per_frame", frame.reference_samples_per_frame},
                   {"reference_denoise", frame.reference_denoise},
                   {"mesh_light_sampling", frame.mesh_light_sampling},
+                  {"spectral_absorption", frame.spectral_absorption},
+                  {"direct_light_sampling", scene::direct_light_sampling_names.at(static_cast<unsigned>(frame.direct_light_sampling))},
                   {"diffuse_probes", frame.diffuse_probes},
                   {"diffuse_indirect_off", frame.diffuse_indirect_off},
                   {"screen_space_diffuse", frame.screen_space_diffuse},
@@ -141,7 +143,8 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"fsr_quality", frame.fsr_quality},
                   {"fsr_sharpness", frame.fsr_sharpness},
                   {"frame_generation", frame.frame_generation},
-                  {"descriptor_binding", static_cast<unsigned>(frame.descriptor_binding)}};
+                  {"descriptor_binding", static_cast<unsigned>(frame.descriptor_binding)},
+                  {"ray_geometry_mode", static_cast<unsigned>(frame.ray_geometry_mode)}};
     return settings.dump();
 }
 

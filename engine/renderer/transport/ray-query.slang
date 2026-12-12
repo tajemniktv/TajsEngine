@@ -4,12 +4,12 @@ import materials.material_sampling;
 import materials.material_layers;
 import diagnostics.ray_counters;
 
-struct RayBvhNode
+public struct RayBvhNode
 {
-    float3 minimum;
-    uint left_or_first;
-    float3 maximum;
-    uint right_or_count;
+    public float3 minimum;
+    public uint left_or_first;
+    public float3 maximum;
+    public uint right_or_count;
 };
 
 public struct RayGeometryTriangle
@@ -34,7 +34,7 @@ public struct RayGpuInstance
     public uint blas_root;
     public int orientation_sign;
     public uint casts_shadows;
-    public uint padding;
+    public uint deformed;
 };
 
 public struct RayGpuMaterial
@@ -48,10 +48,77 @@ public struct RayGpuMaterial
 };
 
 StructuredBuffer<RayBvhNode> tlas_nodes : register(t2);
-public StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
+StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
 StructuredBuffer<RayBvhNode> blas_nodes : register(t117);
 public StructuredBuffer<RayGpuInstance> ray_instances : register(t118);
 public StructuredBuffer<RayGpuMaterial> ray_materials : register(t119);
+
+// Keep the first 48 bytes of each dynamic triangle contiguous for opaque traversal.
+// The remaining 148 bytes are only needed for alpha coverage or surface evaluation.
+public struct RayTriangleVertices
+{
+    public float3 a;
+    public uint source_triangle;
+    public float3 b;
+    public uint normal_a;
+    public float3 c;
+    public uint normal_b;
+};
+
+#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
+#define TAJS_SPLIT_RAY_GEOMETRY 1
+struct RayTriangleAttributes
+{
+    float2 uv0_a, uv0_b, uv0_c;
+    float2 uv1_a, uv1_b, uv1_c;
+    uint normal_c;
+    float4 color_a, color_b, color_c;
+    float3 previous_a, previous_b, previous_c;
+    uint tangent_a, tangent_b, tangent_c;
+};
+StructuredBuffer<RayTriangleVertices> deformed_vertices : register(t147);
+StructuredBuffer<RayTriangleAttributes> deformed_attributes : register(t148);
+StructuredBuffer<RayBvhNode> deformed_nodes : register(t149);
+#endif
+
+public RayBvhNode ray_blas_node(uint index, bool deformed)
+{
+#ifdef TAJS_SPLIT_RAY_GEOMETRY
+    if (deformed)
+    {
+        return deformed_nodes[index];
+    }
+#endif
+    return blas_nodes[index];
+}
+
+public RayTriangleVertices ray_vertices(uint index, bool deformed)
+{
+#ifdef TAJS_SPLIT_RAY_GEOMETRY
+    if (deformed)
+    {
+        return deformed_vertices[index];
+    }
+#endif
+    const RayGeometryTriangle t = ray_triangles[index];
+    return {t.a, t.source_triangle, t.b, t.normal_a, t.c, t.normal_b};
+}
+
+RayGeometryTriangle ray_triangle(uint index, bool deformed)
+{
+#ifdef TAJS_SPLIT_RAY_GEOMETRY
+    if (deformed)
+    {
+        const RayTriangleVertices v = deformed_vertices[index];
+        const RayTriangleAttributes a = deformed_attributes[index];
+        return {v.a, v.source_triangle, v.b, v.normal_a, v.c, v.normal_b,
+                a.uv0_a, a.uv0_b, a.uv0_c, a.uv1_a, a.uv1_b, a.uv1_c, a.normal_c,
+                a.color_a, a.color_b, a.color_c, a.previous_a, a.previous_b, a.previous_c,
+                a.tangent_a, a.tangent_b, a.tangent_c};
+    }
+#endif
+    return ray_triangles[index];
+}
 
 static const uint ray_leaf_flag = 0x80000000u;
 static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
@@ -72,19 +139,24 @@ public struct RayHit
     public bool front_face;
 };
 
-struct RaySegment
+public RayGeometryTriangle ray_triangle(RayHit hit)
 {
-    float3 origin;
-    float3 direction;
-    float3 inverse_direction;
-    float minimum;
-    uint coverage_seed;
+    return ray_triangle(hit.triangle, ray_instances[hit.instance].deformed != 0u);
+}
+
+public struct RaySegment
+{
+    public float3 origin;
+    public float3 direction;
+    public float3 inverse_direction;
+    public float minimum;
+    public uint coverage_seed;
 };
 
-struct RayWork
+public struct RayWork
 {
-    uint node;
-    float entry;
+    public uint node;
+    public float entry;
 };
 
 struct RayCandidate
@@ -96,7 +168,7 @@ struct RayCandidate
     bool front_face;
 };
 
-RaySegment ray_segment(float3 origin, float3 direction, float minimum, uint coverage_seed = 0u)
+public RaySegment ray_segment(float3 origin, float3 direction, float minimum, uint coverage_seed = 0u)
 {
     RaySegment ray;
     ray.origin = origin;
@@ -117,7 +189,7 @@ uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
             coverage_hash(o.z + 2u) ^ coverage_hash(d.x + 3u) ^ coverage_hash(d.y + 4u) ^ coverage_hash(d.z + 5u));
 }
 
-bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
+public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
 {
     ray_counter_add(2u);
     entry = ray.minimum;
@@ -142,15 +214,15 @@ bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out f
     return entry <= maximum;
 }
 
-void ray_queue_children(RaySegment ray, RayBvhNode parent, StructuredBuffer<RayBvhNode> nodes,
+public void ray_queue_children(RaySegment ray, RayBvhNode parent, RayBvhNode left_node, RayBvhNode right_node,
         float maximum,
         inout uint pending, inout RayWork stack[ray_stack_size])
 {
     const uint left = parent.left_or_first;
     const uint right = parent.right_or_count;
     float left_entry, right_entry;
-    const bool hits_left = ray_intersects_bounds(ray, nodes[left], maximum, left_entry);
-    const bool hits_right = ray_intersects_bounds(ray, nodes[right], maximum, right_entry);
+    const bool hits_left = ray_intersects_bounds(ray, left_node, maximum, left_entry);
+    const bool hits_right = ray_intersects_bounds(ray, right_node, maximum, right_entry);
     if (hits_left && hits_right)
     {
         if (left_entry <= right_entry)
@@ -214,7 +286,39 @@ public float4 ray_vertex_color(RayGeometryTriangle triangle, float2 barycentrics
             barycentrics.y * (triangle.color_c - triangle.color_a);
 }
 
-bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material,
+public bool ray_triangle_geometry(RaySegment ray, RayTriangleVertices vertices, float maximum,
+        bool cull_single_sided, bool reverse_sidedness,
+        out float distance, out float2 barycentrics, out bool front_face)
+{
+    distance = 0.0;
+    barycentrics = 0.0;
+    const float3 edge_ab = vertices.b - vertices.a;
+    const float3 edge_ac = vertices.c - vertices.a;
+    const float3 perpendicular = cross(ray.direction, edge_ac);
+    const float determinant = dot(edge_ab, perpendicular);
+    // The ray is in mesh space. The determinant already excludes the instance's mirror.
+    front_face = determinant > 0.0;
+    if (determinant == 0.0 || !isfinite(determinant) || (cull_single_sided && front_face == reverse_sidedness))
+    {
+        return false;
+    }
+    const float3 relative_origin = ray.origin - vertices.a;
+    const float3 origin_cross = cross(relative_origin, edge_ab);
+    const float inverse_determinant = rcp(determinant);
+    const float u = dot(relative_origin, perpendicular) * inverse_determinant;
+    const float v = dot(ray.direction, origin_cross) * inverse_determinant;
+    const float t = dot(edge_ac, origin_cross) * inverse_determinant;
+    const float tolerance = 1.0e-6;
+    if (!(u >= -tolerance && v >= -tolerance && u + v <= 1.0 + tolerance && t >= ray.minimum && t <= maximum))
+    {
+        return false;
+    }
+    distance = t;
+    barycentrics = float2(u, v);
+    return true;
+}
+
+bool ray_intersects_triangle(RaySegment ray, uint index, bool deformed, RayGpuMaterial material,
         float maximum,
         bool reverse_sidedness, bool optical_boundaries,
         out float distance, out float2 barycentrics, out bool front_face,
@@ -228,28 +332,12 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     {
         return false;
     }
-    const float3 edge_ab = triangle.b - triangle.a;
-    const float3 edge_ac = triangle.c - triangle.a;
-    const float3 perpendicular = cross(ray.direction, edge_ac);
-    const float determinant = dot(edge_ab, perpendicular);
-    // The ray is in mesh space. The determinant already excludes the instance's mirror.
-    front_face = determinant > 0.0;
     const bool volume_boundary = optical_boundaries && (material_has_explicit_boundary(material.layers) || (!material_is_unlit(material.layers) &&
             !ray_material_is_constant_metal(material) && material.layers.transmission.y > 0.0 &&
             (material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0)));
-    if (determinant == 0.0 || !isfinite(
-                    determinant) ||(material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness))
-    {
-        return false;
-    }
-    const float3 relative_origin = ray.origin - triangle.a;
-    const float3 origin_cross = cross(relative_origin, edge_ab);
-    const float inverse_determinant = rcp(determinant);
-    const float u = dot(relative_origin, perpendicular) * inverse_determinant;
-    const float v = dot(ray.direction, origin_cross) * inverse_determinant;
-    const float t = dot(edge_ac, origin_cross) * inverse_determinant;
-    const float tolerance = 1.0e-6;
-    if (!(u >= -tolerance && v >= -tolerance && u + v <= 1.0 + tolerance && t >= ray.minimum && t <= maximum))
+    float t;
+    if (!ray_triangle_geometry(ray, ray_vertices(index, deformed), maximum, material.emissive_sided.y == 0u && !volume_boundary,
+            reverse_sidedness, t, barycentrics, front_face))
     {
         return false;
     }
@@ -257,11 +345,11 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     {
         return false;
     }
-    barycentrics = float2(u, v);
     const float cutoff = material.emission_cutoff.w;
     const bool blended = material_is_blended(material.layers);
     if (cutoff > 0.0 || blended)
     {
+        const RayGeometryTriangle triangle = ray_triangle(index, deformed);
         const uint binding = material.textures.x;
         const float2 uv = !texture_uses_second_uv(binding) ?
         ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c, barycentrics) :
@@ -308,7 +396,8 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     const float3 direction = mul(float4(world.direction, 0.0), instance.world_to_local).xyz;
     const RaySegment ray = ray_segment(origin, direction, world.minimum, world.coverage_seed ^ coverage_hash(instance_slot));
     float entry;
-    if (!ray_intersects_bounds(ray, blas_nodes[instance.blas_root], candidate.distance, entry))
+    const bool deformed = instance.deformed != 0u;
+    if (!ray_intersects_bounds(ray, ray_blas_node(instance.blas_root, deformed), candidate.distance, entry))
     {
         return false;
     }
@@ -329,10 +418,11 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
             continue;
         }
         ray_counter_add(6u);
-        const RayBvhNode node = blas_nodes[work.node];
+        const RayBvhNode node = ray_blas_node(work.node, deformed);
         if ((node.right_or_count & ray_leaf_flag) == 0u)
         {
-            ray_queue_children(ray, node, blas_nodes, candidate.distance, pending, stack);
+            ray_queue_children(ray, node, ray_blas_node(node.left_or_first, deformed), ray_blas_node(node.right_or_count, deformed),
+                    candidate.distance, pending, stack);
             continue;
         }
         const uint end = node.left_or_first +(node.right_or_count & ~ray_leaf_flag);
@@ -341,7 +431,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
             float distance;
             float2 barycentrics;
             bool front_face;
-            if (ray_intersects_triangle(ray, ray_triangles[index], material, candidate.distance,
+            if (ray_intersects_triangle(ray, index, deformed, material, candidate.distance,
                             shadow_query, optical_boundaries,
                             distance, barycentrics, front_face, visible_range))
             {
@@ -395,7 +485,8 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
         const RayBvhNode node = tlas_nodes[work.node];
         if ((node.right_or_count & ray_leaf_flag) == 0u)
         {
-            ray_queue_children(world, node, tlas_nodes, candidate.distance, pending, stack);
+            ray_queue_children(world, node, tlas_nodes[node.left_or_first], tlas_nodes[node.right_or_count],
+                    candidate.distance, pending, stack);
             continue;
         }
         if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range,
@@ -429,6 +520,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
     tlas_stack[0] = 0u;
     blas_stack[0] = 0u;
     bool blocked = false;
+    bool deformed = false;
     // Keep both stacks local to the same loop. Only the current mesh carries material or transform state.
     [loop] while (!blocked &&(tlas_pending != 0u || blas_pending != 0u))
     {
@@ -436,7 +528,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         {
             ray_counter_add(6u);
             ray_counter_max(14u, blas_pending);
-            const RayBvhNode node = blas_nodes[blas_stack[--blas_pending]];
+            const RayBvhNode node = ray_blas_node(blas_stack[--blas_pending], deformed);
             float entry;
             if (!ray_intersects_bounds(local, node, maximum, entry))
             {
@@ -455,7 +547,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                     float distance;
                     float2 barycentrics;
                     bool front_face;
-                    blocked = ray_intersects_triangle(local, ray_triangles[index], material,
+                    blocked = ray_intersects_triangle(local, index, deformed, material,
                             maximum, shadow_query, false,
                             distance, barycentrics, front_face);
                 }
@@ -488,6 +580,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
                         world.coverage_seed ^ coverage_hash(instance_slot));
                 material = ray_materials[instance_slot];
+                deformed = instance.deformed != 0u;
                 blas_stack[blas_pending++] = instance.blas_root;
             }
         }
@@ -547,8 +640,8 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
         return false;
     }
 
-    const RayGeometryTriangle triangle = ray_triangles[candidate.triangle];
     const RayGpuInstance instance = ray_instances[candidate.instance];
+    const RayGeometryTriangle triangle = ray_triangle(candidate.triangle, instance.deformed != 0u);
     float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
     hit.front_face = candidate.front_face;
     if (optical_boundaries && ray_materials[candidate.instance].emissive_sided.y == 2u &&

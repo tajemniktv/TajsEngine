@@ -36,7 +36,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     }
     const RaySurfaceMaterial material = ray_surface_material(hit, -direction);
     const SurfaceInstance instance = primary_instances[hit.instance];
-    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
+    const RayGeometryTriangle triangle = ray_triangle(hit);
     const float3 current_local = triangle.a + hit.barycentrics.x * (triangle.b - triangle.a) +
             hit.barycentrics.y * (triangle.c - triangle.a);
     const float3 local = (instance.has_previous & 2u) != 0u ? hit.previous_local_position : current_local;

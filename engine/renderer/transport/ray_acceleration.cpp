@@ -174,6 +174,7 @@ PreparedInstance prepare_instance(RayInstanceInput const& input, std::uint32_t c
     result.record.blas_root = blas_root;
     result.record.orientation_sign = determinant_value > 0.0F ? 1 : -1;
     result.record.casts_shadows = input.casts_shadows ? 1U : 0U;
+    result.record.deformed = input.deformed ? 1U : 0U;
     auto const& root = input.blas->nodes().front();
     for (unsigned corner = 0U; corner < 8U; ++corner) {
         auto const local =
@@ -420,36 +421,44 @@ PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> co
 }
 
 RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput const>        inputs,
-                                                     std::shared_ptr<PackedRayGeometry const> geometry) {
+                                                     std::shared_ptr<PackedRayGeometry const> geometry,
+                                                     std::shared_ptr<PackedRayGeometry const> poses) {
     if (inputs.size() >= ray_bvh_leaf_flag / 2U) {
         throw std::length_error("The instance stream exceeds the ray acceleration index range.");
     }
-    bool const topology_changed =
-        !std::ranges::equal(inputs, sources_, [](auto const& a, auto const& b) { return a.blas.get() == b.blas.get() && a.key == b.key; });
-    if (!geometry && std::ranges::any_of(inputs, [](auto const& input) { return bool(input.blas); })) {
+    bool const topology_changed = !std::ranges::equal(
+        inputs, sources_, [](auto const& a, auto const& b) { return a.blas == b.blas && a.key == b.key && a.deformed == b.deformed; });
+    // Standalone CPU queries build their own immutable atlases. GPU publications
+    // provide both, so they never copy static geometry when only a pose changes.
+    if (!geometry && !poses) {
         if (!topology_changed) {
             geometry = geometry_;
+            poses = poses_;
         } else {
-            std::unordered_set<RayBlas const*>          referenced;
-            std::vector<std::shared_ptr<RayBlas const>> meshes;
-            for (auto const& input : inputs) {
-                if (!input.blas)
-                    continue;
-                if (input.blas->nodes().empty()) {
-                    throw std::invalid_argument("A ray instance requires a mesh BLAS.");
+            auto const pack = [&](bool deformed, std::shared_ptr<PackedRayGeometry const> current) {
+                std::unordered_set<RayBlas const*>          referenced;
+                std::vector<std::shared_ptr<RayBlas const>> meshes;
+                for (auto const& input : inputs) {
+                    if (input.blas && input.deformed == deformed && referenced.insert(input.blas.get()).second) {
+                        meshes.push_back(input.blas);
+                    }
                 }
-                if (referenced.insert(input.blas.get()).second) {
-                    meshes.push_back(input.blas);
+                if (meshes.empty()) {
+                    return std::shared_ptr<PackedRayGeometry const>{};
                 }
-            }
-            bool const same_meshes = geometry_ && meshes.size() == geometry_->meshes().size() &&
-                                     std::ranges::all_of(meshes, [this](auto const& mesh) { return geometry_->contains(*mesh); });
-            geometry = same_meshes ? geometry_ : std::make_shared<PackedRayGeometry const>(meshes);
+                bool const same = current && current->meshes().size() == meshes.size() &&
+                                  std::ranges::all_of(meshes, [&](auto const& mesh) { return current->contains(*mesh); });
+                return same ? current : std::make_shared<PackedRayGeometry const>(meshes);
+            };
+            geometry = pack(false, geometry_);
+            poses = pack(true, poses_);
         }
     }
-    bool const geometry_changed = geometry != geometry_;
-    if ((topology_changed || geometry_changed) &&
-        !std::ranges::all_of(inputs, [&](auto const& input) { return !input.blas || (geometry && geometry->contains(*input.blas)); })) {
+    bool const geometry_changed = geometry != geometry_ || poses != poses_;
+    auto const atlas = [&](RayInstanceInput const& input) { return input.deformed ? poses.get() : geometry.get(); };
+    if ((topology_changed || geometry_changed) && !std::ranges::all_of(inputs, [&](auto const& input) {
+            return !input.blas || (atlas(input) && atlas(input)->contains(*input.blas));
+        })) {
         throw std::invalid_argument("A ray instance references a mesh outside the packed geometry.");
     }
     // A replacement pose needs fresh atlas offsets even when the same TLAS leaves
@@ -467,9 +476,10 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         for (std::size_t index = 0U; index < inputs.size(); ++index) {
             if (!inputs[index].blas)
                 continue;
-            if (inputs[index].blas != sources_[index].blas ||
+            if (inputs[index].blas != sources_[index].blas || inputs[index].deformed != sources_[index].deformed ||
                 !same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
-                changes.push_back({.instance = index, .prepared = prepare_instance(inputs[index], geometry->root(*inputs[index].blas))});
+                changes.push_back(
+                    {.instance = index, .prepared = prepare_instance(inputs[index], atlas(inputs[index])->root(*inputs[index].blas))});
             }
             if (inputs[index].casts_shadows != sources_[index].casts_shadows) {
                 shadow_changes.push_back(index);
@@ -479,9 +489,10 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
             if (geometry_changed) {
                 for (std::size_t index = 0U; index < inputs.size(); ++index) {
                     if (inputs[index].blas)
-                        instances_[index].blas_root = geometry->root(*inputs[index].blas);
+                        instances_[index].blas_root = atlas(inputs[index])->root(*inputs[index].blas);
                 }
                 geometry_ = std::move(geometry);
+                poses_ = std::move(poses);
             }
             for (auto const index : shadow_changes) {
                 sources_[index].casts_shadows = inputs[index].casts_shadows;
@@ -529,7 +540,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     for (std::size_t index = 0U; index < inputs.size(); ++index) {
         if (!inputs[index].blas)
             continue;
-        auto const prepared = prepare_instance(inputs[index], geometry->root(*inputs[index].blas));
+        auto const prepared = prepare_instance(inputs[index], atlas(inputs[index])->root(*inputs[index].blas));
         next_instances[index] = prepared.record;
         items.push_back({.bounds = prepared.bounds, .center = prepared.bounds.center(), .index = static_cast<std::uint32_t>(index)});
     }
@@ -547,6 +558,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     }
     std::vector next_sources(inputs.begin(), inputs.end());
     geometry_ = std::move(geometry);
+    poses_ = std::move(poses);
     sources_ = std::move(next_sources);
     instances_ = std::move(next_instances);
     tlas_nodes_ = std::move(tree.nodes);
@@ -575,10 +587,11 @@ std::optional<RayHit> RayAcceleration::trace(RayQuery const& ray, bool const fir
     static_cast<void>(walk(tlas_nodes_, 0U, ray, maximum, [&](std::uint32_t const instance_index, std::uint32_t) {
         auto const& instance = instances_[instance_index];
         auto const  local = local_ray(ray, instance.world_to_local);
-        return walk(geometry_->nodes(), instance.blas_root, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
+        auto const& atlas = instance.deformed ? poses_ : geometry_;
+        return walk(atlas->nodes(), instance.blas_root, local, maximum, [&](std::uint32_t const first, std::uint32_t const count) {
             for (std::uint32_t index = first; index < first + count; ++index) {
                 RayHit candidate{.instance = instance_index, .triangle = index, .distance = 0, .barycentrics = {}};
-                if (intersect_triangle(local, geometry_->triangles()[index], maximum, candidate.distance, candidate.barycentrics,
+                if (intersect_triangle(local, atlas->triangles()[index], maximum, candidate.distance, candidate.barycentrics,
                                        candidate.front_face) &&
                     (!accept || (*accept)(candidate))) {
                     hit = candidate;

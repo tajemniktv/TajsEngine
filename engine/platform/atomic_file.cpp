@@ -11,7 +11,7 @@
 #include <system_error>
 
 namespace tajs::platform {
-void write_atomic_file(std::filesystem::path const& path, std::function<void(std::ostream&)> const& write) {
+void write_atomic_file(std::filesystem::path const& path, std::function<void(std::ostream&)> const& write, FilePublication publication) {
     static std::atomic<std::uint64_t> sequence{0U};
     std::filesystem::path             temporary;
     std::ofstream                     target;
@@ -38,7 +38,7 @@ void write_atomic_file(std::filesystem::path const& path, std::function<void(std
             throw std::runtime_error("Could not finish writing the selected file.");
         }
         for (unsigned attempt = 1U;; ++attempt) {
-            constexpr DWORD flags{MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH};
+            DWORD const flags = MOVEFILE_WRITE_THROUGH | (publication == FilePublication::Replace ? MOVEFILE_REPLACE_EXISTING : 0U);
             if (MoveFileExW(temporary.c_str(), path.c_str(), flags) != FALSE) {
                 return;
             }
@@ -48,7 +48,7 @@ void write_atomic_file(std::filesystem::path const& path, std::function<void(std
             constexpr DWORD    shared{ERROR_SHARING_VIOLATION};
             if (DWORD const reason = GetLastError(); attempt == max_publish_attempts || (reason != denied && reason != shared)) {
                 std::error_code const error(static_cast<int>(reason), std::system_category());
-                throw std::filesystem::filesystem_error("Could not replace the selected file", path, error);
+                throw std::filesystem::filesystem_error("Could not publish the selected file", path, error);
             }
             Sleep(5U);
         }

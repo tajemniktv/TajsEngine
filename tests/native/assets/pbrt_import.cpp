@@ -1,6 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/assets/pbrt.h"
 #include "engine/assets/density_grid.h"
+#include "engine/assets/absorption_spectrum.h"
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
 #include "engine/assets/native_import.h"
@@ -1090,6 +1091,39 @@ TEST(AssetsPbrtImport, Curves) {
 TEST(AssetsPbrtImport, Spectra) {
     tajs::test::TestDirectory temp;
     spectra(Path(temp.path()));
+}
+
+TEST(AssetsPbrtImport, AbsorptionCurve) {
+    tajs::test::TestDirectory temp;
+    auto const                root = Path(temp.path());
+    auto const                file = root / "filter.pbrt";
+    write(file, R"(WorldBegin
+MakeNamedMedium "Filter" "string type" "homogeneous"
+  "spectrum sigma_a" [360 0 480 0.3 500 1.7 520 0.3 830 0] "rgb sigma_s" [0 0 0] "float scale" 2
+Material "interface"
+MediumInterface "Filter" ""
+Shape "sphere"
+)");
+    auto const source = assets::load_pbrt(file);
+    ASSERT_EQ(source.material_sources.size(), 1U);
+    auto const& material = *source.material_sources.front().surface;
+    ASSERT_TRUE(material.medium_inside_spectrum);
+    auto const& curve = *material.medium_inside_spectrum;
+    EXPECT_FLOAT_EQ(curve.coefficients()[500 - assets::pbrt_spectrum::first_wavelength_nm], 3.4F);
+    EXPECT_TRUE(curve.matches(material.medium_inside_absorption, {}));
+    EXPECT_FALSE(curve.matches(material.medium_inside_absorption, {.1F, 0, 0}));
+    auto const filter = curve.transmittance(0);
+    EXPECT_NEAR(filter.x, 1, .00001);
+    EXPECT_NEAR(filter.y, 1, .00001);
+    EXPECT_NEAR(filter.z, 1, .00001);
+    assets::AssetDatabase database;
+    auto const            id = database.create("Filter", assets::MaterialAsset{.surface = material, .textures = {}}, "Materials");
+    auto const            bytes = assets::encode_native_asset(*database.find(id), {});
+    auto const            decoded = assets::decode_native_asset(bytes, {});
+    auto const&           saved = decoded.get<assets::MaterialAsset>()->surface;
+    ASSERT_TRUE(saved.medium_inside_spectrum);
+    EXPECT_EQ(saved.medium_inside_spectrum->coefficients(), curve.coefficients());
+    EXPECT_TRUE(saved.medium_inside_spectrum->matches(saved.medium_inside_absorption, {}));
 }
 
 TEST(AssetsPbrtImport, VolumeDensity) {

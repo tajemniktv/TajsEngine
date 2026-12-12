@@ -39,7 +39,7 @@ float3 ray_surface_vertex_normal(uint packed, float3x3 world_to_local)
 
 float3 ray_surface_normal(RayHit hit, float3 geometric)
 {
-    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
+    const RayGeometryTriangle triangle = ray_triangle(hit);
     const float3x3 world_to_local =(float3x3) ray_instances[hit.instance].world_to_local;
     const float3 a = ray_surface_vertex_normal(triangle.normal_a, world_to_local);
     const float3 b = ray_surface_vertex_normal(triangle.normal_b, world_to_local);
@@ -72,7 +72,7 @@ float3 ray_surface_bump(RayHit hit, float3 normal, GpuAdvancedMaterial advanced)
     if (binding == 0u || advanced.scatter_retroreflection.w == 0.0) { return normal; }
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return normal; }
-    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
+    const RayGeometryTriangle triangle = ray_triangle(hit);
     const float3x3 world_to_local = (float3x3) ray_instances[hit.instance].world_to_local;
     const float3 a = ray_surface_vertex_normal(triangle.normal_a, world_to_local);
     const float3 b = ray_surface_vertex_normal(triangle.normal_b, world_to_local);
@@ -93,7 +93,7 @@ float3 ray_surface_bump(RayHit hit, float3 normal, GpuAdvancedMaterial advanced)
 
 float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_supplied_tangent)
 {
-    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
+    const RayGeometryTriangle triangle = ray_triangle(hit);
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return float4(pbr_reference_tangent(normal), 1.0); }
     if (use_supplied_tangent && !texture_uses_second_uv(binding) && !texture_has_transform(binding))
@@ -156,31 +156,29 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     material.emission = ray_base_emission(hit);
     const float2 packed = ray_surface_texture(source.textures.y, hit).gb;
     const GpuAdvancedMaterial advanced = advanced_materials[hit.instance];
-    const MaskedSurfaceSample overlay = sample_masked_surface(advanced, float4(hit.uv0, hit.uv1), true);
-    const MaskedSurfaceSample overlay2 = sample_masked_surface2(advanced, float4(hit.uv0, hit.uv1), true);
-    const float4 modifiers = sample_paint_modifiers(advanced, float4(hit.uv0, hit.uv1), true);
-    const float3 color = modifiers.rgb * lerp(lerp(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb,
-            overlay.color, overlay.weight), overlay2.color, overlay2.weight) * hit.vertex_color.rgb;
+    const SurfacePaint paint = sample_surface_paint(advanced, float4(hit.uv0, hit.uv1), true);
+    const float3 base = source.color_opacity.rgb * hit.vertex_color.rgb * ray_surface_texture(source.textures.x, hit).rgb;
+    const float3 color = painted_color(paint, base, hit.vertex_color.rgb);
     const float2 base_factors = material_uses_specular_glossiness(advanced) ?
             float2(1.0 - saturate(advanced.anisotropy_glossiness.z * ray_surface_texture(advanced.maps.w, hit).a), 0.0) :
             saturate(source.material_factors.xy * packed);
-    float2 factors = lerp(lerp(base_factors, overlay.roughness_metallic, overlay.weight), overlay2.roughness_metallic, overlay2.weight);
-    factors.x = paint_roughness(factors.x, modifiers.a);
+    const float2 factors = painted_factors(paint, base_factors);
     material.geometric_normal = dot(hit.geometric_normal,
             view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
     const float3 surface_normal = ray_surface_bump(hit, ray_surface_normal(hit, material.geometric_normal), advanced);
-    float3 normal = ray_surface_map(hit, surface_normal, source.textures.z,
+    const float3 base_normal = ray_surface_map(hit, surface_normal, source.textures.z,
             source.material_factors.z, true);
+    float3 lower = surface_normal;
+    float3 upper = surface_normal;
     if (advanced.masked_maps.x != 0u)
     {
-        const float3 mapped = ray_surface_map(hit, surface_normal, advanced.masked_maps.w, advanced.masked_factors.y, true);
-        normal = blend_masked_normal(normal, mapped, overlay.weight);
+        lower = ray_surface_map(hit, surface_normal, advanced.masked_maps.w, advanced.masked_factors.y, true);
     }
     if (advanced.masked2_maps.x != 0u)
     {
-        const float3 mapped = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true);
-        normal = blend_masked_normal(normal, mapped, overlay2.weight);
+        upper = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true);
     }
+    float3 normal = painted_normal(paint, base_normal, lower, upper);
     if (dot(normal, view) <= 0.0 || dot(normal, material.geometric_normal) <= 0.0)
     {
         normal = material.geometric_normal;

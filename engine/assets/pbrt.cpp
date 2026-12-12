@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/pbrt.h"
 #include "engine/assets/density_grid.h"
+#include "engine/assets/absorption_spectrum.h"
 #include "engine/assets/pbrt_spectrum.h"
 #include "engine/assets/ply.h"
 #include "engine/platform/hdr_image.h"
@@ -328,11 +329,12 @@ struct Material {
     std::optional<Mapping> mapping;
 };
 struct Medium {
-    std::string                        key;
-    Point                              absorption{}, scattering{};
-    float                              anisotropy = 0;
-    std::shared_ptr<DensityGrid const> density{};
-    Matrix                             world_to_unit = identity();
+    std::string                               key;
+    Point                                     absorption{}, scattering{};
+    float                                     anisotropy = 0;
+    std::shared_ptr<DensityGrid const>        density{};
+    std::shared_ptr<AbsorptionSpectrum const> optical_curve{};
+    Matrix                                    world_to_unit = identity();
 };
 struct State {
     Matrix                          transform = identity();
@@ -608,7 +610,13 @@ void Reader::define_medium(std::string const& name, std::string const& key, Para
                        .absorption = scale(color(p, "sigma_a", {1, 1, 1}, pbrt_spectrum::Use::Coefficient), factor),
                        .scattering = scale(color(p, "sigma_s", {1, 1, 1}, pbrt_spectrum::Use::Coefficient), factor),
                        .anisotropy = scalar(p, "g", 0)};
-    auto const  extinction = add(result.absorption, result.scattering);
+    if (auto const* entry = find(p, "sigma_a");
+        entry && entry->type == "spectrum" && result.scattering.x == 0.F && result.scattering.y == 0.F && result.scattering.z == 0.F) {
+        result.optical_curve = std::make_shared<AbsorptionSpectrum const>(spectrum(*entry, "sigma_a"), factor);
+        result.absorption = result.optical_curve->rgb();
+        diagnostic("PBRT retained the non-scattering absorption spectrum. Enable Spectral absorption for bounded boundary segments.");
+    }
+    auto const extinction = add(result.absorption, result.scattering);
     if (!(std::abs(result.anisotropy) < 1) || !std::isfinite(extinction.x) || !std::isfinite(extinction.y) || !std::isfinite(extinction.z))
         throw std::invalid_argument("PBRT media require finite extinction and anisotropy strictly between -1 and 1.");
     if (type == "uniformgrid") {
@@ -1659,6 +1667,8 @@ void Reader::shape(std::string const& type, Parameters const& p, std::string con
         surface->medium_outside_absorption = outside.absorption;
         surface->medium_outside_scattering = outside.scattering;
         surface->medium_outside_anisotropy = outside.anisotropy;
+        surface->medium_inside_spectrum = inside.optical_curve;
+        surface->medium_outside_spectrum = outside.optical_curve;
         if (inside.density || outside.density) {
             auto const place = [&](Medium const& medium) -> std::shared_ptr<DensityField const> {
                 if (!medium.density) {

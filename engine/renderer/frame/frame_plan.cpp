@@ -79,6 +79,8 @@ struct FrameNeeds {
 
 void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailability const& availability, bool ray_ready) {
     auto const requested = plan.effective;
+    // The atlas layout is fixed before a frame is planned.
+    plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting && requested.temporal_antialiasing;
     plan.effective.fsr_quality = 0U;
     if (plan.requested.fsr_quality && requested.output != Output::Lighting) {
@@ -344,6 +346,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
     plan.effective.mesh_light_sampling = plan.path_transport && requested.mesh_light_sampling && requested.reference_bounces >= 2U;
+    plan.effective.spectral_absorption = plan.path_transport && requested.spectral_absorption;
+    plan.effective.direct_light_sampling = plan.path_transport ? requested.direct_light_sampling : scene::DirectLightSampling::Exhaustive;
     if (plan.path_transport) {
         using Limits = scene::RenderSettings;
         // Bound requested scattering work per pixel in a single submission. Actual

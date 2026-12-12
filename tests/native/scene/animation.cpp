@@ -1,6 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/assets/animation_asset.h"
 #include "engine/assets/animation_codec.h"
+#include "engine/assets/animation_edit.h"
 #include "engine/assets/animation_retarget.h"
 #include "engine/assets/gltf.h"
 #include "engine/assets/native_asset_codec.h"
@@ -200,6 +201,32 @@ XMFLOAT3 world_vertex(EvaluatedStaticMeshSection const& section) {
     return result;
 }
 
+TEST(SceneAnimation, NativeKeyEditsRejectStaleSelectionsAndKeepSplineTangents) {
+    AssetDatabase database;
+    auto          source = rig();
+    auto&         track = source.clips[0].tracks[1];
+    track.interpolation = AnimationInterpolation::CubicSpline;
+    track.times = {0, 1, 2};
+    track.values = {0, 0, .1F, .2F, .5F, .3F, .4F, 1, 0};
+    auto const       id = database.create("Animation", source);
+    auto const       revision = database.find(id)->revision;
+    AnimationKeyEdit edit{revision, 0, 1, 1};
+    EXPECT_THROW(edit_animation_key(database, id, edit, 0.F), std::invalid_argument);
+    EXPECT_THROW(edit_animation_key(database, id, edit, 2.F), std::invalid_argument);
+    EXPECT_EQ(database.find(id)->revision, revision);
+    ASSERT_TRUE(edit_animation_key(database, id, edit, .75F));
+    EXPECT_THROW(edit_animation_key(database, id, edit, 1.F), std::invalid_argument);
+    edit.revision = database.find(id)->revision;
+    edit.component = 0;
+    ASSERT_TRUE(edit_animation_key(database, id, edit, .625F));
+    auto const& changed = database.find(id)->get<AnimationSetAsset>()->clips[0].tracks[1];
+    EXPECT_EQ(changed.times[1], .75F);
+    EXPECT_FLOAT_EQ(animation_key_values(changed, 1)[0], .625F);
+    auto expected = track.values;
+    expected[4] = .625F;
+    EXPECT_EQ(changed.values, expected);
+}
+
 TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
     using namespace std::chrono_literals;
     AssetDatabase database;
@@ -267,13 +294,29 @@ TEST(SceneAnimation, TimedCrossfadeAndPlayPreview) {
     EXPECT_EQ(state.front().clip, 1U);
     EXPECT_EQ(state.front().transition->from_clip, 0U);
     EXPECT_FLOAT_EQ(state.front().transition->duration_seconds, .25F);
-    EXPECT_NEAR(state.front().transition->weight, .4F, .0001F);
+    EXPECT_NEAR(state.front().transition->weight(), .4F, .0001F);
     EXPECT_GT(play.scene_revision(), revision);
     EXPECT_GT(world_vertex(section(play.world(), placed.mesh)).y, 0.F);
+    auto const scene_id = new_asset_id();
+    auto const checkpoint = play.save_state(scene_id);
+    auto       reimported = database;
+    std::ranges::reverse(source.clips);
+    reimported.replace(animation, source);
+    auto       restored = runtime::PlaySession::restore_state(checkpoint, scene_id, authored, reimported);
+    auto const resumed = restored->animation_playback();
+    ASSERT_TRUE(resumed.front().transition);
+    EXPECT_EQ(resumed.front().clip, 0U);
+    EXPECT_EQ(resumed.front().transition->from_clip, 1U);
+    EXPECT_DOUBLE_EQ(resumed.front().time_seconds, state.front().time_seconds);
+    near(world_vertex(section(restored->world(), placed.mesh)), world_vertex(section(play.world(), placed.mesh)),
+         "Restore both active clips by key.");
+    restored->advance(100ms);
+    restored->advance(100ms);
     play.advance(100ms);
     play.advance(100ms);
     EXPECT_FALSE(play.animation_playback().front().transition);
     near(world_vertex(section(play.world(), placed.mesh)), {10, 1.2F, 0}, "Fixed ticks must reach the advancing destination.");
+    near(world_vertex(section(restored->world(), placed.mesh)), {10, 1.2F, 0}, "Restored transitions continue on the same clock.");
     EXPECT_EQ(authored.get<AnimationPlayerComponent>(placed.root).clip, 0U);
     EXPECT_EQ(play.level().get<AnimationPlayerComponent>(placed.root).clip, 0U);
     EXPECT_EQ(database.find(animation)->get<AnimationSetAsset>()->clips[1].tracks[0].values, lift.tracks[0].values);

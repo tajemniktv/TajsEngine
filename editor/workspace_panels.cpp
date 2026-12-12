@@ -1567,6 +1567,7 @@ void Workspace::State::build_details(Item& root, Box b) {
                     send_asset({.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::move(value), .entity = entity});
                 });
             });
+            animation_timeline(list, y, w, row, entity, *record, clip);
             setting_field("animation.time", L"Start time (s)", number(player.time_seconds));
             setting_field("animation.speed", L"Speed", number(player.speed));
             auto const toggle = [&](std::string property, std::wstring title, bool value) {

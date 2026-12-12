@@ -1,6 +1,7 @@
 #include "engine/renderer/transport/path_data.h"
 
 #include "engine/assets/density_grid.h"
+#include "engine/assets/absorption_spectrum.h"
 
 #include <algorithm>
 #include <bit>
@@ -20,8 +21,10 @@ void check_capacity(std::size_t words) {
 
 std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSection const> sections, std::span<MeshLight const> lights) {
     using namespace DirectX;
-    bool const fields = std::ranges::any_of(
-        sections, [](auto const& section) { return section.material.medium_inside_density || section.material.medium_outside_density; });
+    bool const fields = std::ranges::any_of(sections, [](auto const& section) {
+        return section.material.medium_inside_density || section.material.medium_outside_density ||
+               section.material.medium_inside_spectrum || section.material.medium_outside_spectrum;
+    });
     if (!fields && lights.empty()) {
         return {};
     }
@@ -56,6 +59,24 @@ std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSectio
         }
         return offset;
     };
+    std::unordered_map<assets::AbsorptionSpectrum const*, unsigned> spectra;
+    auto const append_spectrum = [&](assets::AbsorptionSpectrum const& spectrum, XMFLOAT3 absorption, XMFLOAT3 scattering) {
+        if (!spectrum.matches(absorption, scattering)) {
+            return 0U;
+        }
+        auto const [entry, fresh] = spectra.try_emplace(&spectrum, static_cast<unsigned>(data.size()));
+        if (fresh) {
+            auto const& samples = spectrum.coefficients();
+            auto const& weights = assets::pbrt_spectrum::d65_transmission_weights();
+            static_assert(assets::pbrt_spectrum::wavelength_count == 471U);
+            check_capacity(data.size() + samples.size());
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+                auto const& w = weights[i];
+                data.push_back(std::bit_cast<PathWord>(std::array{w[0], w[1], w[2], samples[i]}));
+            }
+        }
+        return entry->second;
+    };
     if (fields) {
         for (std::size_t i = 0; i < sections.size(); ++i) {
             auto const& section = sections[i];
@@ -67,6 +88,16 @@ std::vector<PathWord> build_path_data(std::span<scene::EvaluatedStaticMeshSectio
             if (material.medium_outside_density) {
                 auto const offset = append(*material.medium_outside_density, section.transform);
                 data[1 + i][1] = offset;
+            }
+            if (material.medium_inside_spectrum) {
+                auto const offset =
+                    append_spectrum(*material.medium_inside_spectrum, material.medium_inside_absorption, material.medium_inside_scattering);
+                data[1 + i][2] = offset;
+            }
+            if (material.medium_outside_spectrum) {
+                auto const offset = append_spectrum(*material.medium_outside_spectrum, material.medium_outside_absorption,
+                                                    material.medium_outside_scattering);
+                data[1 + i][3] = offset;
             }
         }
     }

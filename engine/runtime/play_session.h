@@ -9,7 +9,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <set>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace tajs::runtime {
@@ -23,6 +27,13 @@ public:
     // Both calls reuse the live session's fixed-step physics world.
     physics::PhysicsWorld& enable_physics();
     void enable_collision_walk();
+    void set_light_intensity(scene::EntityId id, float intensity);
+    // The host supplies the stable authored Scene ID. Restore builds a fresh
+    // session, with new ECS and physics handles and no inherited held input.
+    [[nodiscard]] std::string save_state(assets::AssetId root_scene) const;
+    [[nodiscard]] static std::unique_ptr<PlaySession> restore_state(std::string_view bytes, assets::AssetId root_scene,
+                                                                    scene::SceneDocument const& root, assets::AssetDatabase const& database,
+                                                                    scene::RenderSettings settings = {});
     void transition_animation(scene::EntityId player, std::uint32_t clip, float duration_seconds);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
     void input(core::InputEvent const& event) { controls_.input(event); }
@@ -53,6 +64,7 @@ private:
     bool                                particles_active_ = false;
     bool                                simulation_changed_ = false;
     std::optional<physics::CharacterId> walking_character_;
+    std::set<scene::EntityId>           changed_lights_;
     bool                                walking_advanced_ = false;
 };
 } // namespace tajs::runtime

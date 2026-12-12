@@ -10,7 +10,7 @@ inline constexpr unsigned first_wavelength_nm = 360;
 inline constexpr unsigned last_wavelength_nm = 830;
 inline constexpr unsigned wavelength_count = last_wavelength_nm - first_wavelength_nm + 1;
 
-// Import-time, one-nanometre samples. The native renderer remains an RGB renderer.
+// One-nanometre input samples. Non-scattering absorbers can retain the curve.
 struct Distribution {
     std::array<double, wavelength_count> values{};
 };
@@ -29,6 +29,8 @@ enum class Use { Reflectance, Radiance, Coefficient };
 
 // Signed linear sRGB. Callers explicitly report any gamut clipping they apply.
 [[nodiscard]] std::array<float, 3> to_rgb(Distribution const& spectrum, Use use);
+using TransmissionWeights = std::array<std::array<float, 3>, wavelength_count>;
+[[nodiscard]] TransmissionWeights const& d65_transmission_weights();
 [[nodiscard]] std::array<float, 3> conductor_reflectance(Distribution const& eta, Distribution const& extinction);
 [[nodiscard]] double photopic_mean(Distribution const& spectrum);
 } // namespace tajs::assets::pbrt_spectrum

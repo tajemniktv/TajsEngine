@@ -254,6 +254,8 @@ struct Workspace::State {
     void build_detached_header(Item& root);
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
+    void animation_timeline(Item& list, float& y, float width, float row, scene::EntityId entity, assets::AssetRecord const& record,
+                            std::size_t clip_index);
     void build_content(Item& root, Box b);
     void build_native_assets(Item& root, Box b);
     void navigate_content(std::filesystem::path path);

@@ -2,7 +2,8 @@
 
 The engine invokes this script with --factory-startup --disable-autoexec. It
 exports a temporary GLB and a dependency manifest; native assets are the durable
-result. The active scene's evaluated current frame is intentionally explicit.
+result. Geometry comes from the saved frame. A bounded scene range can
+add one sampled object-transform clip to that snapshot.
 """
 from __future__ import annotations
 
@@ -224,8 +225,79 @@ def audit_materials(report):
         unsupported = sorted({node.type for node in material.node_tree.nodes if node.type not in supported})
         if unsupported:
             unique_diagnostic(report, f"Blender material '{material.name}' contains nodes outside the glTF material model ({', '.join(unsupported)}); native PBR uses the exporter's supported sockets. Bake procedural shading to image maps for matching appearance.")
-    if bpy.data.actions or bpy.data.armatures or bpy.data.shape_keys:
-        unique_diagnostic(report, "Blender animation, skinning and shape keys are evaluated at the saved current frame and become static native geometry; animation clips and deformation rigs are not imported.")
+    if bpy.data.armatures or bpy.data.shape_keys:
+        unique_diagnostic(report, "Blender skinning and shape keys use saved-frame geometry. Bone poses and animated vertex deformation are not imported.")
+    if any(getattr(data, "animation_data", None) for group in (bpy.data.materials, bpy.data.cameras, bpy.data.lights, bpy.data.worlds)
+           for data in group):
+        unique_diagnostic(report, "Animated material, camera, light and environment parameters use saved-frame values.")
+
+
+def bake_transforms(scene, destination, copies, report):
+    """Sample evaluated parent-relative transforms, including constraints and NLA."""
+    if not any(obj.animation_data or obj.constraints or obj.rigid_body for obj in copies):
+        return
+    start, end = scene.frame_start, scene.frame_end
+    count = end - start + 1
+    if not 2 <= count <= 600 or count * len(copies) > 65536:
+        unique_diagnostic(report, "Using saved-frame transforms. Blender clips require 2–600 frames and at most 65,536 object samples.")
+        return
+    if any(obj.modifiers for obj in copies):
+        unique_diagnostic(report, "Modifier geometry is baked at the saved frame. Animated modifier output is not sampled.")
+    if any(obj.instance_type != "NONE" for obj in copies):
+        unique_diagnostic(report, "Generated instances retain their saved-frame transforms.")
+    samples = {obj: [] for obj in copies}
+    saved = scene.frame_current
+    try:
+        for frame in range(start, end + 1):
+            scene.frame_set(frame)
+            graph = bpy.context.evaluated_depsgraph_get()
+            transforms = {obj: obj.evaluated_get(graph).matrix_world.copy() for obj in copies}
+            for obj in list(samples):
+                matrix = transforms[obj]
+                try:
+                    if obj.parent in transforms:
+                        matrix = transforms[obj.parent].inverted() @ matrix
+                    location, rotation, scale = matrix.decompose()
+                    composed = Matrix.LocRotScale(location, rotation, scale)
+                    if any(not math.isfinite(a) or not math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-5)
+                           for row, rebuilt in zip(matrix, composed) for a, b in zip(row, rebuilt)):
+                        raise ValueError("shear")
+                except ValueError:
+                    unique_diagnostic(report, f"Object '{obj.name}' retains its saved transform. Frame {frame} has shear or a singular parent.")
+                    del samples[obj]
+                    continue
+                poses = samples[obj]
+                if poses and rotation.dot(poses[-1][1]) < 0:
+                    rotation.negate()
+                poses.append((location, rotation, scale))
+    finally:
+        scene.frame_set(saved)
+    animated = 0
+    for obj, poses in samples.items():
+        if not any(abs(a - b) > 1e-6 for pose in poses[1:] for initial, current in zip(poses[0], pose)
+                   for a, b in zip(initial, current)):
+            continue
+        copied = copies[obj]
+        copied.rotation_mode = "QUATERNION"
+        copied.matrix_parent_inverse = Matrix.Identity(4)
+        for index, (location, rotation, scale) in enumerate(poses):
+            copied.location, copied.rotation_quaternion, copied.scale = location, rotation, scale
+            for prop in ("location", "rotation_quaternion", "scale"):
+                if not copied.keyframe_insert(data_path=prop, frame=index):
+                    raise ValueError(f"Unable to bake {obj.name} {prop} at frame {start + index}.")
+        animated += 1
+    if not animated:
+        unique_diagnostic(report, "No changing object transforms in the Blender scene range. Other animation uses the saved frame.")
+        return
+    destination.frame_start, destination.frame_end = 0, count - 1
+    # Export whole frame indices. glTF add-on versions differ in how they
+    # apply fractional fps_base. Convert to seconds exactly once below.
+    destination.render.fps = 1
+    destination.render.fps_base = 1
+    destination.frame_set(0)
+    report["clip"] = {"start": start, "end": end, "objects": animated,
+                      "fps": scene.render.fps / scene.render.fps_base}
+    unique_diagnostic(report, f"Sampled {animated} Blender object transforms at frames {start}–{end}. Geometry, material, visibility, camera and light parameters use the saved frame.")
 
 
 def evaluated_scene(args, manifest, report):
@@ -292,10 +364,39 @@ def evaluated_scene(args, manifest, report):
         destination.camera = copies[source_scene.camera]
     report["scene"] = source_scene.name
     report["frame"] = source_scene.frame_current
+    bake_transforms(source_scene, destination, copies, report)
     return source_scene, destination
 
 
-def stabilize_glb(path):
+def clip_seconds(data, chunks, clip):
+    animations = data.get("animations", [])
+    if len(animations) != 1 or not animations[0].get("channels") or len(chunks) != 2 or chunks[1][0] != 0x004E4942:
+        raise ValueError("Blender exporter did not preserve the evaluated scene clip.")
+    animation = animations[0]
+    if any(channel["target"]["path"] not in {"translation", "rotation", "scale"} for channel in animation["channels"]):
+        raise ValueError("Unexpected non-transform data in evaluated Blender animation.")
+    binary = bytearray(chunks[1][1])
+    for index in sorted({sampler["input"] for sampler in animation["samplers"]}):
+        accessor = data["accessors"][index]
+        view = data["bufferViews"][accessor["bufferView"]]
+        if (accessor["type"] != "SCALAR" or accessor["componentType"] != 5126 or
+                view.get("byteStride", 4) != 4 or view["buffer"] != 0):
+            raise ValueError("Unexpected Blender animation time encoding.")
+        offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        frames = struct.unpack_from(f"<{accessor['count']}f", binary, offset)
+        if frames[0] != 0 or frames[-1] != clip["end"] - clip["start"]:
+            raise ValueError("Blender exporter changed the evaluated clip range.")
+        seconds = [frame / clip["fps"] for frame in frames]
+        # A GLB exporter can share a byte range between accessors. Keep
+        # original animation outputs untouched when replacing the time grid.
+        accessor.update(bufferView=len(data["bufferViews"]), byteOffset=0, min=[seconds[0]], max=[seconds[-1]])
+        data["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(seconds) * 4})
+        binary.extend(struct.pack(f"<{len(seconds)}f", *seconds))
+    data["buffers"][0]["byteLength"] = len(binary)
+    chunks[1] = (chunks[1][0], bytes(binary))
+
+
+def stabilize_glb(path, report):
     """Remove temporary Blender copy suffixes and retain authored visibility."""
     source = path.read_bytes()
     magic, version, length = struct.unpack_from("<III", source)
@@ -311,6 +412,9 @@ def stabilize_glb(path):
     if not chunks or chunks[0][0] != 0x4E4F534A:
         raise ValueError("Blender exporter omitted the GLB JSON chunk.")
     data = json.loads(chunks[0][1])
+    if "clip" in report:
+        clip_seconds(data, chunks, report["clip"])
+        data["animations"][0]["name"] = report["scene"]
     hidden = False
     for category in ("nodes", "meshes"):
         for item in data.get(category, []):
@@ -433,12 +537,17 @@ def main():
                         export_yup=True, export_import_convert_lighting_mode="SPEC")
         available = {prop.identifier for prop in bpy.ops.export_scene.gltf.get_rna_type().properties}
         required = {"export_format", "use_active_scene", "export_cameras", "export_lights", "export_extras"}
+        if "clip" in report:
+            required.update({"export_animations", "export_animation_mode", "export_frame_range", "export_force_sampling"})
+            settings.update(export_animations=True, export_animation_mode="SCENE", export_anim_scene_split_object=False, export_frame_range=True,
+                            export_force_sampling=True, export_frame_step=1, export_optimize_animation_size=True,
+                            export_optimize_animation_keep_anim_object=False)
         if not required.issubset(available):
             raise RuntimeError("Installed Blender glTF exporter lacks required scene capabilities.")
         status = bpy.ops.export_scene.gltf(**{key: value for key, value in settings.items() if key in available})
         if "FINISHED" not in status or not args.output.is_file():
             raise RuntimeError("Blender glTF exporter did not produce a scene.")
-        stabilize_glb(args.output)
+        stabilize_glb(args.output, report)
         report["manifest"] = {"format": "tajs.blend.source", "version": 1, "bridge_version": 1,
                               "blender_version": bpy.app.version_string,
                               "original_source": manifest.get("original_source", plain_path(args.source.resolve())),

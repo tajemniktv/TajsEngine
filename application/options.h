@@ -18,6 +18,7 @@ struct Options {
     tajs::capture::CaptureOptions                                          capture;
     std::vector<EntityEdit>                                                edits;
     std::filesystem::path                                                  save_scene;
+    std::filesystem::path                                                  export_glb;
     std::filesystem::path                                                  ui_script;
     bool                                                                   help = false;
     bool                                                                   editor = false;

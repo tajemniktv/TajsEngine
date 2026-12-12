@@ -1,0 +1,51 @@
+#pragma once
+
+#include "engine/assets/asset_database.h"
+#include "engine/scene/document.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <optional>
+#include <stop_token>
+#include <vector>
+
+namespace tajs::editor {
+struct NavigationInputs {
+    std::uint64_t                                view = 0, generation = 0;
+    std::shared_ptr<scene::SceneDocument const>  document{};
+    std::shared_ptr<assets::AssetDatabase const> catalog{};
+    bool operator==(NavigationInputs const&) const = default;
+};
+
+struct NavigationJobResult {
+    std::optional<scene::SceneDocument> document{};
+    std::vector<DirectX::XMFLOAT3>      samples{};
+    std::size_t                         sample_count = 0;
+};
+
+// One editor-thread owner. The worker cannot reach the project, UI or renderer.
+// The owner drains or destroys the job before admitting another build.
+class NavigationJob {
+public:
+    NavigationJob(NavigationInputs inputs, bool bake);
+    ~NavigationJob();
+    NavigationJob(NavigationJob const&) = delete;
+    NavigationJob& operator=(NavigationJob const&) = delete;
+
+    void cancel() { cancellation_.request_stop(); }
+    [[nodiscard]] bool canceled() const { return cancellation_.stop_requested(); }
+    // Polling invalidates a job immediately, even if a later Undo restores the previous snapshots.
+    [[nodiscard]] bool ready(NavigationInputs const& current);
+    // Waits for completion. Call only when ready in the editor event loop.
+    [[nodiscard]] std::optional<NavigationJobResult> take(NavigationInputs const& current);
+
+    NavigationInputs const inputs;
+    bool const             bake;
+
+private:
+    std::stop_source                 cancellation_;
+    std::future<NavigationJobResult> result_;
+};
+} // namespace tajs::editor

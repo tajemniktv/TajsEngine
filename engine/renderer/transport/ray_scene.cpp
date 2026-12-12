@@ -26,7 +26,7 @@ RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& s
 }
 
 RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const placements, std::span<InstanceData const> const instances,
-                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats) {
+                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split) {
     Publication publication;
     publication.materials.reserve(instances.size() * material_stride);
     for (auto const& instance : instances) {
@@ -36,10 +36,18 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
 
     bool const restore = rebuild_buffers_;
     rebuild_buffers_ = true;
-    auto geometry = render_resources_.ray_geometry(placements);
+    auto geometry = render_resources_.ray_geometry(placements, split ? RayAtlasKind::Static : RayAtlasKind::Unified);
     publication.geometry = std::move(geometry.buffers);
-    auto const update = acceleration_.set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr);
-    stats.ray_blas_uploaded = geometry.uploaded;
+    if (split) {
+        auto poses = render_resources_.ray_geometry(placements, RayAtlasKind::Deformed);
+        stats.ray_deformed_atlas_uploaded = poses.uploaded;
+        publication.poses = std::move(poses.buffers);
+    }
+    auto const update = acceleration_.set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr,
+                                                    publication.poses ? publication.poses->atlas : nullptr);
+    stats.ray_deformed_triangles = acceleration_.triangles(true).size();
+    stats.ray_static_atlas_uploaded = geometry.uploaded;
+    stats.ray_blas_uploaded = geometry.uploaded || stats.ray_deformed_atlas_uploaded;
     stats.ray_tlas_rebuilt = update.tlas_rebuilt;
     stats.ray_tlas_refitted = update.tlas_refitted;
     bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore,
@@ -65,6 +73,11 @@ void RayScene::retiring_resources(Publication const& publication, std::vector<ID
         resources.push_back(geometry_->triangles.Get());
         resources.push_back(geometry_->nodes.Get());
     }
+    if (poses_ && poses_ != publication.poses) {
+        resources.push_back(poses_->triangles.Get());
+        resources.push_back(poses_->attributes.Get());
+        resources.push_back(poses_->nodes.Get());
+    }
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (publication.counts[index].has_value() && resources_[index] != nullptr) {
             resources.push_back(resources_[index].Get());
@@ -73,8 +86,9 @@ void RayScene::retiring_resources(Publication const& publication, std::vector<ID
 }
 
 void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers) {
-    if (geometry_ != publication.geometry) {
+    if (geometry_ != publication.geometry || poses_ != publication.poses) {
         geometry_ = std::move(publication.geometry);
+        poses_ = std::move(publication.poses);
         bind_geometry();
     }
     unsigned buffer = 0U;
@@ -100,5 +114,13 @@ void RayScene::bind_geometry() {
     structured_view(graphics_.native(), geometry_ ? geometry_->nodes.Get() : nullptr,
                     geometry_ ? static_cast<unsigned>(geometry_->atlas->nodes().size()) : 1U, graphics::d3d_uint<sizeof(RayBvhNode)>(),
                     srvs_.cpu(ray_blas_srv));
+    auto const triangles = poses_ ? static_cast<unsigned>(poses_->atlas->triangles().size()) : 1U;
+    structured_view(graphics_.native(), poses_ ? poses_->triangles.Get() : nullptr, triangles, graphics::d3d_uint<ray_vertex_stride>(),
+                    srvs_.cpu(deformed_vertices_srv));
+    structured_view(graphics_.native(), poses_ ? poses_->attributes.Get() : nullptr, triangles, graphics::d3d_uint<ray_attribute_stride>(),
+                    srvs_.cpu(deformed_attributes_srv));
+    structured_view(graphics_.native(), poses_ ? poses_->nodes.Get() : nullptr,
+                    poses_ ? static_cast<unsigned>(poses_->atlas->nodes().size()) : 1U, graphics::d3d_uint<sizeof(RayBvhNode)>(),
+                    srvs_.cpu(deformed_nodes_srv));
 }
 } // namespace tajs::renderer

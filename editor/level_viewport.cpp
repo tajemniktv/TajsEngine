@@ -61,8 +61,10 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     }
     bool const                          camera_cut = world.camera_entity != world_.camera_entity;
     std::unique_ptr<renderer::Renderer> replacement;
-    if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding) {
-        replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding);
+    if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding ||
+        renderer_->ray_geometry_mode() != frame.ray_geometry_mode) {
+        replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding,
+                                                           renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode);
     }
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
     frame_ = frame;

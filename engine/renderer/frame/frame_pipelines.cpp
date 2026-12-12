@@ -394,11 +394,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[6].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &materials};
     parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    constexpr D3D12_DESCRIPTOR_RANGE scene_views{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                                                 .NumDescriptors = scene_table_size,
-                                                 .BaseShaderRegister = 116U,
-                                                 .RegisterSpace = 0U,
-                                                 .OffsetInDescriptorsFromTableStart = 0U};
+    static_assert(tier1_scene_table_size + MaterialTextures::tier1_capacity + std::size(texture_ranges) == 128U);
+    D3D12_DESCRIPTOR_RANGE const scene_views{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                                             .NumDescriptors = extended ? scene_table_size : tier1_scene_table_size,
+                                             .BaseShaderRegister = 116U,
+                                             .RegisterSpace = 0U,
+                                             .OffsetInDescriptorsFromTableStart = 0U};
     parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[8].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &scene_views};
     // Probe update vertices read the bounded request buffer in this shared table.

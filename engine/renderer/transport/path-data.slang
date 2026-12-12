@@ -4,14 +4,33 @@ import frame.frame_data;
 
 public StructuredBuffer<uint4> transport_words : register(t1);
 
-public uint boundary_density_field(uint instance, bool inside)
+public uint2 boundary_fields(uint instance, bool inside)
 {
-    if ((path_options.z & 0x80000000u) == 0u)
+    if ((path_options.z & 0xc0000000u) == 0u)
     {
-        return 0u;
+        return uint2(0u);
     }
     const uint4 fields = transport_words[1u + instance];
-    return inside ? fields.x : fields.y;
+    const uint density = inside ? fields.x : fields.y;
+    const uint curve = (path_options.z & 0x40000000u) != 0u ? (inside ? fields.z : fields.w) : 0u;
+    return uint2(density, curve);
+}
+
+public float3 spectral_transmittance(uint curve, float distance)
+{
+    if (!(distance > 0.0))
+    {
+        return 1.0;
+    }
+    // Beer attenuation precedes D65 integration. Each record stores the
+    // signed CIE-to-linear-sRGB contribution and sigma_a for one wavelength.
+    float3 transmission = 0.0;
+    [loop] for (uint i = 0u; i < 471u; ++i)
+    {
+        const float4 sample = asfloat(transport_words[curve + i]);
+        transmission += sample.xyz * exp(-sample.w * distance);
+    }
+    return saturate(transmission);
 }
 
 // Integrate rho ds and, if a sampled optical distance is reached, invert

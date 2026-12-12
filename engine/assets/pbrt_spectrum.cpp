@@ -197,6 +197,22 @@ std::array<float, 3> to_rgb(Distribution const& spectrum, Use use) {
     return rgb;
 }
 
+TransmissionWeights const& d65_transmission_weights() {
+    static auto const weights = [] {
+        TransmissionWeights result{};
+        auto const&         color = colorimetry();
+        for (unsigned i = 0; i < wavelength_count; ++i) {
+            double const d65 = color.d65.values[i] / color.d65_y_integral;
+            for (unsigned c = 0; c < 3; ++c) {
+                auto const& row = color.rgb_from_xyz[c];
+                result[i][c] = static_cast<float>(d65 * (row[0] * data::CIE_X[i] + row[1] * data::CIE_Y[i] + row[2] * data::CIE_Z[i]));
+            }
+        }
+        return result;
+    }();
+    return weights;
+}
+
 std::array<float, 3> conductor_reflectance(Distribution const& eta, Distribution const& extinction) {
     Distribution reflectance;
     for (unsigned i = 0; i < wavelength_count; ++i) {

@@ -11,6 +11,7 @@
 #include "editor/asset_import.h"
 #include "editor/document_views.h"
 #include "editor/level_viewport.h"
+#include "editor/navigation_job.h"
 #include "editor/level_transform.h"
 #include "editor/editor_commands.h"
 #include "editor/editor_shortcuts.h"
@@ -52,7 +53,6 @@
 #include <cmath>
 #include <deque>
 #include <format>
-#include <future>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -342,22 +342,6 @@ private:
         std::vector<XMFLOAT3>                samples{};
         std::wstring                         status{};
         bool                                 preview = false;
-    };
-
-    struct NavigationJobResult {
-        std::optional<SceneDocument> document{};
-        std::vector<XMFLOAT3>        samples{};
-        std::size_t                  sample_count = 0;
-    };
-
-    struct NavigationJob {
-        ViewId                               view;
-        std::uint64_t                        generation;
-        std::shared_ptr<SceneDocument const> document;
-        scene::AssetCatalog                  catalog;
-        std::stop_source                     cancellation;
-        std::future<NavigationJobResult>     result;
-        bool                                 bake;
     };
 
     struct LevelRuntime {
@@ -938,7 +922,7 @@ private:
         state.animations_playing =
             static_cast<std::uint64_t>(std::ranges::count_if(playback, [](auto const& player) { return player.playing; }));
         state.animation_time_ms =
-            playback.empty() ? 0U : static_cast<std::uint64_t>(std::max(0.F, playback.front().time_seconds) * 1000.F + .5F);
+            playback.empty() ? 0U : static_cast<std::uint64_t>(std::max(0., playback.front().time_seconds) * 1000. + .5);
         state.resident_render_views = static_cast<std::uint64_t>(
             std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
         state.resident_render_views += static_cast<std::uint64_t>(
@@ -2432,6 +2416,17 @@ private:
                 case MoveTerrainRegion:
                     scene::move_terrain_region(graph, assets.write(), event.entity, event.region_dx, event.region_dz);
                     return event.entity;
+                case CopyAnimation: {
+                    auto        player = graph.template get<scene::AnimationPlayerComponent>(event.entity);
+                    auto const* source = assets.read().find(player.source);
+                    if (!source || player.source != event.asset) {
+                        throw std::invalid_argument("Select the animation player again.");
+                    }
+                    auto const name = source->name + " (Editable)";
+                    player.source = assets.write().duplicate(player.source, name);
+                    graph.set(event.entity, player);
+                    return event.entity;
+                }
                 case SetEntityProperty:
                     if (level && event.property == "environment.clock.playing" && value == "false" &&
                         pause_displayed_sky_clock(view->id, graph, event.entity)) {
@@ -2620,8 +2615,8 @@ private:
                 if (!view || view->document.kind != DocumentKind::Scene || view->level_state->source_edit)
                     throw std::invalid_argument("Open a Scene outside source editing to author navigation.");
                 if (event.action == CancelNavigation) {
-                    if (navigation_job_ && navigation_job_->view == view->id) {
-                        navigation_job_->cancellation.request_stop();
+                    if (navigation_job_ && navigation_job_->inputs.view == view->id) {
+                        navigation_job_->cancel();
                         sync_navigation(context_workspace(), true);
                     }
                     break;
@@ -2711,6 +2706,27 @@ private:
                 sync_active_document();
                 break;
             }
+            case EditAnimationKey: {
+                if (!event.animation_key || !event.value) {
+                    throw std::invalid_argument("Select an animation key and enter a value.");
+                }
+                auto const& player = level_document().get<scene::AnimationPlayerComponent>(event.entity);
+                if (player.source != event.asset || player.clip != event.animation_key->clip) {
+                    throw std::invalid_argument("Select the animation key again.");
+                }
+                auto database = *project_.session().database();
+                if (assets::edit_animation_key(database, event.asset, *event.animation_key,
+                                               scene::parse_finite_number(utf8(*event.value)))) {
+                    auto const& key = *event.animation_key;
+                    auto const  time =
+                        database.find(event.asset)->get<assets::AnimationSetAsset>()->clips[key.clip].tracks[key.track].times[key.key];
+                    change_native_assets(std::move(database), {});
+                    auto& viewport = level_runtime().viewport;
+                    viewport.animation_play(event.entity, false);
+                    viewport.animation_seek(event.entity, time);
+                }
+                break;
+            }
             case PreviewAnimation: {
                 auto const* view = views_.find(views_.active(context_host_));
                 if (!view || !view->level_state) {
@@ -2741,6 +2757,7 @@ private:
             case TerrainAnchor:
             case AddTerrainRegion:
             case MoveTerrainRegion:
+            case CopyAnimation:
             case SetEntityProperty:
             case SetComponentValues:
             case AddComponent:
@@ -3429,67 +3446,51 @@ private:
             throw std::invalid_argument("A navigation build is already running.");
         }
         auto const& projection = graph_projection(view);
-        if (!projection.level->navigation) {
-            throw std::invalid_argument("Set navigation bounds first.");
-        }
-        NavigationJob job{.view = view.id,
-                          .generation = project_.generation(),
-                          .document = projection.level,
-                          .catalog = projection.catalog,
-                          .cancellation = {},
-                          .result = {},
-                          .bake = bake};
-        job.result = std::async(
-            std::launch::async, [level = *job.document, database = job.catalog, bake, stop = job.cancellation.get_token()]() mutable {
-                auto const surface = bake ? scene::ensure_navigation(level, *database, stop)
-                                          : scene::bake_navigation(level, *database, *level.navigation, stop);
-                if (bake) {
-                    return NavigationJobResult{.document = std::move(level)};
-                }
-                return NavigationJobResult{.samples = surface.sample_positions(4800U), .sample_count = surface.sample_count()};
-            });
-        navigation_job_ = std::move(job);
+        navigation_job_ =
+            std::make_unique<NavigationJob>(NavigationInputs{view.id, project_.generation(), projection.level, projection.catalog}, bake);
         sync_navigation(context_workspace(), true);
     }
 
     void finish_navigation_job() {
-        if (!navigation_job_ || navigation_job_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        if (!navigation_job_) {
             return;
         }
-        auto job = std::move(*navigation_job_);
-        navigation_job_.reset();
-        auto const* view = views_.find(job.view);
-        if (!view || job.generation != project_.generation()) {
+        auto const*            view = views_.find(navigation_job_->inputs.view);
+        bool const             live = view && navigation_job_->inputs.generation == project_.generation();
+        auto const*            current = live ? project_.session().find_scene(view->document.id) : nullptr;
+        NavigationInputs const inputs{live ? view->id : 0U, project_.generation(), current ? current->document : nullptr,
+                                      current ? project_.session().database() : nullptr};
+        if (!navigation_job_->ready(inputs)) {
+            return;
+        }
+        auto job = std::move(navigation_job_);
+        if (!live) {
             return;
         }
         HostScope const scope(context_host_, view->host);
-        auto const*     current = project_.session().find_scene(view->document.id);
-        if (job.cancellation.stop_requested()) {
-            context_workspace().set_status(L"Navigation build canceled.");
-        } else if (!current || current->document != job.document || project_.session().database() != job.catalog) {
-            context_workspace().set_status(L"Scene inputs changed during the navigation build. Rebuild to use the current inputs.");
-        } else {
-            try {
-                auto result = job.result.get();
-                if (result.document) {
-                    auto const edited = project_.session().commit({.scene = view->document.id, .document = std::move(*result.document)});
-                    level_runtimes_.at(job.view).navigation.document.reset();
-                    invalidate_level_views(edited);
-                    sync_active_document();
-                    context_workspace().set_status(L"Navigation baked. Save the Scene to keep it.");
-                } else {
-                    auto& runtime = level_runtimes_.at(job.view);
-                    auto& nav = runtime.navigation;
-                    nav.document = job.document;
-                    nav.catalog = job.catalog;
-                    nav.samples = std::move(result.samples);
-                    nav.status = std::format(L"Preview · {} samples", result.sample_count);
-                    nav.preview = true;
-                    runtime.viewport.invalidate_overlay();
-                }
-            } catch (std::exception const& error) {
-                context_workspace().set_status(L"Navigation build failed. " + wide(error.what()));
+        try {
+            auto result = job->take(inputs);
+            if (!result) {
+                context_workspace().set_status(inputs == job->inputs ? L"Navigation build canceled."
+                                                                     : L"Scene inputs changed. Rebuild navigation.");
+            } else if (result->document) {
+                auto const edited = project_.session().commit({.scene = view->document.id, .document = std::move(*result->document)});
+                level_runtimes_.at(inputs.view).navigation.document.reset();
+                invalidate_level_views(edited);
+                sync_active_document();
+                context_workspace().set_status(L"Navigation baked. Save the Scene to keep it.");
+            } else {
+                auto& runtime = level_runtimes_.at(inputs.view);
+                auto& nav = runtime.navigation;
+                nav.document = inputs.document;
+                nav.catalog = inputs.catalog;
+                nav.samples = std::move(result->samples);
+                nav.status = std::format(L"Preview · {} samples", result->sample_count);
+                nav.preview = true;
+                runtime.viewport.invalidate_overlay();
             }
+        } catch (std::exception const& error) {
+            context_workspace().set_status(L"Navigation build failed. " + wide(error.what()));
         }
         sync_navigation(context_workspace(), true);
     }
@@ -3526,12 +3527,10 @@ private:
         }
         if (publish) {
             auto const&  settings = nav.document->navigation;
-            bool const   busy = navigation_job_ && navigation_job_->view == views_.active(context_host_);
+            bool const   busy = navigation_job_ && navigation_job_->inputs.view == views_.active(context_host_);
             std::wstring status = nav.status;
             if (busy) {
-                status = navigation_job_->cancellation.stop_requested() ? L"Canceling…"
-                         : navigation_job_->bake                        ? L"Baking navigation…"
-                                                                        : L"Building preview…";
+                status = navigation_job_->canceled() ? L"Canceling…" : navigation_job_->bake ? L"Baking navigation…" : L"Building preview…";
             }
             workspace.set_navigation(settings ? &*settings : nullptr, std::move(status), nav.preview, busy);
         }
@@ -3784,7 +3783,7 @@ private:
         }
 
         auto renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
-                                                   RendererLifetime::SubmissionOwned);
+                                                   RendererLifetime::SubmissionOwned, frame.ray_geometry_mode);
         renderer->set_world(viewport.world(), frame_needs_ray_scene(frame));
         renderer->resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
         viewport_capture_.emplace(
@@ -4323,8 +4322,8 @@ private:
             if (active_level_id()) {
                 set_camera_preview(0U);
                 level_runtime().walking.reset();
-                if (navigation_job_ && navigation_job_->view == views_.active(context_host_)) {
-                    navigation_job_->cancellation.request_stop();
+                if (navigation_job_ && navigation_job_->inputs.view == views_.active(context_host_)) {
+                    navigation_job_->cancel();
                     sync_navigation(context_workspace(), true);
                 }
             }
@@ -4911,7 +4910,7 @@ private:
     AssetImport                                                       asset_import_;
     std::optional<ImportBatch>                                        import_batch_;
     std::deque<FileImport>                                            content_imports_;
-    std::optional<NavigationJob>                                      navigation_job_;
+    std::unique_ptr<NavigationJob>                                    navigation_job_;
     HostId                                                            import_host_ = main_document_host;
     EditorPreferences                                                 preferences_;
     std::filesystem::path                                             preferences_path_;

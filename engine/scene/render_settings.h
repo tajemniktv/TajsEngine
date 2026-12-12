@@ -4,6 +4,7 @@
 #include "engine/entity_graph/entity_graph.h"
 #include "engine/scene/diagnostics_settings.h"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <string>
@@ -12,7 +13,10 @@
 namespace tajs::scene {
 enum class PrimaryVisibility { Raster, VisibilityBuffer, SoftwareRay };
 enum class DescriptorBinding { Automatic, Bounded };
+enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
 enum class LightingTransport { Composable, Path };
+enum class DirectLightSampling { Exhaustive, Reservoir, ReservoirReuse };
+inline constexpr std::array<std::string_view, 3> direct_light_sampling_names{"exhaustive", "reservoir", "reservoir_reuse"};
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
 enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };
@@ -61,6 +65,7 @@ struct RenderSettings {
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
     DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
+    RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
     float                  static_mesh_lod_error_pixels = 0;
@@ -92,6 +97,8 @@ struct RenderSettings {
     float                  path_samples_per_frame = 1;
     bool                   path_denoise = false;
     bool                   mesh_light_sampling = false;
+    bool                   spectral_absorption = false;
+    DirectLightSampling    direct_light_sampling = DirectLightSampling::Exhaustive;
     bool                   path_continuous = false;
     ReconstructionMethod   reconstruction_method = ReconstructionMethod::None;
     FsrQuality             fsr_quality = FsrQuality::Quality;

@@ -42,10 +42,16 @@ struct GeometryDrawCounts {
 class RenderScene {
 public:
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
-                unsigned material_capacity);
+                unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode);
+    [[nodiscard]] scene::RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }
+    [[nodiscard]] scene::RayGeometryMode effective_ray_geometry_mode() const {
+        return ray_geometry_mode_ == scene::RayGeometryMode::SplitDeformations && !split_ray_geometry_ ? scene::RayGeometryMode::Refit
+                                                                                                       : ray_geometry_mode_;
+    }
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
+    [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list);
     PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
         return culling_.poll_pipeline(worker, required, wait);
@@ -100,6 +106,8 @@ private:
     std::vector<AnalyticLight>                     lights_;
     std::vector<scene::EvaluatedLight>             source_lights_;
     RayScene                                       rays_;
+    scene::RayGeometryMode                         ray_geometry_mode_;
+    bool                                           split_ray_geometry_ = false;
     std::shared_ptr<scene::RenderCellSource const> cell_source_;
     std::vector<scene::EntityId>                   excluded_cells_;
     Microsoft::WRL::ComPtr<ID3D12Resource>         light_buffer_, light_tree_buffer_, local_shadow_matrices_;
@@ -111,6 +119,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    path_data_;
     std::optional<unsigned>                                                   mesh_light_count_;
     bool                                                                      has_density_fields_ = false;
+    bool                                                                      has_absorption_spectra_ = false;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
     NonTriangleTopologies                                                     nontriangles_;

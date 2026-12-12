@@ -76,6 +76,27 @@ reference. A saved mesh can depend on geometry in `Bulk/` even when the original
 source file has gone away. Derived products such as prepared textures can be
 regenerated. Deleting native bulk can lose authored content.
 
+### Blender interchange
+
+The [Blender bridge](../tools/import/blender_bridge.py) evaluates geometry
+at the saved frame. It can also sample parent-relative object transforms
+over the active scene range, including constraints, into one native clip.
+Frame zero in the clip corresponds to the first scene frame. The bridge
+uses the source frame rate including its fractional base. It samples 2–600
+frames and at most 65,536 object poses. Larger ranges and unsupported
+transforms fall back to the snapshot with diagnostics. Skin deformation,
+shape keys, generated instances and animated shader values stay static.
+
+For static interchange with Blender, use
+`TajsEngine --open FILE.tscene --export-glb NEW_FILE.glb` or open a
+`.tproject` to export its startup Scene. The destination must be new.
+The [snapshot](../engine/scene/glb_snapshot.cpp) flattens visible triangles
+to world metres and preserves valid normals, tangents, two UV sets, vertex
+colors, basic metallic/roughness factors and embedded RGBA8 maps. HDR
+textures lose range. Scene hierarchy, animation, lights, cameras, overlays
+and advanced scattering do not round-trip. Keep the native project for
+further authoring.
+
 ### Materials and curves
 
 glTF/GLB, OBJ/MTL, FBX, Blender and PBRT importers translate source materials
@@ -85,6 +106,29 @@ references a material ID, so editing one shared material affects every use.
 Create a material instance for a variation. It can override the scattering
 model and individual parameters independently and reset each to its parent.
 Switching models preserves inactive values.
+
+Use a literal for a known material value. For example, `--set-asset-property
+ID roughness 0.625` writes that value directly. For a variation based on the
+current material, the same option accepts a [JSON graph](../engine/assets/material_graph.h)
+as its value. This example produces 0.625 from a roughness of 0.5.
+
+```json
+{"version":1,"nodes":[{"read":"roughness"},{"constant":1.25},{"scale":[0,1]}]}
+```
+
+Each node reads an existing parameter, supplies a constant, scales a value
+or mixes two values using `{"mix":[a,b,weight]}` with three prior node
+indices. Indices start at zero. The last node supplies the edited value.
+The graph runs once against the resolved material, so a saved instance
+keeps its computed override when its parent changes. Unit, type and range
+errors identify the target and failing node. Both input forms produce the
+same typed values for rasterization and ray tracing.
+
+Paint modifies the opaque substrate in [one shared shader](../engine/renderer/materials/material-layers.slang).
+The lower mask blends first and the upper mask blends over that result.
+Linear red controls color, roughness, metallic and each normalized normal
+blend. Vertex color modulates each layer once. Tint and roughness modifiers
+apply last. Paint does not change coverage, emission, coat or medium boundaries.
 
 Surface uses the metallic/roughness or specular/glossiness workflow, with
 optional layers and optical interfaces. Hair replaces surface scattering on lit
@@ -109,6 +153,17 @@ over world-space segment lengths, including direct light connections. Density
 scales absorption and scattering together. Sampling a free flight in optical
 distance and locating its crossing cell preserves the authored phase function.
 The camera must start outside a grid. This approximation can reveal cell edges.
+
+**Spectral absorption** retains measured PBRT `sigma_a` for non-scattering
+boundary media. With the setting enabled, the path tracer evaluates Beer
+attenuation at 471 wavelengths from 360 to 830 nm before integrating each
+segment under D65. It clamps transmission to the RGB gamut. This changes
+the order of operations compared with applying Beer to three integrated
+coefficients. The surrounding transport stays RGB. Intervening boundaries
+split the integral, so multiple colored filters can differ from a full
+spectral path. Editing absorption or adding scattering selects RGB for that
+side. The sample array takes 1,884 bytes of Bulk and each uploaded curve
+uses 7,536 bytes including its three color weights per wavelength.
 
 PBRT cylindrical curves become open indexed triangle tubes. Quadratic and
 cubic Bézier and uniform B-spline spans subdivide adaptively to at most 32
@@ -339,6 +394,19 @@ Stopping destroys this World without an authoring transaction or a save.
 [Isolation tests](../tests/native/runtime/play_session.cpp) check repeated starts,
 linked edits, handle identity, history and file contents.
 
+[Runtime checkpoints](../engine/runtime/play_state.cpp) return JSON to the host,
+which supplies the stable root Scene ID and owns storage. Restoring creates a
+fresh session, resolves linked entity IDs and clip keys, then resumes camera
+pose, collision walk mode, modified light intensities, animation transitions,
+sky clock and particle time. Held inputs, partial ticks, runtime-created rigid
+bodies, velocities, contacts and renderer caches are transient.
+
+In Animation Player Details, **Make editable copy** duplicates an imported
+animation set and rebinds the player in one transaction. Select a track and
+click its timeline to preview a key. Time and value edits update the native
+set for all its users. The panel supports translation, scale, quaternion
+rotation and up to four morph weights. Cubic tangents remain intact.
+
 Press **N** in Play to crossfade active multi-clip players over 250 ms.
 Both clip clocks advance on fixed ticks. Local translation, scale and morph
 weights blend linearly, rotations use spherical interpolation, and visibility,
@@ -401,6 +469,12 @@ volumes. The editor previews walkable samples from an immutable Scene snapshot.
 An explicit Bake stores its samples in the Scene, with a source key for checking
 whether the current settings and collision inputs match. Collision Walk uses a
 transient physics character controller independently of the navigation bake.
+
+The editor admits one [navigation job](../editor/navigation_job.h) at a time.
+The worker receives an isolated document and a shared immutable asset catalog.
+Only the owning editor thread publishes results, and only while view, project
+generation and both input snapshots still match. Cancellation invalidates even
+completed results. Teardown requests stop before waiting for the worker.
 
 The [navigation mesh](../engine/scene/navigation_mesh.h) prototype merges
 equal-height samples into convex rectangles and connects shared edges within
@@ -521,6 +595,16 @@ sampling with the power heuristic. Both use the same material coverage and
 nearest-hit query. Media, transmission, coated emitters and environment
 lighting retain continuation sampling. Changing the sampler restarts
 accumulation.
+
+**Direct light sampling** defaults to evaluating every eligible analytic
+light. For more than eight light records, a reservoir can select a single
+shadow query from eight candidates at a primary hit in vacuum. Reuse
+proposes the previous winner plus seven fresh draws. The estimator accounts
+for both proposals and re-evaluates radiance and visibility at the current
+hit. Only the light index persists, in the private path history alpha
+channel. Camera or scene edits discard it with the path history. This can
+increase noise for small, strongly occluded or sharply specular sources.
+Subsequent bounces and participating media use the complete light list.
 
 A finite target counts accumulated samples per pixel. The sampling rate
 controls how many samples each pixel receives per rendered frame. Fractional

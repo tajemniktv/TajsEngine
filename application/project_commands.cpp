@@ -10,6 +10,7 @@
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/components.h"
+#include "engine/scene/glb_snapshot.h"
 #include "engine/scene/scene_instances.h"
 
 #include <algorithm>
@@ -151,6 +152,27 @@ std::string tsv_text(std::string_view value) {
         }
     }
     return result;
+}
+
+void export_glb(std::filesystem::path const& source, std::filesystem::path const& destination) {
+    bool const project_input = scene::is_native_project(source);
+    if (!project_input && !scene::is_native_scene(source)) {
+        throw std::invalid_argument("Open a .tproject or .tscene for GLB export.");
+    }
+    auto const descriptor = project_input ? std::optional(source) : scene::find_native_project(source);
+    if (!descriptor) {
+        throw std::invalid_argument("GLB export requires the Scene's owning .tproject.");
+    }
+    scene::NativeProject project(*descriptor);
+    auto const           opened = project.read_scene(project_input ? project.startup_scene() : source);
+    auto const&          graph = opened.get<assets::SceneAsset>()->graph;
+    auto const           dependencies = scene::graph_asset_references(graph);
+    auto const           database = assets::AssetDatabase::from_records(project.asset_store().load_closure(dependencies));
+    auto const           stats = scene::export_glb_snapshot(scene::extract_render_world(graph, database), destination);
+    std::cout << std::format("Wrote {} static sections, {} triangles and {} embedded images. Skipped {} non-triangle sections.\n",
+                             stats.sections, stats.triangles, stats.images, stats.skipped_nontriangles);
+    std::cout << "World-space snapshot with basic metallic/roughness materials. Animation, hierarchy, lights, cameras, "
+                 "paint layers and advanced shading are omitted.\n";
 }
 
 void write_entities_list(std::filesystem::path const& source) {
@@ -411,6 +433,13 @@ void author_native_assets(Options const& options) {
 } // namespace
 
 std::optional<int> run_project_query(Options const& options, int argc) {
+    if (!options.export_glb.empty()) {
+        if (argc != 5 || options.capture.input.empty()) {
+            throw std::invalid_argument("Use --open FILE.tproject or FILE.tscene with --export-glb NEW_FILE.glb only.");
+        }
+        export_glb(options.capture.input, options.export_glb);
+        return 0;
+    }
     if (options.validate_project) {
         if (argc != 4 || options.native_project.empty()) {
             throw std::invalid_argument("Use --validate-project --project FILE.tproject as a standalone command.");
