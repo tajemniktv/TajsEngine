@@ -175,7 +175,7 @@ execute("rename-and-reuse", [
     perform(MATERIAL_SLOT), perform(f"asset.choice.{copy_material}"),
     "assert\tdetails.mesh_component.open\tlabel\tRound Form",
     f"assert\t{MATERIAL_SLOT}\tlabel\tWorkshop Surface",
-    *menu_command(101),
+    *menu_command(659),
     "snapshot\tExplicitly selected project copies",
 ])
 records = asset_records()

@@ -81,7 +81,8 @@ def main():
     execute("create-sky", [
         perform("command.126"), perform("content.asset_search", "set-value", "__create_clock_sky__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
-        perform("modal.asset_value", "set-value", "Clock Sky"), perform("modal.apply"), *save,
+        perform("modal.asset_value", "set-value", "Clock Sky"), perform("modal.apply"),
+        perform("status.save"), perform("command.659.menu"),
     ])
     asset = next(load_json(path) for path in project.parent.rglob("*.tasset") if load_json(path)["name"] == "Clock Sky")
     sky_tile = f"content.asset.{asset['id']}"

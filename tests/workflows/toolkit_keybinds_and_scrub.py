@@ -153,7 +153,8 @@ def main():
         assert math.isclose(typed, expected, abs_tol=.0001), (name, typed)
         assert transform(report, f"{name}-preview", field) > typed, f"{name} did not preview"
         assert math.isclose(transform(report, f"{name}-undone", field), typed, abs_tol=.0001), name
-    assert observed(report, "updated-file-menu", "command.101.menu")["label"] == "Save All"
+    assert observed(report, "updated-file-menu", "command.101.menu")["label"] == "Save Scene"
+    assert observed(report, "updated-file-menu", "command.659.menu")["label"] == "Save All"
     saved = level.read_bytes()
     assert saved != before_bytes
 
@@ -294,7 +295,7 @@ def main():
         step("assert", exposure, "value", "1.25"),
         step("perform", "document.close.4", "activate"),
         step("perform", "status.save", "activate"),
-        step("perform", "command.101.menu", "activate"),
+        step("perform", "command.659.menu", "activate"),
         step("assert", "status.save", "label", "Saved"),
         step("perform", "title.close", "activate"),
         step("wait-for", "modal.save", "label", "Apply"),

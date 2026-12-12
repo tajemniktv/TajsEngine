@@ -125,7 +125,7 @@ def workflow(args, run):
             begin_drag(detached, asset, invalid)
             assert record["name"] in wait_preview(process.pid, "No compatible asset target", invalid, detached)
             move(valid)
-            wait_preview(process.pid, "Place linked Composition", valid, detached)
+            wait_preview(process.pid, "Place linked Scene", valid, detached)
             key(0x1B, True)
             key(0x1B, False)
             clear()
@@ -135,14 +135,14 @@ def workflow(args, run):
             click_interval = user32.GetDoubleClickTime() / 1000 + 0.05
             time.sleep(click_interval)
             begin_drag(detached, asset, valid)
-            wait_preview(process.pid, "Place linked Composition", valid, detached)
+            wait_preview(process.pid, "Place linked Scene", valid, detached)
             assert user32.PostMessageW(detached, 0x0215, 0, main)  # WM_CAPTURECHANGED
             clear()
             left(False)
 
             time.sleep(click_interval)
             begin_drag(detached, asset, valid)
-            wait_preview(process.pid, "Place linked Composition", valid, detached)
+            wait_preview(process.pid, "Place linked Scene", valid, detached)
             left(False)
             clear()
             begin_press(main, tab)
@@ -158,7 +158,7 @@ def workflow(args, run):
 
             assert len(wait_for(saved_instances, "saved cross-window asset placement")) == 1
             print("PASS: The asset stays identifiable across windows, rejects an invalid target, clears on Escape and capture loss,"
-                  " and saves exactly one linked Composition after drop.", flush=True)
+                  " and saves exactly one linked Scene after drop.", flush=True)
 
             right_dock = get(main, "dock.pane.1")
             content_tab = get(detached, "command.126")
