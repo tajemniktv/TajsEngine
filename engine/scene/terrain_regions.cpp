@@ -22,21 +22,26 @@ using Grid = std::map<std::pair<int, int>, Region>;
 // back to their owning entities before the draft can reach project history.
 class TerrainEdits {
 public:
-    TerrainEdits(EntityWorld const& source, AssetDatabase const& database) : graph(source), catalog(database) {}
+    TerrainEdits(EntityWorld const& source, AssetDatabase const& database, bool localize = false)
+        : graph(source), catalog(database), localize_(localize) {}
 
     AssetId asset(EntityId entity) {
         auto const* placement = geometry_component(graph, entity);
         if (!placement) {
             throw std::invalid_argument("Select a native terrain region.");
         }
-        if (placement->mesh) {
+        if (placement->mesh && !localize_) {
             return placement->mesh;
         }
         auto& id = local_[entity];
         if (!id) {
+            auto const source = terrain_data(graph, catalog, entity);
+            if (!source) {
+                throw std::invalid_argument("Select a native terrain region.");
+            }
             // Entity names are neither unique nor valid asset names in general.
             id = new_asset_id();
-            catalog.create_with_id(id, asset_id_string(id), *graph.get<TerrainComponent>(entity).local);
+            catalog.create_with_id(id, asset_id_string(id), *source);
         }
         return id;
     }
@@ -47,8 +52,12 @@ public:
             auto const& record = *catalog.find(id);
             if (record.revision != 1U) {
                 changed = true;
-                graph.patch<TerrainComponent>(entity,
-                                              [&](auto& value) { value.local = {record.payload_data(), record.get<StaticMeshAsset>()}; });
+                auto surface = *geometry_component(graph, entity);
+                surface.mesh = {};
+                if (graph.has<StaticMeshComponent>(entity)) {
+                    graph.remove<StaticMeshComponent>(entity);
+                }
+                graph.set<TerrainComponent>(entity, {std::move(surface), {record.payload_data(), record.get<StaticMeshAsset>()}});
             }
             catalog.erase(id);
         }
@@ -62,6 +71,7 @@ public:
 
 private:
     std::unordered_map<EntityId, AssetId> local_;
+    bool                                  localize_;
 };
 
 StaticMeshAsset const& require_region(AssetDatabase const& database, AssetId id) {
@@ -524,10 +534,10 @@ AssetEditResult edit_terrain_regions(EntityWorld& graph, AssetDatabase& database
     if (!original) {
         throw std::invalid_argument("Select a native terrain region.");
     }
-    TerrainEdits edits(graph, database);
+    TerrainEdits edits(graph, database, edit.terrain_stroke_local);
     auto         request = edit;
     request.asset = edits.asset(edit.entity);
-    if (!shared_asset) {
+    if (!shared_asset || edit.terrain_stroke_local) {
         bind_local_paint_source(request, edits, *original->terrain);
     }
     if (!target->terrain_region || edit.operation == AssetOperation::BakeTerrainMesh) {

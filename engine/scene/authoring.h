@@ -160,6 +160,7 @@ struct AssetEdit {
     std::vector<assets::TerrainStrokePoint>      terrain_stroke{};
     std::shared_ptr<assets::TerrainSource const> terrain_stroke_source{};
     std::vector<std::size_t>                     terrain_stroke_breaks{};
+    bool                                         terrain_stroke_local = false;
 };
 
 struct AssetEditResult {

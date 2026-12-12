@@ -60,17 +60,19 @@ ui::Widget& add_window_caption(ui::Widget& root, platform::Window& window, float
         out.rectangle(bounds, editor_theme.chrome);
         out.rectangle({bounds.x, bounds.bottom() - 1.F, bounds.width, 1.F}, editor_theme.border);
     };
-    auto const title_width = std::clamp(width - window_caption_buttons_width(window) - 16.F, 0.F, title_limit);
-    auto       brand = ui::control_widget("title.brand", ui::Role::Label, {16.F, 0.F, title_width, window_caption_height}, std::move(name));
-    brand.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
-        auto const     bounds = self.bounds;
-        ui::Rect const icon{bounds.x, bounds.y + 9.F, 26.F, 26.F};
-        out.rectangle(icon, editor_theme.selection, 6.F, ui::rgb(0x745491U));
-        out.text({icon.x + 8.F, icon.y, 15.F, icon.height}, L"T", 16.F, editor_theme.text, true);
-        out.text({bounds.x + 36.F, bounds.y, bounds.width - 36.F, bounds.height}, self.label, 17.F, editor_theme.text, true,
-                 ui::Font::Interface, ui::TextOverflow::Ellipsis);
-    };
-    caption.add(std::move(brand));
+    if (!name.empty()) {
+        auto const title_width = std::clamp(width - window_caption_buttons_width(window) - 16.F, 0.F, title_limit);
+        auto brand = ui::control_widget("title.brand", ui::Role::Label, {16.F, 0.F, title_width, window_caption_height}, std::move(name));
+        brand.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
+            auto const     bounds = self.bounds;
+            ui::Rect const icon{bounds.x, bounds.y + 9.F, 26.F, 26.F};
+            out.rectangle(icon, editor_theme.selection, 6.F, ui::rgb(0x745491U));
+            out.text({icon.x + 8.F, icon.y, 15.F, icon.height}, L"T", 16.F, editor_theme.text, true);
+            out.text({bounds.x + 36.F, bounds.y, bounds.width - 36.F, bounds.height}, self.label, 17.F, editor_theme.text, true,
+                     ui::Font::Interface, ui::TextOverflow::Ellipsis);
+        };
+        caption.add(std::move(brand));
+    }
 
     auto const buttons = caption_buttons(window);
     auto       x = width - window_caption_buttons_width(window);

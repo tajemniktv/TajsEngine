@@ -201,6 +201,31 @@ TEST(SceneOutdoor, NewRegionGridLeavesReusableSourceAndOtherPlacementsUntouched)
     EXPECT_EQ(db.find(reusable)->revision, revision);
 }
 
+TEST(SceneOutdoor, PlacementStrokeKeepsSharedTerrainAssetAndOtherPlacement) {
+    auto          level = create_default_level();
+    AssetDatabase db;
+    auto const    template_id = create_entity(level, db, EntityTemplate::Terrain, {});
+    auto const    reusable = save_terrain_asset(level, db, template_id, "Reusable", {});
+    auto const    first = place_asset(level, db, reusable, {100, 0, 0});
+    auto const    second = place_asset(level, db, reusable, {300, 0, 0});
+    auto const    shared = terrain_data(level, db, first);
+    auto const    original = terrain_data(level, db, template_id);
+    auto const    revision = db.find(reusable)->revision;
+    ASSERT_TRUE(edit_terrain_regions(level, db,
+                                     {.operation = AssetOperation::SculptTerrain,
+                                      .asset = reusable,
+                                      .entity = first,
+                                      .terrain_brush = TerrainBrush{.mode = TerrainBrushMode::Raise},
+                                      .terrain_stroke = {{0, 0}},
+                                      .terrain_stroke_local = true})
+                    .level_changed);
+    EXPECT_FALSE(level.get<TerrainComponent>(first).surface.mesh);
+    EXPECT_NE(terrain_data(level, db, first)->terrain->heights, shared->terrain->heights);
+    EXPECT_EQ(terrain_data(level, db, second), shared);
+    EXPECT_EQ(terrain_data(level, db, template_id), original);
+    EXPECT_EQ(db.find(reusable)->revision, revision);
+}
+
 TEST(SceneOutdoor, RegionEdgesAnchorsAndResidency) {
     auto          level = create_default_level();
     AssetDatabase db;
@@ -361,7 +386,8 @@ TEST(SceneOutdoor, PublishedCaveWalkAndReturn) {
     EXPECT_GT(level.foliage.size(), 40U);
     ASSERT_TRUE(level.navigation && level.navigation->bake);
     auto const key = level.navigation->bake->source_key;
-    auto       nav = ensure_navigation(level, reopened.assets);
+    ASSERT_TRUE(current_navigation(level, reopened.assets));
+    auto nav = ensure_navigation(level, reopened.assets);
     EXPECT_EQ(level.navigation->bake->source_key, key);
     XMFLOAT3 const start{.25F, 0, -11}, goal{.25F, 0, 9};
     EXPECT_FALSE(nav.path(start, goal).empty());
@@ -387,6 +413,35 @@ TEST(SceneOutdoor, PublishedCaveWalkAndReturn) {
         EXPECT_NEAR(feet.y, 0.F, .1F);
         EXPECT_NEAR(feet.z, speed > 0 ? 9.F : -11.F, .3F);
     }
+
+    auto excluded = level;
+    excluded.navigation->exclusions.push_back({{-.5F, -1.F, -12.F}, {.75F, 2.F, -10.F}});
+    EXPECT_FALSE(current_navigation(excluded, reopened.assets));
+    auto const preview = bake_navigation(excluded, reopened.assets, *excluded.navigation);
+    EXPECT_LT(preview.sample_count(), nav.sample_count());
+    EXPECT_TRUE(preview.path(start, goal).empty());
+    EXPECT_EQ(excluded.navigation->bake->source_key, key);
+
+    auto reshaped = level;
+    ASSERT_TRUE(edit_terrain_regions(reshaped, reopened.assets,
+                                     {.operation = AssetOperation::SculptTerrain,
+                                      .entity = sample.west,
+                                      .terrain_brush = TerrainBrush{.mode = TerrainBrushMode::Raise},
+                                      .terrain_stroke = {{15.F, -7.F}},
+                                      .terrain_stroke_local = true})
+                    .changed);
+    EXPECT_FALSE(current_navigation(reshaped, reopened.assets));
+    std::stop_source canceled;
+    canceled.request_stop();
+    EXPECT_THROW(static_cast<void>(ensure_navigation(reshaped, reopened.assets, canceled.get_token())), std::runtime_error);
+    EXPECT_EQ(reshaped.navigation->bake->source_key, key);
+    auto collision_edit = level;
+    collision_edit.set<ColliderComponent>(sample.prop, {.kind = ColliderComponent::Kind::Box, .dimensions_m = {1.F, 2.F, 1.F}, .mesh = {}});
+    EXPECT_FALSE(current_navigation(collision_edit, reopened.assets));
+    reshaped.set<ColliderComponent>(sample.prop, {.kind = ColliderComponent::Kind::Box, .dimensions_m = {1.F, 2.F, 1.F}, .mesh = {}});
+    static_cast<void>(ensure_navigation(reshaped, reopened.assets));
+    EXPECT_NE(reshaped.navigation->bake->source_key, key);
+    ASSERT_TRUE(current_navigation(reshaped, reopened.assets));
 }
 TEST(RendererOutdoorHardware, FoliageAndStreamedRegions) {
     test::TestDirectory evidence;

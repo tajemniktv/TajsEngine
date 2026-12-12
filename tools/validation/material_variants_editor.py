@@ -102,7 +102,7 @@ def main():
         ("wait-for", "details.material_variant", "label", "Material variant: Default"),
         activate("command.110"),
         ("wait-for", "details.material_variant", "label", label),
-        activate("command.101"),
+        "key\tS\tctrl",
         ("wait", 150),
         ("snapshot", "saved_variant"),
     ])
@@ -116,7 +116,7 @@ def main():
         ("wait-for", "details.material_variant", "label", "Material variant: Default"),
         activate("command.109"),
         ("wait-for", "details.material_variant", "label", label),
-        activate("command.101"),
+        "key\tS\tctrl",
         ("snapshot", "reopened_variant_and_default_reset"),
     ])
     if any(digest(path) != expected for path, expected in unchanged.items()) or digest(args.source) != source_hash:

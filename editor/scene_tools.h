@@ -3,6 +3,7 @@
 #include "engine/scene/render_world.h"
 
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_set>
 
@@ -30,6 +31,12 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
                             float height, std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,
                             scene::EvaluatedStaticMeshSection const* edit_surface = nullptr, bool select_foliage = true);
+DirectX::XMFLOAT3 placement_target(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
+                                   DirectX::XMFLOAT2 viewport, float distance, bool& surface);
+DirectX::XMFLOAT3 placement_translation(scene::Bounds const& bounds, DirectX::XMFLOAT3 target, bool surface);
+scene::EntityId pick_terrain(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
+                             DirectX::XMFLOAT2 viewport, std::unordered_set<scene::EntityId> const& targets,
+                             std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, DirectX::XMFLOAT3& position);
 scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,
                             scene::EntityTransforms const& transforms, std::size_t entity);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,

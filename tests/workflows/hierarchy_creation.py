@@ -21,7 +21,7 @@ def assert_value(widget, value):
 
 
 def menu_command(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def execute(phase, steps):

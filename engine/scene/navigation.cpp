@@ -175,11 +175,17 @@ void add_block(Column& column, HeightRange block) {
     column.blocks.push_back(block);
 }
 
+void check_cancelled(std::stop_token const& stop) {
+    if (stop.stop_requested()) {
+        throw std::runtime_error("Navigation build canceled.");
+    }
+}
+
 class CollisionRaster {
 public:
-    explicit CollisionRaster(Grid grid)
+    CollisionRaster(Grid grid, std::stop_token stop)
         : grid_(grid), slope_cos_(std::cos(XMConvertToRadians(grid.settings.slope_degrees))),
-          columns_(static_cast<std::size_t>(grid.columns) * grid.rows) {}
+          columns_(static_cast<std::size_t>(grid.columns) * grid.rows), stop_(std::move(stop)) {}
 
     void mesh(assets::MeshAsset const& mesh, FXMMATRIX matrix) {
         if (mesh.topology != assets::MeshTopology::Triangles || mesh.indices.empty()) {
@@ -187,6 +193,9 @@ public:
         }
         bool const reverse = XMVectorGetX(XMMatrixDeterminant(matrix)) < 0.F;
         for (std::size_t i = 0; i < mesh.indices.size(); i += 3U) {
+            if (i % 768U == 0) {
+                check_cancelled(stop_);
+            }
             triangle(world_point(mesh.vertices[mesh.indices[i]].position, matrix),
                      world_point(mesh.vertices[mesh.indices[i + 1U]].position, matrix),
                      world_point(mesh.vertices[mesh.indices[i + 2U]].position, matrix), reverse);
@@ -269,6 +278,7 @@ private:
     double              slope_cos_;
     std::vector<Column> columns_;
     std::size_t         work_ = 0;
+    std::stop_token     stop_;
 };
 
 void raster_entity(CollisionRaster& raster, EntityWorld const& graph, EntityId id, assets::AssetDatabase const& database,
@@ -319,14 +329,17 @@ template <typename Add> void append_floors(Column& column, NavigationSettings co
 }
 } // namespace
 
-NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings) {
+NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatabase const& database, NavigationSettings const& settings,
+                                  std::stop_token stop) {
+    check_cancelled(stop);
     auto const grid = make_grid(settings);
     auto       resolved = resolve_compositions(level, database);
     evaluate_terrain_anchors(resolved.graph, database);
     auto const&     graph = resolved.graph;
     auto const      transforms = validate_graph(graph);
-    CollisionRaster raster(grid);
+    CollisionRaster raster(grid, stop);
     for (auto const id : graph.entities()) {
+        check_cancelled(stop);
         raster_entity(raster, graph, id, database, transforms);
     }
 
@@ -336,6 +349,7 @@ NavigationSurface bake_navigation(LevelDocument const& level, assets::AssetDatab
     result.rows_ = grid.rows;
     result.column_starts_.reserve(raster.columns().size() + 1U);
     for (std::size_t i = 0; i < raster.columns().size(); ++i) {
+        check_cancelled(stop);
         result.column_starts_.push_back(static_cast<std::uint32_t>(result.samples_.size()));
         auto const point = grid.center(static_cast<unsigned>(i) % grid.columns, static_cast<unsigned>(i) / grid.columns);
         append_floors(raster.columns()[i], settings, [&](float floor) {
@@ -415,9 +429,12 @@ std::uint64_t navigation_source_key(LevelDocument const& level, assets::AssetDat
 }
 } // namespace
 
-NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database) {
-    if (!level.navigation)
-        throw std::invalid_argument("The Level has no authored navigation settings.");
+void validate_navigation_settings(NavigationSettings const& settings) { static_cast<void>(make_grid(settings)); }
+
+std::optional<NavigationSurface> current_navigation(LevelDocument const& level, assets::AssetDatabase const& database) {
+    if (!level.navigation || !level.navigation->bake) {
+        return std::nullopt;
+    }
     auto const        grid = make_grid(*level.navigation);
     auto const        key = navigation_source_key(level, database);
     auto const&       cached = level.navigation->bake;
@@ -437,13 +454,38 @@ NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase 
         }
         return surface;
     }
-    auto           surface = bake_navigation(level, database, *level.navigation);
+    return std::nullopt;
+}
+
+NavigationSurface ensure_navigation(LevelDocument& level, assets::AssetDatabase const& database, std::stop_token stop) {
+    check_cancelled(stop);
+    if (!level.navigation) {
+        throw std::invalid_argument("The Level has no authored navigation settings.");
+    }
+    if (auto current = current_navigation(level, database)) {
+        return std::move(*current);
+    }
+    auto const     key = navigation_source_key(level, database);
+    auto           surface = bake_navigation(level, database, *level.navigation, stop);
     NavigationBake bake{.source_key = key, .column_starts = surface.column_starts_};
     bake.heights.reserve(surface.samples_.size());
     for (auto const& sample : surface.samples_)
         bake.heights.push_back(sample.height);
     level.navigation->bake = std::move(bake);
     return surface;
+}
+
+std::vector<XMFLOAT3> NavigationSurface::sample_positions(std::size_t limit) const {
+    auto const            count = std::min(limit, samples_.size());
+    std::vector<XMFLOAT3> positions;
+    positions.reserve(count);
+    Grid const grid{settings_, columns_, rows_};
+    for (std::size_t i = 0; i < count; ++i) {
+        auto const& sample = samples_[i * static_cast<std::uint64_t>(samples_.size()) / count];
+        auto const  point = grid.center(sample.column % columns_, sample.column / columns_);
+        positions.push_back({point.x, sample.height, point.y});
+    }
+    return positions;
 }
 
 std::vector<XMFLOAT3> NavigationSurface::path(XMFLOAT3 start, XMFLOAT3 goal) const {

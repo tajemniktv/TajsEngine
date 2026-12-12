@@ -156,6 +156,36 @@ void Window::set_move_completed(MoveCompleted callback) { move_completed_ = std:
 
 void Window::set_move_preview(MovePreview callback) { move_preview_ = std::move(callback); }
 
+void Window::set_bounds_completed(std::function<void()> callback) { bounds_completed_ = std::move(callback); }
+
+std::optional<core::Rect> Window::bounds() const {
+    RECT rectangle{};
+    if (IsIconic(window_) || IsZoomed(window_) || !GetWindowRect(window_, &rectangle)) {
+        return std::nullopt;
+    }
+    return core::Rect{static_cast<float>(rectangle.left), static_cast<float>(rectangle.top),
+                      static_cast<float>(rectangle.right - rectangle.left), static_cast<float>(rectangle.bottom - rectangle.top)};
+}
+
+void Window::restore_bounds(core::Rect rectangle) const {
+    if (rectangle.empty()) {
+        return;
+    }
+    RECT const  requested{std::lround(rectangle.x), std::lround(rectangle.y), std::lround(rectangle.right()),
+                          std::lround(rectangle.bottom())};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromRect(&requested, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        return;
+    }
+    auto const& work = monitor.rcWork;
+    auto const  width = std::clamp(requested.right - requested.left, std::min(300L, work.right - work.left), work.right - work.left);
+    auto const  height = std::clamp(requested.bottom - requested.top, std::min(180L, work.bottom - work.top), work.bottom - work.top);
+    auto const  left = std::clamp(requested.left, work.left, work.right - width);
+    auto const  top = std::clamp(requested.top, work.top, work.bottom - height);
+    SetWindowPos(window_, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void Window::place_near(core::Point screen) const {
     POINT const cursor{std::lround(screen.x), std::lround(screen.y)};
     MONITORINFO monitor{};
@@ -580,6 +610,9 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
                 if (GetCursorPos(&screen) && GetWindowRect(window_, &final) && !EqualRect(&move_start_, &final)) {
                     move_completed_({static_cast<float>(screen.x), static_cast<float>(screen.y)});
                 }
+            }
+            if (bounds_completed_) {
+                bounds_completed_();
             }
             return 0;
         case WM_DROPFILES: {

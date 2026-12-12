@@ -39,9 +39,6 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
             return std::nullopt;
         });
     use_window_chrome();
-    if (role != WindowRole::Main) {
-        window.set_move_completed([this](core::Point screen) { workspace.finish_window_drag(screen); });
-    }
 }
 
 void EditorWindow::set_file_import_handler(std::function<void(core::Point, std::vector<std::filesystem::path>)> handler) {
@@ -274,23 +271,6 @@ EditorWindow& EditorWindows::adopt(std::unique_ptr<EditorWindow> window) {
     return *secondary_.back();
 }
 
-void EditorWindows::preview_window_drag(EditorWindow const& source, std::optional<core::Point> screen) {
-    if (!screen) {
-        drag_preview_.hide();
-        dock_preview_.hide();
-        return;
-    }
-    auto const bounds = main_.workspace.window_dock_preview(*screen, source.panel);
-    if (bounds) {
-        dock_preview_.target(main_.window.handle(), *bounds);
-    } else {
-        dock_preview_.hide();
-    }
-    auto const action = bounds ? (source.panel ? L"Dock panel" : L"Dock in Documents") : L"Keep floating";
-    drag_preview_.follow(main_.window.handle(), *screen, source.workspace.drag_title(), action,
-                         bounds ? platform::DragPreviewKind::Dock : platform::DragPreviewKind::Float);
-}
-
 bool EditorWindows::preview_tab_drag(EditorWindow const& source, std::optional<core::Point> screen, std::wstring_view title,
                                      std::wstring_view action, bool floating) {
     if (!screen || GetCapture() != source.window.handle()) {
@@ -299,8 +279,8 @@ bool EditorWindows::preview_tab_drag(EditorWindow const& source, std::optional<c
         return false;
     }
     auto kind = floating ? platform::DragPreviewKind::Float : platform::DragPreviewKind::Dock;
-    if (source.role == WindowRole::Document) {
-        auto const bounds = document_dock_target(*screen) ? main_.workspace.window_dock_preview(*screen, std::nullopt) : std::nullopt;
+    if (source.role != WindowRole::Main) {
+        auto const bounds = window_at(*screen) == &main_ ? main_.workspace.window_dock_preview(*screen, source.panel) : std::nullopt;
         if (bounds) {
             dock_preview_.target(main_.window.handle(), *bounds);
         } else {
@@ -325,6 +305,10 @@ EditorWindow* EditorWindows::window_at(core::Point screen) {
 
 bool EditorWindows::document_dock_target(core::Point screen) {
     return window_at(screen) == &main_ && main_.workspace.document_drop_target(screen);
+}
+
+bool EditorWindows::panel_dock_target(DockPanel panel, core::Point screen) {
+    return window_at(screen) == &main_ && main_.workspace.window_dock_preview(screen, panel).has_value();
 }
 
 void EditorWindows::clear_asset_drag() {

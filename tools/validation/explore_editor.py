@@ -243,7 +243,7 @@ class Exploration:
                     return None  # The import worker is busy or has reported an error.
             if open_command := getter("command.108.menu"):
                 return self.use(obs, open_command, "File menu offers Open")
-            if file_menu := getter("command.100"):
+            if file_menu := getter("status.save"):
                 return self.use(obs, file_menu, "No model has been imported and the file picker is closed")
             return None
         if (saved := self.saved_entity(record)) and saved["name"] == EDITED:
@@ -256,7 +256,7 @@ class Exploration:
                     return self.use(obs, save, "Edited instance is visible and the File menu offers Save All")
                 if self.driver == "native":
                     return Action("save_key", "Edited instance is visible and has not been published", host)
-                if file_menu := getter("command.100"):
+                if file_menu := getter("status.save"):
                     return self.use(obs, file_menu, "Edited instance needs publishing")
             return None
         if place := getter("asset.place"):

@@ -5,14 +5,16 @@
 #include <windows.h>
 
 #include <array>
+#include <bitset>
+#include <optional>
 
 namespace tajs::editor {
 struct DockColumn {
     RECT                     tabs{};
     RECT                     splitter{};
-    std::array<DockPanel, 3> panels{};
+    std::array<DockPanel, 5> panels{};
     unsigned                 count = 0;
-    DockPanel                active = DockPanel::Outliner;
+    std::optional<DockPanel> active;
 };
 
 struct WorkspaceLayout {
@@ -39,12 +41,16 @@ struct WorkspaceLayout {
     RECT       assets{};
     RECT       output_log{};
     RECT       diagnostics{};
-    RECT       drawer_tabs{};
     DockColumn left_dock{};
     DockColumn right_dock{};
-    RECT       drawer_splitter{};
+    DockColumn bottom_dock{};
 };
 
-WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, bool diagnostics = false);
+WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, std::bitset<5> floating = {},
+                                 int top = WorkspaceLayout::dock_top);
+DockSide dock_panel_side(WorkspacePreferences const& preferences, DockPanel panel);
+void set_panel_visible(WorkspacePreferences& preferences, DockPanel panel, bool visible);
+void select_dock_panel(WorkspacePreferences& preferences, DockPanel panel, std::optional<DockSide> side = {});
+RECT const& dock_panel_region(WorkspaceLayout const& layout, DockPanel panel);
 void move_dock_tab_before(WorkspacePreferences& preferences, DockPanel panel, DockPanel before);
 } // namespace tajs::editor

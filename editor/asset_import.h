@@ -10,6 +10,7 @@ namespace tajs::editor {
 struct ImportPlacement {
     assets::AssetId   level;
     DirectX::XMFLOAT3 position;
+    bool              surface = false;
 };
 
 struct ImportRequest {

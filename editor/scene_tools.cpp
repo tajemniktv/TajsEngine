@@ -351,9 +351,11 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
     return result;
 }
 
-scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                            float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
-                            scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {
+namespace {
+scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
+                              float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
+                              std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, bool select_foliage,
+                              std::unordered_set<scene::EntityId> const* targets, bool markers = true) {
     if (primitive) {
         primitive->reset();
     }
@@ -374,11 +376,12 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
             }
         }
     };
-    if (edit_surface) {
-        consider(edit_surface->id, section_hit(ray, *edit_surface, coverage), std::nullopt);
+    for (auto const& edit_surface : edit_surfaces) {
+        consider(edit_surface.id, section_hit(ray, edit_surface, coverage), std::nullopt);
     }
     for (auto const& section : world.sections) {
-        if ((edit_surface && section.id == edit_surface->id) || (!select_foliage && section.foliage_owner)) {
+        if ((!select_foliage && section.foliage_owner) ||
+            std::ranges::contains(edit_surfaces, section.id, &scene::EvaluatedStaticMeshSection::id)) {
             continue;
         }
         consider(section.foliage_owner ? section.foliage_owner : section.id,
@@ -388,7 +391,7 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
                  section.foliage_owner ? std::nullopt : std::optional{section.primitive});
     }
     for (auto const& light : world.lights) {
-        if (light.entity == 0U) {
+        if (!markers || targets || light.entity == 0U) {
             continue;
         }
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};
@@ -397,10 +400,48 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
             consider(light.entity, std::max(distance, 0.0F), std::nullopt);
         }
     }
+    if (targets && !targets->contains(selected)) {
+        return 0;
+    }
     if (selected && position) {
         XMStoreFloat3(position, XMLoadFloat3(&ray.origin) + nearest * XMLoadFloat3(&ray.direction));
     }
     return selected;
+}
+} // namespace
+
+scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
+                            float height, std::optional<unsigned>* primitive, XMFLOAT3* position,
+                            scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {
+    return pick_surfaces(world, camera, x, y, width, height, primitive, position, {edit_surface, edit_surface ? 1U : 0U}, select_foliage,
+                         nullptr);
+}
+
+scene::EntityId pick_terrain(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
+                             std::unordered_set<scene::EntityId> const&         targets,
+                             std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, XMFLOAT3& position) {
+    return pick_surfaces(world, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &position, edit_surfaces, false, &targets);
+}
+
+XMFLOAT3 placement_target(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
+                          float distance, bool& surface) {
+    XMFLOAT3 result{};
+    surface = pick_surfaces(world, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &result, {}, true, nullptr, false) != 0;
+    if (!surface) {
+        XMFLOAT3 normal{};
+        XMStoreFloat3(&normal, camera.forward());
+        XMStoreFloat3(&result, XMLoadFloat3(&camera.position) + distance * camera.forward());
+        result = viewport_plane_point(camera, pixel, viewport, result, normal).value_or(result);
+    }
+    return result;
+}
+
+XMFLOAT3 placement_translation(scene::Bounds const& bounds, XMFLOAT3 target, bool surface) {
+    auto const center = .5F * (XMLoadFloat3(&bounds.min) + XMLoadFloat3(&bounds.max));
+    auto const anchor = surface ? XMVectorSetY(center, bounds.min.y) : center;
+    XMFLOAT3   result{};
+    XMStoreFloat3(&result, XMLoadFloat3(&target) - anchor);
+    return result;
 }
 
 scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,

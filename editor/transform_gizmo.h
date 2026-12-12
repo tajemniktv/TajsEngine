@@ -65,4 +65,6 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, DirectX::XM
 void draw_terrain_brush(assets::TerrainSource const& source, DirectX::XMFLOAT4X4 const& transform, DirectX::XMFLOAT2 center, float radius,
                         bool stroking, bool cutout_tool, scene::Camera const& camera, DirectX::XMFLOAT2 viewport,
                         std::vector<renderer::OverlayTriangle>& triangles);
+void draw_navigation(scene::NavigationSettings const& settings, std::span<DirectX::XMFLOAT3 const> samples, scene::Camera const& camera,
+                     DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
 } // namespace tajs::editor

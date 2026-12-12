@@ -41,7 +41,7 @@ def script_text():
     add("snapshot", "resized_window")
     add("perform", "title.maximize", "activate")
     move(4, -1)
-    add("perform", "command.100", "activate")
+    add("perform", "status.save", "activate")
     add("perform", "command.646.menu", "activate")
     add("wait-for", "project.settings.search", "role", "text-field")
     add("perform", "project.settings.search", "set-value", "frame_generation")

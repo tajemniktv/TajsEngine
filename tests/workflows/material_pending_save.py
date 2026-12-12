@@ -71,11 +71,14 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
              "assert-missing\tdetails.show_asset",
              f"assert-missing\t{FIELD}",
              perform(tile)]
-    save = ["edit-activate", FIELD, expected, "command.101"]
+    save = ["edit-activate", FIELD, expected, "status.save"]
     if variant == "detached":
         steps.append("drag\tdocument.tab.2\tworkspace.status")
         save.append(material["id"])
-    steps += ["\t".join(save), "assert\tstatus.save\tlabel\tSaved", "snapshot\tAfter first Save"]
+    steps.append("\t".join(save))
+    if variant == "detached":
+        steps.append(f"host\t{material['id']}")
+    steps.extend([perform("command.101.menu"), "assert\tstatus.save\tlabel\tSaved", "snapshot\tAfter first Save"])
     execute(case, project, "first-save", steps)
     after = read(material_path)
     assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
@@ -92,32 +95,30 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     initial_saved_bytes = material_path.read_bytes()
     execute(case, project, "dirty-close", [
         *open_material,
-        perform(FIELD, "set-value", "0.62"),
-        perform("document.close.2"),
-        "assert\tmodal.title\tlabel\tUnsaved changes",
-        perform("modal.cancel"),
-        f"assert\t{FIELD}\tvalue\t0.62",
-        perform("document.close.2"),
-        perform("modal.discard"),
+        *(["drag\tdocument.tab.2\tworkspace.status",
+           "\t".join(["edit-activate", FIELD, "0.62", "title.close", material["id"]]),
+           "wait\t200"] if variant == "detached" else [f"edit-activate\t{FIELD}\t0.62\tdocument.close.2"]),
+        "assert-missing\tmodal.title",
         "assert-missing\tdocument.tab.2",
         perform(tile),
-        f"assert\t{FIELD}\tvalue\t{expected}",
+        f"assert\t{FIELD}\tvalue\t0.62",
+        f"assert\tdocument.tab.3\tlabel\t{material['name']} *",
     ])
-    assert material_path.read_bytes() == initial_saved_bytes, "Discard published a Material edit"
-    execute(case, project, "save-through-close", [
+    assert material_path.read_bytes() == initial_saved_bytes, "Closing a Material view wrote to disk"
+    execute(case, project, "save-after-close", [
         *open_material,
-        perform(FIELD, "set-value", "0.68"),
-        perform("document.close.2"),
-        perform("modal.save"),
+        f"edit-activate\t{FIELD}\t0.68\tdocument.close.2",
+        "assert-missing\tmodal.title",
         "assert-missing\tdocument.tab.2",
         perform("document.close.1"),
         "assert\tworkspace.no_document\tlabel\tProject overview",
+        perform("status.save"), perform("command.101.menu"),
     ])
     closed = read(material_path)
     assert closed["id"] == after["id"] and closed["revision"] == after["revision"] + 1, closed
     assert math.isclose(closed["payload"]["parameters"]["roughness"], 0.68, abs_tol=1e-6), closed
     assert level_path.read_bytes() == saved_level_bytes and sibling_path.read_bytes() == sibling_bytes, "Close touched another document"
-    print(f"PASS {variant}: Cancel keeps the Material draft, Discard doesn't publish, Save closes it.", flush=True)
+    print(f"PASS {variant}: Closing keeps the Material draft and Save All publishes the closed document.", flush=True)
 
 case = run / "cross-window"
 project, level_path, material_path, _ = fixture(case)
@@ -136,39 +137,39 @@ execute(case, project, "undo-and-save", [
     *browse,
     perform(tile),
     "assert\tstatus.save\tlabel\tUnsaved (1)",
-    perform("command.100"),
+    perform("status.save"),
     "assert\tcommand.101.menu\tenabled\ttrue",
     "assert\tcommand.102.menu\tenabled\tfalse",
     "assert\tcommand.600.menu\tenabled\tfalse",
     "key\tEscape",
     "drag\tdocument.tab.2\tworkspace.status",
     "assert-missing\tdocument.tab.2",
-    perform("command.100"),
+    perform("status.save"),
     "assert\tcommand.102.menu\tenabled\ttrue",
     "assert\tcommand.600.menu\tenabled\ttrue",
     edit_other_host("0.51", "command.109.menu"),
     f"assert\tdetails.field.0\tvalue\t{name}",
-    perform("command.100"),
+    perform("status.save"),
     perform("command.101.menu"),
 ])
 assert material_path.read_bytes() == material_bytes, "Undo did not consume the pending Material edit before Save All"
 assert read(level_path)["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
 saved_level = level_path.read_bytes()
-execute(case, project, "cancel-close", [
+execute(case, project, "cancel-exit", [
     *browse,
     perform(tile),
     "drag\tdocument.tab.2\tworkspace.status",
     edit_other_host("0.52", "title.close"),
     "wait-for\tmodal.title\tlabel\tUnsaved changes",
     perform("modal.cancel"),
-    "snapshot\tClose cancelled",
+    "snapshot\tApplication exit cancelled",
 ])
-assert material_path.read_bytes() == material_bytes, "Cancel Close published the Material draft"
+assert material_path.read_bytes() == material_bytes, "Cancelling exit published the Material draft"
 execute(case, project, "save-all", [
     *browse,
     perform(tile),
     "drag\tdocument.tab.2\tworkspace.status",
-    perform("command.100"),
+    perform("status.save"),
     edit_other_host("0.57", "command.101.menu"),
 ])
 after = read(material_path)
@@ -176,7 +177,7 @@ assert after["id"] == material["id"] and after["revision"] == material["revision
 assert math.isclose(after["payload"]["parameters"]["roughness"], 0.57, abs_tol=1e-6), after
 assert level_path.read_bytes() == saved_level, "Save All unexpectedly republished the unchanged Level"
 print("PASS cross-window: command availability follows the active document, Undo consumes the detached pending edit first,"
-      " Close detects detached pending text, and Save All publishes it in the same cycle.", flush=True)
+      " application exit protects detached pending text, and Save All publishes it in the same cycle.", flush=True)
 
 execute(case, project, "render-residency", [
     "assert-state\tresident_render_views\teq\t1",

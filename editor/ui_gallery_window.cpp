@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
@@ -46,8 +47,9 @@ public:
         : NativeUiHost(device, owner, owner ? std::optional{SIZE{420, 235 + static_cast<LONG>(window_caption_height)}} : std::nullopt),
           gallery(editor_theme, clipboard(window), owner == nullptr) {
         window.title(title);
-        gallery.set_caption(window_caption_height,
-                            [this, title](ui::Widget& root) { add_window_caption(root, window, root.placement.width, title); });
+        gallery.set_caption(window_caption_height, [this, name = owner ? std::wstring{} : title](ui::Widget& root) {
+            add_window_caption(root, window, root.placement.width, name);
+        });
         bind_ui(
             [this]() -> ui::Tree& {
                 auto const view = client();
@@ -180,6 +182,10 @@ private:
     }
 
     [[nodiscard]] std::optional<ui::Rect> redock_bounds(ui::Point screen) {
+        POINT const point{std::lround(screen.x), std::lround(screen.y)};
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != main_.window.handle()) {
+            return std::nullopt;
+        }
         auto const  local = main_.window.client_point(screen);
         auto const* tab = main_.gallery.find(ui::gallery_dock_target);
         auto const* clip = main_.gallery.find("gallery.scroll");
@@ -209,20 +215,21 @@ private:
         if (std::exchange(pending_detach_, false) && !floating_) {
             floating_ = std::make_unique<GalleryWindow>(
                 device_, L"Sample panel — TajsUI Gallery", [this] { pending_redock_ = true; }, main_.window.handle());
-            ui::register_detached_gallery_panel(floating_->gallery, panel_, [this] { pending_redock_ = true; });
-            floating_->window.set_move_completed([this](ui::Point screen) {
-                if (redock_bounds(screen)) {
-                    pending_redock_ = true;
-                }
-            });
-            floating_->window.set_move_preview([this](std::optional<ui::Point> screen) {
-                auto const bounds = screen ? redock_bounds(*screen) : std::nullopt;
-                if (bounds) {
-                    preview_.target(main_.window.handle(), *bounds, L"Redock sample panel");
-                } else {
-                    preview_.hide();
-                }
-            });
+            ui::register_detached_gallery_panel(
+                floating_->gallery, panel_, [this] { pending_redock_ = true; },
+                [this](ui::Point point) {
+                    auto const screen = floating_->window.screen_point(point);
+                    return screen && redock_bounds(*screen);
+                },
+                [this](std::optional<ui::Point> point) {
+                    auto const screen = point ? floating_->window.screen_point(*point) : std::nullopt;
+                    if (auto const bounds = screen ? redock_bounds(*screen) : std::nullopt) {
+                        preview_.target(main_.window.handle(), *bounds, L"Dock sample panel");
+                    } else {
+                        preview_.hide();
+                    }
+                });
+            floating_->gallery.focus_next("dock.tab");
             if (auto const at = std::exchange(detach_at_, std::nullopt)) {
                 floating_->window.place_near(*at);
             } else if (auto const anchor = main_.window.screen_point({310.F, 370.F})) {

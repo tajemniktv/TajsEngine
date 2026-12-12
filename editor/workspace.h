@@ -122,7 +122,7 @@ public:
     void set_transform_options(bool local, bool snap);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
-    void set_status(std::wstring value);
+    void set_status(std::wstring value, assets::AssetId imported = {});
     void set_capture_pending(bool pending);
     void set_pipeline_status(std::wstring detail, bool failed);
     void set_unsaved_actions(std::size_t count);
@@ -133,14 +133,13 @@ public:
     void refresh_diagnostics();
     void bind_panel(DockPanel panel);
     void set_floating_panels(std::bitset<5> panels);
-    void finish_window_drag(core::Point screen);
     [[nodiscard]] std::optional<core::Rect> window_dock_preview(core::Point screen, std::optional<DockPanel> panel);
     void set_tab_drag_preview(std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> preview,
-                              std::function<bool(core::Point)>                                                            document_target);
-    [[nodiscard]] std::wstring drag_title() const;
+                              std::function<bool(core::Point)> document_target, std::function<bool(DockPanel, core::Point)> panel_target);
     void close_panel();
     void hide_panel(DockPanel panel);
     [[nodiscard]] bool dock_panel(DockPanel panel, core::Point screen);
+    void dock_panel(DockPanel panel, DockSide side);
     [[nodiscard]] bool document_drop_target(core::Point screen) const;
     void transfer_panel_state(DockPanel panel, Workspace const& source);
     [[nodiscard]] bool diagnostics_visible() const;
@@ -179,7 +178,9 @@ public:
     void show_import(ImportRequest request, std::function<void(ImportRequest const&)> validate,
                      std::function<void(std::optional<ImportRequest>)> respond);
     struct PreferencesView;
-    static std::shared_ptr<PreferencesView> create_preferences_view(EditorPreferences value, std::function<void(EditorPreferences)> apply);
+    static std::shared_ptr<PreferencesView> create_preferences_view(EditorPreferences value, std::function<void()> apply);
+    static bool preferences_dirty(PreferencesView const& view);
+    static bool apply_preferences_draft(PreferencesView& view, std::function<void(EditorPreferences const&)> publish);
     void bind_preferences(std::shared_ptr<PreferencesView> view);
     void refresh_settings();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
@@ -192,6 +193,7 @@ public:
     void set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input);
     void set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick);
     void set_terrain_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
+    void set_navigation(scene::NavigationSettings const* settings, std::wstring status, bool preview, bool busy);
     ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();

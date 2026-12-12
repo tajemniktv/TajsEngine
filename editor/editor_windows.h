@@ -84,10 +84,10 @@ public:
     [[nodiscard]] std::unique_ptr<EditorWindow> create(WindowRole role);
     EditorWindow& adopt(std::unique_ptr<EditorWindow> window);
     void route_asset_drag(EditorWindow& source, ContentEntry const& entry, ui::Point point, AssetDragPhase phase);
-    void preview_window_drag(EditorWindow const& source, std::optional<core::Point> screen);
     bool preview_tab_drag(EditorWindow const& source, std::optional<core::Point> screen, std::wstring_view title, std::wstring_view action,
                           bool floating);
     [[nodiscard]] bool document_dock_target(core::Point screen);
+    [[nodiscard]] bool panel_dock_target(DockPanel panel, core::Point screen);
     void retire(EditorWindow& window);
     void collect();
 

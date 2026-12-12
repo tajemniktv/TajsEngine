@@ -76,9 +76,11 @@ Use that key to locate a draft across tabs, renames and window changes.
 | Native window | Host surface, input routing and presentation |
 
 Two views of one Level share edits and undo. Each can frame a different object.
-Docking moves the view to another host and preserves its state. Closing a second
-view must leave the shared draft available to the first. The editor owns any
-save prompt and keeps the draft accessible if saving fails.
+Docking moves the view to another host and preserves its state. Closing the
+last tab releases the view while the session retains its draft. Save All
+includes closed documents. Project replacement and exit protect unsaved work.
+The editor holds unapplied preferences and cache changes across tab closure
+and project switches. Only Apply publishes those changes.
 
 [TajsUI](../engine/ui/) supplies widgets, layout, interaction and drawing.
 The workspace gives controls their editor meaning. A reusable control should
@@ -149,7 +151,9 @@ hierarchy and fine collision geometry from those samples. Save Terrain as Asset
 copies one placement's surface into a reusable Terrain asset. Placing that asset
 keeps a shared reference. Starting a new region grid from a shared placement
 makes that placement local so stitched edges and halos cannot change other
-placements. Existing generated terrain assets and their placements
+placements. A viewport brush stroke also makes changed shared placements local.
+The Details editor can change a reusable Terrain asset for every placement
+that references it. Existing generated terrain assets and their placements
 retain their IDs and continue to load with their original data.
 
 A terrain placement identifies a cell even when its grid coordinates change.
@@ -180,6 +184,12 @@ the calling thread. Elapsed time feeds a fixed-step accumulator.
 The host steps it once per fixed tick. Physics does not write motion back into
 the authored Level. Rebuild the snapshot when its source geometry changes.
 
+Navigation settings author a world-space bake volume and explicit exclusion
+volumes. The editor previews walkable samples from an immutable Scene snapshot.
+An explicit Bake stores its samples in the Scene, with a source key for checking
+whether the current settings and collision inputs match. Collision Walk uses a
+transient physics character controller independently of the navigation bake.
+
 ## From a Level to an image
 
 ### Evaluation and planning
@@ -193,6 +203,37 @@ The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested outp
 settings and available capabilities into effective providers and their inputs.
 Check the effective plan when an image differs between adapters. A fallback
 and an unavailable output need distinct diagnostics.
+
+Composable lighting separates direct light visibility from indirect diffuse
+and material reflections. Shadows Off leaves analytic lights unoccluded.
+Diffuse Indirect Off removes reflected diffuse from the environment and probes
+while retaining direct light and transmission. The optional reflection
+supplement traces scene geometry in screen space, using software rays, or using
+screen space with ray fallback. The material's direct specular and environment
+specular remain active in all three modes. A miss leaves the base estimate in
+place. If pure software reflection rays are unavailable, the lighting view
+keeps its base estimate and the standalone reflection view reports the missing
+provider.
+
+Path Lighting and Path Reference integrate transport using the authored
+materials, media and per-light shadow flags. The composable controls apply
+only to composable lighting. Path Lighting can use a raster first hit, and
+Path Reference requests independent camera rays. The frame plan records the
+effective primary and transport providers for each view.
+
+A finite target counts accumulated samples per pixel. The sampling rate
+controls how many samples each pixel receives per rendered frame. Fractional
+rates begin with a preview and skip transport until the next sample is due.
+Raster-assisted paths share one jittered first hit per batch, so raising the
+batch size can reduce silhouette coverage at the same accumulated sample count.
+Independent software camera rays sample each path separately.
+
+FSR upscaling and frame generation inputs are independent. Both require
+perspective composable lighting. Native-resolution presentation can supply
+generation inputs without an upscaler. Path accumulation, raw reference and
+diagnostic outputs bypass both. Integrating a temporal upscaler with paths
+would require matching jitter, motion, depth, exposure and reactive coverage
+to the current sample and resetting history when that mapping changes.
 
 ### View and device lifetime
 

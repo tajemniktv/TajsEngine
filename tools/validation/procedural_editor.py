@@ -22,7 +22,7 @@ def perform(widget, action="activate", value=None):
 
 
 def menu(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def pointer(action, u=.5, v=.5, widget="asset_inspector.terrain.map"):
@@ -128,7 +128,7 @@ def main():
         label("asset_inspector.terrain.chunks", "12"),
         perform("asset_inspector.terrain.brush.radius", "set-value", "3"),
         perform("asset_inspector.terrain.brush.strength", "set-value", "0.2"),
-        perform("command.101"), label(terrain_tab, terrain["name"]),
+        "key\tS\tctrl", label(terrain_tab, terrain["name"]),
         # The editor's inspector uses its explicit scrollbar rather than the
         # generic Tree ScrollView layout, so keyboard focus alone does not scroll.
         perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
@@ -141,12 +141,12 @@ def main():
         perform("command.109"), label(terrain_tab, terrain["name"]),
         "snapshot\tOne undo restores clean terrain",
         perform("command.110"), label(terrain_tab, terrain["name"] + " *"),
-        perform("command.101"), label(terrain_tab, terrain["name"]),
+        "key\tS\tctrl", label(terrain_tab, terrain["name"]),
         perform("asset_inspector.scroll", "set-value", 600), perform("asset_inspector.terrain.map", "focus"),
         pointer("down", .5, .5), pointer("move", .55, .55), "key\tEscape\t\thandled",
         label(terrain_tab, terrain["name"]),
         pointer("down", .5, .5), pointer("move", .45, .55), pointer("cancel"),
-        label(terrain_tab, terrain["name"]), perform("command.101"),
+        label(terrain_tab, terrain["name"]), "key\tS\tctrl",
         "snapshot\tEscape and pointer cancel preserve saved terrain",
         *open_asset(sky),
         value("asset_inspector.procedural.ozone_density", "1"), value("asset_inspector.sky.multiple_scattering", "On"),
@@ -157,7 +157,7 @@ def main():
         perform("command.109"), value("asset_inspector.sky.multiple_scattering", "On"),
         value("asset_inspector.procedural.ozone_density", "2.25"),
         perform("command.110"), value("asset_inspector.sky.multiple_scattering", "Off"),
-        perform("command.101"), "snapshot\tSky recipe edited and saved",
+        "key\tS\tctrl", "snapshot\tSky recipe edited and saved",
     ])
     terrain_saved = read(terrain_path)
     source = terrain_saved["payload"]["terrain"]
@@ -212,7 +212,7 @@ def main():
         label(terrain_tab, terrain_saved["name"] + " *"),
         perform("command.109"), label(terrain_tab, terrain_saved["name"]),
         perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"),
-        perform("command.101"), label(terrain_tab, terrain_saved["name"]),
+        "key\tS\tctrl", label(terrain_tab, terrain_saved["name"]),
         pointer("down", .45, .5, viewport), pointer("move", .47, .5, viewport),
         "wait-state\tterrain_preview\teq\t1", "key\tEscape\t\thandled",
         "wait-state\tterrain_preview\teq\t0", label(terrain_tab, terrain_saved["name"]),
@@ -242,9 +242,9 @@ def main():
         pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"),
         perform("command.109"), label(terrain_tab, terrain_saved["name"]),
-        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), "key\tS\tctrl",
         *open_asset(read(terrain_path)), perform("asset_inspector.terrain.bake"),
-        perform("modal.asset_value", "set-value", "Cave terrain mesh"), perform("modal.apply"), perform("command.101"),
+        perform("modal.asset_value", "set-value", "Cave terrain mesh"), perform("modal.apply"), "key\tS\tctrl",
     ])
     cutout_source = read(terrain_path)["payload"]["terrain"]
     cutout_bulk = project.parent / "Bulk" / (cutout_source["cutout_cells_u8"]["sha256"] + ".bin")
@@ -261,7 +261,7 @@ def main():
         perform("viewport.terrain.mode.5"), value("viewport.terrain.mode.5", "On"),
         perform("viewport.terrain.radius", "set-value", "5"),
         pointer("down", .5, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport),
-        label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+        label(terrain_tab, terrain_saved["name"] + " *"), "key\tS\tctrl",
     ])
     assert read(terrain_path)["payload"]["terrain"] == viewport_source, "Fill must restore the surface without modifying heights"
     assert baked_path.read_bytes() == baked_bytes, "Later terrain editing must preserve the baked Static Mesh"
@@ -273,7 +273,7 @@ def main():
         pointer("move", .56, .5, viewport), "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"),
         perform("command.109"), label(terrain_tab, terrain_saved["name"]),
-        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), "key\tS\tctrl",
     ])
     sloped = read(terrain_path)["payload"]["terrain"]
     assert sloped["heights_f32le"] != viewport_source["heights_f32le"] and sloped["version"] == 2
@@ -287,14 +287,14 @@ def main():
     execute("paint-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True),
         perform("asset_inspector.terrain.paint_material.0"), perform(f"asset.choice.{paint_material['id']}"),
-        value("asset_inspector.terrain.paint_material.0", paint_material["name"]), perform("command.101"),
+        value("asset_inspector.terrain.paint_material.0", paint_material["name"]), "key\tS\tctrl",
         perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.7"), value("viewport.terrain.mode.7", "On"),
         perform("viewport.terrain.radius", "set-value", "3"), perform("viewport.terrain.paint_strength", "set-value", "0.5"),
         pointer("down", .43, .5, viewport), pointer("move", .56, .5, viewport),
         "wait-state\tterrain_preview\teq\t1", pointer("up", .58, .5, viewport),
         label(terrain_tab, terrain_saved["name"] + " *"), perform("command.109"), label(terrain_tab, terrain_saved["name"]),
-        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), perform("command.101"),
+        perform("command.110"), label(terrain_tab, terrain_saved["name"] + " *"), "key\tS\tctrl",
     ])
     painted = read(terrain_path)
     paint = painted["payload"]["paint"]
@@ -311,7 +311,7 @@ def main():
         perform(second_layer + ".slope"), label(second_layer + ".slope", "Slope blend · On"),
         perform("asset_inspector.terrain.paint_swap"), value(first_layer, second["name"]),
         perform("command.109"), value(first_layer, paint_material["name"]),
-        perform("command.110"), value(second_layer, paint_material["name"]), perform("command.101"),
+        perform("command.110"), value(second_layer, paint_material["name"]), "key\tS\tctrl",
     ])
     painted = read(terrain_path)
     assert painted["payload"]["paint_layers"] == [paint] and "slope" in painted["payload"]["paint"]
@@ -340,7 +340,7 @@ def main():
         "wait-state\tterrain_preview\teq\t1", label("document.tab.1", "Main"),
         pointer("up", .58, .5, viewport), label("document.tab.1", "Main *"),
         perform("command.109"), label("document.tab.1", "Main"),
-        perform("command.110"), label("document.tab.1", "Main *"), perform("command.101"), label("document.tab.1", "Main"),
+        perform("command.110"), label("document.tab.1", "Main *"), "key\tS\tctrl", label("document.tab.1", "Main"),
     ])
     foliage_bytes = level_path.read_bytes()
     foliage = read(level_path)["settings"]["foliage"]

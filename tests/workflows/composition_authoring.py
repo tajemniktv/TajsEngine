@@ -125,7 +125,7 @@ intensity = "details.field.7"
 source_entity_row = "outliner.entity.2"
 first_entity_row = f"outliner.entity.{first}"
 second_entity_row = f"outliner.entity.{second}"
-save_level = [perform("command.100"), perform("command.101.menu")]
+save_level = [perform("status.save"), perform("command.101.menu")]
 
 execute("source-and-hosting", [
     perform(first_entity_row),
@@ -168,7 +168,8 @@ execute("source-and-hosting", [
     perform(source_entity_row),
     "drag\tdocument.tab.2\tworkspace.status",
     "wait\t300",
-    "\t".join(["edit-activate", intensity, "240", "command.101", source_id]),
+    "\t".join(["edit-activate", intensity, "240", "status.save", source_id]),
+    f"host\t{source_id}", perform("command.101.menu"), "host\tmain",
     perform("document.tab.1"),
     perform(first_entity_row),
     assert_value(intensity, "75"),
@@ -204,7 +205,7 @@ execute("revert-and-detach", [
     perform(f"outliner.entity.{second}"),
     perform("details.composition.open_source"),
     perform(source_entity_row),
-    "\t".join(["edit-activate", intensity, "250", "command.101"]),
+    "\t".join(["edit-activate", intensity, "250", "status.save"]), perform("command.101.menu"),
     perform("document.tab.1"),
     perform(second_entity_row),
     assert_value(intensity, "250"),
@@ -306,10 +307,10 @@ execute("reopen-and-create-scenes", [
     assert_value(intensity, "80"),
     perform(second_entity_row),
     assert_value(intensity, "360"),
-    perform("command.100"),
+    perform("status.save"),
     perform("command.103.menu"),
     *save_level,
-    perform("command.100"),
+    perform("status.save"),
     perform("command.103.menu"),
     *save_level,
 ])

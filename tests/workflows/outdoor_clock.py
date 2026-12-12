@@ -77,7 +77,7 @@ def main():
     for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
                          ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
         cli("--set-render-setting", key, setting)
-    save = [perform("command.100"), perform("command.101.menu")]
+    save = [perform("status.save"), perform("command.101.menu")]
     execute("create-sky", [
         perform("command.126"), perform("content.asset_search", "set-value", "__create_clock_sky__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
@@ -88,7 +88,7 @@ def main():
     execute("assign-sky", [
         perform("command.126"), perform("content.asset_search", "set-value", "Clock Sky"), perform(sky_tile),
         perform("asset_inspector.procedural.width", "set-value", 64), perform("asset_inspector.procedural.height", "set-value", 32),
-        perform("command.101"), perform("document.tab.1"),
+        "key\tS\tctrl", perform("document.tab.1"),
         f"click\t{sky_tile}\tright", perform("asset.environment"), *save,
     ])
     environment = load_json(level)["settings"]["active_environment"]

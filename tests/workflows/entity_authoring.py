@@ -21,7 +21,7 @@ def assert_value(widget, value):
 
 
 def menu_command(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def execute(phase, steps):
@@ -89,7 +89,7 @@ snapshots = execute("duplicate-and-components", [
     assert_value("details.field.0", "Rig Copy"),
     f"assert\toutliner.entity.{duplicate}\tfocused\ttrue",
     "snapshot\tDuplicate revealed after virtualized rows",
-    perform("command.100"),
+    perform("status.save"),
     # A background row must not edit the graph while an overlay is open.
     "key\tD\tctrl",
     "key\tF2",

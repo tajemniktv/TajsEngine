@@ -1,9 +1,13 @@
 #include "tests/support/environment.h"
 #include "editor/document_views.h"
+#include "editor/asset_import.h"
+#include "editor/diagnostics/diagnostics.h"
 #include "editor/workspace.h"
 #include "engine/platform/window.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion) {
@@ -13,7 +17,6 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
     editor::Workspace workspace(window);
     auto              level = std::make_shared<editor::LevelDocumentViewState>();
     level->terrain_sculpt = true;
-    level->terrain_sculpt_available = true;
     workspace.set_document_tabs(
         {
             {.view = 1,
@@ -47,4 +50,181 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
     workspace.input({.type = ui::InputType::KeyDown, .key = VK_SHIFT, .shift = true});
     EXPECT_EQ(moves.size(), 3U);
     workspace.cancel_input();
+}
+
+TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    auto              level = std::make_shared<editor::LevelDocumentViewState>();
+    level->terrain_sculpt = true;
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Level, assets::new_asset_id()},
+                                  .title = L"Terrain",
+                                  .dirty = false,
+                                  .level_state = level}},
+                                1, true);
+    workspace.resize(360.F, 280.F);
+
+    auto const visible_height = [&](std::string_view id) {
+        auto const nodes = workspace.semantic_tree().semantics();
+        auto const found = std::ranges::find(nodes, id, &ui::SemanticNode::id);
+        EXPECT_NE(found, nodes.end());
+        return found == nodes.end() ? 0.F : found->bounds.height;
+    };
+    auto const bottom = [&] {
+        return workspace.semantic_tree().perform("viewport.terrain.tools", ui::Action::SetScrollPercent, L"-1 100");
+    };
+    EXPECT_EQ(visible_height("viewport.terrain.radius"), 0.F);
+    ASSERT_TRUE(bottom());
+    EXPECT_EQ(visible_height("viewport.terrain.radius"), 21.F);
+    EXPECT_EQ(visible_height("viewport.terrain.strength"), 21.F);
+    level->terrain_brush.mode = assets::TerrainBrushMode::Flatten;
+    workspace.resize(360.F, 279.F);
+    ASSERT_TRUE(bottom());
+    EXPECT_EQ(visible_height("viewport.terrain.height"), 21.F);
+    level->terrain_brush.mode = assets::TerrainBrushMode::Paint;
+    level->terrain_brush.paint_channel = assets::TerrainPaintChannel::Roughness;
+    workspace.resize(360.F, 278.F);
+    ASSERT_TRUE(bottom());
+    EXPECT_EQ(visible_height("viewport.terrain.roughness"), 21.F);
+}
+
+TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    auto const level = std::make_shared<editor::LevelDocumentViewState>();
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Level, assets::new_asset_id()},
+                                  .title = L"Scene",
+                                  .dirty = false,
+                                  .level_state = level}},
+                                1);
+    auto const diagnostics = std::make_shared<editor::DiagnosticsView>();
+    workspace.bind_diagnostics(diagnostics);
+    auto const find = [&](auto id) { return workspace.semantic_tree().find(id); };
+    EXPECT_EQ(find("viewport.metrics"), nullptr);
+
+    auto completed = std::make_shared<renderer::CompletedRenderFrame>();
+    completed->plan.output_producer.effective = renderer::FrameProvider::RasterLighting;
+    completed->timings.milliseconds.front() = 4.F;
+    workspace.set_presentation_rate(60.0);
+    workspace.set_completed_frame(completed);
+    ASSERT_NE(find("viewport.metrics"), nullptr);
+    EXPECT_EQ(find("viewport.metrics")->bounds.height, 43.F);
+    EXPECT_NE(find("viewport.timing"), nullptr);
+    EXPECT_NE(find("viewport.gpu_timing"), nullptr);
+
+    auto apply_diagnostics = [&] {
+        ++diagnostics->revision;
+        workspace.refresh_diagnostics();
+    };
+    diagnostics->settings.show_hud = false;
+    apply_diagnostics();
+    EXPECT_EQ(find("viewport.metrics"), nullptr);
+    EXPECT_EQ(find("viewport.timing"), nullptr);
+    EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
+
+    diagnostics->settings.show_hud = true;
+    diagnostics->settings.enabled = false;
+    apply_diagnostics();
+    ASSERT_NE(find("viewport.metrics"), nullptr);
+    EXPECT_EQ(find("viewport.metrics")->bounds.height, 26.F);
+    EXPECT_NE(find("viewport.timing"), nullptr);
+    EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
+
+    diagnostics->settings.enabled = true;
+    apply_diagnostics();
+    editor::EditorPreferences preferences;
+    preferences.gpu_timings = false;
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, preferences, true);
+    ASSERT_NE(find("viewport.metrics"), nullptr);
+    EXPECT_EQ(find("viewport.metrics")->bounds.height, 26.F);
+    EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
+    workspace.set_presentation_rate(0.0);
+    EXPECT_EQ(find("viewport.metrics"), nullptr);
+}
+
+TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    auto const draft = editor::Workspace::create_preferences_view({}, [] {});
+    workspace.bind_preferences(draft);
+    workspace.set_document_tabs({{.view = 1, .document = {scene::DocumentKind::ProjectSettings, {}}, .title = L"Settings", .dirty = false}},
+                                1);
+    ASSERT_TRUE(workspace.semantic_tree().perform("prefs.speed.value", ui::Action::SetValue, L"7.25"));
+    ASSERT_TRUE(editor::Workspace::preferences_dirty(*draft));
+    EXPECT_FALSE(editor::Workspace::apply_preferences_draft(
+        *draft, [](editor::EditorPreferences const&) { throw std::runtime_error("Failed to save preferences"); }));
+    workspace.set_document_tabs({}, 0);
+    workspace.set_document_tabs({{.view = 2, .document = {scene::DocumentKind::ProjectSettings, {}}, .title = L"Settings", .dirty = false}},
+                                2);
+    auto const* field = workspace.semantic_tree().find("prefs.speed.value");
+    ASSERT_NE(field, nullptr);
+    EXPECT_EQ(field->value, L"7.25");
+    EXPECT_TRUE(editor::Workspace::preferences_dirty(*draft));
+    ASSERT_TRUE(editor::Workspace::apply_preferences_draft(
+        *draft, [](editor::EditorPreferences const& applied) { EXPECT_EQ(applied.camera_speed_mps, 7.25F); }));
+    EXPECT_FALSE(editor::Workspace::preferences_dirty(*draft));
+}
+
+TEST(EditorInputDesktop, ImportSourceIsOneRequiredChoice) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(960.F, 640.F);
+    workspace.show_import({}, {}, {});
+    auto&       tree = workspace.semantic_tree();
+    auto const* modes = tree.find("import.mode");
+    ASSERT_NE(modes, nullptr);
+    ASSERT_TRUE(modes->semantics.selection);
+    EXPECT_TRUE(modes->semantics.selection->required);
+    EXPECT_FALSE(modes->semantics.selection->multiple);
+    EXPECT_EQ(modes->semantics.selection->selected, std::vector<std::string>{"import.mode.reference"});
+    auto const* copy = tree.find("import.mode.managed");
+    ASSERT_NE(copy, nullptr);
+    EXPECT_FALSE(copy->enabled);
+    EXPECT_FALSE(tree.perform("import.mode.managed", ui::Action::Select));
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    ASSERT_TRUE(workspace.semantic_tree().perform("import.mode.managed", ui::Action::Select));
+    auto const* changed = workspace.semantic_tree().find("import.mode");
+    ASSERT_NE(changed, nullptr);
+    ASSERT_TRUE(changed->semantics.selection);
+    EXPECT_EQ(changed->semantics.selection->selected, std::vector<std::string>{"import.mode.managed"});
+}
+
+TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(390.F, 520.F);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.bind_preferences(editor::Workspace::create_preferences_view({}, [] {}));
+    auto                state = std::make_shared<editor::ProjectSettingsViewState>();
+    editor::DocumentTab tab{.view = 1,
+                            .document = {scene::DocumentKind::ProjectSettings, {}},
+                            .title = L"Settings",
+                            .dirty = false,
+                            .project_settings_state = state,
+                            .project_settings = std::make_shared<scene::ProjectRenderSettings>()};
+    workspace.set_document_tabs({tab}, 1, true);
+    auto check = [&](std::string const& id) {
+        auto const* item = workspace.semantic_tree().find(id);
+        ASSERT_NE(item, nullptr) << id;
+        EXPECT_GT(item->visible_bounds.width, 0) << id;
+        EXPECT_LE(item->bounds.right(), 390.F) << id;
+    };
+    ASSERT_TRUE(workspace.semantic_tree().perform("settings.editor.search", ui::Action::SetValue, L"camera_speed_mps"));
+    check("prefs.speed.value");
+    EXPECT_EQ(workspace.semantic_tree().find("prefs.vsync.value"), nullptr);
+    state->project_selected = true;
+    workspace.refresh_settings();
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"path_sample_limit"));
+    check("project.render.path_sample_limit.value");
+    ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.search", ui::Action::SetValue, L"gpu_timestamps"));
+    check("project.diagnostics.gpu_timestamps.value");
 }

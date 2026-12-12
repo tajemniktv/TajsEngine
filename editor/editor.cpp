@@ -51,6 +51,7 @@
 #include <cmath>
 #include <deque>
 #include <format>
+#include <future>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -178,6 +179,11 @@ public:
         UiScriptState script_state;
         activate_tool_windows_ = !script;
         main_window().window.show(!script);
+        for (std::size_t index = 0; index < preferences_.floating_panels.size(); ++index) {
+            if (auto const bounds = preferences_.floating_panels[index]) {
+                detach_panel(static_cast<DockPanel>(index), main_document_host, std::nullopt, bounds);
+            }
+        }
         if (startup) {
             startup(StartupStage::Ready);
         }
@@ -214,6 +220,7 @@ public:
             float const elapsed = std::min(0.05F, static_cast<float>(raw_delta_seconds_));
             previous_tick = tick;
             process_editor_actions();
+            finish_navigation_job();
             update_asset_drag_preview();
             configure_diagnostics();
             if (closed_ || (script && script->done())) {
@@ -314,8 +321,38 @@ private:
     };
 
     struct TerrainCursor {
-        XMFLOAT2 position;
-        bool     includes_cutouts;
+        TerrainTarget target;
+        XMFLOAT2      position;
+        bool          includes_cutouts;
+    };
+
+    struct TerrainFillMesh {
+        std::shared_ptr<assets::TerrainSource const> source;
+        std::shared_ptr<assets::MeshAsset const>     mesh;
+    };
+
+    struct NavigationOverlay {
+        std::shared_ptr<LevelDocument const> document;
+        scene::AssetCatalog                  catalog;
+        std::vector<XMFLOAT3>                samples{};
+        std::wstring                         status{};
+        bool                                 preview = false;
+    };
+
+    struct NavigationJobResult {
+        std::optional<LevelDocument> document{};
+        std::vector<XMFLOAT3>        samples{};
+        std::size_t                  sample_count = 0;
+    };
+
+    struct NavigationJob {
+        ViewId                               view;
+        std::uint64_t                        generation;
+        std::shared_ptr<LevelDocument const> document;
+        scene::AssetCatalog                  catalog;
+        std::stop_source                     cancellation;
+        std::future<NavigationJobResult>     result;
+        bool                                 bake;
     };
 
     struct LevelRuntime {
@@ -327,11 +364,10 @@ private:
         std::optional<TerrainGesture>                         terrain_gesture;
         std::optional<TerrainCursor>                          terrain_cursor;
         std::uint64_t                                         terrain_preview_revision = 0;
-        std::shared_ptr<assets::TerrainSource const>          terrain_fill_source{};
-        std::shared_ptr<assets::MeshAsset const>              terrain_fill_mesh{};
+        std::unordered_map<scene::EntityId, TerrainFillMesh>  terrain_fill_meshes;
         std::shared_ptr<renderer::CompletedRenderFrame const> completed_frame;
         std::unique_ptr<physics::PhysicsWorld>                walking;
-        std::optional<scene::NavigationSurface>               walking_navigation;
+        NavigationOverlay                                     navigation;
         physics::CharacterId                                  walking_character = 0;
         float                                                 walking_accumulator = 0.F;
         float                                                 walking_eye_height = 1.62F;
@@ -632,7 +668,7 @@ private:
             auto const* event = std::get_if<Event>(&command);
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
-            if (refresh || (event && (event->action == Action::Save || event->action == Action::Close ||
+            if (refresh || (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
                                       event->action == Action::OpenFile || event->action == Action::Redo || event->action == Action::Undo ||
                                       event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
@@ -754,21 +790,21 @@ private:
                 if (panel && panel->host == host) {
                     if (command.screen_drop) {
                         dock_panel(*panel, *command.screen_drop);
-                    } else {
-                        auto& source = host_window(panel_source(*panel));
-                        source.workspace.transfer_panel_state(command.panel, panel->workspace);
-                        windows_.retire(*panel);
-                        sync_floating_panels();
-                        source.workspace.focus_panel_tab(command.panel);
-                        source.window.show(activate_tool_windows_);
+                    } else if (command.side) {
+                        main_window().workspace.dock_panel(command.panel, *command.side);
+                        finish_panel_dock(*panel);
                     }
                 }
                 break;
             case PanelAction::Close:
                 if (panel && panel->host == host) {
-                    host_workspace(panel_source(*panel)).hide_panel(command.panel);
+                    auto& source = host_workspace(panel_source(*panel));
+                    source.hide_panel(command.panel);
+                    preferences_.workspace = source.layout_preferences();
+                    preferences_.floating_panels[static_cast<unsigned>(command.panel)].reset();
                     windows_.retire(*panel);
                     sync_floating_panels();
+                    save_preferences();
                 }
                 break;
             case PanelAction::Activate:
@@ -804,7 +840,7 @@ private:
                 detach_document(command.view, command.screen_drop);
                 break;
             case DocumentAction::Dock:
-                if (command.screen_drop && main_window().workspace.document_drop_target(*command.screen_drop)) {
+                if (command.screen_drop && windows_.document_dock_target(*command.screen_drop)) {
                     dock_document(command.view);
                 }
                 break;
@@ -880,6 +916,7 @@ private:
                 }
             }
         }
+        sync_navigation(host.workspace);
         host.update_dirty();
         return {extent, moving};
     }
@@ -898,6 +935,10 @@ private:
             if (name == "preferences") {
                 auto const  key = project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}});
                 auto const* view = views_.find(key);
+                return view ? windows_.secondary(view->host) : nullptr;
+            }
+            if (auto const id = assets::parse_asset_id(name)) {
+                auto const* view = views_.find(DocumentKey{DocumentKind::Asset, id});
                 return view ? windows_.secondary(view->host) : nullptr;
             }
             return nullptr;
@@ -1012,11 +1053,11 @@ private:
         bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
             return !window->closing && window->viewport_pending && window->window.presentable();
         });
-        bool const background_work = viewport_capture_ || import_pending() || thumbnails_.pending() || detached_viewport_pending ||
-                                     work.live_updates || work.pipelines.state == PipelinePreparation::State::Pending ||
-                                     std::ranges::any_of(windows_.secondary(), [](auto const& window) {
-                                         return window->closing || (window->dirty && window->window.presentable());
-                                     });
+        bool const background_work =
+            viewport_capture_ || import_pending() || navigation_job_ || thumbnails_.pending() || detached_viewport_pending ||
+            work.live_updates || work.pipelines.state == PipelinePreparation::State::Pending ||
+            std::ranges::any_of(windows_.secondary(),
+                                [](auto const& window) { return window->closing || (window->dirty && window->window.presentable()); });
         if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
                 host.last_present = {};
@@ -1098,9 +1139,15 @@ private:
             if (!previewing_camera && viewport.frame().output != Output::ShadowMap) {
                 draw_view_orientation(level_view().camera, extent, overlay);
                 draw_component_guides(level_document(), level_view().selected_entity, level_view().camera, extent, overlay);
+                if (level_view().navigation_tools && !level_view().source_edit && runtime.navigation.document &&
+                    runtime.navigation.document->navigation) {
+                    draw_navigation(*runtime.navigation.document->navigation, runtime.navigation.samples, level_view().camera, extent,
+                                    overlay);
+                }
                 if (asset_drag_scene_ && asset_drag_scene_->edit.view == views_.active(context_host_) &&
                     asset_drag_scene_->edit.action == AssetAction::Place && asset_drag_scene_->world) {
-                    draw_placement_outline(*asset_drag_scene_->world, placement_position(3.F, asset_drag_scene_->edit.viewport_drop),
+                    draw_placement_outline(*asset_drag_scene_->world,
+                                           asset_position(asset_drag_scene_->world->bounds, asset_drag_scene_->edit.viewport_drop),
                                            level_view().camera, extent, overlay);
                 }
             }
@@ -1108,13 +1155,13 @@ private:
                 draw_transform_gizmo(*gizmo, extent, level_view().transform_tool, runtime.gesture.active_axis(), overlay);
             }
             if (!previewing_camera && level_view().terrain_sculpt && runtime.terrain_cursor) {
-                if (auto const target = terrain_target()) {
-                    auto const& stroke = runtime.terrain_gesture;
-                    auto const& source = stroke && stroke->preview ? stroke->preview : target->source;
-                    auto const& brush = stroke ? stroke->brush : level_view().terrain_brush;
-                    draw_terrain_brush(*source, target->transform, runtime.terrain_cursor->position, brush.radius_m, stroke.has_value(),
-                                       runtime.terrain_cursor->includes_cutouts, level_view().camera, extent, overlay);
-                }
+                auto const& cursor = *runtime.terrain_cursor;
+                auto const& stroke = runtime.terrain_gesture;
+                auto const& source =
+                    stroke && stroke->preview && stroke->target.entity == cursor.target.entity ? stroke->preview : cursor.target.source;
+                auto const& brush = stroke ? stroke->brush : level_view().terrain_brush;
+                draw_terrain_brush(*source, cursor.target.transform, cursor.position, brush.radius_m, stroke.has_value(),
+                                   cursor.includes_cutouts, level_view().camera, extent, overlay);
             }
             auto const* selection = !previewing_camera && runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
             viewport.set_diagnostic_context(diagnostics_.context(context_host_, views_.active(context_host_), update_id_));
@@ -1175,9 +1222,10 @@ private:
             [this, &host](std::optional<core::Point> screen, std::wstring_view title, std::wstring_view action, bool floating) {
                 return windows_.preview_tab_drag(host, screen, title, action, floating);
             },
-            [this](core::Point screen) { return windows_.document_dock_target(screen); });
-        if (host.role != WindowRole::Main) {
-            host.window.set_move_preview([this, &host](std::optional<core::Point> screen) { windows_.preview_window_drag(host, screen); });
+            [this](core::Point screen) { return windows_.document_dock_target(screen); },
+            [this](DockPanel panel, core::Point screen) { return windows_.panel_dock_target(panel, screen); });
+        if (host.panel) {
+            host.window.set_bounds_completed([this, &host] { update_floating_panel_bounds(host); });
         }
         host.workspace.bind_diagnostics(diagnostics_.view());
         host.workspace.set_asset_drag_router([this, &host](ContentEntry const& entry, ui::Point point, AssetDragPhase phase) {
@@ -1318,9 +1366,6 @@ private:
             return;
         }
         auto const host = view->host;
-        if (view->document.kind == DocumentKind::ProjectSettings) {
-            preferences_view_.reset();
-        }
         views_.close(id);
         document_previews_.erase(id);
         level_runtimes_.erase(id);
@@ -1366,41 +1411,8 @@ private:
     }
 
     void request_close_document(ViewId id) {
-        finish_move(false);
-        auto const* view = views_.find(id);
-        if (!view) {
-            return;
-        }
-        auto const key = view->document;
-        if (views_.has_other_view(key, id) || !project_.session().dirty(key)) {
-            close_document(id);
-            return;
-        }
-        auto const host = view->host;
-        host_workspace(host).show_prompt(L"Unsaved changes", L"Save changes to “" + document_name(key) + L"” before closing?",
-                                         [this, id, key, host](unsigned answer) {
-                                             enqueue_dialog_action(
-                                                 [&] {
-                                                     return [this, id, key, host, answer] {
-                                                         if (!views_.find(id) || answer > 1U) {
-                                                             return;
-                                                         }
-                                                         if (answer == 0U && !save_document(key, host)) {
-                                                             return;
-                                                         }
-                                                         if (answer == 1U) {
-                                                             finish_open_gestures();
-                                                             auto const edited = project_.session().discard(key);
-                                                             list_native_levels();
-                                                             set_asset_catalog();
-                                                             invalidate_level_views(edited);
-                                                         }
-                                                         close_document(id);
-                                                     };
-                                                 },
-                                                 true, host);
-                                         });
-        begin_transition(host);
+        finish_gestures(id, false);
+        close_document(id);
     }
 
     void record_secondary_frames(float elapsed) {
@@ -1691,7 +1703,7 @@ private:
 
     using Continuation = EditorActionQueue::Continuation;
 
-    void confirm_leave(std::wstring message, std::function<bool()> save_action, Continuation proceed) {
+    void confirm_leave(std::wstring message, std::function<bool()> save_action, Continuation proceed, std::wstring accept = L"Save") {
         auto const host = context_host_;
         host_workspace(host).show_prompt(
             L"Unsaved changes", std::move(message),
@@ -1705,7 +1717,8 @@ private:
                         };
                     },
                     true, host);
-            });
+            },
+            std::move(accept));
         begin_transition(host);
     }
 
@@ -1716,6 +1729,18 @@ private:
         } else {
             proceed();
         }
+    }
+
+    void finish_before_application_close() {
+        finish_before_project_change([this] {
+            if (preferences_view_ && Workspace::preferences_dirty(*preferences_view_)) {
+                confirm_leave(
+                    L"Apply editor and cache preferences before exiting?", [this] { return apply_pending_preferences(); },
+                    [this] { closed_ = true; }, L"Apply");
+            } else {
+                closed_ = true;
+            }
+        });
     }
 
     bool import_pending() const { return asset_import_.pending(); }
@@ -1738,7 +1763,9 @@ private:
         auto const      level = active_level_id();
         ImportRequest   request{.source = std::move(source), .destination = host.workspace.import_destination()};
         if (viewport && level && !level_view().source_edit) {
-            request.placement = ImportPlacement{level, placement_position(3.F, point)};
+            bool       surface = false;
+            auto const target = placement_position(3.F, point, &surface);
+            request.placement = ImportPlacement{level, target, surface};
             request.place = true;
         }
         content_imports_.push_back({host.host, std::move(request)});
@@ -1763,7 +1790,10 @@ private:
             if (target && target->document && draft.imported.asset != placement.level) {
                 publication.level = placement.level;
                 publication.document = *target->document;
-                placed = scene::place_asset(*publication.document, draft.catalog, draft.imported.asset, placement.position);
+                auto const preview =
+                    std::get<scene::RenderWorldSnapshot>(build_asset_preview(draft.catalog, draft.imported.asset, 0, false));
+                placed = scene::place_asset(*publication.document, draft.catalog, draft.imported.asset,
+                                            placement_translation(preview.bounds, placement.position, placement.surface));
             } else {
                 draft.imported.diagnostics.push_back("Could not place the linked instance in the requested Level.");
             }
@@ -1802,7 +1832,9 @@ private:
         if (!save_error.empty()) {
             status += L" · Save failed: " + save_error;
         }
-        context_workspace().set_status(std::move(status));
+        auto const* imported = session.database()->find(draft.imported.asset);
+        bool const  offer = !placed && imported && imported->kind() == assets::AssetKind::Composition;
+        context_workspace().set_status(std::move(status), offer ? draft.imported.asset : assets::AssetId{});
     }
 
     void finish_native_import() {
@@ -1905,13 +1937,27 @@ private:
         main_window().workspace.set_status(L"Project assets edited");
     }
 
-    XMFLOAT3 placement_position(float distance, std::optional<ui::Point> drop = {}) {
+    XMFLOAT3 asset_position(scene::Bounds const& bounds, std::optional<ui::Point> drop) {
+        auto const radius = .5F * XMVectorGetX(XMVector3Length(XMLoadFloat3(&bounds.max) - XMLoadFloat3(&bounds.min)));
+        auto const rect = context_workspace().viewport_rect();
+        auto const projection = level_view().camera.projection(rect.height > 0 && rect.width > 0 ? rect.width / rect.height : 1.F);
+        auto const fit = radius * (1.F + std::max(std::abs(XMVectorGetX(projection.r[0])), std::abs(XMVectorGetY(projection.r[1]))));
+        bool       surface = false;
+        auto const target = placement_position(std::max(3.F, fit), drop, &surface);
+        return placement_translation(bounds, target, surface);
+    }
+
+    XMFLOAT3 placement_position(float distance, std::optional<ui::Point> drop = {}, bool* surface = nullptr) {
         auto const& camera = level_view().camera;
         XMFLOAT3    position{};
         XMStoreFloat3(&position, XMLoadFloat3(&camera.position) + camera.forward() * distance);
         if (drop) {
             auto const rect = host_window(context_host_).workspace.viewport_rect();
-            XMFLOAT3   normal{};
+            if (surface) {
+                return placement_target(level_runtime().viewport.world(), camera, {drop->x - rect.x - .5F, drop->y - rect.y - .5F},
+                                        {rect.width, rect.height}, distance, *surface);
+            }
+            XMFLOAT3 normal{};
             XMStoreFloat3(&normal, camera.forward());
             if (auto const point =
                     viewport_plane_point(camera, {drop->x - rect.x, drop->y - rect.y}, {rect.width, rect.height}, position, normal)) {
@@ -1935,6 +1981,9 @@ private:
             return std::nullopt;
         }
         if (level && (assets::has_mesh_geometry(kind) || kind == assets::AssetKind::Composition)) {
+            if (view->level_state->source_edit || asset == view->document.id) {
+                return std::nullopt;
+            }
             return AssetDropIntent{{.action = AssetAction::Place, .asset = asset, .viewport_drop = point},
                                    kind == assets::AssetKind::Composition ? L"Place linked Composition" : L"Place mesh"};
         }
@@ -2440,9 +2489,13 @@ private:
                     if (event.asset == owner) {
                         throw std::invalid_argument("A Scene cannot be placed inside itself.");
                     }
-                    return scene::place_asset(graph, assets.read(), event.asset,
-                                              level && !view->level_state->source_edit ? placement_position(3.0F, event.viewport_drop)
-                                                                                       : XMFLOAT3{});
+                    XMFLOAT3 position{};
+                    if (level && !view->level_state->source_edit) {
+                        auto const preview =
+                            std::get<scene::RenderWorldSnapshot>(build_asset_preview(assets.read(), event.asset, 0, false));
+                        position = asset_position(preview.bounds, event.viewport_drop);
+                    }
+                    return scene::place_asset(graph, assets.read(), event.asset, position);
                 }
                 case ApplyMaterialVariant:
                     return scene::apply_material_variant(graph, assets.read(), event.entity, event.property) ? std::optional(event.entity)
@@ -2554,41 +2607,81 @@ private:
         finish_open_gestures();
         switch (event.action) {
             case SetNavigation:
+            case PreviewNavigation:
             case BakeNavigation:
+            case CancelNavigation:
             case ExcludeNavigationSelection:
-            case ClearNavigationExclusions: {
+            case MoveNavigationExclusion:
+            case RemoveNavigationExclusion: {
                 auto const* view = views_.find(views_.active(context_host_));
                 if (!view || view->document.kind != DocumentKind::Level || view->level_state->source_edit)
                     throw std::invalid_argument("Open a Scene outside source editing to author navigation.");
+                if (event.action == CancelNavigation) {
+                    if (navigation_job_ && navigation_job_->view == view->id) {
+                        navigation_job_->cancellation.request_stop();
+                        sync_navigation(context_workspace(), true);
+                    }
+                    break;
+                }
+                if (event.action == PreviewNavigation || event.action == BakeNavigation) {
+                    begin_navigation_job(*view, event.action == BakeNavigation);
+                    break;
+                }
                 auto document = *graph_projection(*view).level;
                 if (event.action == SetNavigation) {
-                    if (!event.value)
-                        return;
-                    std::wistringstream       input(*event.value);
-                    scene::NavigationSettings settings;
-                    if (!(input >> settings.bounds.min.x >> settings.bounds.min.y >> settings.bounds.min.z >> settings.bounds.max.x >>
-                          settings.bounds.max.y >> settings.bounds.max.z >> settings.cell_m >> settings.agent_height_m >>
-                          settings.agent_radius_m >> settings.step_m >> settings.slope_degrees) ||
-                        (input >> std::ws && !input.eof()))
-                        throw std::invalid_argument("Enter 11 numbers: min XYZ, max XYZ, cell, height, radius, step and slope.");
-                    if (document.navigation)
-                        settings.exclusions = document.navigation->exclusions;
-                    document.navigation = std::move(settings);
+                    if (!document.navigation) {
+                        document.navigation.emplace(scene::NavigationSettings{.bounds = {{-10, -5, -10}, {10, 10, 10}}});
+                    }
+                    auto& settings = *document.navigation;
+                    if (event.property == "selection") {
+                        settings.bounds = navigation_selection_volume(.25F);
+                    } else if ((event.property == "x" || event.property == "y" || event.property == "z") && event.value) {
+                        auto const axis = event.property == "x" ? &XMFLOAT3::x : event.property == "y" ? &XMFLOAT3::y : &XMFLOAT3::z;
+                        std::wistringstream input(*event.value);
+                        if (!(input >> settings.bounds.min.*axis >> settings.bounds.max.*axis) || (input >> std::ws && !input.eof())) {
+                            throw std::invalid_argument("Enter the minimum and maximum in metres.");
+                        }
+                    } else if (event.value) {
+                        auto const text = utf8(*event.value);
+                        auto const value =
+                            event.property == "slope" ? scene::parse_finite_number(text) : scene::parse_distance_meters(text);
+                        if (event.property == "cell") {
+                            settings.cell_m = value;
+                        } else if (event.property == "height") {
+                            settings.agent_height_m = value;
+                        } else if (event.property == "radius") {
+                            settings.agent_radius_m = value;
+                        } else if (event.property == "step") {
+                            settings.step_m = value;
+                        } else if (event.property == "slope") {
+                            settings.slope_degrees = value;
+                        }
+                    }
                 } else if (!document.navigation) {
                     throw std::invalid_argument("Set navigation bounds first.");
                 } else if (event.action == ExcludeNavigationSelection) {
-                    if (!level_runtime().selection_bounds)
-                        throw std::invalid_argument("Select an object with world bounds first.");
-                    document.navigation->exclusions.push_back(*level_runtime().selection_bounds);
-                } else if (event.action == ClearNavigationExclusions) {
-                    document.navigation->exclusions.clear();
+                    document.navigation->exclusions.push_back(navigation_selection_volume(.01F));
+                } else if (event.action == MoveNavigationExclusion && event.entity < document.navigation->exclusions.size()) {
+                    auto& volume = document.navigation->exclusions[event.entity];
+                    if (event.value) {
+                        std::wistringstream input(*event.value);
+                        auto& [min, max] = volume;
+                        if (!(input >> min.x >> min.y >> min.z >> max.x >> max.y >> max.z) || (input >> std::ws && !input.eof())) {
+                            throw std::invalid_argument("Enter the lower XYZ corner followed by the upper XYZ corner, in metres.");
+                        }
+                    } else {
+                        volume = navigation_selection_volume(.01F);
+                    }
+                } else if (event.action == RemoveNavigationExclusion && event.entity < document.navigation->exclusions.size()) {
+                    auto& exclusions = document.navigation->exclusions;
+                    exclusions.erase(exclusions.begin() + static_cast<std::ptrdiff_t>(event.entity));
                 }
-                auto const surface = scene::ensure_navigation(document, *project_.session().database());
-                auto const count = surface.sample_count();
+                scene::validate_navigation_settings(*document.navigation);
                 auto const edited = project_.session().commit({.level = view->document.id, .document = std::move(document)});
+                level_runtime().navigation.document.reset();
                 invalidate_level_views(edited);
                 sync_active_document();
-                context_workspace().set_status(std::format(L"Navigation baked: {} walkable samples.", count));
+                context_workspace().set_status(L"Navigation settings edited. Preview or bake the updated area.");
                 break;
             }
             case EditSourceInContext:
@@ -3159,6 +3252,7 @@ private:
                            project_.session().can_restore(scene::HistoryDirection::Redo, target), level_runtime().viewport.frame(),
                            preferences_, static_cast<bool>(native_project()));
         workspace.set_document_tabs(std::move(tabs), active, detached);
+        sync_navigation(workspace, true);
         workspace.set_completed_frame(level_runtime().completed_frame);
         workspace.set_unsaved_actions(project_.session().unsaved_actions());
         workspace.bind_preferences(preferences_view_);
@@ -3266,7 +3360,6 @@ private:
                 if (level && level->document && affects_level(edited, *level)) {
                     auto& runtime = level_runtimes_.at(view.id);
                     runtime.walking.reset();
-                    runtime.walking_navigation.reset();
                     runtime.viewport.invalidate_publication();
                 }
             }
@@ -3304,11 +3397,21 @@ private:
         return frame;
     }
 
-    void apply_editor_preferences() {
+    bool apply_pending_preferences() {
+        bool const applied = Workspace::apply_preferences_draft(*preferences_view_, [this](EditorPreferences const& draft) {
+            auto next = draft;
+            next.workspace = preferences_.workspace;
+            next.floating_panels = preferences_.floating_panels;
+            if (preferences_path_.empty()) {
+                preferences_path_ = editor_preferences_path();
+            }
+            save_editor_preferences(preferences_path_, next);
+            preferences_ = std::move(next);
+        });
         sync_view();
         sync_inspector();
-        main_window().workspace.set_status({});
-        save_preferences();
+        main_window().workspace.set_status(applied ? L"" : L"Could not apply preferences. Open Settings for details.");
+        return applied;
     }
 
     void save_preferences() {
@@ -3330,6 +3433,131 @@ private:
         }
         sync_view();
         refresh_asset_references(context_workspace().reference_target());
+    }
+
+    Bounds navigation_selection_volume(float padding) const {
+        auto const& selected = level_runtime().selection_bounds;
+        if (!selected) {
+            throw std::invalid_argument("Select an object with visible bounds first.");
+        }
+        Bounds     volume{};
+        auto const extent = XMVectorReplicate(padding);
+        XMStoreFloat3(&volume.min, XMLoadFloat3(&selected->min) - extent);
+        XMStoreFloat3(&volume.max, XMLoadFloat3(&selected->max) + extent);
+        return volume;
+    }
+
+    void begin_navigation_job(DocumentView const& view, bool bake) {
+        if (navigation_job_) {
+            throw std::invalid_argument("A navigation build is already running.");
+        }
+        auto const& projection = graph_projection(view);
+        if (!projection.level->navigation) {
+            throw std::invalid_argument("Set navigation bounds first.");
+        }
+        NavigationJob job{.view = view.id,
+                          .generation = project_.generation(),
+                          .document = projection.level,
+                          .catalog = projection.catalog,
+                          .cancellation = {},
+                          .result = {},
+                          .bake = bake};
+        job.result = std::async(
+            std::launch::async, [level = *job.document, database = job.catalog, bake, stop = job.cancellation.get_token()]() mutable {
+                auto const surface = bake ? scene::ensure_navigation(level, *database, stop)
+                                          : scene::bake_navigation(level, *database, *level.navigation, stop);
+                if (bake) {
+                    return NavigationJobResult{.document = std::move(level)};
+                }
+                return NavigationJobResult{.samples = surface.sample_positions(4800U), .sample_count = surface.sample_count()};
+            });
+        navigation_job_ = std::move(job);
+        sync_navigation(context_workspace(), true);
+    }
+
+    void finish_navigation_job() {
+        if (!navigation_job_ || navigation_job_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+        auto job = std::move(*navigation_job_);
+        navigation_job_.reset();
+        auto const* view = views_.find(job.view);
+        if (!view || job.generation != project_.generation()) {
+            return;
+        }
+        HostScope const scope(context_host_, view->host);
+        auto const*     current = project_.session().find_level(view->document.id);
+        if (job.cancellation.stop_requested()) {
+            context_workspace().set_status(L"Navigation build canceled.");
+        } else if (!current || current->document != job.document || project_.session().database() != job.catalog) {
+            context_workspace().set_status(L"Scene inputs changed during the navigation build. Rebuild to use the current inputs.");
+        } else {
+            try {
+                auto result = job.result.get();
+                if (result.document) {
+                    auto const edited = project_.session().commit({.level = view->document.id, .document = std::move(*result.document)});
+                    level_runtimes_.at(job.view).navigation.document.reset();
+                    invalidate_level_views(edited);
+                    sync_active_document();
+                    context_workspace().set_status(L"Navigation baked. Save the Scene to keep it.");
+                } else {
+                    auto& runtime = level_runtimes_.at(job.view);
+                    auto& nav = runtime.navigation;
+                    nav.document = job.document;
+                    nav.catalog = job.catalog;
+                    nav.samples = std::move(result.samples);
+                    nav.status = std::format(L"Preview · {} samples", result.sample_count);
+                    nav.preview = true;
+                    runtime.viewport.invalidate_overlay();
+                }
+            } catch (std::exception const& error) {
+                context_workspace().set_status(L"Navigation build failed. " + wide(error.what()));
+            }
+        }
+        sync_navigation(context_workspace(), true);
+    }
+
+    void sync_navigation(Workspace& workspace, bool publish = false) {
+        if (!active_level_id() || !level_view().navigation_tools || level_view().source_edit) {
+            return;
+        }
+        auto&       runtime = level_runtime();
+        auto&       nav = runtime.navigation;
+        auto const& projection = graph_projection(*views_.find(views_.active(context_host_)));
+        if (nav.document != projection.level || nav.catalog != projection.catalog) {
+            NavigationOverlay updated{.document = projection.level, .catalog = projection.catalog};
+            auto const&       settings = updated.document->navigation;
+            if (!settings) {
+                updated.status = L"Set bake bounds";
+            } else if (!settings->bake) {
+                updated.status = L"Ready to preview or bake";
+            } else {
+                updated.status = L"Bake out of date";
+                try {
+                    if (auto const surface = scene::current_navigation(*updated.document, *updated.catalog)) {
+                        updated.status = std::format(L"Baked · {} samples", surface->sample_count());
+                        updated.samples = surface->sample_positions(4800U);
+                    }
+                } catch (std::exception const& error) {
+                    updated.status = L"Check navigation settings";
+                    core::log_format(core::LogLevel::Warning, "editor", "Could not check the navigation bake: {}", error.what());
+                }
+            }
+            nav = std::move(updated);
+            runtime.viewport.invalidate_overlay();
+            publish = true;
+        }
+        if (publish) {
+            auto const&  settings = nav.document->navigation;
+            bool const   busy = navigation_job_ && navigation_job_->view == views_.active(context_host_);
+            std::wstring status = nav.status;
+            if (busy) {
+                status = navigation_job_->cancellation.stop_requested() ? L"Canceling…"
+                         : navigation_job_->bake                        ? L"Baking navigation…"
+                                                                        : L"Building preview…";
+            }
+            workspace.set_navigation(settings ? &*settings : nullptr, std::move(status), nav.preview, busy);
+        }
     }
 
     void sync_outliner() {
@@ -3369,7 +3597,6 @@ private:
     }
 
     void sync_outline(int const index) {
-        level_view().terrain_sculpt_available = false;
         level_runtime().selection_bounds.reset();
         level_runtime().selection_world.reset();
         if (!active_level_id()) {
@@ -3393,15 +3620,13 @@ private:
             level_runtime().selection_bounds =
                 entity_bounds(level_runtime().viewport.world(), level_document(), transforms, static_cast<std::size_t>(index));
             XMStoreFloat4x4(&level_runtime().selection_world.emplace(), world);
-            if (auto const terrain = terrain_target()) {
-                level_view().terrain_sculpt_available = true;
-                if (!terrain->source->cutout_cells.empty() &&
+            if (auto const terrain = scene::terrain_data(level_document(), *project_.session().database(), level_view().selected_entity)) {
+                if (!terrain->terrain->cutout_cells.empty() &&
                     std::ranges::none_of(level_runtime().viewport.world().sections,
-                                         [&](auto const& section) { return section.id == terrain->entity; })) {
+                                         [&](auto const& section) { return section.id == level_view().selected_entity; })) {
                     // A fully cut terrain is still selectable and frameable in the Outliner.
-                    auto const* mesh = scene::entity_mesh(level_document(), *project_.session().database(), terrain->entity);
-                    auto        bounds = scene::mesh_bounds(*mesh->primitives.front().mesh, world);
-                    for (auto const& primitive : mesh->primitives) {
+                    auto bounds = scene::mesh_bounds(*terrain->primitives.front().mesh, world);
+                    for (auto const& primitive : terrain->primitives) {
                         auto const chunk = scene::mesh_bounds(*primitive.mesh, world);
                         XMStoreFloat3(&bounds.min, XMVectorMin(XMLoadFloat3(&bounds.min), XMLoadFloat3(&chunk.min)));
                         XMStoreFloat3(&bounds.max, XMVectorMax(XMLoadFloat3(&bounds.max), XMLoadFloat3(&chunk.max)));
@@ -3413,8 +3638,7 @@ private:
     }
 
     std::optional<TransformGizmo> viewport_gizmo(XMFLOAT2 viewport) const {
-        if ((level_view().terrain_sculpt && level_view().terrain_sculpt_available) ||
-            level_view().transform_tool == TransformTool::Select || !level_runtime().selection_world ||
+        if (level_view().terrain_sculpt || level_view().transform_tool == TransformTool::Select || !level_runtime().selection_world ||
             level_runtime().viewport.frame().output == Output::ShadowMap) {
             return std::nullopt;
         }
@@ -3531,7 +3755,6 @@ private:
         }
         auto& runtime = level_runtime();
         runtime.walking.reset();
-        runtime.walking_navigation.reset();
         level_view().preview_camera = entity;
         runtime.viewport.invalidate_publication();
         context_workspace().set_status(entity ? L"Camera preview." : L"Editor camera.");
@@ -3796,7 +4019,17 @@ private:
         }
     }
 
-    void detach_panel(DockPanel panel, HostId source, core::Point screen) {
+    void update_floating_panel_bounds(EditorWindow const& host) {
+        if (!host.closing && host.panel) {
+            auto& current = preferences_.floating_panels[static_cast<unsigned>(*host.panel)];
+            if (auto const bounds = host.window.bounds(); bounds && bounds != current) {
+                current = bounds;
+                save_preferences();
+            }
+        }
+    }
+
+    void detach_panel(DockPanel panel, HostId source, std::optional<core::Point> screen, std::optional<core::Rect> bounds = {}) {
         auto tool = windows_.create(WindowRole::Panel);
         tool->panel = panel;
         tool->panel_source = source;
@@ -3815,33 +4048,39 @@ private:
         sync_active_document();
         sync_graph_panels(source);
         detached.workspace.focus_panel_tab(panel);
-        detached.window.place_near(screen);
+        if (bounds) {
+            detached.window.restore_bounds(*bounds);
+        } else if (screen) {
+            detached.window.place_near(*screen);
+        }
         detached.window.show(activate_tool_windows_);
+        update_floating_panel_bounds(detached);
     }
 
     void dock_panel(EditorWindow& panel, core::Point screen) {
+        auto const kind = *panel.panel;
+        if (windows_.panel_dock_target(kind, screen) && main_window().workspace.dock_panel(kind, screen)) {
+            finish_panel_dock(panel);
+        }
+    }
+
+    void finish_panel_dock(EditorWindow& panel) {
         auto&      main = main_window();
         auto const kind = *panel.panel;
-        if (main.workspace.dock_panel(kind, screen)) {
-            main.workspace.transfer_panel_state(kind, panel.workspace);
-            windows_.retire(panel);
-            sync_floating_panels();
-            main.workspace.focus_panel_tab(kind);
-            main.window.show(activate_tool_windows_);
-        }
+        main.workspace.transfer_panel_state(kind, panel.workspace);
+        preferences_.workspace = main.workspace.layout_preferences();
+        preferences_.floating_panels[static_cast<unsigned>(kind)].reset();
+        windows_.retire(panel);
+        sync_floating_panels();
+        main.workspace.focus_panel_tab(kind);
+        main.window.show(activate_tool_windows_);
+        save_preferences();
     }
 
     void open_settings(bool project_selected) {
         if (!preferences_view_) {
-            preferences_view_ = Workspace::create_preferences_view(preferences_, [this](EditorPreferences preferences) {
-                enqueue_dialog_action([this, preferences] {
-                    return [this, preferences]() mutable {
-                        preferences.workspace = preferences_.workspace;
-                        preferences_ = preferences;
-                        apply_editor_preferences();
-                    };
-                });
-            });
+            preferences_view_ = Workspace::create_preferences_view(
+                preferences_, [this] { enqueue_dialog_action([this] { return [this] { apply_pending_preferences(); }; }); });
         }
         auto const  key = project_.session().settings_document().value_or(DocumentKey{DocumentKind::ProjectSettings, {}});
         auto const  id = views_.open(key, false);
@@ -3911,36 +4150,26 @@ private:
                 if (level_view().preview_camera) {
                     break;
                 }
+                cancel_terrain_gesture();
                 auto& runtime = level_runtime();
                 if (runtime.walking) {
                     runtime.walking.reset();
-                    runtime.walking_navigation.reset();
                     context_workspace().set_status(L"Walking stopped.");
                     break;
                 }
-                auto const*                     view = views_.find(views_.active(context_host_));
-                auto                            document = *graph_projection(*view).level;
-                scene::NavigationSettings const defaults{};
-                auto const&                     nav = document.navigation ? *document.navigation : defaults;
-                if (!(nav.agent_radius_m > 0.F && nav.agent_radius_m * 2.F < nav.agent_height_m))
-                    throw std::invalid_argument("Walk requires a positive radius less than half the agent height.");
-                auto const                              eye = level_view().camera.position;
-                auto const                              eye_height = nav.agent_height_m * .9F;
-                auto const                              feet = XMFLOAT3{eye.x, eye.y - eye_height, eye.z};
-                std::optional<scene::NavigationSurface> navigation;
-                if (document.navigation)
-                    navigation = scene::ensure_navigation(document, *project_.session().database());
+                auto const*                      view = views_.find(views_.active(context_host_));
+                auto const&                      document = *graph_projection(*view).level;
+                physics::CharacterSettings const character_settings{};
+                auto const                       eye = level_view().camera.position;
+                auto const                       eye_height = character_settings.height_m * .9F;
+                auto const                       feet = XMFLOAT3{eye.x, eye.y - eye_height, eye.z};
                 auto       world = std::make_unique<physics::PhysicsWorld>(document, *project_.session().database(), feet);
-                auto const character = world->create_character(feet, {.radius_m = nav.agent_radius_m,
-                                                                      .height_m = nav.agent_height_m,
-                                                                      .step_m = nav.step_m,
-                                                                      .slope_degrees = nav.slope_degrees});
+                auto const character = world->create_character(feet, character_settings);
                 runtime.walking_character = character;
                 runtime.walking_accumulator = 0.F;
                 runtime.walking_eye_height = eye_height;
-                runtime.walking_navigation = std::move(navigation);
                 runtime.walking = std::move(world);
-                context_workspace().set_status(L"Walk: WASD to move, hold right mouse to look. Escape stops.");
+                context_workspace().set_status(L"Walk: WASD to move along collision surfaces. Hold right mouse to look. Escape stops.");
                 break;
             }
             case Action::SearchOutliner:
@@ -4011,7 +4240,7 @@ private:
                 break;
             case Action::Close:
                 if (!context_host_) {
-                    finish_before_project_change([this] { closed_ = true; });
+                    finish_before_application_close();
                 }
                 break;
             case Action::Undo:
@@ -4061,8 +4290,18 @@ private:
                 open_settings(true);
                 break;
             case Action::ResetWorkspaceLayout:
-                context_workspace().restore_layout({});
-                preferences_.workspace = context_workspace().layout_preferences();
+                preferences_.workspace = {};
+                preferences_.floating_panels = {};
+                main_window().workspace.restore_layout(preferences_.workspace);
+                for (auto const& window : windows_.secondary()) {
+                    if (!window->closing && window->panel) {
+                        main_window().workspace.transfer_panel_state(*window->panel, window->workspace);
+                        windows_.retire(*window);
+                    } else if (!window->closing) {
+                        window->workspace.restore_layout(preferences_.workspace);
+                    }
+                }
+                sync_floating_panels();
                 save_preferences();
                 break;
             case Action::SetOutput:
@@ -4096,29 +4335,42 @@ private:
             if (active_level_id()) {
                 set_camera_preview(0U);
                 level_runtime().walking.reset();
-                level_runtime().walking_navigation.reset();
+                if (navigation_job_ && navigation_job_->view == views_.active(context_host_)) {
+                    navigation_job_->cancellation.request_stop();
+                    sync_navigation(context_workspace(), true);
+                }
             }
         }
     }
 
-    std::optional<TerrainTarget> terrain_target() const {
-        auto const& runtime = level_runtime();
-        if (!active_level_id() || level_view().preview_camera || level_view().source_edit || !runtime.selection_world ||
-            runtime.viewport.frame().output == Output::ShadowMap) {
+    std::optional<TerrainTarget> terrain_target(GraphProjection const& projection, scene::EntityTransforms const& transforms,
+                                                scene::EntityId entity, bool foliage) const {
+        auto const index = transforms.index(entity);
+        if (!index || level_runtime().viewport.visibility().is_hidden(*index)) {
             return std::nullopt;
         }
-        auto const  entity = level_view().selected_entity;
-        auto const* view = views_.find(views_.active(context_host_));
-        auto const* authored = view ? authored_graph(*view) : nullptr;
-        if (!authored || !scene::geometry_component(*authored, entity)) {
+        if (projection.source_edit) {
+            auto const* origin = scene::composition_origin(projection.resolved, entity);
+            if (foliage || !origin || origin->instance != projection.source_edit->placement || origin->path.size() != 1) {
+                return std::nullopt;
+            }
+        } else if (!scene::geometry_component(*projection.source, entity)) {
             return std::nullopt;
         }
-        auto const* mesh = scene::geometry_component(level_document(), entity);
-        auto const  data = mesh && mesh->visible ? scene::terrain_data(level_document(), *project_.session().database(), entity) : nullptr;
+        auto const* mesh = scene::geometry_component(projection.document, entity);
+        auto const  data = mesh && mesh->visible ? scene::terrain_data(projection.document, *projection.catalog, entity) : nullptr;
         if (!data) {
             return std::nullopt;
         }
-        return TerrainTarget{mesh->mesh, entity, {data, &*data->terrain}, *runtime.selection_world};
+        TerrainTarget result{mesh->mesh, entity, {data, &*data->terrain}, {}};
+        XMStoreFloat4x4(&result.transform, transforms.world(*index));
+        return result;
+    }
+
+    static bool same_terrain_target(TerrainTarget const& first, TerrainTarget const& second) {
+        return first.entity == second.entity && first.asset == second.asset && first.source == second.source &&
+               std::ranges::equal(first.transform.m, second.transform.m,
+                                  [](auto const& a, auto const& b) { return std::ranges::equal(a, b); });
     }
 
     void cancel_terrain_gesture() {
@@ -4128,39 +4380,60 @@ private:
             runtime.terrain_gesture.reset();
             runtime.viewport.invalidate_overlay();
         }
-        runtime.terrain_fill_source.reset();
-        runtime.terrain_fill_mesh.reset();
+        runtime.terrain_fill_meshes.clear();
     }
 
-    std::optional<XMFLOAT3> terrain_hit(TerrainTarget const& target, assets::TerrainBrushMode mode, ui::Point point, ui::Rect bounds) {
+    std::optional<TerrainTarget> terrain_hit(GraphProjection const& projection, scene::EntityTransforms const& transforms,
+                                             TerrainTarget const* captured, assets::TerrainBrushMode mode, ui::Point point, ui::Rect bounds,
+                                             XMFLOAT3& local, XMFLOAT2& cursor) {
         if (!bounds.contains(point)) {
             return std::nullopt;
         }
-        auto&                                            runtime = level_runtime();
-        std::optional<scene::EvaluatedStaticMeshSection> edit_surface;
-        if ((mode == assets::TerrainBrushMode::Fill || mode == assets::TerrainBrushMode::EraseFoliage) &&
-            !target.source->cutout_cells.empty()) {
-            if (runtime.terrain_fill_source != target.source) {
-                auto backing = *target.source;
-                backing.cutout_cells.clear();
-                runtime.terrain_fill_mesh = assets::build_terrain_mesh(backing);
-                runtime.terrain_fill_source = target.source;
+        using enum assets::TerrainBrushMode;
+        bool const                                     foliage = mode == Foliage || mode == EraseFoliage;
+        bool const                                     fill = mode == Fill || mode == EraseFoliage;
+        auto&                                          runtime = level_runtime();
+        auto const&                                    world_snapshot = runtime.viewport.world();
+        std::unordered_set<scene::EntityId>            targets;
+        std::vector<scene::EvaluatedStaticMeshSection> edit_surfaces;
+        for (auto entity : projection.document.entities()) {
+            // A sparse terrain grid is one sculptable surface. Independent placements never join the captured stroke.
+            if ((captured && !scene::same_terrain_grid(projection.document, captured->entity, entity)) ||
+                std::ranges::binary_search(world_snapshot.excluded_cells, entity)) {
+                continue;
             }
-            edit_surface.emplace(scene::EvaluatedStaticMeshSection{
-                .mesh = runtime.terrain_fill_mesh, .transform = target.transform, .material = {}, .bounds = {}, .id = target.entity});
+            auto const target = terrain_target(projection, transforms, entity, foliage);
+            if (!target) {
+                continue;
+            }
+            targets.insert(entity);
+            if (fill && !target->source->cutout_cells.empty()) {
+                auto& backing = runtime.terrain_fill_meshes[entity];
+                if (backing.source != target->source) {
+                    auto terrain = *target->source;
+                    terrain.cutout_cells.clear();
+                    backing = {target->source, assets::build_terrain_mesh(terrain)};
+                }
+                edit_surfaces.push_back({.mesh = backing.mesh, .transform = target->transform, .material = {}, .bounds = {}, .id = entity});
+            }
         }
         XMFLOAT3 world{};
         // The renderer-only preview leaves the fine picking surface frozen for the gesture.
-        auto const hit_entity =
-            pick_object(runtime.viewport.world(), level_view().camera, point.x - bounds.x - .5F, point.y - bounds.y - .5F, bounds.width,
-                        bounds.height, nullptr, &world, edit_surface ? &*edit_surface : nullptr, false);
-        if (!scene::same_terrain_grid(level_document(), hit_entity, target.entity)) {
+        auto const hit = pick_terrain(world_snapshot, level_view().camera, {point.x - bounds.x - .5F, point.y - bounds.y - .5F},
+                                      {bounds.width, bounds.height}, targets, edit_surfaces, world);
+        if (!hit) {
             return std::nullopt;
         }
-        auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&target.transform));
-        XMFLOAT3   hit{};
-        XMStoreFloat3(&hit, XMVector3TransformCoord(XMLoadFloat3(&world), inverse));
-        return std::isfinite(hit.x) && std::isfinite(hit.y) && std::isfinite(hit.z) ? std::optional{hit} : std::nullopt;
+        auto const target = terrain_target(projection, transforms, hit, foliage);
+        auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&target->transform));
+        auto const world_point = XMLoadFloat3(&world);
+        XMStoreFloat3(&local, XMVector3TransformCoord(world_point, inverse));
+        cursor = {local.x, local.z};
+        if (captured && captured->entity != hit) {
+            auto const captured_inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&captured->transform));
+            XMStoreFloat3(&local, XMVector3TransformCoord(world_point, captured_inverse));
+        }
+        return std::isfinite(local.x) && std::isfinite(local.y) && std::isfinite(local.z) ? target : std::nullopt;
     }
 
     static assets::TerrainBrushMode terrain_brush_mode(assets::TerrainBrushMode mode, ui::InputEvent const& event) {
@@ -4191,6 +4464,17 @@ private:
                 .erase = stroke.brush.mode == assets::TerrainBrushMode::EraseFoliage,
                 .points = stroke.points,
                 .breaks = stroke.breaks};
+    }
+
+    static scene::AssetEdit terrain_stroke_edit(TerrainGesture const& stroke) {
+        return {.operation = scene::AssetOperation::SculptTerrain,
+                .asset = stroke.target.asset,
+                .entity = stroke.target.entity,
+                .terrain_brush = stroke.brush,
+                .terrain_stroke = stroke.points,
+                .terrain_stroke_source = stroke.target.source,
+                .terrain_stroke_breaks = stroke.breaks,
+                .terrain_stroke_local = true};
     }
 
     void update_terrain_preview() {
@@ -4224,14 +4508,7 @@ private:
             }
             auto       database = *project_.session().database();
             auto       level = level_document();
-            auto const changed = scene::edit_terrain_regions(level, database,
-                                                             {.operation = scene::AssetOperation::SculptTerrain,
-                                                              .asset = stroke.target.asset,
-                                                              .entity = stroke.target.entity,
-                                                              .terrain_brush = stroke.brush,
-                                                              .terrain_stroke = stroke.points,
-                                                              .terrain_stroke_source = stroke.target.source,
-                                                              .terrain_stroke_breaks = stroke.breaks});
+            auto const changed = scene::edit_terrain_regions(level, database, terrain_stroke_edit(stroke));
             if (changed.changed) {
                 auto const data = scene::terrain_data(level, database, stroke.target.entity);
                 runtime.viewport.set_edit_preview(level, database, level_view().hidden, ++asset_drag_revision_);
@@ -4258,12 +4535,7 @@ private:
             assets::TerrainStrokePoint const anchor{local.x, local.z};
             brush.slope = assets::TerrainSlope{.start = anchor, .end = anchor, .start_height_m = local.y, .end_height_m = local.y};
         }
-        bool const  foliage = brush.mode == Foliage || brush.mode == EraseFoliage;
-        auto const* authored = authored_graph(*views_.find(views_.active(context_host_)));
-        if (foliage && (!authored || !scene::geometry_component(*authored, target.entity))) {
-            context_workspace().set_status(L"Choose a terrain placed directly in this Level to paint foliage.");
-            return false;
-        }
+        bool const foliage = brush.mode == Foliage || brush.mode == EraseFoliage;
         if (foliage && !level_view().foliage_mesh) {
             context_workspace().set_status(L"Choose a foliage mesh before painting.");
             return false;
@@ -4307,33 +4579,28 @@ private:
         if (completed.points.empty()) {
             return;
         }
-        auto const view = views_.active(context_host_);
-        if (completed.foliage_mesh) {
-            actions_.push(context_host_, project_.generation(), Continuation{[this, view, completed = std::move(completed)] {
-                              if (!accepts_source(view, context_host_)) {
-                                  return;
-                              }
-                              auto const target = terrain_target();
-                              if (!target || target->entity != completed.target.entity || target->source != completed.target.source) {
-                                  return;
-                              }
-                              auto level = level_document();
-                              if (scene::edit_terrain_foliage(level, *project_.session().database(), terrain_foliage_edit(completed))) {
-                                  change(std::move(level), {target->entity});
-                              }
-                          }},
-                          false);
-            return;
-        }
-        actions_.push(context_host_, project_.generation(),
-                      AssetEvent{.action = AssetAction::SculptTerrain,
-                                 .asset = completed.target.asset,
-                                 .entity = completed.target.entity,
-                                 .view = view,
-                                 .terrain_brush = completed.brush,
-                                 .terrain_stroke = std::move(completed.points),
-                                 .terrain_stroke_breaks = std::move(completed.breaks),
-                                 .terrain_stroke_source = std::move(completed.target.source)});
+        auto const id = views_.active(context_host_);
+        actions_.push(context_host_, project_.generation(), Continuation{[this, id, completed = std::move(completed)] {
+                          if (!accepts_source(id, context_host_)) {
+                              return;
+                          }
+                          auto const& view = *views_.find(id);
+                          auto const& projection = graph_projection(view);
+                          auto const  target = terrain_target(projection, scene::EntityTransforms(projection.document),
+                                                              completed.target.entity, static_cast<bool>(completed.foliage_mesh));
+                          if (!target || !same_terrain_target(*target, completed.target)) {
+                              return;
+                          }
+                          auto       level = projection.document;
+                          auto       catalog = *projection.catalog;
+                          bool const changed = completed.foliage_mesh
+                                                   ? scene::edit_terrain_foliage(level, catalog, terrain_foliage_edit(completed))
+                                                   : scene::edit_terrain_regions(level, catalog, terrain_stroke_edit(completed)).changed;
+                          if (changed) {
+                              change(std::move(level), {level_view().selected_entity});
+                          }
+                      }},
+                      false);
     }
 
     ui::InputReply terrain_pointer(ui::InputEvent const& event, ui::Rect bounds) {
@@ -4355,31 +4622,43 @@ private:
         if ((!begin && !end && event.type != PointerMove) || actions_.transition() || !level_view().terrain_sculpt) {
             return Ignored;
         }
-        auto const target = terrain_target();
-        if (!target || runtime.viewport.failed()) {
+        if (!active_level_id() || level_view().preview_camera || runtime.walking || runtime.viewport.failed() ||
+            runtime.viewport.frame().output == Output::ShadowMap) {
             cancel_terrain_gesture();
             return end ? Release : begin ? Handled : Ignored;
         }
-        auto&       stroke = runtime.terrain_gesture;
-        auto const& placement = stroke ? stroke->target : *target;
-        if (placement.entity != target->entity || placement.asset != target->asset || placement.source != target->source) {
-            cancel_terrain_gesture();
-            return Release;
-        }
-        auto brush = stroke ? stroke->brush : level_view().terrain_brush;
+        auto& stroke = runtime.terrain_gesture;
+        auto  brush = stroke ? stroke->brush : level_view().terrain_brush;
         if (!stroke) {
             brush.mode = terrain_brush_mode(brush.mode, event);
         }
-        std::optional<XMFLOAT3> local;
+        std::optional<TerrainTarget> target;
+        std::optional<XMFLOAT3>      local;
+        XMFLOAT2                     cursor_position{};
         try {
-            local = terrain_hit(placement, brush.mode, event.position, bounds);
+            auto const&                   projection = graph_projection(*views_.find(views_.active(context_host_)));
+            scene::EntityTransforms const transforms(projection.document);
+            if (stroke) {
+                auto const current =
+                    terrain_target(projection, transforms, stroke->target.entity, brush.mode == Foliage || brush.mode == EraseFoliage);
+                if (!current || !same_terrain_target(*current, stroke->target)) {
+                    cancel_terrain_gesture();
+                    return Release;
+                }
+            }
+            XMFLOAT3 position{};
+            target = terrain_hit(projection, transforms, stroke ? &stroke->target : nullptr, brush.mode, event.position, bounds, position,
+                                 cursor_position);
+            if (target) {
+                local = position;
+            }
         } catch (std::exception const& error) {
             cancel_terrain_gesture();
             context_workspace().set_status(wide(error.what()));
             return Release;
         }
         bool const includes_cutouts = brush.mode == Cut || brush.mode == Fill || brush.mode == EraseFoliage;
-        auto const cursor = local ? std::optional{TerrainCursor{{local->x, local->z}, includes_cutouts}} : std::nullopt;
+        auto const cursor = local ? std::optional{TerrainCursor{*target, cursor_position, includes_cutouts}} : std::nullopt;
         if (cursor || runtime.terrain_cursor) {
             runtime.terrain_cursor = cursor;
             runtime.viewport.invalidate_overlay();
@@ -4779,6 +5058,7 @@ private:
     LevelDocumentViewState                                            empty_level_view_;
     AssetImport                                                       asset_import_;
     std::deque<FileImport>                                            content_imports_;
+    std::optional<NavigationJob>                                      navigation_job_;
     HostId                                                            import_host_ = main_document_host;
     EditorPreferences                                                 preferences_;
     std::filesystem::path                                             preferences_path_;

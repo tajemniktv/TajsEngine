@@ -28,7 +28,7 @@ def wait_for(widget, field, value):
 
 
 def menu_command(command):
-    return [perform("command.100"), perform(f"command.{command}.menu")]
+    return [perform("status.save"), perform(f"command.{command}.menu")]
 
 
 def open_import(source):
@@ -164,8 +164,8 @@ execute("cancel-and-strict-errors", [
     perform("modal.cancel"),
     wait_for("status.message", "label", "Import canceled."),
     "assert-missing\tmodal",
-    perform("command.100"), "assert\tcommand.109.menu\tenabled\tfalse",
-    "click\toutliner.entities", "assert-missing\tmenu.file",
+    perform("status.save"), "assert\tcommand.109.menu\tenabled\tfalse",
+    "click\toutliner.entities", "assert-missing\tmenu.project.actions",
     *open_import(broken), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Broken.obj:"),
     "assert-missing\tmodal",
@@ -183,7 +183,7 @@ events = execute("recover-and-save", [
     f"click\tcontent.path.{source.as_posix()}\tdouble",
     wait_for("modal.title", "label", "Import assets"),
     "assert\timport.format\tlabel\tOBJ",
-    "assert\timport.mode.reference\tvalue\tOn",
+    "assert\timport.mode.reference\tselected\ttrue",
     perform("import.destination", "set-value", str(project.parent)),
     perform("modal.save"),
     "assert\tmodal.title\tlabel\tImport assets",
@@ -291,7 +291,7 @@ write_dds(direct_dds, (210, 130, 40, 192))
 execute("direct-texture-drops", [
     perform("command.126"),
     perform("content.add"), perform("content.import"), wait_for("modal.title", "label", "Import assets"),
-    perform("import.source", "set-value", str(direct_tga)), perform("import.mode.managed"), perform("modal.save"),
+    perform("import.source", "set-value", str(direct_tga)), perform("import.mode.managed"), "assert\timport.mode.managed\tselected\ttrue", "assert\timport.mode.reference\tselected\tfalse", perform("modal.save"),
     wait_for("status.message", "label-prefix", "Imported " + direct_tga.name),
     *drop_import(direct_dds),
     wait_for("status.message", "label-prefix", "Imported " + direct_dds.name),
@@ -366,8 +366,10 @@ execute("chair-import-and-first-placement", [
     perform("command.126"), perform("content.add"), perform("content.asset_new.material"),
     perform("modal.asset_value", "set-value", "Painted Wood"), perform("modal.apply"),
     *open_import(chair), perform("import.destination", "set-value", str(furniture)),
-    perform("import.place"), perform("modal.save"),
-    wait_for("status.message", "label-prefix", "Imported Chair.obj and placed linked instance"),
+    perform("modal.save"),
+    wait_for("status.message", "label-prefix", "Imported Chair.obj"),
+    "assert\tstatus.place\tlabel\tPlace in Level",
+    perform("status.place"),
     perform("details.field.1", "set-value", "-0.8"), perform("details.field.2", "set-value", "-0.5"),
     perform("details.field.3", "set-value", "3"),
     *menu_command(659),

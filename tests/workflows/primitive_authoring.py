@@ -31,11 +31,11 @@ def assert_value(widget, value):
 
 
 def menu_command(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def add_primitive(key):
-    return [perform("command.600"), perform("create.primitives"), perform(f"create.entity.{key}")]
+    return [perform("outliner.more"), perform("outliner.action.add"), perform("create.primitives"), perform(f"create.entity.{key}")]
 
 
 def asset_records():
@@ -134,14 +134,14 @@ execute("edit-and-assign-materials", [
     perform(MASK_CUTOFF, "set-value", "0"), f"assert\t{OPACITY}\tenabled\tfalse",
     perform(ALPHA_BLEND), assert_value(OPACITY, "0.35"),
     perform(OPACITY, "set-value", "1"), perform(ALPHA_BLEND), f"assert\t{OPACITY}\tenabled\tfalse",
-    f"edit-activate\t{ROUGHNESS}\t0.64\tcommand.101",
+    f"edit-activate\t{ROUGHNESS}\t0.64\tstatus.save", perform("command.101.menu"),
     perform("document.tab.1"),
     perform(f"outliner.entity.{sphere}"), perform(MATERIAL_SLOT), perform("asset.choice.create_slot_instance"),
     "edit-activate\tmodal.asset_value\tSphere finish\tmodal.apply",
     f"assert\t{MATERIAL_SLOT}\tlabel\tSphere finish",
     perform(MATERIAL_SLOT), perform("asset.choice.inspect_material"),
     assert_value(ROUGHNESS, "0.64"),
-    f"edit-activate\t{ROUGHNESS}\t0.18\tcommand.101",
+    f"edit-activate\t{ROUGHNESS}\t0.18\tstatus.save", perform("command.101.menu"),
     perform("document.tab.1"), *menu_command(101),
     "snapshot\tAssigned material instance returns to the Level",
 ])

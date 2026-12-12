@@ -15,7 +15,7 @@ def perform(widget, action="activate", value=None):
 
 
 def menu(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def brush_pointer(action, x, y):
@@ -39,6 +39,7 @@ def main():
         print(cli.stdout.decode("utf-8", errors="replace"), cli.stderr.decode("utf-8", errors="replace"))
         cli.check_returncode()
     initial = json.loads(level.read_text(encoding="utf-8"))
+    camera = next(entity["id"] for entity in initial["graph"]["entities"] if "camera" in entity.get("components", {}))
     terrain = initial["graph"]["next_entity_id"]
     group, region, prop = terrain + 1, terrain + 2, terrain + 3
 
@@ -58,14 +59,17 @@ def main():
         return {entity["id"]: entity for entity in json.loads(level.read_text(encoding="utf-8"))["graph"]["entities"]}
 
     execute("local-sculpt", [
-        perform("command.600"), perform("create.entity.terrain"),
+        perform("outliner.more"), perform("outliner.action.add"), perform("create.entity.terrain"),
         "assert\tdetails.terrain.local\tlabel\tTerrain data · Local",
         perform("details.field.1", "set-value", "2"), perform("details.field.2", "set-value", "0"),
         perform("details.field.3", "set-value", "3"),
         perform("details.terrain.width_m", "set-value", "40"),
         f"click\toutliner.entity.{terrain}\tright", perform("outliner.context.frame"),
+        perform(f"outliner.entity.{camera}"),
         perform("viewport.mode"), perform("mode.terrain"),
         "wait-state\tscene_frames\tge\t1",
+        brush_pointer("down", .48, .5), brush_pointer("move", .52, .5),
+        "wait-state\tterrain_preview\teq\t1", "key\tEscape", "wait-state\tterrain_preview\teq\t0",
         brush_pointer("down", .48, .5), brush_pointer("move", .52, .5),
         "wait-state\tterrain_preview\teq\t1", brush_pointer("up", .54, .5),
         *menu(101), "snapshot\tLocal terrain saved",
@@ -96,7 +100,7 @@ def main():
     assert scene[region]["components"]["terrain"]["region"] == [0, 1]
 
     execute("anchor", [
-        perform("command.600"), perform("create.primitives"), perform("create.entity.box"),
+        perform("outliner.more"), perform("outliner.action.add"), perform("create.primitives"), perform("create.entity.box"),
         perform("details.field.1", "set-value", "2"), perform("details.field.2", "set-value", "1"),
         perform("details.field.3", "set-value", "3"), perform("details.terrain.anchor"), perform(f"anchor.{terrain}"),
         "assert\tdetails.terrain.anchor\tlabel\tDetach from terrain", *menu(101),
@@ -175,9 +179,9 @@ def main():
     ])
     assert scene_payload()["graph"]["entities"] == initial["graph"]["entities"]
     assert scene_payload()["settings"]["foliage"] == initial["settings"]["foliage"]
-    execute("hillside-walk", [f"assert-missing\toutliner.entity.{sparse}", perform("viewport.mode"), perform("mode.navigation"),
-                              perform("command.663"),
-                              "wait\t300", "snapshot\tWalk active", perform("command.663"), "snapshot\tWalk stopped"])
+    execute("hillside-walk", [f"assert-missing\toutliner.entity.{sparse}", perform("viewport.mode"), perform("viewport.walk"),
+                              "wait\t300", "snapshot\tWalk active", perform("viewport.mode"), perform("viewport.walk"),
+                              "snapshot\tWalk stopped"])
     trace = (run / "hillside-walk.jsonl").read_text(encoding="utf-8")
     assert "Walk: WASD" in trace and "Walking stopped." in trace
     print(f"Terrain regions editor workflow passed; artifacts: {run}", flush=True)

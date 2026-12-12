@@ -88,6 +88,9 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
     if (frame.plan.path_transport) {
         auto const requested = frame.plan.requested.reference_samples_per_frame;
         auto const effective = frame.plan.effective.reference_samples_per_frame;
+        row(rows, L"Accumulation",
+            frame.plan.effective.continuous_reference ? L"Continuous"
+                                                      : std::format(L"Target {} SPP", frame.plan.effective.reference_samples));
         row(rows, L"Path sampling rate",
             requested == effective ? std::format(L"{} SPP/frame", effective)
                                    : std::format(L"{} requested · {} effective SPP/frame", requested, effective));
@@ -237,6 +240,11 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
                         choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));
     }
+    row(rows, L"Frame generation inputs",
+        !frame->plan.requested.frame_generation ? L"Off"
+        : frame->plan.effective.frame_generation
+            ? L"Requested · ready"
+            : std::format(L"Requested · unavailable · {}", renderer::fallback_label(frame->plan.generation_fallback)));
     heading(rows, L"Scene stage intervals", L"Excludes UI composition and display latency");
     double const total = completed_scene_ms(*frame);
     for (std::size_t index = 0; index < frame->timings.available.size(); ++index) {
@@ -418,10 +426,9 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     if (!state) {
         return;
     }
-    auto& shell = region(root, "diagnostics.workspace", Role::Panel, b, L"Diagnostics");
-    label(shell, "diagnostics.workspace.title", {.x = 14.F, .y = 6.F, .width = 180.F, .height = 25.F}, L"Diagnostics", text, true);
+    auto&      shell = region(root, "diagnostics.workspace", Role::Panel, b, L"Diagnostics");
     auto const status_text = state->worker_busy ? L"Export / comparison worker running" : wide(session_state_name(state->session.state));
-    label(shell, "diagnostics.workspace.status", {.x = 200.F, .y = 6.F, .width = b.width - 214.F, .height = 25.F}, status_text, muted);
+    label(shell, "diagnostics.workspace.status", {14.F, 6.F, b.width - 28.F, 25.F}, status_text, muted);
     auto const action = [this, state](DiagnosticsAction requested) {
         if (state->command) {
             state->command(requested);
@@ -429,14 +436,22 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
         request();
     };
     bool const recording = state->session.state == SessionState::Recording || state->session.state == SessionState::PostTrigger;
-    float      x = 14.F;
-    auto       control = [&](std::string id, std::wstring text, float width, DiagnosticsAction requested, bool enabled = true,
-                             bool active = false) {
-        button(
-            shell, std::move(id), {.x = x, .y = 39.F, .width = width, .height = 27.F}, std::move(text),
-            [action, requested] { action(requested); }, enabled && (requested == DiagnosticsAction::Stop || state->captures_available),
-            active);
+    float      x = 14.F, control_y = 39.F;
+    auto const slot = [&](float width, float height) {
+        width = std::min(width, b.width - 28.F);
+        if (x + width > b.width - 14.F) {
+            x = 14.F;
+            control_y += 32.F;
+        }
+        Box const bounds{x, control_y, width, height};
         x += width + 5.F;
+        return bounds;
+    };
+    auto control = [&](std::string id, std::wstring text, float width, DiagnosticsAction requested, bool enabled = true,
+                       bool active = false) {
+        button(
+            shell, std::move(id), slot(width, 27.F), std::move(text), [action, requested] { action(requested); },
+            enabled && (requested == DiagnosticsAction::Stop || state->captures_available), active);
     };
     control("diagnostics.record", L"Record", 70.F, DiagnosticsAction::Record, !recording);
     control("diagnostics.stop", L"Stop", 57.F, DiagnosticsAction::Stop, recording || state->armed_spike || state->next_frame);
@@ -446,17 +461,19 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     control("diagnostics.export", L"Export", 67.F, DiagnosticsAction::Export, !state->worker_busy);
     control("diagnostics.startup", L"Export startup", 112.F, DiagnosticsAction::ExportStartup, !state->worker_busy);
     button(
-        shell, "diagnostics.freeze", {.x = x, .y = 39.F, .width = 91.F, .height = 27.F}, state->frozen ? L"Resume live" : L"Freeze view",
+        shell, "diagnostics.freeze", slot(91.F, 27.F), state->frozen ? L"Resume live" : L"Freeze view",
         [this, state] {
             state->freeze(!state->frozen);
             request();
         },
         true, state->frozen);
 
-    auto filter = [&](std::string id, float left, bool host) {
+    x = 14.F;
+    control_y += 36.F;
+    auto filter = [&](std::string id, bool host) {
         auto const selected = host ? state->host_filter : state->view_filter;
         auto const title = selected ? std::format(L"{} {}", host ? L"Host" : L"View", *selected) : host ? L"All hosts" : L"All views";
-        button(shell, id, {.x = left, .y = 75.F, .width = 122.F, .height = 25.F}, title, [this, state, host, id] {
+        button(shell, id, slot(122.F, 25.F), title, [this, state, host, id] {
             std::set<std::uint64_t> ids;
             if (auto const* snapshot = state->snapshot()) {
                 for (auto const& frame : snapshot->frames) {
@@ -481,10 +498,10 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
             }
         });
     };
-    filter("diagnostics.filter.host", 14.F, true);
-    filter("diagnostics.filter.view", 141.F, false);
+    filter("diagnostics.filter.host", true);
+    filter("diagnostics.filter.view", false);
     auto const selected = state->selected_frame();
-    button(shell, "diagnostics.frame", {.x = 268.F, .y = 75.F, .width = std::min(350.F, b.width - 282.F), .height = 25.F},
+    button(shell, "diagnostics.frame", slot(350.F, 25.F),
            selected ? std::format(L"Scene {}:{} · view {}", selected->renderer_id, selected->frame_id, selected->context.view_id)
                     : L"No completed scene",
            [this, state] {
@@ -522,9 +539,10 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
         state->scroll_y = 0;
         request();
     };
-    bool const compact = b.height < 437.F;
+    float const page_y = control_y + 38.F;
+    bool const  compact = b.width < 630.F || b.height < page_y + 324.F;
     if (compact) {
-        button(shell, "diagnostics.pages", {14.F, 113.F, 150.F, 26.F}, names[static_cast<std::size_t>(state->page)], [this, select_page] {
+        button(shell, "diagnostics.pages", {14.F, page_y, 150.F, 26.F}, names[static_cast<std::size_t>(state->page)], [this, select_page] {
             if (auto const* anchor = tree.find("diagnostics.pages")) {
                 std::vector<MenuItem> items;
                 for (std::size_t i = 0; i < names.size(); ++i) {
@@ -536,7 +554,7 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
     } else {
         for (std::size_t i = 0; i < names.size(); ++i) {
             button(
-                shell, key("diagnostics.page", i), {.x = 14.F, .y = 113.F + 29.F * static_cast<float>(i), .width = 150.F, .height = 26.F},
+                shell, key("diagnostics.page", i), {.x = 14.F, .y = page_y + 29.F * static_cast<float>(i), .width = 150.F, .height = 26.F},
                 names[i], [select_page, i] { select_page(i); }, true, static_cast<std::size_t>(state->page) == i);
         }
     }
@@ -598,14 +616,21 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
             break;
     }
     constexpr float line = 30.F;
-    auto const capture_rows = state->page == DiagnosticsPage::Captures ? static_cast<float>(state->captures.size()) * line + 42.F : 0.F;
+    float const     content_x = compact ? 14.F : 179.F;
+    float const     content_y = compact ? page_y + 32.F : page_y;
+    Box const       bounds{.x = content_x,
+                           .y = content_y,
+                           .width = std::max(0.F, b.width - content_x - 28.F),
+                           .height = std::max(0.F, b.height - content_y - 42.F)};
+    float const     capture_toolbar_height = bounds.width < 324.F ? 73.F : 42.F;
+    auto const      capture_rows =
+        state->page == DiagnosticsPage::Captures ? static_cast<float>(state->captures.size()) * line + capture_toolbar_height : 0.F;
     auto const extent = static_cast<float>(rows.size()) * line + capture_rows;
-    Box const  bounds{.x = 179.F, .y = 113.F, .width = std::max(0.F, b.width - 207.F), .height = std::max(0.F, b.height - 155.F)};
     auto&      list = scroll(shell, "diagnostics.content", bounds, L"Diagnostics content", state->scroll_y, extent);
     float      y = -state->scroll_y;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto const& entry = rows[i];
-        auto const  name_width = std::clamp(bounds.width * .32F, 160.F, 280.F);
+        auto const  name_width = std::min(280.F, bounds.width * (compact ? .47F : .32F));
         label(list, key("diagnostics.row.name", i), {.x = 4.F, .y = y, .width = name_width - 10.F, .height = 27.F}, entry.name,
               entry.heading ? accent : text, entry.heading);
         label(list, key("diagnostics.row.value", i), {.x = name_width, .y = y, .width = bounds.width - name_width - 4.F, .height = 27.F},
@@ -633,9 +658,11 @@ void Workspace::State::build_diagnostics_workspace(Item& root, Box b) {
             list, "diagnostics.captures.compare", {.x = 96.F, .y = y, .width = 86.F, .height = 27.F}, L"Compare",
             [action] { action(DiagnosticsAction::Compare); }, !state->worker_busy && state->compare_before && state->compare_after);
         button(
-            list, "diagnostics.captures.folder", {.x = 188.F, .y = y, .width = 130.F, .height = 27.F}, L"Open capture folder",
-            [action] { action(DiagnosticsAction::OpenCaptureFolder); }, state->captures_available && state->settings.external_tools);
-        y += 42.F;
+            list, "diagnostics.captures.folder",
+            {.x = bounds.width < 324.F ? 4.F : 188.F, .y = bounds.width < 324.F ? y + 31.F : y, .width = 130.F, .height = 27.F},
+            L"Open capture folder", [action] { action(DiagnosticsAction::OpenCaptureFolder); },
+            state->captures_available && state->settings.external_tools);
+        y += capture_toolbar_height;
         // Keep semantic IDs tied to catalog indices while constructing only the
         // visible rows plus one row of overscan on either side.
         auto const count = static_cast<double>(state->captures.size());

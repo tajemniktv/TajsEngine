@@ -13,7 +13,7 @@ def perform(widget, action="activate", value=None):
 
 
 def menu_command(action):
-    return [perform("command.100"), perform(f"command.{action}.menu")]
+    return [perform("status.save"), perform(f"command.{action}.menu")]
 
 
 def path_settings():
@@ -106,6 +106,8 @@ snapshots = execute("path-controls-and-reuse", [
     "assert-state\tpath_samples\teq\t$settled_samples",
     *path_settings(),
     "assert\tproject.settings.group.5\tlabel\tPath transport",
+    "assert\tproject.render.path_sample_limit.label\tlabel\tTarget samples per pixel (SPP)",
+    "assert\tproject.render.path_samples_per_frame.label\tlabel\tSamples per pixel per frame (SPP/frame)",
     "assert\tproject.render.path_sample_limit.value\tvalue\t5",
     "assert\tproject.render.path_samples_per_frame.value\tvalue\t2",
     "assert\tproject.render.path_denoise.value\tvalue\tOff",
@@ -166,7 +168,14 @@ execute("reopen-path-settings", [
 ])
 print("PASS reopen: persisted sampling, denoising and continuous-mode settings remain editable.", flush=True)
 
-configure(lighting_transport="composable", path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,
+configure(lighting_transport="path", reconstruction_method="fsr", frame_generation=True,
+          path_sample_limit=4, path_samples_per_frame=0.5, path_max_bounces=1)
+execute("path-fsr-bypass", [
+    "wait-for\tviewport.samples\tlabel\t4 spp",
+    "assert\tviewport.fallback\tlabel\tPath accumulation bypasses FSR and frame generation",
+    "assert-state\tframe_generation_active\teq\t0",
+])
+configure(lighting_transport="composable", frame_generation=False, path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,
           reconstruction_method="taa")
 snapshots = execute("probe-temporal-settle", [
     "snapshot\tProbe refinement started",

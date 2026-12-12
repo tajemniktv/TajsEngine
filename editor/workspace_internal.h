@@ -30,17 +30,19 @@ struct Workspace::PreferencesView {
         std::uint64_t                  used_bytes = 0;
     };
 
-    EditorPreferences                      editor;
-    CachePreferencesForm                   cache;
-    std::function<void(EditorPreferences)> apply_editor;
-    std::wstring                           error;
-    std::wstring                           cache_diagnostic;
-    std::wstring                           status;
-    float                                  editor_scroll = 0.0F;
-    bool                                   keybind_page = false;
-    float                                  keybind_scroll = 0.F;
-    std::wstring                           keybind_search;
-    std::optional<Action>                  capture_keybind;
+    EditorPreferences     editor;
+    EditorPreferences     saved_editor;
+    CachePreferencesForm  cache;
+    std::function<void()> apply;
+    std::wstring          error;
+    std::wstring          cache_diagnostic;
+    std::wstring          status;
+    std::wstring          editor_search;
+    float                 editor_scroll = 0.0F;
+    bool                  keybind_page = false;
+    float                 keybind_scroll = 0.F;
+
+    std::optional<Action> capture_keybind;
 };
 
 struct Workspace::State {
@@ -180,9 +182,11 @@ struct Workspace::State {
     void splitter(Item& parent, Box b, Splitter kind);
     void dock_drag(Item& item, DockPanel panel);
     void place_panel(DockPanel panel, std::optional<DockSide> side = {}, std::optional<DockPanel> before = {});
+    void toggle_panel(DockPanel panel);
+    [[nodiscard]] std::optional<DockPanel> dock_tab_at(ui::Point point, DockPanel excluding);
     void send_panel(PanelCommand command);
     static constexpr float dock_drop_size = 52.F;
-    [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
+    [[nodiscard]] std::optional<ui::Dock> dock_target(ui::Point position) const;
     [[nodiscard]] Box dock_preview_bounds(DockPanel panel, ui::Dock side) const;
     void preview_tab_drag(std::optional<ui::Point> point, std::wstring const& title, std::optional<DockPanel> panel = {});
     void bind_document_tab_drag(Item& item, DocumentTab const& tab);
@@ -198,6 +202,7 @@ struct Workspace::State {
     void send_document(DocumentCommand command);
     void open_document(scene::DocumentKind kind, assets::AssetId id);
     [[nodiscard]] DocumentTab const* active_tab() const;
+    [[nodiscard]] bool tab_dirty(DocumentTab const& tab) const;
     [[nodiscard]] assets::AssetId active_document(scene::DocumentKind kind) const;
     [[nodiscard]] LevelDocumentViewState& level_view();
     void update_title() const;
@@ -216,6 +221,8 @@ struct Workspace::State {
     void build_keybind_preferences(Item& shell, Box bounds);
     bool capture_keybind(ui::InputEvent const& event);
     std::wstring shortcut_hint(Action action, std::wstring title) const;
+    Item& settings_shell(Item& root, Box& bounds, bool project, bool second, std::wstring const& query, std::function<void(bool)> choose,
+                         std::function<void(std::wstring)> search);
     void build_settings_tabs(Item& parent, bool project_selected);
     void build_editor_preferences(Item& dialog, float width, float height);
     void apply_preferences();
@@ -241,7 +248,7 @@ struct Workspace::State {
     void update_terrain_hover_modifiers(ui::InputEvent const& event);
     void build_chrome(Item& root);
     void build_status(Item& root);
-    void build_document_commands(Item& root);
+    void build_detached_header(Item& root);
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
     void build_content(Item& root, Box b);
@@ -301,13 +308,14 @@ struct Workspace::State {
     WorkspaceCommandSink                                          command_sink;
     float                                                         width = 0, height = 0;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
-    bool                                                          focus_viewport = false, diagnostics_visible = false;
+    bool                                                          focus_viewport = false;
     std::optional<DockPanel>                                      detached_panel;
     std::bitset<5>                                                floating_panels;
     ui::PointerDrag                                               document_drag;
     std::shared_ptr<DiagnosticsView>                              diagnostics_view;
     std::shared_ptr<renderer::CompletedRenderFrame const>         completed_frame;
     bool                                                          diagnostics_hud = true;
+    bool                                                          diagnostics_gpu = true;
     std::uint64_t                                                 diagnostics_revision = 0;
     ui::DockTabDrag                                               docking_drag;
     ui::PointerDrag                                               hierarchy_drag;
@@ -324,8 +332,14 @@ struct Workspace::State {
     DistanceUnit                       distance_unit = DistanceUnit::Meters;
     bool                               assets_busy = false;
     bool                               project_open = false;
+    assets::AssetId                    imported_asset{};
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
-    std::optional<scene::NavigationSettings>              navigation_settings;
+    std::optional<scene::NavigationSettings> navigation_settings;
+    std::wstring                             navigation_status;
+    bool                                     navigation_preview = false;
+    bool                                     navigation_busy = false;
+    void show_navigation_settings();
+    void show_navigation_exclusions();
     std::wstring                                          pipeline_status;
     bool                                                  capture_pending = false;
     bool                                                  pipeline_failed = false;
@@ -413,6 +427,7 @@ struct Workspace::State {
     std::optional<DragCard>                                                                     drag_card;
     std::function<bool(std::optional<core::Point>, std::wstring_view, std::wstring_view, bool)> tab_drag_preview;
     std::function<bool(core::Point)>                                                            document_dock_target;
+    std::function<bool(DockPanel, core::Point)>                                                 panel_dock_target;
     std::function<void(ContentEntry const&, ui::Point, AssetDragPhase)>                         asset_drag_router;
     std::function<void(std::optional<AssetEvent>)>                                              property_preview;
     std::function<std::optional<AssetDropIntent>(assets::AssetId, ui::Point, Box)>              viewport_asset_target;

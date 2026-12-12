@@ -65,8 +65,9 @@ struct LevelDocumentViewState {
     std::unordered_set<scene::EntityId> collapsed_entities;
     TransformTool                       transform_tool = TransformTool::Select;
     bool                                navigation_tools = false;
+    float                               navigation_tools_y = 0.F;
     bool                                terrain_sculpt = false;
-    bool                                terrain_sculpt_available = false;
+    float                               terrain_tools_y = 0.F;
     assets::TerrainBrush                terrain_brush{};
     assets::AssetId                     terrain_brush_texture{};
     assets::AssetId                     foliage_mesh{};

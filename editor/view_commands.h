@@ -10,6 +10,7 @@
 
 namespace tajs::editor {
 enum class DockPanel;
+enum class DockSide;
 struct Event {
     Action          action;
     int             index = 0;
@@ -73,9 +74,12 @@ enum class AssetAction {
     ImportTerrainPaintWeights,
     ExportTerrainPaintWeights,
     SetNavigation,
+    PreviewNavigation,
     BakeNavigation,
+    CancelNavigation,
     ExcludeNavigationSelection,
-    ClearNavigationExclusions,
+    MoveNavigationExclusion,
+    RemoveNavigationExclusion,
     SetSkyParameter,
     BrowseRefresh,
     BrowseOpen,
@@ -127,6 +131,7 @@ struct PanelCommand {
     PanelAction                action;
     DockPanel                  panel;
     std::optional<core::Point> screen_drop{};
+    std::optional<DockSide>    side{};
 };
 
 struct ProjectSettingsCommand {

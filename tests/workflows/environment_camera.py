@@ -55,7 +55,7 @@ def main():
     environment = initial["graph"]["next_entity_id"]
     camera = environment + 1
     before_assets = set(project.parent.rglob("*.tasset"))
-    save = [perform("command.100"), perform("command.101.menu")]
+    save = [perform("status.save"), perform("command.101.menu")]
 
     def create(kind):
         return ["click\toutliner.entities\tright", perform("outliner.context.add"), perform(f"create.entity.{kind}")]

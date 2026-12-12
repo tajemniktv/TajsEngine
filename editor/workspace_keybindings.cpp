@@ -51,31 +51,25 @@ bool Workspace::State::capture_keybind(ui::InputEvent const& event) {
 void Workspace::State::build_keybind_preferences(Item& shell, Box bounds) {
     auto&      form = *preferences_view;
     auto const w = bounds.width - 32.F;
-    edit_field(
-        shell, "keybinds.search", {16.F, 45.F, std::max(80.F, w - 158.F), 28.F}, L"Search actions or contexts", form.keybind_search,
-        [this](std::wstring query) {
-            preferences_view->keybind_search = std::move(query);
-            preferences_view->keybind_scroll = 0.F;
-            request();
-        },
-        true, true);
-    button(shell, "keybinds.reset_all", {bounds.width - 162.F, 45.F, 146.F, 28.F}, L"Reset all keybinds", [this] {
-        preferences_view->editor.keybindings.clear();
-        preferences_view->capture_keybind.reset();
-        preferences_view->error.clear();
-        request();
-    });
+    bool const compact = w < 510.F;
+    button(shell, "keybinds.reset_all", {bounds.width - 162.F, compact ? bounds.height - 87.F : 6.F, 146.F, 27.F}, L"Reset all keybinds",
+           [this] {
+               preferences_view->editor.keybindings.clear();
+               preferences_view->capture_keybind.reset();
+               preferences_view->error.clear();
+               request();
+           });
     std::vector<EditorCommand const*> results;
     for (auto const& command : editor_commands()) {
         auto title = std::wstring(command.label) + L" " + std::wstring(shortcut_scope_name(command.scope));
-        if (matches(std::move(title), form.keybind_search)) {
+        if (matches(std::move(title), form.editor_search)) {
             results.push_back(&command);
         }
     }
-    constexpr float row = 33.F;
-    auto const      h = std::max(0.F, bounds.height - 142.F);
-    auto const      extent = row * static_cast<float>(results.size());
-    auto&           list = scroll(shell, "keybinds.actions", {16.F, 81.F, w - 12.F, h}, L"Editor shortcuts", form.keybind_scroll, extent);
+    float const row = compact ? 62.F : 33.F;
+    auto const  h = std::max(0.F, bounds.height - (compact ? 174.F : 142.F));
+    auto const  extent = row * static_cast<float>(results.size());
+    auto&       list = scroll(shell, "keybinds.actions", {16.F, 81.F, w - 12.F, h}, L"Editor shortcuts", form.keybind_scroll, extent);
     if (results.empty()) {
         label(list, "keybinds.empty", {0.F, 0.F, w - 16.F, 30.F}, L"No matching actions", muted);
     }
@@ -83,10 +77,11 @@ void Workspace::State::build_keybind_preferences(Item& shell, Box bounds) {
     for (auto index = shown.begin; index < shown.end; ++index) {
         auto const& command = *results[index];
         auto const  id = "keybind." + std::string(command.id);
-        float const y = static_cast<float>(index) * row - form.keybind_scroll;
+        float const top = static_cast<float>(index) * row - form.keybind_scroll;
+        float const y = compact ? top + 29.F : top;
         auto const  name = std::wstring(command.label) + L" · " + std::wstring(shortcut_scope_name(command.scope));
-        label(list, id + ".name", {0.F, y, std::max(0.F, w - 344.F), 28.F}, name);
-        label(list, id + ".default", {w - 340.F, y, 101.F, 28.F}, L"Default " + chord_label(command.shortcut));
+        label(list, id + ".name", {0.F, top, std::max(0.F, w - (compact ? 125.F : 344.F)), 28.F}, name);
+        label(list, id + ".default", {w - (compact ? 120.F : 340.F), top, 101.F, 28.F}, L"Default " + chord_label(command.shortcut));
         auto const capturing = form.capture_keybind == command.action;
         auto&      current = button(
             list, id + ".capture", {w - 230.F, y, 105.F, 28.F},

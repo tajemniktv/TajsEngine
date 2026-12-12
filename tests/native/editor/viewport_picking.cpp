@@ -209,10 +209,53 @@ void reflected_gizmo() {
 }
 } // namespace
 
+TEST(EditorViewportPicking, Placement) {
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    scene::RenderWorldSnapshot world;
+    world.sections = {section(10, 0), section(20, -1)};
+    bool       surface = false;
+    auto const hit = editor::placement_target(world, camera, {32, 24}, {65, 49}, 3.F, surface);
+    require(surface && std::abs(hit.z + 1.F) < .001F, "Placement must use the front visible surface.");
+    scene::Bounds const bounds{{10, 4, 20}, {14, 8, 24}};
+    auto const          moved = editor::placement_translation(bounds, {1, 7, 3}, true);
+    require(moved.x == -11 && moved.y == 3 && moved.z == -19, "The base center of off-origin geometry must rest on the elevated hit.");
+    world.sections.clear();
+    auto const miss = editor::placement_target(world, camera, {32, 24}, {65, 49}, 3.F, surface);
+    auto const fallback = editor::placement_translation(bounds, miss, surface);
+    require(!surface && std::abs(fallback.z + 25.F) < .001F && std::abs(fallback.y + 6.F) < .001F,
+            "Empty space must center the model on the fallback plane.");
+}
+
 TEST(EditorViewportPicking, Coverage) { coverage(); }
 
 TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }
 
 TEST(EditorViewportPicking, TerrainAndFoliage) { terrain_and_foliage_picking(); }
+
+TEST(EditorViewportPicking, VisibleTerrainOwnerAndCapturedTarget) {
+    scene::RenderWorldSnapshot world;
+    world.sections = {section(20, 1.F), section(10, -1.F)};
+    scene::Camera                       camera{.position = {0, 0, -6}};
+    DirectX::XMFLOAT3                   point{};
+    std::unordered_set<scene::EntityId> editable{10, 20};
+    auto const                          hit = [&](std::span<scene::EvaluatedStaticMeshSection const> surfaces = {}) {
+        return editor::pick_terrain(world, camera, {32, 24}, {65, 49}, editable, surfaces, point);
+    };
+    EXPECT_EQ(hit(), 10U);
+    EXPECT_NEAR(point.z, -1.F, .001F);
+    // A locked stroke cannot jump to the near independent terrain or paint the obscured region.
+    editable.erase(10);
+    EXPECT_EQ(hit(), 0U);
+    editable.insert(10);
+    world.sections.push_back(section(30, -2.F));
+    EXPECT_EQ(hit(), 0U);
+    world.sections.pop_back();
+    // Fill uses the frozen uncut surface, even where nothing remains in the displayed mesh.
+    world.sections.pop_back();
+    EXPECT_EQ(hit(), 20U);
+    auto const restored = section(10, -1.F);
+    EXPECT_EQ(hit(std::span(&restored, 1)), 10U);
+}
 
 TEST(EditorViewportPicking, ReflectedGizmo) { reflected_gizmo(); }

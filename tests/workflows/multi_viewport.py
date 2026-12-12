@@ -118,7 +118,7 @@ def workflow(args, root):
                 click(host, f"details.animation.{action}")
 
             settle(main)
-            click(main, "command.100")
+            click(main, "status.save")
             command = next(row["id"] for row in rows(main, "[.]menu$").values()
                            if row["name"] == "Open another viewport")
             automation_act(main, process.pid, command, "invoke")

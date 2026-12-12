@@ -129,13 +129,10 @@ void Workspace::State::navigate_content(fs::path path) {
 }
 
 void Workspace::State::build_native_assets(Item& root, Box b) {
-    auto&       dock = region(root, "dock.content", Role::Panel, b, L"Content");
-    bool const  bottom = layout.content_dock == DockSide::Bottom;
-    bool const  grid = content.grid(bottom);
-    float const toolbar_y = bottom ? 7.F : 35.F;
-    if (!bottom) {
-        label(dock, "content.title", {.x = 9.F, .y = 3.F, .width = b.width - 20.F, .height = 28.F}, L"Project assets", text, true);
-    }
+    auto&           dock = region(root, "dock.content", Role::Panel, b, L"Content");
+    bool const      bottom = detached_panel == DockPanel::Content || layout.content_dock == DockSide::Bottom;
+    bool const      grid = content.grid(bottom);
+    constexpr float toolbar_y = 7.F;
 
     constexpr float options_width = 26.F;
     constexpr float add_width = 26.F;

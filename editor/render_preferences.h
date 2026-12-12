@@ -1,9 +1,11 @@
 #pragma once
 
 #include "engine/core/settings.h"
+#include "engine/core/input_event.h"
 #include "editor/distance_units.h"
 #include "editor/editor_commands.h"
 
+#include <array>
 #include <filesystem>
 
 namespace tajs::editor {
@@ -20,25 +22,32 @@ struct WorkspacePreferences {
     bool      details_visible = true;
     bool      assets_visible = false;
     bool      output_log_visible = false;
+    bool      diagnostics_visible = false;
     DockSide  outliner_dock = DockSide::Left;
     DockSide  details_dock = DockSide::Right;
     DockSide  content_dock = DockSide::Bottom;
+    DockSide  output_log_dock = DockSide::Bottom;
+    DockSide  diagnostics_dock = DockSide::Bottom;
     DockPanel left_dock_tab = DockPanel::Outliner;
     DockPanel right_dock_tab = DockPanel::Details;
+    DockPanel bottom_dock_tab = DockPanel::Content;
 
     bool operator==(WorkspacePreferences const&) const = default;
 };
 
 struct EditorPreferences {
-    static constexpr float    default_camera_speed_mps = 4;
-    static constexpr unsigned max_frame_limit = 1000;
-    bool                      gpu_timings = true;
-    DistanceUnit              distance_unit = DistanceUnit::Meters;
-    bool                      vsync = true;
-    unsigned                  frame_limit = 0;
-    float                     camera_speed_mps = default_camera_speed_mps;
-    WorkspacePreferences      workspace;
-    KeyBindings               keybindings;
+    static constexpr float                   default_camera_speed_mps = 4;
+    static constexpr unsigned                max_frame_limit = 1000;
+    bool                                     gpu_timings = true;
+    DistanceUnit                             distance_unit = DistanceUnit::Meters;
+    bool                                     vsync = true;
+    unsigned                                 frame_limit = 0;
+    float                                    camera_speed_mps = default_camera_speed_mps;
+    WorkspacePreferences                     workspace;
+    std::array<std::optional<core::Rect>, 5> floating_panels;
+    KeyBindings                              keybindings;
+
+    bool operator==(EditorPreferences const&) const = default;
 };
 
 struct EditorSetting : core::SettingDefinition {

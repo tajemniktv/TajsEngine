@@ -20,5 +20,6 @@ struct GalleryExampleHost {
 inline constexpr std::string_view gallery_dock_target = "dock.redock_target";
 
 void register_gallery_examples(Gallery& gallery, GalleryExampleHost host);
-void register_detached_gallery_panel(Gallery& gallery, std::shared_ptr<GalleryDockSample> panel, std::function<void()> redock);
+void register_detached_gallery_panel(Gallery& gallery, std::shared_ptr<GalleryDockSample> panel, std::function<void()> dock,
+                                     std::function<bool(Point)> dock_target, std::function<void(std::optional<Point>)> preview);
 } // namespace tajs::ui

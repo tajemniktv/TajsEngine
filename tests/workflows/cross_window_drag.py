@@ -91,17 +91,14 @@ def workflow(args, run):
             assert user32.SetWindowPos(detached, 0, int(width * 0.68), int(height * 0.16),
                                        int(width * 0.30), int(height * 0.66), 0x0014)
             original = rect(detached)
-            scale = user32.GetDpiForWindow(detached) / 96
-            caption = (original[0] + round(150 * scale), original[1] + round(17 * scale))
-            begin_press(detached, caption)
-            wait_for(lambda: gui_state(detached).move_size == detached, "native window move loop")
-            move(dock)
+            tab = get(detached, "document.tab.1")
+            begin_drag(detached, tab, dock)
             wait_preview(process.pid, "Dock in Documents", dock, detached)
             key(0x1B, True)
             key(0x1B, False)
             clear()
             left(False)
-            wait_for(lambda: detached in hosts() and rect(detached) == original, "canceled native window move")
+            wait_for(lambda: detached in hosts() and rect(detached) == original, "canceled document tab drag")
 
             tab = get(detached, "document.tab.1")
             begin_drag(detached, tab, dock)
@@ -162,8 +159,46 @@ def workflow(args, run):
             assert len(wait_for(saved_instances, "saved cross-window asset placement")) == 1
             print("PASS: The asset stays identifiable across windows, rejects an invalid target, clears on Escape and capture loss,"
                   " and saves exactly one linked Composition after drop.", flush=True)
+
+            right_dock = get(main, "dock.pane.1")
+            content_tab = get(detached, "command.126")
+            assert widget(detached, "command.609") is None and widget(detached, "command.631") is None
+            begin_drag(detached, content_tab, right_dock)
+            wait_preview(process.pid, "Dock panel", right_dock, detached)
+            wait_for(lambda: len(cards()) == 2, "native panel docking highlight")
+            left(False)
+            wait_for(lambda: hosts() == [main], "Content to dock at the right edge")
+            get(main, "dock.content")
+            clear()
+
+            outliner = get(main, "dock.pane.0")
+            bottom = get(main, "dock.tabs.2")
+            begin_drag(main, outliner, bottom)
+            wait_preview(process.pid, "Dock in drawer", bottom, main)
+            left(False)
+            wait_for(lambda: get(main, "dock.pane.0")[1] > bottom[1] - 400, "Outliner to dock at bottom")
+            clear()
+            output_log = get(main, "command.609")
+            begin_drag(main, output_log, outside)
+            wait_preview(process.pid, "Float as a window", outside, main)
+            left(False)
+            detached = tool()
+            wait_for(lambda: window_text(detached) == "Output Log", "floating Output Log title")
+            saved_geometry = rect(detached)
             assert user32.PostMessageW(main, 0x0010, 0, 0)  # WM_CLOSE
             assert process.wait(timeout=15) == 0
+            settings = (Path(profile["LOCALAPPDATA"]) / "Programs" / "TajemnikTV" / "TajsEngine" / "settings.ini").read_text()
+            assert "content_dock=right" in settings and "outliner_dock=bottom" in settings
+            assert "floating.output-log=" in settings
+            process = subprocess.Popen([args.exe, "--open", project, *([] if args.hardware else ["--warp"])],
+                                       env=profile, stdout=log, stderr=subprocess.STDOUT)
+            main = wait_for(lambda: next((host for host in hosts() if not user32.GetWindow(host, 4)), None), "reopened editor")
+            detached = tool()
+            wait_for(lambda: window_text(detached) == "Output Log" and rect(detached) == saved_geometry, "restored floating panel bounds")
+            assert user32.PostMessageW(main, 0x0010, 0, 0)
+            assert process.wait(timeout=15) == 0
+            print("PASS: Content docks right, Outliner docks at bottom, and the floating Output Log restores its bounds after restart.",
+                  flush=True)
         finally:
             left(False)
             if process.poll() is None:

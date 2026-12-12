@@ -414,11 +414,28 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, XMFLOAT3 po
             outline.stroke(*first, *last, .8F, 0xbbe69ecaU);
         }
     };
-    auto const box = [&](scene::Bounds const& bounds) {
+    auto const fill = [&](FXMVECTOR a, FXMVECTOR b, FXMVECTOR c) {
+        auto const first = project(a + translation, projection, viewport);
+        auto const second = project(b + translation, projection, viewport);
+        auto const third = project(c + translation, projection, viewport);
+        if (first && second && third) {
+            outline.triangle(*first, *second, *third, 0x32e69ecaU);
+        }
+    };
+    auto const box = [&](scene::Bounds const& bounds, FXMMATRIX transform) {
         auto const corner = [&](unsigned i) {
-            return XMVectorSet(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y,
-                               i & 4 ? bounds.max.z : bounds.min.z, 1.F);
+            return XMVector3TransformCoord(XMVectorSet(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y,
+                                                       i & 4 ? bounds.max.z : bounds.min.z, 1.F),
+                                           transform);
         };
+        for (auto const axis : {1U, 2U, 4U}) {
+            auto const b = axis == 4U ? 1U : axis * 2U;
+            auto const c = 7U ^ axis ^ b;
+            for (auto const a : {0U, axis}) {
+                fill(corner(a), corner(a | b), corner(a | b | c));
+                fill(corner(a), corner(a | b | c), corner(a | c));
+            }
+        }
         for (unsigned i = 0; i < 8; ++i) {
             for (auto const axis : {1U, 2U, 4U}) {
                 if (!(i & axis)) {
@@ -431,12 +448,18 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, XMFLOAT3 po
     for (auto const& section : world.sections) {
         indices += section.mesh->indices.size();
         if (indices > 720) {
-            box(world.bounds);
+            if (world.sections.size() > 64) {
+                box(world.bounds, XMMatrixIdentity());
+            } else {
+                for (auto const& part : world.sections) {
+                    box({part.mesh->min, part.mesh->max}, XMLoadFloat4x4(&part.transform));
+                }
+            }
             return;
         }
     }
     if (world.sections.empty()) {
-        box(world.bounds);
+        box(world.bounds, XMMatrixIdentity());
         return;
     }
     for (auto const& section : world.sections) {
@@ -447,15 +470,49 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, XMFLOAT3 po
         };
         auto const stride = assets::vertices_per_primitive(mesh.topology);
         if (stride < 2) {
-            box(section.bounds);
+            box(section.bounds, XMMatrixIdentity());
             continue;
         }
         for (std::size_t base = 0; base < mesh.indices.size(); base += stride) {
             line(point(base), point(base + 1));
             if (stride == 3) {
+                fill(point(base), point(base + 1), point(base + 2));
                 line(point(base + 1), point(base + 2));
                 line(point(base + 2), point(base));
             }
+        }
+    }
+}
+
+void draw_navigation(scene::NavigationSettings const& settings, std::span<XMFLOAT3 const> samples, scene::Camera const& camera,
+                     XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles) {
+    if (viewport.x <= 0.F || viewport.y <= 0.F) {
+        return;
+    }
+    auto const   projection = camera.view() * camera.projection(viewport.x / viewport.y);
+    GizmoDrawing drawing(viewport, triangles);
+    auto const   volume = [&](scene::Bounds const& bounds, std::uint32_t color) {
+        std::array<std::optional<XMFLOAT2>, 8> corners;
+        for (unsigned i = 0; i < corners.size(); ++i) {
+            corners[i] = project(XMVectorSet(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y,
+                                             i & 4 ? bounds.max.z : bounds.min.z, 1.F),
+                                 projection, viewport);
+        }
+        for (unsigned i = 0; i < corners.size(); ++i) {
+            for (auto const axis : {1U, 2U, 4U}) {
+                if (!(i & axis) && corners[i] && corners[i | axis]) {
+                    drawing.stroke(*corners[i], *corners[i | axis], 1.F, color);
+                }
+            }
+        }
+    };
+    volume(settings.bounds, 0xff81c7ffU);
+    for (auto const& exclusion : settings.exclusions) {
+        volume(exclusion, 0xffffac73U);
+    }
+    for (auto const& sample : samples) {
+        if (auto const pixel = project(XMLoadFloat3(&sample), projection, viewport)) {
+            drawing.diamond(*pixel, 1.8F, 0xbb8deaaeU);
         }
     }
 }

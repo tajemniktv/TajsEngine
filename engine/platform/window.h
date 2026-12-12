@@ -47,6 +47,9 @@ public:
     void use_client_caption(CaptionQuery query, COLORREF border);
     void set_move_completed(MoveCompleted callback);
     void set_move_preview(MovePreview callback);
+    void set_bounds_completed(std::function<void()> callback);
+    [[nodiscard]] std::optional<core::Rect> bounds() const;
+    void restore_bounds(core::Rect bounds) const;
     void place_near(core::Point screen) const;
     void center_compact(SIZE client_dips, bool close_button = true) const;
     [[nodiscard]] std::optional<core::Point> screen_point(core::Point dip) const;
@@ -103,6 +106,7 @@ private:
     CaretQuery                caret_;
     MoveCompleted             move_completed_;
     MovePreview               move_preview_;
+    std::function<void()>     bounds_completed_;
     RECT                      move_start_{};
     bool                      moving_window_ = false;
     FileDrop                  file_drop_;

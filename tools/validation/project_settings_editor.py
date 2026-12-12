@@ -31,7 +31,7 @@ def category(index):
 
 
 def open_settings():
-    return [perform("command.100"), perform("command.646.menu")]
+    return [perform("status.save"), perform("command.646.menu")]
 
 
 def output(index):
@@ -123,10 +123,10 @@ def main():
             perform(setting("exposure_ev") + ".reset"),
             assert_value("exposure_ev", "0"),
             "assert-missing\tproject.render.exposure_ev.reset",
-            perform("command.100"), perform("command.109.menu"),
+            perform("status.save"), perform("command.109.menu"),
             assert_value("exposure_ev", "2"),
             "assert\tproject.render.exposure_ev.reset\trole\tbutton",
-            perform("command.100"), perform("command.110.menu"),
+            perform("status.save"), perform("command.110.menu"),
             assert_value("exposure_ev", "0"),
             perform(setting("exposure_ev") + ".value", "set-value", "0"),
             "assert-missing\tproject.render.exposure_ev.reset",
@@ -155,7 +155,7 @@ def main():
             perform(setting("path_max_bounces") + ".value", "set-value", "1"),
             perform(setting("path_samples_per_frame") + ".value", "set-value", "2"),
             perform(setting("path_denoise") + ".value"),
-            perform("command.100"), perform("command.101.menu"),
+            perform("status.save"), perform("command.101.menu"),
             "assert	status.save	label	Saved",
             "snapshot\tsaved settings",
         ])

@@ -85,10 +85,29 @@ void append_key_bindings(std::string& contents, KeyBindings const& bindings) {
 }
 
 constexpr std::array<std::string_view, 3> dock_sides{"left", "right", "bottom"};
-constexpr std::array<std::string_view, 3> dock_panels{"outliner", "details", "content"};
+constexpr std::array<std::string_view, 5> dock_panels{"outliner", "details", "content", "output-log", "diagnostics"};
+constexpr std::string_view                floating_panel_prefix = "floating.";
 constexpr core::SettingRange              layout_range{.minimum = 100.0L, .maximum = 4096};
 constexpr auto                            editor_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Editor);
 using PreferenceConstraint = decltype(core::SettingDefinition::constraint);
+
+std::optional<core::Rect> read_floating_panel(std::string_view value) {
+    std::array<float, 4> bounds{};
+    for (std::size_t index = 0; index < bounds.size(); ++index) {
+        auto const separator = value.find(',');
+        auto const part = value.substr(0, separator);
+        int        pixels = 0;
+        auto const parsed = std::from_chars(part.data(), part.data() + part.size(), pixels);
+        if (parsed.ec != std::errc{} || parsed.ptr != part.data() + part.size() || pixels < -1'000'000 || pixels > 1'000'000 ||
+            (separator == std::string_view::npos) != (index + 1 == bounds.size())) {
+            return std::nullopt;
+        }
+        bounds[index] = static_cast<float>(pixels);
+        value.remove_prefix(part.size() + (separator == std::string_view::npos ? 0U : 1U));
+    }
+    core::Rect const rectangle{bounds[0], bounds[1], bounds[2], bounds[3]};
+    return rectangle.empty() ? std::nullopt : std::optional{rectangle};
+}
 
 template <auto Member> decltype(auto) field(auto& preferences) {
     if constexpr (requires { preferences.*Member; }) {
@@ -148,11 +167,11 @@ std::array const schema{
                                                            layout_range),
     editor_setting<&WorkspacePreferences::right_dock_width>("right_dock_width", "Right dock width", "Width of the right dock.", {}, "DIP",
                                                             layout_range),
-    editor_setting<&WorkspacePreferences::drawer_height>("drawer_height", "Drawer height",
-                                                         "Height shared by Content, Output Log, and Diagnostics.", {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::drawer_height>("drawer_height", "Drawer height", "Height of the bottom dock.", {}, "DIP",
+                                                         layout_range),
     editor_setting<&WorkspacePreferences::dock_tab_order>("dock_tab_order", "Dock tab order",
                                                           "Preserves the user-arranged panel tab order.", {}, {},
-                                                          core::SettingRange{.minimum = 0.0L, .maximum = 5.0L}),
+                                                          core::SettingRange{.minimum = 0.0L, .maximum = 119.0L}),
     editor_setting<&WorkspacePreferences::outliner_visible>("outliner_visible", "Outliner visibility",
                                                             "Keeps the Outliner visible between editor sessions."),
     editor_setting<&WorkspacePreferences::details_visible>("details_visible", "Details visibility",
@@ -161,16 +180,24 @@ std::array const schema{
                                                           "Keeps the Content panel visible between editor sessions."),
     editor_setting<&WorkspacePreferences::output_log_visible>("output_log_visible", "Output Log visibility",
                                                               "Keeps the Output Log visible between editor sessions."),
+    editor_setting<&WorkspacePreferences::diagnostics_visible>("diagnostics_visible", "Diagnostics visibility",
+                                                               "Keeps Diagnostics visible between editor sessions."),
     editor_setting<&WorkspacePreferences::outliner_dock>("outliner_dock", "Outliner dock", "Dock containing the Outliner.", {}, {},
-                                                         core::SettingChoices(dock_sides).first(2ULL)),
+                                                         core::SettingChoices(dock_sides)),
     editor_setting<&WorkspacePreferences::details_dock>("details_dock", "Details dock", "Dock containing the Details panel.", {}, {},
-                                                        core::SettingChoices(dock_sides).first(2ULL)),
+                                                        core::SettingChoices(dock_sides)),
     editor_setting<&WorkspacePreferences::content_dock>("content_dock", "Content dock", "Dock containing the Content panel.", {}, {},
                                                         core::SettingChoices(dock_sides)),
+    editor_setting<&WorkspacePreferences::output_log_dock>("output_log_dock", "Output Log dock", "Dock containing the Output Log.", {}, {},
+                                                           core::SettingChoices(dock_sides)),
+    editor_setting<&WorkspacePreferences::diagnostics_dock>("diagnostics_dock", "Diagnostics dock", "Dock containing Diagnostics.", {}, {},
+                                                            core::SettingChoices(dock_sides)),
     editor_setting<&WorkspacePreferences::left_dock_tab>("left_dock_tab", "Left active tab", "Active panel in the left dock.", {}, {},
                                                          core::SettingChoices(dock_panels)),
     editor_setting<&WorkspacePreferences::right_dock_tab>("right_dock_tab", "Right active tab", "Active panel in the right dock.", {}, {},
-                                                          core::SettingChoices(dock_panels))};
+                                                          core::SettingChoices(dock_panels)),
+    editor_setting<&WorkspacePreferences::bottom_dock_tab>("bottom_dock_tab", "Bottom active tab", "Active panel in the bottom dock.", {},
+                                                           {}, core::SettingChoices(dock_panels))};
 
 [[noreturn]] void throw_file_error(char const* operation, std::filesystem::path const& path, DWORD error) {
     throw std::filesystem::filesystem_error(operation, path, std::error_code(static_cast<int>(error), std::system_category()));
@@ -281,6 +308,11 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
                 }
             } else if (key.starts_with(binding_key_prefix)) {
                 read_key_binding(preferences.keybindings, key.substr(binding_key_prefix.size()), value);
+            } else if (key.starts_with(floating_panel_prefix)) {
+                auto const panel = std::ranges::find(dock_panels, key.substr(floating_panel_prefix.size()));
+                if (panel != dock_panels.end()) {
+                    preferences.floating_panels[static_cast<std::size_t>(panel - dock_panels.begin())] = read_floating_panel(value);
+                }
             } else if (key == "outliner_width") {
                 read_layout_size(value, outliner_width);
             } else if (key == "details_width") {
@@ -307,9 +339,6 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
     if (!has_details_dock) {
         workspace.details_dock = swap_sides ? DockSide::Left : DockSide::Right;
     }
-    if (workspace.output_log_visible && workspace.content_dock == DockSide::Bottom) {
-        workspace.assets_visible = false;
-    }
     if (!has_drawer_height) {
         workspace.drawer_height = workspace.output_log_visible ? old_log_height : old_content_height;
     }
@@ -335,6 +364,12 @@ bool store_editor_preferences(std::filesystem::path const& path, EditorPreferenc
     }
 
     append_key_bindings(contents, preferences.keybindings);
+    for (std::size_t index = 0; index < preferences.floating_panels.size(); ++index) {
+        if (auto const bounds = preferences.floating_panels[index]) {
+            contents += std::format("{}{}={:.0f},{:.0f},{:.0f},{:.0f}\n", floating_panel_prefix, dock_panels[index], bounds->x, bounds->y,
+                                    bounds->width, bounds->height);
+        }
+    }
 
     if (!std::in_range<DWORD>(contents.size())) {
         throw std::length_error("Editor preferences are too large to write.");

@@ -109,7 +109,8 @@ host	panel
 assert	dock.count	value	1
 click	dock.increment
 assert	dock.count	value	2
-click	dock.return
+perform	dock.tab	focus
+key	D	ctrl+shift
 host	main
 assert	dock.count	value	2
 assert	dock.tab	focused	true

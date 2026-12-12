@@ -12,6 +12,15 @@ def perform(widget, action="activate", value=None):
     return "\t".join(["perform", widget, action] + ([] if value is None else [value]))
 
 
+def setting(axis, value):
+    return [perform("viewport.navigation.settings"), perform(f"navigation.setting.{axis}"),
+            perform("modal.asset_value", "set-value", value), perform("modal.apply")]
+
+
+def walk():
+    return [perform("viewport.mode"), perform("viewport.walk")]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
@@ -40,19 +49,27 @@ def main():
 
     execute("author", [
         "assert-missing\tviewport.navigation.bake",
-        perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
-        perform("modal.asset_value", "set-value", "-2 -1 -2  2 3 2  0.5 1.8 0.3 0.3 45"),
-        perform("modal.apply"), perform("viewport.navigation.bake"),
-        perform("command.663"), "wait\t200", perform("command.663"),
+        *walk(), "wait\t200", *walk(),
+        perform("outliner.more"), perform("outliner.action.add"), perform("create.primitives"), perform("create.entity.box"),
+        perform("viewport.mode"), perform("mode.navigation"),
+        *setting("x", "-2 2"), *setting("y", "-1 3"), *setting("z", "-2 2"), *setting("cell", "50 cm"),
+        "assert\tviewport.navigation.status\tlabel\tReady to preview or bake",
+        perform("viewport.navigation.exclusions"), perform("navigation.exclusion.add"),
+        perform("viewport.navigation.preview"), "wait-for\tviewport.navigation.status\tlabel\tPreview · 0 samples",
+        perform("viewport.navigation.bake"), "wait-for\tviewport.navigation.status\tlabel\tBaked · 0 samples",
         perform("viewport.mode"),perform("mode.select"),"assert-missing\tviewport.navigation.settings",
-        perform("command.100"), perform("command.101.menu"),
+        perform("status.save"), perform("command.101.menu"),
     ])
     saved = json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"]
     assert saved["cell_m"] == 0.5 and saved["bounds"]["min"] == [-2, -1, -2], saved
+    assert len(saved["exclusions"]) == 1, saved
     assert saved["bake"]["column_starts"] and "source_key" in saved["bake"], saved
+    data = json.loads(level.read_text(encoding="utf-8"))
+    box = next(entity["id"] for entity in data["graph"]["entities"] if entity["name"] == "Box")
     execute("reopen", [perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
-                       "assert\tmodal.asset_value\tvalue\t-2 -1 -2  2 3 2  0.5 1.8 0.3 0.3 45",
-                       perform("modal.cancel"), perform("command.663"), "wait\t200", perform("command.663")])
+                       perform("navigation.setting.x"), "assert\tmodal.asset_value\tvalue\t-2 2", perform("modal.cancel"),
+                       perform(f"outliner.entity.{box}"), perform("details.field.1", "set-value", "1.5"),
+                       "assert\tviewport.navigation.status\tlabel\tBake out of date", *walk(), "wait\t200", *walk()])
     assert json.loads(level.read_text(encoding="utf-8"))["settings"]["navigation"] == saved
     print(f"Navigation UI workflow passed; artifacts: {run}", flush=True)
 

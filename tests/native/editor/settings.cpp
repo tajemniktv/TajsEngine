@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "editor/render_preferences.h"
+#include "editor/workspace_layout.h"
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/render_settings.h"
@@ -61,11 +62,48 @@ void check_editor(const std::filesystem::path& root) {
     ASSERT_NE(units, schema.end());
     EXPECT_EQ(preferences.distance_unit, editor::DistanceUnit::Meters);
     editor::edit_editor_setting(preferences, *units, "cm");
+    editor::select_dock_panel(preferences.workspace, editor::DockPanel::Outliner, editor::DockSide::Bottom);
+    editor::select_dock_panel(preferences.workspace, editor::DockPanel::Diagnostics, editor::DockSide::Right);
+    editor::select_dock_panel(preferences.workspace, editor::DockPanel::OutputLog, editor::DockSide::Left);
+    editor::move_dock_tab_before(preferences.workspace, editor::DockPanel::Diagnostics, editor::DockPanel::Details);
+    preferences.floating_panels[static_cast<unsigned>(editor::DockPanel::Details)] = core::Rect{-1200.F, 50.F, 420.F, 620.F};
     editor::save_editor_preferences(path, preferences);
     const auto reopened = editor::load_editor_preferences(path);
     EXPECT_EQ(reopened.distance_unit, editor::DistanceUnit::Centimeters);
     expect(reopened.frame_limit == 0 && reopened.workspace == preferences.workspace,
            "Reset should persist the default without changing layout.");
+    EXPECT_EQ(reopened.floating_panels, preferences.floating_panels);
+}
+
+TEST(EditorWorkspaceLayout, AllPanelsCanMoveAndKeepTabOrderOnEveryEdge) {
+    using namespace tajs::editor;
+    RECT const client{0, 0, 1600, 900};
+    for (auto const side : {DockSide::Left, DockSide::Right, DockSide::Bottom}) {
+        WorkspacePreferences preferences;
+        for (auto const panel :
+             {DockPanel::Outliner, DockPanel::Details, DockPanel::Content, DockPanel::OutputLog, DockPanel::Diagnostics}) {
+            select_dock_panel(preferences, panel, side);
+            auto const layout = workspace_layout(client, preferences, false);
+            EXPECT_FALSE(IsRectEmpty(&dock_panel_region(layout, panel)));
+            EXPECT_EQ(dock_panel_side(preferences, panel), side);
+        }
+        move_dock_tab_before(preferences, DockPanel::Diagnostics, DockPanel::Outliner);
+        auto const  layout = workspace_layout(client, preferences, false);
+        auto const& group = side == DockSide::Left ? layout.left_dock : side == DockSide::Right ? layout.right_dock : layout.bottom_dock;
+        EXPECT_EQ(group.count, 5U);
+        EXPECT_EQ(group.panels.front(), DockPanel::Diagnostics);
+        EXPECT_EQ(group.active, DockPanel::Diagnostics);
+
+        std::bitset<5> floating;
+        floating.set(static_cast<unsigned>(DockPanel::Diagnostics));
+        auto const detached = workspace_layout(client, preferences, false, floating);
+        EXPECT_TRUE(IsRectEmpty(&dock_panel_region(detached, DockPanel::Diagnostics)));
+        auto const& remaining = side == DockSide::Left    ? detached.left_dock
+                                : side == DockSide::Right ? detached.right_dock
+                                                          : detached.bottom_dock;
+        EXPECT_EQ(remaining.count, 4U);
+        EXPECT_EQ(remaining.active, DockPanel::Outliner);
+    }
 }
 
 void check_cache(const std::filesystem::path& root) {

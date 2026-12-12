@@ -452,7 +452,7 @@ struct Examples {
         auto& tabs = body.add(control_widget("dock.tabs", Role::TabList, {0.F, 40.F, w, 31.F}, L"Dock tabs"));
         if (detached) {
             box(tabs, std::string(gallery_dock_target), Role::Panel, {0.F, 0.F, w, 30.F}, L"Redock here", theme.selection, theme.accent);
-            g.label(tabs, "dock.redock_label", {9.F, 0.F, w - 18.F, 30.F}, L"Drag the detached window’s title bar here to redock");
+            g.label(tabs, "dock.redock_label", {9.F, 0.F, w - 18.F, 30.F}, L"Drag the floating panel tab here to dock");
         } else {
             auto const strip = layout_tab_strip(2, active_tab, w, 82.F, 144.F, 37.F);
             auto&      tab = g.button(
@@ -575,20 +575,44 @@ void register_gallery_examples(Gallery& gallery, GalleryExampleHost host) {
     add("layouts", L"Layout & images", L"Absolute, row, column, grid, overlay, image, ScrollView and splitter", 281.F, &Examples::layouts);
     add("lists", L"Scrolling & lists", L"Virtual rows, wheel, scrollbar thumb and keyboard actions", 303.F, &Examples::lists);
     add("drop", L"Drag & drop", L"Pointer capture, valid and invalid targets, release and cancellation", 234.F, &Examples::drag_drop);
-    add("docking", L"Docking & windows", L"DockPanel, tabs, edge targets, native detach and title-bar redock", 410.F, &Examples::docking);
+    add("docking", L"Docking & windows", L"DockPanel, tabs, edge targets, native detach and cross-window tab docking", 410.F,
+        &Examples::docking);
     add("table", L"Table & headers", L"Rows, columns, table navigation and semantic headers", 165.F, &Examples::table_example);
     add("dpi", L"DPI & scaling", L"Per-monitor DPI and selectable layout scaling", 308.F, &Examples::dpi);
 }
 
-void register_detached_gallery_panel(Gallery& gallery, std::shared_ptr<GalleryDockSample> panel, std::function<void()> redock) {
+void register_detached_gallery_panel(Gallery& gallery, std::shared_ptr<GalleryDockSample> panel, std::function<void()> dock,
+                                     std::function<bool(Point)> dock_target, std::function<void(std::optional<Point>)> preview) {
     gallery.add({.id = "panel",
                  .title = L"Sample panel",
-                 .coverage = L"Dock panel state and redocking",
+                 .coverage = L"Floating tab drag and keyboard docking",
                  .minimum_height = 155.F,
-                 .build = [panel = std::move(panel), redock = std::move(redock)](Gallery& g, Widget& body) {
+                 .build = [panel = std::move(panel), dock = std::move(dock), dock_target = std::move(dock_target),
+                           preview = std::move(preview), drag = std::make_shared<DockTabDrag>()](Gallery& g, Widget& body) {
                      auto const w = body.placement.width;
-                     panel_sample(g, body, *panel, w);
-                     g.button(body, "dock.return", {5.F, 103.F, std::min(184.F, w - 10.F), 28.F}, L"Redock panel", redock);
+                     auto&      tabs = body.add(control_widget("dock.tabs", Role::TabList, {0.F, 0.F, w, 31.F}, L"Dock tabs"));
+                     auto&      tab =
+                         g.button(tabs, "dock.tab", {0.F, 0.F, 144.F, 29.F}, L"Sample panel", [] {}, {.active = true}, true, Role::Tab);
+                     tab.semantics.help = L"Drag to the Gallery dock target or press Ctrl+Shift+D";
+                     auto const input = std::move(tab.on_input);
+                     tab.on_input = [input, dock](Widget& self, InputEvent const& event) {
+                         if (event.type == InputType::KeyDown && event.control && event.shift && !event.alt && event.key == 'D') {
+                             if (!event.repeat) {
+                                 dock();
+                             }
+                             return InputReply::Handled;
+                         }
+                         return input ? input(self, event) : InputReply::Ignored;
+                     };
+                     drag->bind(
+                         tab,
+                         [dock_target](Point point) -> std::optional<Dock> {
+                             return dock_target(point) ? std::optional(Dock::Fill) : std::nullopt;
+                         },
+                         [&g] { g.invalidate(); }, [dock](Dock, Point) { dock(); }, [](Point) {}, preview);
+                     bind_tabs(tabs, g.event_tree(), "dock.tab");
+                     auto& content = body.add(control_widget("dock.content", Role::Panel, {0.F, 37.F, w, 100.F}, L"Sample panel content"));
+                     panel_sample(g, content, *panel, w);
                  }});
     gallery.select("panel");
 }

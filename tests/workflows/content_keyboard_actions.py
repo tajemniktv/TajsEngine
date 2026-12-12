@@ -99,7 +99,7 @@ def main():
         focused("asset.place"),
         "key\tEnter",
         "assert-missing\tmenu.asset.actions",
-        perform("command.101"),
+        "key\tS\tctrl",
         "assert\tstatus.save\tlabel\tSaved",
     ]
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
