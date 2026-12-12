@@ -99,13 +99,47 @@ std::array<renderer::FrameOptions, 5U> modes() {
     return result;
 }
 
-Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, renderer::FrameOptions frame) {
+void draw_material(renderer::Renderer& viewer, scene::RenderWorldSnapshot const& world, renderer::FrameOptions const& frame) {
+    using Provider = renderer::FrameProvider;
+    using renderer::Stage;
+    SCOPED_TRACE(provider(frame));
+    viewer.draw(world.camera, frame);
+    auto const& plan = viewer.frame_plan();
+    bool const  independent = frame.output == renderer::Output::PathReference;
+    bool const  path = independent || frame.path_transport;
+    bool const  lighting = !path && frame.output == renderer::Output::Lighting;
+    EXPECT_TRUE(plan.available());
+    EXPECT_EQ(plan.executes(Stage::Surface), !independent);
+    EXPECT_EQ(plan.executes(Stage::DepthPrepass), frame.visibility_buffer);
+    EXPECT_EQ(plan.executes(Stage::Lighting), lighting);
+    EXPECT_EQ(plan.executes(Stage::Reference), path);
+    EXPECT_EQ(plan.shared_surfaces, frame.software_primary || frame.path_transport);
+    EXPECT_EQ(plan.raster_path_primary, frame.path_transport);
+
+    // Independent camera rays bypass the surface pass entirely.
+    auto const primary = frame.software_primary    ? Provider::SoftwarePrimary
+                         : frame.visibility_buffer ? Provider::VisibilityBufferSurfaces
+                                                   : Provider::CameraSurfaces;
+    if (!independent) {
+        EXPECT_EQ(plan.primary.effective, primary);
+    }
+    EXPECT_EQ(plan.primary.fallback, renderer::FrameFallback::None);
+    auto const output = independent               ? Provider::SoftwarePath
+                        : frame.path_transport    ? Provider::RasterPath
+                        : !lighting               ? primary
+                        : frame.visibility_buffer ? Provider::VisibilityLighting
+                                                  : Provider::RasterLighting;
+    EXPECT_EQ(plan.output_producer.effective, output);
+    EXPECT_EQ(plan.output_producer.fallback, renderer::FrameFallback::None);
+}
+
+Rgb direct(renderer::Renderer& viewer, scene::RenderWorldSnapshot& world, renderer::FrameOptions const& frame) {
     auto const capture = [&](float lux) {
         progress(std::format("{} {} lux: publish", provider(frame), lux));
         world.lights.front().properties.intensity = lux;
         static_cast<void>(test::publish(viewer, world, true));
         progress("draw");
-        viewer.draw(world.camera, frame);
+        draw_material(viewer, world, frame);
         progress("readback");
         auto const result = center(viewer.capture_linear(frame.path_transport || frame.output == renderer::Output::PathReference
                                                              ? renderer::Output::PathReference
@@ -156,7 +190,7 @@ void verify_paint_order(renderer::Renderer& viewer) {
     auto const check = [&](Rgb value, char const* label) {
         static_cast<void>(test::publish(viewer, world, true));
         for (auto const& mode : modes()) {
-            viewer.draw(world.camera, mode);
+            draw_material(viewer, world, mode);
             auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
                                                                                                       : renderer::Output::Lighting;
             expect(center(viewer.capture_linear(output)), value, .005, label);
@@ -218,7 +252,7 @@ void verify_materials(renderer::Renderer& viewer) {
     material.roughness = 1;
     Rgb const f0{.65, .25, .1};
     progress("zero-film metallic baseline");
-    for (auto const mode : provider_modes) {
+    for (auto const& mode : provider_modes) {
         Rgb wanted{};
         for (unsigned c = 0; c < 3; ++c) {
             wanted[c] = 10 * f0[c] / (4 * pi);
@@ -236,7 +270,7 @@ void verify_materials(renderer::Renderer& viewer) {
     // README: KHR_materials_iridescence, Analytic Spectral Integration.
     Rgb const film100{.4829327006774034, .08270493244194561, .01522633728069662};
     progress("thin film and texture channels");
-    for (auto const mode : provider_modes) {
+    for (auto const& mode : provider_modes) {
         Rgb wanted{};
         for (unsigned c = 0; c < 3; ++c) {
             wanted[c] = 10 * std::lerp(f0[c], film100[c], 128.0 / 255.0) / (4 * pi);
@@ -275,7 +309,7 @@ void verify_materials(renderer::Renderer& viewer) {
     double const half_step = std::ldexp(1.0, std::ilogb(roughness) - 10);
     auto const   lower_roughness = response(std::floor(roughness / half_step) * half_step);
     auto const   upper_roughness = response(std::ceil(roughness / half_step) * half_step);
-    for (auto const mode : provider_modes) {
+    for (auto const& mode : provider_modes) {
         progress("specular/glossiness");
         auto const measured = direct(viewer, world, mode);
         if (mode.software_primary || mode.path_transport) {
@@ -301,7 +335,7 @@ void verify_materials(renderer::Renderer& viewer) {
         double const d = 1 / (pi * at * ab * denominator * denominator);
         double const visibility = .5 / (nl + std::sqrt(along * along * std::sin(angle) * std::sin(angle) + nl * nl));
         double const response = 10 * d * visibility * nl;
-        for (auto const mode : provider_modes) {
+        for (auto const& mode : provider_modes) {
             expect(direct(viewer, world, mode), {response, response, response}, .004, "Rotated anisotropic GGX distribution and masking");
         }
     }
@@ -315,7 +349,7 @@ void verify_materials(renderer::Renderer& viewer) {
         options.output = renderer::Output::Normals;
         static_cast<void>(test::publish(viewer, world, true));
         progress("draw normal diagnostic");
-        viewer.draw(world.camera, options);
+        draw_material(viewer, world, options);
         progress("readback normal diagnostic");
         auto const normal = center(viewer.capture_linear(renderer::Output::Normals));
         require(std::abs(normal[0]) < .01 && normal[1] > .7 && normal[2] < -.7,
@@ -349,14 +383,14 @@ void verify_materials(renderer::Renderer& viewer) {
     static_cast<void>(test::publish(viewer, world, true));
     for (auto const& mode : provider_modes) {
         progress(std::format("masked overlay: {}", provider(mode)));
-        viewer.draw(world.camera, mode);
+        draw_material(viewer, world, mode);
         auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
                                                                                                   : renderer::Output::Lighting;
         expect(center(viewer.capture_linear(output)), wanted, .005, "Shared masked overlay with independent linear mask");
     }
     for (auto mode : std::span(provider_modes).first(3)) {
         mode.output = renderer::Output::Normals;
-        viewer.draw(world.camera, mode);
+        draw_material(viewer, world, mode);
         auto const linear = viewer.capture_linear(mode.output);
         auto const pixel = (static_cast<std::size_t>(height / 2U) * width + width / 2U) * 4U;
         require(std::abs(linear.pixels[pixel + 3U] - blended_roughness) < .005,
@@ -374,14 +408,14 @@ void verify_materials(renderer::Renderer& viewer) {
     auto const composed_roughness = std::min(1.0, std::lerp(blended_roughness, .4, weight) + 32.0 / 127.0);
     static_cast<void>(test::publish(viewer, world, true));
     for (auto const& mode : provider_modes) {
-        viewer.draw(world.camera, mode);
+        draw_material(viewer, world, mode);
         auto const output = mode.path_transport || mode.output == renderer::Output::PathReference ? renderer::Output::PathReference
                                                                                                   : renderer::Output::Lighting;
         expect(center(viewer.capture_linear(output)), composed, .006, "Ordered overlays and independent tint agree across providers");
     }
     for (auto mode : std::span(provider_modes).first(3)) {
         mode.output = renderer::Output::Normals;
-        viewer.draw(world.camera, mode);
+        draw_material(viewer, world, mode);
         auto const linear = viewer.capture_linear(mode.output);
         auto const pixel = (static_cast<std::size_t>(height / 2U) * width + width / 2U) * 4U;
         require(std::abs(linear.pixels[pixel + 3U] - composed_roughness) < .006,
