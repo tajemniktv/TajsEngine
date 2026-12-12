@@ -123,6 +123,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/world_layers.cpp
     native/scene/particles.cpp
     native/scene/cloth.cpp
+    native/scene/cloth_solver_gpu.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp
 )

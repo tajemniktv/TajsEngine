@@ -298,6 +298,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeP
 include(CTest)
 if(BUILD_TESTING)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_counter_diagnostics.slang" ValidateRayCounters compute)
+    tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/cloth_solver.slang" ClothSolver compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ray_traversal.slang" ValidateRayTraversal compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/descriptor_publication.slang" DescriptorPublication compute)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/texture_sampling.slang" TextureSampling compute)
