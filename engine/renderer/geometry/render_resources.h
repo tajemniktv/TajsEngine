@@ -5,6 +5,8 @@
 #include "engine/assets/image_based_environment.h"
 #include "engine/graphics/memory/texture_upload.h"
 
+#include <filesystem>
+#include <map>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -90,7 +92,16 @@ public:
     visibility_geometry(ID3D12GraphicsCommandList& list, std::span<std::shared_ptr<assets::MeshAsset const> const> meshes);
     void prune();
 
+    // Interactive views of this device share published PSOs. Pending jobs and
+    // failures belong to the requesting view, so replacing it can cancel safely.
+    using FramePipelineCache = std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>;
+    FramePipelineCache& frame_pipelines(std::filesystem::path const& shaders, unsigned material_capacity) {
+        return frame_pipelines_[{shaders, material_capacity}];
+    }
+
 private:
+    std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache> frame_pipelines_;
+
     graphics::Device&                                                                              device_;
     std::shared_ptr<FramePipelineWorker>                                                           pipeline_worker_;
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;

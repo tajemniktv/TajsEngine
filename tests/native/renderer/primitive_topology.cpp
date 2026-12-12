@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -177,4 +178,48 @@ TEST(RendererPrimitiveTopologyGpu, Contracts) {
     graphics::Device device(warp, validation);
     verify(device, tajs::test::shader_assets());
     std::cout << "Native point/line roundtrip, raster coverage, VisBuffer/software primary, sparse rays, material and motion passed.\n";
+}
+
+TEST(RendererPrimitiveTopologyGpu, ReusePreparedViewsAndAddTopologiesOnDemand) {
+    using State = renderer::PipelinePreparation::State;
+    graphics::Device device(test::use_warp(), test::validation(graphics::ValidationMode::Api));
+    auto             worker = std::make_shared<renderer::FramePipelineWorker>();
+    auto             resources = std::make_shared<renderer::RenderResources>(device, worker);
+    auto const       shaders = test::shader_assets();
+    auto             world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sections.push_back(test::section(background_id));
+    world.sections.back().mesh = geometry(assets::MeshTopology::Triangles);
+    renderer::FrameOptions options;
+    options.gpu_frustum_culling = false;
+
+    renderer::Renderer editor(device, shaders, resources);
+    editor.resize(width, height);
+    test::publish(editor, world, true);
+    editor.draw(world.camera, options);
+    auto const reference = editor.capture_surface_ids().pixels;
+    ASSERT_GT(std::ranges::count(reference, background_id), 0);
+
+    // Block new jobs so readiness proves reuse, independent of driver speed.
+    std::promise<void> release;
+    worker->enqueue({}, [blocked = release.get_future()] { blocked.wait(); });
+    renderer::Renderer play(device, shaders, resources);
+    play.resize(width, height);
+    test::publish(play, world, true);
+    ASSERT_EQ(play.poll_pipelines(world.camera, options).state, State::Ready);
+    play.draw(world.camera, options);
+    EXPECT_EQ(play.capture_surface_ids().pixels, reference);
+
+    world.sections.push_back(test::section(line_id));
+    world.sections.back().mesh = geometry(assets::MeshTopology::Lines);
+    test::publish(play, world, true);
+    EXPECT_EQ(play.poll_pipelines(world.camera, options).state, State::Pending);
+    release.set_value();
+    play.draw(world.camera, options);
+    EXPECT_GT(std::ranges::count(play.capture_surface_ids().pixels, line_id), 0);
+
+    test::publish(editor, world, true);
+    EXPECT_EQ(editor.poll_pipelines(world.camera, options).state, State::Ready);
+    editor.draw(world.camera, options);
+    EXPECT_EQ(editor.capture_surface_ids().pixels, play.capture_surface_ids().pixels);
 }

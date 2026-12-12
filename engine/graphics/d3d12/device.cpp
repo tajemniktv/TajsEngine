@@ -144,6 +144,19 @@ void check(HRESULT const result, char const* operation) {
     }
 }
 
+void warm_validation_pipeline(ID3D12Device& device, ID3D12PipelineState& pipeline) {
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.Validation", diagnostics::Category::Pipeline);
+    // Some drivers compile the patched shader at the first bind even when
+    // validation requests front-loaded creation. Never submit this list.
+    constexpr auto                    type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandAllocator>    allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    check(device.CreateCommandAllocator(type, IID_PPV_ARGS(&allocator)), "Create validation command allocator");
+    check(device.CreateCommandList(0, type, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "Create validation command list");
+    list->SetPipelineState(&pipeline);
+    check(list->Close(), "Close validation command list");
+}
+
 Device::Device(bool const warp, bool const validation) : Device(warp, validation ? ValidationMode::Gpu : ValidationMode::Default) {}
 
 Device::Device(bool const warp, ValidationMode const validation) {

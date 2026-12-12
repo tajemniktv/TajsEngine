@@ -22,6 +22,7 @@ class Device;
 
 namespace tajs::renderer {
 struct FramePlan;
+class RenderResources;
 
 // All interactive views of a device share one compiler worker. Driver calls use
 // a retained native device and never touch the graphics queue or a render view.
@@ -92,14 +93,15 @@ private:
 
 class FramePipelines {
 public:
-    FramePipelines(graphics::Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
-                   graphics::DescriptorHeap const& material_samplers, FramePipelineWorker* worker);
+    FramePipelines(RenderResources& resources, std::filesystem::path const& assets, unsigned material_capacity,
+                   graphics::DescriptorHeap const& material_samplers);
 
 private:
     friend class Renderer;
 
     [[nodiscard]] PrimitivePipelines geometry(ID3D12PipelineState* triangles) const;
-    PipelinePreparation prepare(FramePlan const& plan, bool nontriangles, bool refractive, bool blended, bool ray_counters, bool wait);
+    PipelinePreparation prepare(FramePlan const& plan, NonTriangleTopologies nontriangles, bool refractive, bool blended, bool ray_counters,
+                                bool wait);
     void retry();
 
     using Pipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
@@ -112,33 +114,34 @@ private:
         wchar_t const*                     name = nullptr;
         bool                               geometry;
     };
-    struct Compiled {
-        Pipeline                primary;
-        std::array<Pipeline, 2> variants;
-    };
+    using Variants = std::array<Pipeline, 2>;
     struct Entry {
         Recipe                recipe;
-        PipelineJob<Compiled> job;
+        std::size_t           cache_index;
+        PipelineJob<Pipeline> job;
+        Variants              variants;
     };
     struct RayDiagnostics {
         Signature root;
         Pipeline  optical, opaque, thin;
     };
-    static Compiled compile(Recipe const& recipe, ID3D12Device& device, std::stop_token cancel);
+    static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
     static RayDiagnostics compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
                                                   D3D12_GRAPHICS_PIPELINE_STATE_DESC description, std::filesystem::path const& directory,
                                                   std::string const& material_suffix, std::stop_token cancel);
     PipelinePreparation prepare_ray_diagnostics(bool wait);
 
-    NativeDevice                                                                               device_;
-    FramePipelineWorker*                                                                       worker_;
-    std::map<Pipeline*, Entry>                                                                 entries_;
-    PipelineJob<RayDiagnostics>                                                                ray_job_;
-    std::filesystem::path                                                                      shader_directory_;
-    std::string                                                                                material_shader_suffix_;
-    std::vector<std::byte>                                                                     root_signature_bytes_;
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC                                                         ray_diagnostic_template_{};
-    std::map<ID3D12PipelineState*, std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 2>> topology_pipelines_;
+    NativeDevice                                    device_;
+    FramePipelineWorker*                            worker_;
+    std::map<Pipeline*, Entry>                      entries_;
+    PipelineJob<RayDiagnostics>                     ray_job_;
+    std::filesystem::path                           shader_directory_;
+    std::string                                     material_shader_suffix_;
+    std::vector<std::byte>                          root_signature_bytes_;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC              ray_diagnostic_template_{};
+    std::map<ID3D12PipelineState*, Variants const*> topology_pipelines_;
+    bool                                            warm_validation_;
+    std::vector<Pipeline>*                          cache_;
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> ray_diagnostic_root_;

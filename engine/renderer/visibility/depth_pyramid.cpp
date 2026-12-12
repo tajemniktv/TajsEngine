@@ -78,7 +78,8 @@ PipelinePreparation DepthPyramid::poll_pipelines(FramePipelineWorker* worker, bo
         return {};
     return pipelines_.poll(
         worker, wait, "Create depth pyramid pipelines",
-        [assets = assets_, root = root_, device = ComPtr<ID3D12Device>(&graphics_.native())](std::stop_token cancel) {
+        [assets = assets_, root = root_, device = ComPtr<ID3D12Device>(&graphics_.native()),
+         warm = worker && graphics_.diagnostics_status().gpu_validation](std::stop_token cancel) {
             NativePipelines      products;
             constexpr std::array files{"CopyCameraDepth.dxil", "ReduceCameraDepth.dxil"};
             for (std::size_t i = 0; i < files.size() && !cancel.stop_requested(); ++i) {
@@ -88,6 +89,8 @@ PipelinePreparation DepthPyramid::poll_pipelines(FramePipelineWorker* worker, bo
                 desc.CS = {shader.data(), shader.size()};
                 TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
                 check(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&products[i])), "Create depth pyramid pipeline");
+                if (warm && !cancel.stop_requested())
+                    graphics::warm_validation_pipeline(*device.Get(), *products[i].Get());
             }
             return products;
         },

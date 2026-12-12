@@ -382,9 +382,9 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
       scene_(*resources_, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
-      pipelines_(graphics, assets, material_capacity_, material_samplers_, resources_->pipeline_worker()),
-      targets_{graphics, rtvs_, dsvs_, srvs_}, depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_},
-      history_(graphics, rtvs_, srvs_), fsr_(graphics, assets, srvs_, fsr_output_srv) {
+      pipelines_(*resources_, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
+      depth_pyramid_(graphics, assets), probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_),
+      fsr_(graphics, assets, srvs_, fsr_output_srv) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Initialize", diagnostics::Category::Startup);
     auto& device = graphics.native();
     frame_slots_.reserve(graphics::CommandQueue::slot_count);
@@ -596,7 +596,7 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
     auto* const worker = resources_->pipeline_worker();
     auto const  graphics =
-        pipelines_.prepare(plan, scene_.has_nontriangles(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
+        pipelines_.prepare(plan, scene_.nontriangle_topologies(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
                            graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
     auto const culling =

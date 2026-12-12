@@ -434,8 +434,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::vector<unsigned> view_layers;
     bool                  refractive_layers = false;
     bool                  blended_refractive_layers = false;
+    NonTriangleTopologies nontriangles;
     view_layers.reserve(sections.size());
     for (unsigned row = 0U; row < sections.size(); ++row) {
+        auto const topology = sections[row].mesh->topology;
+        if (topology != assets::MeshTopology::Triangles)
+            nontriangles.set(static_cast<unsigned>(topology));
         if (view_layer(sections[row])) {
             view_layers.push_back(row);
             refractive_layers |= !sections[row].material.alpha_blend;
@@ -712,6 +716,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (batches_changed || caster_flags_changed) {
         shadow_batches_ = std::move(shadow_batches);
     }
+    nontriangles_ = nontriangles;
     view_layers_ = std::move(view_layers);
     refractive_layers_ = refractive_layers;
     blended_refractive_layers_ = blended_refractive_layers;
@@ -856,10 +861,6 @@ void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, 
 void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, PrimitivePipelines const& pipelines,
                        bool const include_view_layers, bool const nontriangles_only, GeometryDrawCounts* recorded_draws) const {
     draw_batches(list, batches_, use_culling, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
-}
-
-bool RenderScene::has_nontriangles() const {
-    return std::ranges::any_of(instances_, [](auto const& instance) { return instance.mesh->topology != assets::MeshTopology::Triangles; });
 }
 
 std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view) const {

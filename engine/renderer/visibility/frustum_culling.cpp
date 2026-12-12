@@ -143,7 +143,8 @@ PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, b
         return {};
     return pipeline_job_.poll(
         worker, wait, "Create frustum culling pipeline",
-        [file = shader_, root = root_, device = ComPtr<ID3D12Device>(&device_.native())](std::stop_token cancel) {
+        [file = shader_, root = root_, device = ComPtr<ID3D12Device>(&device_.native()),
+         warm = worker && device_.diagnostics_status().gpu_validation](std::stop_token cancel) {
             NativePipeline result;
             auto const     shader = graphics::load_shader(file);
             if (!cancel.stop_requested()) {
@@ -152,6 +153,8 @@ PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, b
                 pipeline.CS = {shader.data(), shader.size()};
                 TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
                 check(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&result)), "Create frustum culling pipeline");
+                if (warm && !cancel.stop_requested())
+                    graphics::warm_validation_pipeline(*device.Get(), *result.Get());
             }
             return result;
         },

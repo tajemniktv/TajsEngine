@@ -98,6 +98,10 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 - **Device or driver** — Compare the hardware and WARP capability reports. Add
   `--validate` to an editor or capture run for D3D12 diagnostics. Install Windows
   Graphics Tools if the debug layer is unavailable. WARP can be much slower.
+  Run validation from the Development build tree, which includes the matching
+  debug layer. For quick player checks use `TajsPlayer --open FILE.tproject --validate=api`.
+  Plain `--validate` also enables GPU validation. The driver can spend minutes
+  compiling instrumented shaders before the first frame.
 - **Editor** — Check Output Log (**Ctrl+L**) for subsystem messages. Use the Gallery
   to reproduce widget behavior outside the workspace.
 - **Frame** — Check Diagnostics for the effective provider and completed GPU timings.

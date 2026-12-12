@@ -14,6 +14,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace tajs::application {
 std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::path const& assets,
@@ -67,8 +68,9 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     auto                         camera_revision = session.camera_revision();
     std::uint64_t                frames = 0;
     window.show();
-    auto           last_tick = steady_clock::now();
-    constexpr auto max_elapsed = duration_cast<nanoseconds>(100ms);
+    std::string_view preparation_step;
+    auto             last_tick = steady_clock::now();
+    constexpr auto   max_elapsed = duration_cast<nanoseconds>(100ms);
     while ((frame_limit == 0 || frames < frame_limit) && window.poll(owner != nullptr) && !closed && window.handle()) {
         auto const now = steady_clock::now();
         auto const elapsed = duration_cast<nanoseconds>(now - last_tick);
@@ -105,6 +107,11 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             throw std::runtime_error(std::string(preparation.detail));
         }
         if (preparation.state == renderer::PipelinePreparation::State::Pending) {
+            if (device.diagnostics_status().gpu_validation && preparation_step != preparation.detail) {
+                preparation_step = preparation.detail;
+                window.title(std::wstring(title) + L" - GPU validation - " +
+                             std::wstring(preparation_step.begin(), preparation_step.end()));
+            }
             platform::Window::wait_for_events(8);
             continue;
         }
@@ -125,7 +132,8 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             }
             throw;
         }
-        if (++frames == 1) {
+        if (++frames == 1 || !preparation_step.empty()) {
+            preparation_step = {};
             last_tick = steady_clock::now();
             window.title(title);
         }

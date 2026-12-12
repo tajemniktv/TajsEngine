@@ -65,7 +65,8 @@ public:
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
     [[nodiscard]] std::size_t light_count() const { return lights_.size(); }
-    [[nodiscard]] bool has_nontriangles() const;
+    [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
+    [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
     [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
@@ -97,6 +98,7 @@ private:
     std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
+    NonTriangleTopologies                                                     nontriangles_;
     std::vector<SceneInstance>                                                instances_;
     std::vector<InstanceData>                                                 instance_data_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    advanced_material_buffer_;

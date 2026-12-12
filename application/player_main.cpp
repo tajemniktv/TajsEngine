@@ -19,13 +19,16 @@
 #include <string_view>
 
 namespace {
-constexpr std::string_view usage = "Usage: TajsPlayer --open PROJECT.tproject [--frames N] [--warp] [--validate]\n";
+using tajs::graphics::ValidationMode;
+constexpr std::string_view usage = "Usage: TajsPlayer --open PROJECT.tproject [--frames N] [--warp] [--validate[=api|gpu]]\n"
+                                   "  --validate=api  Check D3D12 API usage.\n"
+                                   "  --validate      Also validate GPU access. First use can take minutes (same as --validate=gpu).\n";
 
 struct PlayerOptions {
     std::filesystem::path project;
     unsigned              frame_limit = 0;
     bool                  warp = false;
-    bool                  validation = false;
+    ValidationMode        validation = ValidationMode::Default;
 };
 
 unsigned parse_frame_limit(std::wstring_view const value) {
@@ -56,8 +59,10 @@ PlayerOptions parse_options(int const argc, wchar_t** argv) {
             options.frame_limit = parse_frame_limit(argv[++i]);
         } else if (arg == L"--warp" && !options.warp) {
             options.warp = true;
-        } else if (arg == L"--validate" && !options.validation) {
-            options.validation = true;
+        } else if (arg == L"--validate=api" && options.validation == ValidationMode::Default) {
+            options.validation = ValidationMode::Api;
+        } else if ((arg == L"--validate" || arg == L"--validate=gpu") && options.validation == ValidationMode::Default) {
+            options.validation = ValidationMode::Gpu;
         } else {
             throw std::invalid_argument("Invalid player command line.");
         }

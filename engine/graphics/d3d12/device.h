@@ -21,6 +21,9 @@
 namespace tajs::graphics {
 void check(HRESULT result, char const* operation);
 
+// Trigger lazy GPU validation patching without touching the presentation queue.
+void warm_validation_pipeline(ID3D12Device& device, ID3D12PipelineState& pipeline);
+
 template <std::size_t Value> consteval UINT d3d_uint() {
     static_assert(Value <= std::numeric_limits<UINT>::max());
     return static_cast<UINT>(Value);

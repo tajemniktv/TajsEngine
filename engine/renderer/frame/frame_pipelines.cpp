@@ -6,6 +6,7 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/scene.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/materials/material_textures.h"
 
 #include <limits>
@@ -331,10 +332,13 @@ void FramePipelineWorker::run(std::stop_token stop) {
     }
 }
 
-FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
-                               graphics::DescriptorHeap const& material_samplers, FramePipelineWorker* worker)
-    : device_(&graphics.native()), worker_(worker), shader_directory_(assets) {
+FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path const& assets, unsigned material_capacity,
+                               graphics::DescriptorHeap const& material_samplers)
+    : device_(&resources.device().native()), worker_(resources.pipeline_worker()), shader_directory_(assets),
+      warm_validation_(worker_ && resources.device().diagnostics_status().gpu_validation),
+      cache_(worker_ ? &resources.frame_pipelines(assets, material_capacity) : nullptr) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Pipelines.Describe", diagnostics::Category::Pipeline);
+    auto& graphics = resources.device();
     auto& device = graphics.native();
     struct Description : D3D12_GRAPHICS_PIPELINE_STATE_DESC {
         explicit Description(D3D12_GRAPHICS_PIPELINE_STATE_DESC const& base) : D3D12_GRAPHICS_PIPELINE_STATE_DESC(base) {}
@@ -342,10 +346,21 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     };
     auto const describe = [&](Description const& desc, Pipeline& destination, char const* operation, bool geometry,
                               wchar_t const* name = nullptr) {
-        entries_.try_emplace(std::addressof(destination), Recipe{desc, desc.vertex, desc.pixel, operation, name, geometry});
+        // The recipe list is fixed for one device, shader directory and
+        // binding layout. Its registration order is local to this process.
+        entries_.try_emplace(std::addressof(destination), Recipe{desc, desc.vertex, desc.pixel, operation, name, geometry},
+                             entries_.size());
     };
     auto const create_geometry = [&](Description const& desc, Pipeline& destination, char const* operation) {
         describe(desc, destination, operation, true);
+        auto& variants = entries_.at(std::addressof(destination)).variants;
+        auto  variant = desc;
+        variant.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        constexpr std::array types{D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE};
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            variant.PrimitiveTopologyType = types[i];
+            describe(variant, variants[i], operation, false);
+        }
     };
     auto const create_pipeline = [&](Description const& desc, Pipeline& destination, char const* operation, wchar_t const* name = nullptr) {
         describe(desc, destination, operation, false, name);
@@ -714,6 +729,8 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     create_pipeline(desc, overlay_pipeline_, "Create viewport overlay pipeline");
+    if (cache_)
+        cache_->resize(entries_.size());
 }
 
 FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Device& device, std::vector<std::byte> const& root_bytes,
@@ -768,40 +785,42 @@ FramePipelines::RayDiagnostics FramePipelines::compile_ray_diagnostics(ID3D12Dev
     return {std::move(root), std::move(optical_pipeline), std::move(opaque_pipeline), std::move(thin_pipeline)};
 }
 
-FramePipelines::Compiled FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, std::stop_token cancel) {
+FramePipelines::Pipeline FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel) {
     auto const vertex = load_shader(recipe.vertex);
     auto const pixel = load_shader(recipe.pixel);
     auto       desc = recipe.description;
     desc.VS = bytecode(vertex);
     desc.PS = bytecode(pixel);
-    auto const create = [&](Pipeline& result) {
-        TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateGraphics", diagnostics::Category::Pipeline);
-        diagnostics::Scope const detail(recipe.operation, diagnostics::Category::Pipeline);
-        check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&result)), recipe.operation);
-    };
-    Compiled result;
     if (cancel.stop_requested())
-        return result;
-    create(result.primary);
+        return {};
+    TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateGraphics", diagnostics::Category::Pipeline);
+    diagnostics::Scope const detail(recipe.operation, diagnostics::Category::Pipeline);
+    Pipeline                 result;
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&result)), recipe.operation);
     if (recipe.name)
-        check(result.primary->SetName(recipe.name), "Name graphics pipeline");
-    if (recipe.geometry) {
-        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        constexpr std::array topology_types{D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE};
-        for (std::size_t i = 0; i < topology_types.size() && !cancel.stop_requested(); ++i) {
-            desc.PrimitiveTopologyType = topology_types[i];
-            create(result.variants[i]);
-        }
-    }
+        check(result->SetName(recipe.name), "Name graphics pipeline");
+    if (warm && !cancel.stop_requested())
+        graphics::warm_validation_pipeline(device, *result.Get());
     return result;
 }
 
-PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool nontriangles, bool refractive, bool blended, bool ray_counters,
-                                            bool wait) {
-    auto const&               frame = plan.effective;
-    std::array<Pipeline*, 32> needed{};
-    std::size_t               count = 0;
-    auto const                add = [&](Pipeline& pipeline) { needed.at(count++) = std::addressof(pipeline); };
+PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTopologies nontriangles, bool refractive, bool blended,
+                                            bool ray_counters, bool wait) {
+    auto const&                   frame = plan.effective;
+    std::array<Pipeline*, 32 * 3> needed{};
+    std::size_t                   count = 0;
+    auto const                    add = [&](Pipeline& pipeline) {
+        auto* const destination = std::addressof(pipeline);
+        needed.at(count++) = destination;
+        if (nontriangles.none())
+            return;
+        auto& entry = entries_.at(destination);
+        if (entry.recipe.geometry) {
+            for (std::size_t i = 0; i < entry.variants.size(); ++i)
+                if (nontriangles[i])
+                    needed.at(count++) = std::addressof(entry.variants[i]);
+        }
+    };
     if (plan.pass(Stage::Shadow).required) {
         add(shadow_pipeline_);
         add(local_shadow_pipeline_);
@@ -818,7 +837,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool nontrian
         } else {
             add(depth_prepass ? (plan.shared_surfaces ? shared_surface_prepassed_pipeline_ : surface_prepassed_pipeline_) : raster_surface);
         }
-        if (nontriangles && (frame.visibility_buffer || frame.software_primary))
+        if (nontriangles.any() && (frame.visibility_buffer || frame.software_primary))
             add(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
@@ -834,7 +853,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool nontrian
             add(primary_lighting_pipeline_);
         } else if (frame.visibility_buffer) {
             add(visibility_lighting_pipeline_);
-            if (nontriangles)
+            if (nontriangles.any())
                 add(lighting_pipeline_);
         } else {
             add(lighting_pipeline_);
@@ -886,16 +905,26 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, bool nontrian
         if (*destination)
             continue;
         auto&      entry = entries_.at(destination);
+        auto const publish = [&](Pipeline compiled) {
+            if (entry.recipe.geometry)
+                topology_pipelines_.emplace(compiled.Get(), &entry.variants);
+            *destination = std::move(compiled);
+        };
+        if (cache_ && cache_->at(entry.cache_index)) {
+            entry.job.cancel();
+            publish(cache_->at(entry.cache_index));
+            continue;
+        }
         auto const preparation = entry.job.poll(
             worker_, wait, entry.recipe.operation,
-            [recipe = entry.recipe, device = device_, root = root_](std::stop_token cancel) mutable {
+            [recipe = entry.recipe, device = device_, root = root_, warm = warm_validation_](std::stop_token cancel) mutable {
                 recipe.description.pRootSignature = root.Get();
-                return compile(recipe, *device.Get(), cancel);
+                return compile(recipe, *device.Get(), warm, cancel);
             },
-            [&](Compiled compiled) {
-                if (entry.recipe.geometry)
-                    topology_pipelines_.emplace(compiled.primary.Get(), std::move(compiled.variants));
-                *destination = std::move(compiled.primary);
+            [&](Pipeline compiled) {
+                if (cache_)
+                    cache_->at(entry.cache_index) = compiled;
+                publish(std::move(compiled));
             });
         if (preparation.state == PipelinePreparation::State::Failed)
             return preparation;
@@ -934,7 +963,7 @@ void FramePipelines::retry() {
 }
 
 PrimitivePipelines FramePipelines::geometry(ID3D12PipelineState* triangles) const {
-    auto const& variants = topology_pipelines_.at(triangles);
+    auto const& variants = *topology_pipelines_.at(triangles);
     return {variants[0].Get(), variants[1].Get(), triangles};
 }
 } // namespace tajs::renderer
