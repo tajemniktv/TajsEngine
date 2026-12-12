@@ -1582,6 +1582,17 @@ void Workspace::State::arrange_workspace() {
     }
     regions_ = workspace_layout(client, visible, focus_viewport, floating_panels,
                                 detached_document ? detached_dock_top : WorkspaceLayout::dock_top);
+    if (settings && !detached_document && regions_.bottom_dock.active &&
+        box(regions_.viewport_frame).height < WorkspaceLayout::minimum_viewport_height) {
+        // A minimum-height drawer can otherwise leave only the Settings header.
+        // Reclaim its space for this tab without changing the saved dock state.
+        auto        excluded = floating_panels;
+        auto const& drawer = regions_.bottom_dock;
+        for (unsigned i = 0; i < drawer.count; ++i) {
+            excluded.set(static_cast<unsigned>(drawer.panels[i]));
+        }
+        regions_ = workspace_layout(client, visible, focus_viewport, excluded);
+    }
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
     if (detached_panel) {

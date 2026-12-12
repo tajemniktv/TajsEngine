@@ -3,6 +3,7 @@
 #include "editor/asset_import.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/workspace.h"
+#include "editor/workspace_layout.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
@@ -286,4 +287,62 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
     EXPECT_NE(find("project.render.camera_near_m.value"), nullptr);
     EXPECT_EQ(find("project.render.reflection_method.value"), nullptr);
+}
+
+TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsReachable) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    auto const reveal = [&](std::string_view id) {
+        SCOPED_TRACE(id);
+        ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::ScrollIntoView));
+        auto const* item = workspace.semantic_tree().find(id);
+        ASSERT_NE(item, nullptr);
+        EXPECT_GT(item->visible_bounds.width, 0.F);
+        EXPECT_GT(item->visible_bounds.height, 0.F);
+        EXPECT_FLOAT_EQ(item->visible_bounds.height, item->bounds.height);
+    };
+    for (auto panel : {editor::DockPanel::Content, editor::DockPanel::OutputLog, editor::DockPanel::Diagnostics}) {
+        SCOPED_TRACE(static_cast<unsigned>(panel));
+        editor::WorkspacePreferences layout;
+        editor::select_dock_panel(layout, panel, editor::DockSide::Bottom);
+        workspace.restore_layout(layout);
+        auto state = std::make_shared<editor::ProjectSettingsViewState>();
+        state->project_selected = true;
+        std::vector<editor::DocumentTab> const tabs{{.view = 1,
+                                                     .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                                     .title = L"Scene",
+                                                     .dirty = false,
+                                                     .level_state = std::make_shared<editor::SceneDocumentViewState>()},
+                                                    {.view = 2,
+                                                     .document = {scene::DocumentKind::ProjectSettings, {}},
+                                                     .title = L"Settings",
+                                                     .dirty = false,
+                                                     .project_settings_state = state,
+                                                     .project_settings = std::make_shared<scene::ProjectRenderSettings>()}};
+        workspace.resize(640.F, 440.F);
+        workspace.set_document_tabs(tabs, 2);
+        EXPECT_EQ(workspace.semantic_tree().find("dock.splitter.2"), nullptr);
+        reveal("project.settings.group.9");
+        ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.9", ui::Action::Activate));
+        EXPECT_NE(workspace.semantic_tree().find("project.render.ray_build_method.inactive"), nullptr);
+        reveal("project.render.descriptor_binding.value");
+        ASSERT_TRUE(workspace.semantic_tree().perform("project.render.descriptor_binding.value", ui::Action::Activate));
+        ASSERT_TRUE(workspace.semantic_tree().perform("project.render.descriptor_binding.choice.automatic", ui::Action::Activate));
+
+        ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.diagnostics", ui::Action::Activate));
+        reveal("project.diagnostics.group.5");
+        ASSERT_TRUE(workspace.semantic_tree().perform("project.diagnostics.group.5", ui::Action::Activate));
+        reveal("project.diagnostics.gpu_budget_ms.value");
+        EXPECT_EQ(workspace.layout_preferences(), layout);
+
+        workspace.resize(640.F, 850.F);
+        EXPECT_NE(workspace.semantic_tree().find("dock.splitter.2"), nullptr);
+        workspace.resize(640.F, 440.F);
+        workspace.set_document_tabs(tabs, 1);
+        EXPECT_NE(workspace.semantic_tree().find("dock.splitter.2"), nullptr);
+        EXPECT_EQ(workspace.diagnostics_visible(), panel == editor::DockPanel::Diagnostics);
+        EXPECT_EQ(workspace.layout_preferences(), layout);
+    }
 }

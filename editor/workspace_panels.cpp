@@ -81,7 +81,7 @@ constexpr std::array render_categories{
     RenderCategory{RenderGroup::Reconstruction, L"Reconstruction"},
     RenderCategory{RenderGroup::Presentation, L"Presentation"},
     RenderCategory{RenderGroup::Display, L"Display"},
-    RenderCategory{RenderGroup::Implementation, L"Implementation"},
+    RenderCategory{RenderGroup::Implementation, L"Rays and bindings"},
     RenderCategory{RenderGroup::Camera, L"Camera"},
 };
 static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Camera) + 1U);
@@ -2413,12 +2413,26 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 y += hint_height;
             }
             previous_reason = reason;
-            y += setting_row(
-                list, id, y, bounds.width, setting, value, setting.choice_labels,
+            // Keep the label and its control together. Only expose the help
+            // column when it can show a useful line of text beside them.
+            bool const show_description = bounds.width >= 880.F;
+            auto const field_width = show_description ? std::clamp(bounds.width * .46F, 540.F, 612.F) : bounds.width;
+            auto const field_height = setting_row(
+                list, id, y, field_width, setting, value, setting.choice_labels,
                 [edit, property = setting.key](std::optional<std::wstring> input) {
                     edit({.property = std::string(property), .value = std::move(input)});
                 },
                 true, reason);
+            if (show_description) {
+                auto const description = wide(setting.description);
+                auto const x = field_width + 20.F;
+                auto const width = std::min(712.F, bounds.width - x - 8.F);
+                auto const height = std::max(26.F, std::ceil(ui::measure_text(description, width, editor_theme.control_font_size).height));
+                label(list, id + ".description", {x, y, width, height}, description, muted, false, ui::TextOverflow::Wrap);
+                y += std::max(field_height, height + 10.F);
+            } else {
+                y += field_height;
+            }
         }
     }
     if (y == 0.F) {
@@ -2441,16 +2455,25 @@ void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h
         state->scroll_y = 0.F;
         request();
     };
-    if (w >= 560.F) {
+    bool const  sidebar = w >= 560.F;
+    float const left = sidebar ? 175.F : 16.F;
+    Box const   bounds{left, 81.F, w - left - 28.F, std::max(0.F, h - 93.F)};
+    if (sidebar) {
+        constexpr float step = 29.F;
+        constexpr float rail_extent = step * static_cast<float>(names.size() + 1U);
+        auto&           rail =
+            dialog.add(node("project.diagnostics.groups", Role::Panel, {16.F, bounds.y, 147.F, bounds.height}, L"Diagnostics categories"));
         button(
-            dialog, "project.diagnostics.group.all", {.x = 16.F, .y = 81.F, .width = 147.F, .height = 26.F}, L"All diagnostics",
-            [select] { select({}); }, true, !form.group);
+            rail, "project.diagnostics.group.all", {0.F, 0.F, 147.F, 26.F}, L"All diagnostics", [select] { select({}); }, true,
+            !form.group);
         for (std::size_t group = 0; group < names.size(); ++group) {
             button(
-                dialog, key("project.diagnostics.group", group),
-                {.x = 16.F, .y = 81.F + 29.F * static_cast<float>(group + 1U), .width = 147.F, .height = 26.F}, names[group],
+                rail, key("project.diagnostics.group", group), {0.F, step * static_cast<float>(group + 1U), 147.F, 26.F}, names[group],
                 [select, group] { select(group); }, true, form.group == group);
         }
+        controls.layout_scroll_content(rail, form.render_groups_scroll_y, rail_extent);
+        scrollbar(dialog, "project.diagnostics.groups.scroll", {165.F, bounds.y, 7.F, bounds.height}, form.render_groups_scroll_y,
+                  rail_extent);
     }
     auto const                                         schema = scene::diagnostics_setting_schema();
     std::array<std::vector<std::size_t>, names.size()> groups;
@@ -2469,10 +2492,8 @@ void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h
             extent += 28.F + 32.F * static_cast<float>(group.size());
         }
     }
-    float const left = w >= 560.F ? 175.F : 16.F;
-    Box const   bounds{.x = left, .y = 81.F, .width = w - left - 28.F, .height = std::max(0.F, h - 116.F)};
-    auto&       list = scroll(dialog, "project.settings.diagnostics.list", bounds, L"Project diagnostics settings", form.scroll_y, extent);
-    float       y = -form.scroll_y;
+    auto& list = scroll(dialog, "project.settings.diagnostics.list", bounds, L"Project diagnostics settings", form.scroll_y, extent);
+    float y = -form.scroll_y;
     for (std::size_t group = 0; group < groups.size(); ++group) {
         if (groups[group].empty()) {
             continue;

@@ -146,6 +146,10 @@ def main():
             "assert\tproject.render.ray_build_method.inactive\trole\tlabel",
             *choose("ray_build_method", "binned_sah"),
             *choose("ray_traversal", "wide4"),
+            *choose("ray_traversal", "compressed8"),
+            *choose("ray_instance_builder", "morton"),
+            perform(setting("ray_instance_rebuild_percent") + ".value", "set-value", "50"),
+            assert_value("ray_instance_rebuild_percent", "50"),
             perform(setting("async_software_blas") + ".value"),
             assert_value("async_software_blas", "On"),
             category(4),
@@ -153,7 +157,16 @@ def main():
             category(9),
             "assert-missing\tproject.render.ray_build_method.inactive",
             "assert\tproject.render.ray_build_method.value\tlabel\tBinned SAH",
-            "assert\tproject.render.ray_traversal.value\tlabel\tWide (4 children)",
+            "assert\tproject.render.ray_traversal.value\tlabel\tCompressed (8 children)",
+            "assert\tproject.render.ray_instance_builder.value\tlabel\tMorton order",
+            "assert-missing\tproject.render.ray_instance_rebuild_percent.inactive",
+            "assert\tproject.render.split_ray_triangles.inactive\trole\tlabel",
+            perform(setting("split_ray_triangles") + ".value"),
+            assert_value("split_ray_triangles", "On"),
+            *choose("descriptor_binding", "automatic"),
+            "assert-missing\tproject.render.split_ray_triangles.inactive",
+            *choose("descriptor_binding", "bounded"),
+            "snapshot\tactive ray settings",
             category(4),
             perform(setting("ao_enabled") + ".value"),
             assert_value("ao_enabled", "Off"),
@@ -188,13 +201,21 @@ def main():
         if not (reset[2] > 0 and reset[0] + reset[2] <= label[0] and label[2] > 0 and
                 label[0] + label[2] <= value[0]):
             raise RuntimeError("Reset, label and value must have separate bounds, with reset on the left")
+        rays = {node["id"]: node for node in snapshots["active ray settings"]["nodes"]}
+        for key in ("ray_build_method", "ray_traversal", "ray_instance_builder", "ray_instance_rebuild_percent"):
+            field = rays[setting(key) + ".value"]["bounds"]
+            detail = rays.get(setting(key) + ".description")
+            if detail and (not detail["label"] or field[0] + field[2] > detail["bounds"][0]):
+                raise RuntimeError(f"Rendering description overlaps the control for {key}")
         for event in snapshots.values():
             if any(node["id"].startswith("project.render.") and node["id"].endswith((".scope", ".override"))
                    for node in event["nodes"]):
                 raise RuntimeError("Project Settings still exposes a layer/override row")
         saved = json.loads(project.read_bytes())
         expected = {"exposure_ev": 1.5, "primary_visibility": "visibility_buffer", "descriptor_binding": "bounded",
-                    "ray_build_method": "binned_sah", "ray_traversal": "wide4", "async_software_blas": True,
+                    "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "async_software_blas": True,
+                    "ray_instance_builder": "morton", "ray_instance_rebuild_percent": 50,
+                    "split_ray_triangles": True,
                     "ao_enabled": False, "ao_method": "ray_traced", "lighting_transport": "composable",
                     "path_sample_limit": 3, "path_max_bounces": 1, "path_samples_per_frame": 2,
                     "path_denoise": True, "path_continuous": False}
@@ -238,7 +259,10 @@ def main():
             "assert\tproject.render.descriptor_binding.value\tlabel\tBounded descriptors",
             "assert\tproject.render.ray_build_method.inactive\trole\tlabel",
             "assert\tproject.render.ray_build_method.value\tlabel\tBinned SAH",
-            "assert\tproject.render.ray_traversal.value\tlabel\tWide (4 children)",
+            "assert\tproject.render.ray_traversal.value\tlabel\tCompressed (8 children)",
+            "assert\tproject.render.ray_instance_builder.value\tlabel\tMorton order",
+            assert_value("ray_instance_rebuild_percent", "50"),
+            assert_value("split_ray_triangles", "On"),
             assert_value("async_software_blas", "On"),
             category(4),
             assert_value("ao_enabled", "Off"),
