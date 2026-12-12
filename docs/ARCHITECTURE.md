@@ -31,6 +31,23 @@ The diagram shows callers above the services they use.
 The editor and renderer use those boundaries when interacting with Windows
 and Direct3D 12.
 
+### Editor automation
+
+The [linked chair workflow](../tests/workflows/model_import_workflow.py)
+needs import, placement, property editing, undo, save prompts and inspection
+of the saved Scene. Its Python driver owns the temporary project and process.
+The [UI script reader](../editor/ui_script.cpp) accepts a file explicitly
+selected with `--ui-script`. The editor dispatches the actions on its UI
+thread through the same controls used interactively. Windows UI Automation
+exposes the control tree to external clients and assistive technology.
+
+Run trusted workflows only. File operations have the editor user's permissions
+and no separate sandbox. Opening a project does not register an extension.
+Control IDs, script operations and their consumers evolve together in this
+repository. A new editor action can be implemented in source and rebuilt
+with its tests. The chair workflow needs neither third-party code loading
+nor a stable binary plugin interface.
+
 ## From project to editable world
 
 ### What is saved
@@ -364,6 +381,8 @@ and geometry follow their terrain parent. Directional lighting stays global.
 Cell eviction leaves the source graph and cross-cell references intact.
 The default 32 MiB budget counts vertex and index bytes of full terrain meshes
 plus shared prop and foliage meshes once per backing mesh across admitted cells.
+An edit that leaves an active region too large to load on its own is rejected.
+Existing projects remain openable so their placement or geometry can be corrected.
 With **Distant terrain proxies** enabled, the editor and Play session can spend
 remaining bytes on coarse regions in composable views. Each visual proxy combines
 one region's coarsest seam-preserving chunks and retains the terrain entity ID.
@@ -387,6 +406,23 @@ Lighting controls edit the live World and skip lights driven by the sky clock.
 The host composites the panel over the display image after rendering, so
 metering and path accumulation never see the interface.
 
+The [audio preview](../application/play_audio.cpp) uses the Play camera as
+the only listener. File drop imports a bounded mono PCM16 buffer. The host
+transforms the source into listener space. A section's opaque, shadow-casting
+bounding box strictly between listener and source reduces gain to one quarter.
+This coarse test can over-occlude openings. The stereo mixer uses equal-power
+panning, a one-metre near field, inverse-distance gain beyond it and reduced
+gain behind the listener.
+
+The [XAudio2 output](../engine/audio/xaudio2_output.cpp) is created on demand
+and owns two stereo buses, Effects and Ambience, with up to 16 active voices
+in total. Each voice owns its decoded samples until the voice is destroyed.
+Stops release the preview device. Windows supplies XAudio2 2.9 on the target
+platform, so no additional runtime binary is distributed. Mixing runs on the
+audio thread independently of frame presentation. End-to-end latency still
+depends on the output device. See Microsoft's [version guide](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio2-versions)
+and [audio graph](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio2-audio-graph).
+
 The [development host](../application/player_main.cpp) checks the saved startup
 Scene without editor services. It creates its own graphics device and uses the
 same PlaySession and Play window. Keep simulation and input semantics in the
@@ -399,6 +435,13 @@ with a fresh identity. The session owns its animation and sky evaluation state.
 Stopping destroys this World without an authoring transaction or a save.
 [Isolation tests](../tests/native/runtime/play_session.cpp) check repeated starts,
 linked edits, handle identity, history and file contents.
+
+The [light replication experiment](../engine/runtime/light_replication.h)
+uses in-process datagrams. The host pairs sessions on the same Scene revision
+and supplies a fresh episode ID when authority changes. Each heartbeat carries
+the full intensity of one light. Replicas discard stale or mismatched updates
+and recover a lost change on the next delivered heartbeat. The experiment has
+no network listener, authentication or general World replication.
 
 [Runtime checkpoints](../engine/runtime/play_state.cpp) return JSON to the host,
 which supplies the stable root Scene ID and owns storage. Restoring creates a
@@ -431,11 +474,13 @@ do not cast shadow-map or direct shadow-ray occlusion. An emitter keeps its
 newest 256 particles. Visible emitters share 2,048 slots in document order.
 
 A **Cloth Panel** hangs from a pinned top seam. The editor shows its rest
-pose. Play simulates the first eight visible panels in document order as
+pose. Play simulates the first eight eligible panels in document order as
 9 × 9 Jolt soft bodies with gravity, signed wind acceleration normal to
 the initial panel and contacts against static colliders. Each panel keeps
 its own deformed vertices and previous positions for rendering. Stopping
 discards the deformation. Panels do not collide with each other.
+Animation can hide a panel or emitter without stopping its simulation.
+Inactive layers and statically hidden ancestry do not consume panel slots.
 
 [Input actions](../engine/input/actions.h) map platform events to held controls
 per context. Focus loss, deactivation and rebinding clear held inputs. The
