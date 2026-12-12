@@ -98,6 +98,12 @@ mouse to change lights, adjust intensity, or switch between English and Polish.
 The simulation keeps running. **Esc** dismisses the controls first. Press
 **N** to crossfade to the next animation on players with multiple clips.
 
+To preview spatial audio, drop a mono PCM16 WAV (8–96 kHz, up to 16 MiB)
+into the editor's Play window. The sound loops at a fixed point three metres
+ahead of your starting position at the time of the drop. Move around to
+hear the change. **F2** stops the sound. Dropping another WAV replaces it.
+The preview stays in memory and leaves the project unchanged.
+
 Developers can also [check a saved project outside the editor](docs/DEVELOPMENT.md#check-a-saved-project).
 Exporting a standalone game from the editor is not yet supported.
 

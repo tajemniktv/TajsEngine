@@ -1,10 +1,11 @@
 #include "application/play_window.h"
 
+#include "application/play_audio.h"
+#include "application/play_hud.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/renderer.h"
-#include "application/play_hud.h"
 #include "engine/runtime/play_session.h"
 #include "engine/ui/d3d12_compositor.h"
 
@@ -18,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tajs::application {
 std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::path const& assets,
@@ -28,6 +30,10 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     std::exception_ptr        input_error;
     std::bitset<button_count> captured_buttons;
     runtime::PlayHud          hud(session);
+    PlayAudio                 audio;
+    std::wstring_view         audio_notice;
+    auto                      notice_end = steady_clock::time_point{};
+    bool                      title_changed = false;
     platform::Window          window(nullptr, owner, SIZE{960, 540});
     window.set_quit_on_destroy(false);
     auto const can_blend = owner && std::ranges::any_of(session.animation_playback(), [&](auto const& player) {
@@ -37,6 +43,23 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
                        : owner   ? L"TajsEngine - Play  |  F1  Lighting"
                                  : L"TajsPlayer";
     window.title(std::wstring(title) + L" - Preparing scene");
+    if (owner) {
+        window.set_file_drop_handler([&](POINT, std::vector<std::filesystem::path> paths) {
+            try {
+                if (paths.size() != 1) {
+                    throw std::invalid_argument("Drop one sound at a time.");
+                }
+                audio.start(session.world(), paths.front());
+                audio_notice = {};
+            } catch (std::invalid_argument const&) {
+                audio_notice = L"Drop one mono PCM16 WAV up to 16 MiB";
+            } catch (std::exception const&) {
+                audio_notice = L"Could not open sound or audio device";
+            }
+            notice_end = steady_clock::now() + 5s;
+            title_changed = true;
+        });
+    }
     window.set_handler([&closed](UINT const message, WPARAM, LPARAM) -> std::optional<LRESULT> {
         if (message == WM_CLOSE) {
             closed = true;
@@ -48,6 +71,12 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
         [&](core::InputEvent const& event) {
             using enum core::InputType;
             try {
+                if (event.type == KeyDown && event.key == VK_F2 && audio.playing()) {
+                    audio.stop();
+                    audio_notice = {};
+                    title_changed = true;
+                    return true;
+                }
                 if (hud.input(event)) {
                     captured_buttons.reset();
                     window.set_ui_capture(hud.captured());
@@ -95,6 +124,21 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
         last_tick = now;
         if (frames != 0) {
             session.advance(std::min(elapsed, max_elapsed));
+        }
+        if (!audio_notice.empty() && now >= notice_end) {
+            audio_notice = {};
+            title_changed = true;
+        }
+        if (audio.playing() && (session.camera_revision() != camera_revision || session.scene_revision() != scene_revision)) {
+            try {
+                audio.update(session.world());
+                title_changed |= !audio.playing();
+            } catch (std::exception const&) {
+                audio.stop();
+                audio_notice = L"Audio output stopped";
+                notice_end = now + 5s;
+                title_changed = true;
+            }
         }
 
         auto const size = window.client_size();
@@ -169,12 +213,19 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             throw;
         }
         auto const heading = hud.visible() ? hud.heading() : std::wstring_view{};
-        if (++frames == 1 || !preparation_step.empty() || heading != previous_heading) {
+        if (++frames == 1 || !preparation_step.empty() || heading != previous_heading || title_changed) {
             preparation_step = {};
             previous_heading = heading;
+            title_changed = false;
             last_tick = steady_clock::now();
-            window.title(heading.empty() ? std::wstring(title)
-                                         : std::wstring(owner ? L"TajsEngine - Play  |  " : L"TajsPlayer  |  ") + std::wstring(heading));
+            auto caption = heading.empty() ? std::wstring(title)
+                                           : std::wstring(owner ? L"TajsEngine - Play  |  " : L"TajsPlayer  |  ") + std::wstring(heading);
+            if (!audio_notice.empty()) {
+                caption.append(L"  |  ").append(audio_notice);
+            } else if (audio.playing()) {
+                caption.append(L"  |  F2  Stop sound");
+            }
+            window.title(caption);
         }
     }
     if (input_error) {

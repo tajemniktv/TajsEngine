@@ -56,7 +56,7 @@ if(MSVC)
     target_compile_options(tajs_capture PRIVATE /W4 /permissive-)
 endif()
 
-add_library(tajs_runtime_host STATIC application/play_hud.cpp application/play_window.cpp application/runtime_paths.cpp)
+add_library(tajs_runtime_host STATIC application/play_audio.cpp application/play_hud.cpp application/play_window.cpp application/runtime_paths.cpp)
 target_link_libraries(tajs_runtime_host PUBLIC Tajs::Engine)
 add_executable(TajsPlayer application/player_main.cpp application/tajsengine.manifest)
 target_link_libraries(TajsPlayer PRIVATE tajs_runtime_host)
