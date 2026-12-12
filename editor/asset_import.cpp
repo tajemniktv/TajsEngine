@@ -6,6 +6,31 @@
 #include <utility>
 
 namespace tajs::editor {
+namespace {
+std::optional<std::filesystem::path> catalog_destination(scene::NativeProject const* project, ImportRequest const& request) {
+    if (request.existing || request.destination.empty()) {
+        return std::nullopt;
+    }
+    if (!project) {
+        throw std::invalid_argument("Open a project to import into a content folder.");
+    }
+    return project->asset_store().asset_folder(request.destination);
+}
+
+std::optional<std::filesystem::path> original_managed_source(assets::AssetDatabase const& database, ImportRequest const& request) {
+    // Managed reimports can use the saved snapshot while the original is offline.
+    // Switching to a reference explicitly requires the original source.
+    if (!request.existing || request.relink || request.mode != assets::ImportSourceMode::Standalone) {
+        return std::nullopt;
+    }
+    auto const* record = database.find(request.existing);
+    if (record && record->import_provenance && record->import_provenance->mode == assets::ImportSourceMode::Managed) {
+        return record->import_provenance->original_source;
+    }
+    return std::nullopt;
+}
+} // namespace
+
 void ImportDraft::resolve_hierarchy(bool replace) {
     if (replace) {
         assets::replace_imported_hierarchy(catalog, std::move(imported.replace_hierarchy.value()));
@@ -20,23 +45,10 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
     if (request.source.empty() || pending()) {
         return std::nullopt;
     }
-    auto                                 path = std::filesystem::weakly_canonical(std::filesystem::absolute(request.source));
-    auto const*                          project = session.project();
-    std::optional<std::filesystem::path> destination_folder;
-    if (!request.existing && !request.destination.empty()) {
-        if (!project) {
-            throw std::invalid_argument("Open a project to import into a content folder.");
-        }
-        destination_folder = project->asset_store().asset_folder(request.destination);
-    }
-    // Managed reimports can still use the saved snapshot when the original is offline.
-    // An explicit switch to referencing the original must read that source instead.
-    if (request.existing && !request.relink && request.mode == assets::ImportSourceMode::Standalone) {
-        auto const* record = session.database()->find(request.existing);
-        if (record && record->import_provenance && record->import_provenance->mode == assets::ImportSourceMode::Managed) {
-            path = record->import_provenance->original_source;
-        }
-    }
+    auto        path = std::filesystem::weakly_canonical(std::filesystem::absolute(request.source));
+    auto const* project = session.project();
+    auto        destination_folder = catalog_destination(project, request);
+    path = original_managed_source(*session.database(), request).value_or(std::move(path));
     assets::NativeImportOptions options{
         .project_root = project ? project->path().parent_path() : std::filesystem::path{},
         .existing = request.existing,

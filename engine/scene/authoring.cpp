@@ -168,6 +168,82 @@ bool set_local_position_component(EntityWorld& document, EntityId const entity, 
     return true;
 }
 
+namespace {
+float vertical_fov_from_focal_length(std::string_view value) {
+    auto const focal_length = parse_finite_number(value);
+    if (focal_length <= 0.F) {
+        throw std::invalid_argument("Focal length must be positive.");
+    }
+    // A fixed 24 mm image height keeps focal length and vertical FOV in sync.
+    return DirectX::XMConvertToDegrees(2.F * std::atan(12.F / focal_length));
+}
+
+bool edit_camera_optics(EntityWorld& document, PropertyEdit const& edit, std::string_view value) {
+    auto const& current = document.get<CameraComponent>(edit.entity);
+    auto        staged = current;
+    if (edit.property == "camera.clipping") {
+        if (value != "project" && value != "custom") {
+            throw std::invalid_argument("Choose project or custom clipping.");
+        }
+        staged.inherit_clipping = value == "project";
+    } else if (edit.property == "camera.focal_length") {
+        staged.vertical_fov_degrees = vertical_fov_from_focal_length(value);
+    } else {
+        auto& distance = edit.property == "camera.near" ? staged.near_distance_m : staged.far_distance_m;
+        distance = parse_distance_meters(value);
+        staged.inherit_clipping = false;
+    }
+    validate_camera_clip(staged);
+    if (staged == current) {
+        return false;
+    }
+    document.set<CameraComponent>(edit.entity, staged);
+    return true;
+}
+
+constexpr std::string_view sky_prefix = "environment.sky.";
+
+bool set_environment_source(Environment& staged, std::string_view value) {
+    auto const source = parse_environment_source(value);
+    if (source == staged.sky_source()) {
+        return false;
+    }
+    if (source != EnvironmentSource::Texture) {
+        staged.texture = {};
+    }
+    staged.source = source;
+    if (source == EnvironmentSource::ProceduralAtmosphere && !staged.sky_clock) {
+        staged.sky_clock.emplace();
+    }
+    return true;
+}
+
+bool edit_environment_source_property(EntityWorld& document, PropertyEdit const& edit, std::string_view value) {
+    auto const& current = document.get<Environment>(edit.entity);
+    auto        staged = current;
+    bool const  editing_source = edit.property == "environment.source";
+    if (editing_source && !set_environment_source(staged, value)) {
+        return false;
+    }
+    if (edit.property.starts_with(sky_prefix)) {
+        edit_sky_parameter(staged.procedural_sky, edit.property.substr(sky_prefix.size()), edit.value);
+    } else if (!editing_source) {
+        constexpr std::array channels{"environment.color.r", "environment.color.g", "environment.color.b"};
+        auto const           channel = std::ranges::find(channels, edit.property);
+        if (channel == channels.end()) {
+            throw std::invalid_argument("Unknown environment color channel.");
+        }
+        staged.solid_color[static_cast<std::size_t>(channel - channels.begin())] = parse_finite_number(value);
+    }
+    validate_environment(staged);
+    if (staged == current) {
+        return false;
+    }
+    document.set<Environment>(edit.entity, std::move(staged));
+    return true;
+}
+} // namespace
+
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
     if (edit.property.starts_with("animation.") || edit.property.starts_with("animation_node.")) {
         auto const boolean = [](std::string_view value) {
@@ -266,182 +342,126 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
         }
         return true;
     }
-    if (edit.value) {
-        auto const& value = *edit.value;
-        if (edit.property == "visibility.visible") {
-            if (value != "true" && value != "false") {
-                throw std::invalid_argument("Visibility must be true or false.");
-            }
-            bool const  next = value == "true";
-            auto const* previous = document.try_get<VisibilityComponent>(edit.entity);
-            if ((!previous && next) || (previous && previous->visible == next)) {
-                return false;
-            }
-            document.set<VisibilityComponent>(edit.entity, {next});
-            return true;
-        }
-        if (edit.property == "name") {
-            return set_entity_name(document, edit.entity, value);
-        }
-        if (auto const component = std::ranges::find(local_position_properties, edit.property);
-            component != local_position_properties.end()) {
-            return set_local_position_component(document, edit.entity, static_cast<unsigned>(component - local_position_properties.begin()),
-                                                value);
-        }
-        if (auto const rotation = std::ranges::find(local_rotation_properties, edit.property);
-            rotation != local_rotation_properties.end()) {
-            return set_local_rotation_axis(document, edit.entity, static_cast<unsigned>(rotation - local_rotation_properties.begin()),
-                                           parse_finite_number(value));
-        }
-        if (auto const scale = std::ranges::find(local_scale_properties, edit.property); scale != local_scale_properties.end()) {
-            return set_local_scale_axis(document, edit.entity, static_cast<unsigned>(scale - local_scale_properties.begin()),
-                                        parse_finite_number(value));
-        }
-        if (edit.property == "camera.clipping" || edit.property == "camera.near" || edit.property == "camera.far" ||
-            edit.property == "camera.focal_length") {
-            auto const& current = document.get<CameraComponent>(edit.entity);
-            auto        staged = current;
-            if (edit.property == "camera.clipping") {
-                if (value != "project" && value != "custom") {
-                    throw std::invalid_argument("Choose project or custom clipping.");
-                }
-                staged.inherit_clipping = value == "project";
-            } else if (edit.property == "camera.focal_length") {
-                auto const focal_length = parse_finite_number(value);
-                if (focal_length <= 0.F) {
-                    throw std::invalid_argument("Focal length must be positive.");
-                }
-                // A fixed 24 mm image height keeps focal length and vertical FOV in sync.
-                staged.vertical_fov_degrees = DirectX::XMConvertToDegrees(2.F * std::atan(12.F / focal_length));
-            } else {
-                auto& distance = edit.property == "camera.near" ? staged.near_distance_m : staged.far_distance_m;
-                distance = parse_distance_meters(value);
-                staged.inherit_clipping = false;
-            }
-            validate_camera_clip(staged);
-            if (staged == current) {
-                return false;
-            }
-            document.set<CameraComponent>(edit.entity, staged);
-            return true;
-        }
-        if (edit.property == "camera.projection") {
-            auto staged = document.get<CameraComponent>(edit.entity);
-            if (value != "perspective" && value != "orthographic") {
-                throw std::invalid_argument("Camera projection must be perspective or orthographic.");
-            }
-            auto const projection = value == "orthographic" ? CameraProjection::Orthographic : CameraProjection::Perspective;
-            if (staged.projection_kind == projection) {
-                return false;
-            }
-            staged.projection_kind = projection;
-            if (projection == CameraProjection::Orthographic && staged.far_distance_m == 0.0F) {
-                staged.far_distance_m = std::max(Camera::far_clip, staged.near_distance_m * 2.0F);
-            }
-            if (projection == CameraProjection::Perspective && staged.near_distance_m == 0.0F) {
-                staged.near_distance_m = std::min(Camera::near_clip, staged.far_distance_m * 0.5F);
-            }
-            validate_camera_clip(staged);
-            document.set<CameraComponent>(edit.entity, staged);
-            return true;
-        }
-        if (edit.property.starts_with("camera.")) {
-            for (bool const absorption : {true, false}) {
-                auto const& properties = absorption ? camera_absorption_properties : camera_scattering_properties;
-                auto const  channel = std::ranges::find(properties, edit.property);
-                if (channel != properties.end()) {
-                    auto       staged = document.get<CameraComponent>(edit.entity);
-                    auto&      target = axis(absorption ? staged.medium_absorption : staged.medium_scattering,
-                                             static_cast<unsigned>(channel - properties.begin()));
-                    auto const next = parse_finite_number(value);
-                    if (target == next) {
-                        return false;
-                    }
-                    target = next;
-                    validate_camera_clip(staged);
-                    document.set<CameraComponent>(edit.entity, staged);
-                    return true;
-                }
-            }
-            return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
-        }
-        constexpr std::string_view clock_prefix = "environment.clock.";
-        if (edit.property.starts_with(clock_prefix)) {
-            return edit_sky_clock(document, edit.entity, edit.property.substr(clock_prefix.size()), value);
-        }
-        constexpr std::string_view sky_prefix = "environment.sky.";
-        if (edit.property == "environment.source" || edit.property.starts_with(sky_prefix) ||
-            edit.property.starts_with("environment.color.")) {
-            auto const& current = document.get<Environment>(edit.entity);
-            auto        staged = current;
-            if (edit.property == "environment.source") {
-                auto const source = parse_environment_source(value);
-                if (source == current.sky_source()) {
-                    return false;
-                }
-                if (source != EnvironmentSource::Texture) {
-                    staged.texture = {};
-                }
-                staged.source = source;
-                if (source == EnvironmentSource::ProceduralAtmosphere && !staged.sky_clock) {
-                    staged.sky_clock.emplace();
-                }
-            } else if (edit.property.starts_with(sky_prefix)) {
-                edit_sky_parameter(staged.procedural_sky, edit.property.substr(sky_prefix.size()), edit.value);
-            } else {
-                constexpr std::array channels{"environment.color.r", "environment.color.g", "environment.color.b"};
-                auto const           channel = std::ranges::find(channels, edit.property);
-                if (channel == channels.end()) {
-                    throw std::invalid_argument("Unknown environment color channel.");
-                }
-                staged.solid_color[static_cast<std::size_t>(channel - channels.begin())] = parse_finite_number(value);
-            }
-            validate_environment(staged);
-            if (staged == current) {
-                return false;
-            }
-            document.set<Environment>(edit.entity, std::move(staged));
-            return true;
-        }
-        if (edit.property.starts_with("environment.")) {
-            return edit_component_number(document, edit.entity, environment_properties, edit.property, value, validate_environment);
-        }
-        if (auto const* light = document.try_get<LightComponent>(edit.entity); light && edit.property.starts_with("light.")) {
-            auto       staged = *light;
-            auto const channel = std::ranges::find(light_color_properties, edit.property);
-            if (edit.property == "light.casts_shadows") {
-                if (value != "true" && value != "false") {
-                    throw std::invalid_argument("Expected true or false.");
-                }
-                staged.properties.shadows = value == "true";
-            } else {
-                float* target = nullptr;
-                if (channel != light_color_properties.end()) {
-                    target = &axis(staged.properties.color, static_cast<unsigned>(channel - light_color_properties.begin()));
-                } else if (edit.property == "light.intensity") {
-                    target = &staged.properties.intensity;
-                } else if (edit.property == "light.range" && staged.kind != LightKind::Directional) {
-                    target = &staged.properties.range;
-                } else if (edit.property == "light.inner_angle" && staged.kind == LightKind::Spot) {
-                    target = &staged.properties.inner_degrees;
-                } else if (edit.property == "light.outer_angle" && staged.kind == LightKind::Spot) {
-                    target = &staged.properties.outer_degrees;
-                }
-                if (target == nullptr) {
-                    throw std::invalid_argument("This light does not expose that property.");
-                }
-                float const next = edit.property == "light.range" ? parse_distance_meters(value) : parse_finite_number(value);
-                if (*target == next) {
-                    return false;
-                }
-                *target = next;
-            }
-            validate_light(staged.kind, staged.properties);
-            document.set<LightComponent>(edit.entity, std::move(staged));
-            return true;
-        }
+    if (!edit.value) {
+        throw std::invalid_argument(std::format("Unsupported property reset for '{}'.", edit.property));
     }
-    throw std::invalid_argument(std::format("Unsupported property {} '{}'.", edit.value ? "edit for" : "reset for", edit.property));
+    auto const& value = *edit.value;
+    if (edit.property == "visibility.visible") {
+        if (value != "true" && value != "false") {
+            throw std::invalid_argument("Visibility must be true or false.");
+        }
+        bool const  next = value == "true";
+        auto const* previous = document.try_get<VisibilityComponent>(edit.entity);
+        if ((!previous && next) || (previous && previous->visible == next)) {
+            return false;
+        }
+        document.set<VisibilityComponent>(edit.entity, {next});
+        return true;
+    }
+    if (edit.property == "name") {
+        return set_entity_name(document, edit.entity, value);
+    }
+    if (auto const component = std::ranges::find(local_position_properties, edit.property); component != local_position_properties.end()) {
+        return set_local_position_component(document, edit.entity, static_cast<unsigned>(component - local_position_properties.begin()),
+                                            value);
+    }
+    if (auto const rotation = std::ranges::find(local_rotation_properties, edit.property); rotation != local_rotation_properties.end()) {
+        return set_local_rotation_axis(document, edit.entity, static_cast<unsigned>(rotation - local_rotation_properties.begin()),
+                                       parse_finite_number(value));
+    }
+    if (auto const scale = std::ranges::find(local_scale_properties, edit.property); scale != local_scale_properties.end()) {
+        return set_local_scale_axis(document, edit.entity, static_cast<unsigned>(scale - local_scale_properties.begin()),
+                                    parse_finite_number(value));
+    }
+    if (edit.property == "camera.clipping" || edit.property == "camera.near" || edit.property == "camera.far" ||
+        edit.property == "camera.focal_length") {
+        return edit_camera_optics(document, edit, value);
+    }
+    if (edit.property == "camera.projection") {
+        auto staged = document.get<CameraComponent>(edit.entity);
+        if (value != "perspective" && value != "orthographic") {
+            throw std::invalid_argument("Camera projection must be perspective or orthographic.");
+        }
+        auto const projection = value == "orthographic" ? CameraProjection::Orthographic : CameraProjection::Perspective;
+        if (staged.projection_kind == projection) {
+            return false;
+        }
+        staged.projection_kind = projection;
+        if (projection == CameraProjection::Orthographic && staged.far_distance_m == 0.0F) {
+            staged.far_distance_m = std::max(Camera::far_clip, staged.near_distance_m * 2.0F);
+        }
+        if (projection == CameraProjection::Perspective && staged.near_distance_m == 0.0F) {
+            staged.near_distance_m = std::min(Camera::near_clip, staged.far_distance_m * 0.5F);
+        }
+        validate_camera_clip(staged);
+        document.set<CameraComponent>(edit.entity, staged);
+        return true;
+    }
+    if (edit.property.starts_with("camera.")) {
+        for (bool const absorption : {true, false}) {
+            auto const& properties = absorption ? camera_absorption_properties : camera_scattering_properties;
+            auto const  channel = std::ranges::find(properties, edit.property);
+            if (channel != properties.end()) {
+                auto       staged = document.get<CameraComponent>(edit.entity);
+                auto&      target = axis(absorption ? staged.medium_absorption : staged.medium_scattering,
+                                         static_cast<unsigned>(channel - properties.begin()));
+                auto const next = parse_finite_number(value);
+                if (target == next) {
+                    return false;
+                }
+                target = next;
+                validate_camera_clip(staged);
+                document.set<CameraComponent>(edit.entity, staged);
+                return true;
+            }
+        }
+        return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
+    }
+    constexpr std::string_view clock_prefix = "environment.clock.";
+    if (edit.property.starts_with(clock_prefix)) {
+        return edit_sky_clock(document, edit.entity, edit.property.substr(clock_prefix.size()), value);
+    }
+    if (edit.property == "environment.source" || edit.property.starts_with(sky_prefix) || edit.property.starts_with("environment.color.")) {
+        return edit_environment_source_property(document, edit, value);
+    }
+    if (edit.property.starts_with("environment.")) {
+        return edit_component_number(document, edit.entity, environment_properties, edit.property, value, validate_environment);
+    }
+    if (auto const* light = document.try_get<LightComponent>(edit.entity); light && edit.property.starts_with("light.")) {
+        auto       staged = *light;
+        auto const channel = std::ranges::find(light_color_properties, edit.property);
+        if (edit.property == "light.casts_shadows") {
+            if (value != "true" && value != "false") {
+                throw std::invalid_argument("Expected true or false.");
+            }
+            staged.properties.shadows = value == "true";
+        } else {
+            float* target = nullptr;
+            if (channel != light_color_properties.end()) {
+                target = &axis(staged.properties.color, static_cast<unsigned>(channel - light_color_properties.begin()));
+            } else if (edit.property == "light.intensity") {
+                target = &staged.properties.intensity;
+            } else if (edit.property == "light.range" && staged.kind != LightKind::Directional) {
+                target = &staged.properties.range;
+            } else if (edit.property == "light.inner_angle" && staged.kind == LightKind::Spot) {
+                target = &staged.properties.inner_degrees;
+            } else if (edit.property == "light.outer_angle" && staged.kind == LightKind::Spot) {
+                target = &staged.properties.outer_degrees;
+            }
+            if (target == nullptr) {
+                throw std::invalid_argument("This light does not expose that property.");
+            }
+            float const next = edit.property == "light.range" ? parse_distance_meters(value) : parse_finite_number(value);
+            if (*target == next) {
+                return false;
+            }
+            *target = next;
+        }
+        validate_light(staged.kind, staged.properties);
+        document.set<LightComponent>(edit.entity, std::move(staged));
+        return true;
+    }
+    throw std::invalid_argument(std::format("Unsupported property edit for '{}'.", edit.property));
 }
 
 bool apply_property_edits(EntityWorld& document, std::span<PropertyEdit const> edits) {

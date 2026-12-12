@@ -18,11 +18,33 @@ bool is_kind(AssetDatabase const& database, AssetId const id, AssetKind const ki
     return record != nullptr && record->kind() == kind;
 }
 
+using TerrainRegionCells = std::set<std::tuple<EntityId, int, int>>;
+
+void validate_terrain_region(EntityWorld const& graph, EntityId id, TerrainRegion const& region, StaticMeshAsset const* mesh,
+                             TerrainRegionCells& regions) {
+    auto const [x, z] = region;
+    auto const parent = graph.get<ParentComponent>(id).entity;
+    if (!parent || !regions.emplace(parent, x, z).second) {
+        throw std::invalid_argument("Each terrain region needs a unique cell under its grid parent.");
+    }
+    if (!mesh || !mesh->terrain) {
+        throw std::invalid_argument("A terrain region requires a native heightfield.");
+    }
+    auto const& pose = graph.get<TransformComponent>(id);
+    if (pose.position.x != x * mesh->terrain->width_m || pose.position.z != z * mesh->terrain->depth_m || pose.position.y != 0 ||
+        !DirectX::XMMatrixIsIdentity(DirectX::XMLoadFloat4x4(&pose.local_basis))) {
+        throw std::invalid_argument("Use Move region for a cell or transform its grid parent.");
+    }
+    if (terrain_cell_bytes(*mesh) > default_world_cell_budget) {
+        throw std::invalid_argument("A region exceeds the 32 MiB geometry budget. Reduce its sample count before adding it to a grid.");
+    }
+}
+
 void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& database, std::span<TerrainFoliageInstance const> foliage = {}) {
     std::unordered_set<AssetId, AssetIdHash>                checked_meshes;
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
     std::unordered_set<std::string>                         animation_nodes;
-    std::set<std::tuple<EntityId, int, int>>                regions;
+    TerrainRegionCells                                      regions;
     auto const validate_placement = [&](EntityId id, StaticMeshComponent const& component, StaticMeshAsset const* local = nullptr) {
         if (!local && component.materials.empty() && !checked_meshes.insert(component.mesh).second) {
             return;
@@ -54,33 +76,19 @@ void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& databa
                 throw std::invalid_argument("An Animation Player cannot bind a source transform to more than one entity.");
             }
         }
-        if (auto const* component = geometry_component(graph, id)) {
-            auto const* terrain = graph.try_get<TerrainComponent>(id);
-            auto const* mesh = entity_mesh(graph, database, id);
-            if (terrain && (!mesh || !mesh->terrain)) {
-                throw std::invalid_argument("A Terrain component requires a native heightfield.");
-            }
-            if (component->terrain_region) {
-                auto const [x, z] = *component->terrain_region;
-                auto const parent = graph.get<ParentComponent>(id).entity;
-                if (!parent || !regions.emplace(parent, x, z).second) {
-                    throw std::invalid_argument("Each terrain region needs a unique cell under its grid parent.");
-                }
-                if (!mesh || !mesh->terrain) {
-                    throw std::invalid_argument("A terrain region requires a native heightfield.");
-                }
-                auto const& pose = graph.get<TransformComponent>(id);
-                if (pose.position.x != x * mesh->terrain->width_m || pose.position.z != z * mesh->terrain->depth_m ||
-                    pose.position.y != 0 || !DirectX::XMMatrixIsIdentity(DirectX::XMLoadFloat4x4(&pose.local_basis))) {
-                    throw std::invalid_argument("Use Move region for a cell or transform its grid parent.");
-                }
-                if (terrain_cell_bytes(*mesh) > default_world_cell_budget) {
-                    throw std::invalid_argument(
-                        "A region exceeds the 32 MiB geometry budget. Reduce its sample count before adding it to a grid.");
-                }
-            }
-            validate_placement(id, *component, terrain ? terrain->local.get() : nullptr);
+        auto const* component = geometry_component(graph, id);
+        if (!component) {
+            continue;
         }
+        auto const* terrain = graph.try_get<TerrainComponent>(id);
+        auto const* mesh = entity_mesh(graph, database, id);
+        if (terrain && (!mesh || !mesh->terrain)) {
+            throw std::invalid_argument("A Terrain component requires a native heightfield.");
+        }
+        if (component->terrain_region) {
+            validate_terrain_region(graph, id, *component->terrain_region, mesh, regions);
+        }
+        validate_placement(id, *component, terrain ? terrain->local.get() : nullptr);
     }
     std::unordered_set<AssetId, AssetIdHash> foliage_meshes;
     for (auto const& instance : foliage) {

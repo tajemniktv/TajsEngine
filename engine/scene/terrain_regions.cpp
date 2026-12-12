@@ -277,6 +277,127 @@ void translate(TerrainStrokePoint& point, float dx, float dz) {
     point[0] -= dx;
     point[1] -= dz;
 }
+
+void bind_local_paint_source(AssetEdit& request, TerrainEdits const& edits, TerrainSource const& source) {
+    if (!request.terrain_stroke_source || !request.terrain_brush ||
+        (request.terrain_brush->mode != TerrainBrushMode::Paint && request.terrain_brush->mode != TerrainBrushMode::ErasePaint)) {
+        return;
+    }
+    if (request.terrain_stroke_source.get() != &source) {
+        throw std::invalid_argument("The terrain paint changed during this stroke.");
+    }
+    auto const& record = *edits.catalog.find(request.asset);
+    request.terrain_stroke_source = {record.payload_data(), &*record.get<StaticMeshAsset>()->terrain};
+}
+
+AssetEditResult edit_single_terrain(TerrainEdits& edits, AssetEdit const& request, AssetId shared_asset, EntityWorld& graph,
+                                    AssetDatabase& database) {
+    auto result = apply_asset_edit(edits.catalog, request);
+    if (!result.changed) {
+        return result;
+    }
+    result.level_changed = edits.publish(graph, database);
+    if (result.selected == request.asset) {
+        result.selected = shared_asset;
+    }
+    return result;
+}
+
+struct StrokeBounds {
+    TerrainStrokePoint low, high, reach;
+
+    void include(TerrainStrokePoint point) {
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            low[axis] = std::min(low[axis], point[axis]);
+            high[axis] = std::max(high[axis], point[axis]);
+        }
+    }
+
+    bool misses_region(float dx, float dz) const {
+        return dx + reach[0] < low[0] || dx - reach[0] > high[0] || dz + reach[1] < low[1] || dz - reach[1] > high[1];
+    }
+};
+
+std::optional<StrokeBounds> stroke_bounds(AssetEdit const& request, TerrainSource const& source) {
+    if (request.operation != AssetOperation::SculptTerrain || !request.terrain_brush) {
+        return std::nullopt;
+    }
+    auto const&  brush = *request.terrain_brush;
+    auto const   start = request.terrain_stroke.empty() ? TerrainStrokePoint{brush.x_m, brush.z_m} : request.terrain_stroke.front();
+    StrokeBounds bounds{start, start, {.5F * source.width_m + brush.radius_m, .5F * source.depth_m + brush.radius_m}};
+    for (auto point : request.terrain_stroke) {
+        bounds.include(point);
+    }
+    if (brush.slope) {
+        bounds.include(brush.slope->start);
+        bounds.include(brush.slope->end);
+    }
+    return bounds;
+}
+
+void offset_stroke(AssetEdit& request, float dx, float dz) {
+    auto& brush = *request.terrain_brush;
+    brush.x_m -= dx;
+    brush.z_m -= dz;
+    for (auto& point : request.terrain_stroke) {
+        translate(point, dx, dz);
+    }
+    if (brush.slope) {
+        translate(brush.slope->start, dx, dz);
+        translate(brush.slope->end, dx, dz);
+    }
+}
+
+bool affects_grid(AssetEdit const& edit) {
+    return edit.operation == AssetOperation::SetTerrainPaintMaterial || edit.operation == AssetOperation::SetMeshSlotMaterial ||
+           (edit.operation == AssetOperation::SetTerrainParameter && edit.property != "clear_heights");
+}
+
+void include_neighboring_regions(Grid const& grid, TerrainRegion coord, std::unordered_set<EntityId>& affected) {
+    for (int z = -1; z <= 1; ++z) {
+        for (int x = -1; x <= 1; ++x) {
+            auto const neighbor = grid.find({coord.x + x, coord.z + z});
+            if (neighbor != grid.end()) {
+                affected.insert(neighbor->second.id);
+            }
+        }
+    }
+}
+
+bool apply_grid_region_edit(TerrainEdits& edits, AssetEdit const& request, EntityId entity, TerrainStrokePoint offset,
+                            std::optional<StrokeBounds> const& bounds) {
+    bool const neighboring = entity != request.entity;
+    auto const [dx, dz] = offset;
+    // Reject distant cells before copying a stroke or rebuilding its per-dab working field.
+    if (neighboring && (bounds ? bounds->misses_region(dx, dz) : !affects_grid(request))) {
+        return false;
+    }
+    auto local = request;
+    if (neighboring && bounds) {
+        offset_stroke(local, dx, dz);
+    }
+    if (neighboring) {
+        local.terrain_stroke_source.reset();
+        local.asset = edits.asset(entity);
+    }
+    if (request.operation == AssetOperation::SetTerrainParameter && (request.property == "width_m" || request.property == "depth_m")) {
+        throw std::invalid_argument("Set region extents before creating a grid. Scale its parent to resize the whole landscape.");
+    }
+    return apply_asset_edit(edits.catalog, local).changed;
+}
+
+std::unordered_set<EntityId> edit_grid(TerrainEdits& edits, Grid const& grid, TerrainRegion origin, TerrainSource const& source,
+                                       AssetEdit const& request) {
+    std::unordered_set<EntityId> affected;
+    auto const                   bounds = stroke_bounds(request, source);
+    for (auto const& [_, region] : grid) {
+        TerrainStrokePoint const offset{(region.coord.x - origin.x) * source.width_m, (region.coord.z - origin.z) * source.depth_m};
+        if (apply_grid_region_edit(edits, request, region.id, offset, bounds)) {
+            include_neighboring_regions(grid, region.coord, affected);
+        }
+    }
+    return affected;
+}
 } // namespace
 
 bool same_terrain_grid(EntityWorld const& graph, EntityId a, EntityId b) {
@@ -406,97 +527,18 @@ AssetEditResult edit_terrain_regions(EntityWorld& graph, AssetDatabase& database
     TerrainEdits edits(graph, database);
     auto         request = edit;
     request.asset = edits.asset(edit.entity);
-    if (!shared_asset && request.terrain_stroke_source && request.terrain_brush &&
-        (request.terrain_brush->mode == TerrainBrushMode::Paint || request.terrain_brush->mode == TerrainBrushMode::ErasePaint)) {
-        if (request.terrain_stroke_source.get() != &*original->terrain) {
-            throw std::invalid_argument("The terrain paint changed during this stroke.");
-        }
-        auto const& record = *edits.catalog.find(request.asset);
-        request.terrain_stroke_source = {record.payload_data(), &*record.get<StaticMeshAsset>()->terrain};
+    if (!shared_asset) {
+        bind_local_paint_source(request, edits, *original->terrain);
     }
     if (!target->terrain_region || edit.operation == AssetOperation::BakeTerrainMesh) {
-        auto result = apply_asset_edit(edits.catalog, request);
-        if (result.changed) {
-            result.level_changed = edits.publish(graph, database);
-            if (result.selected == request.asset) {
-                result.selected = shared_asset;
-            }
-        }
-        return result;
+        return edit_single_terrain(edits, request, shared_asset, graph, database);
     }
-    auto const                   grid = collect(graph, edit.entity);
-    auto const&                  source = *original->terrain;
-    std::unordered_set<EntityId> affected;
-    // Reject distant cells before copying a stroke or rebuilding its per-dab working field.
-    TerrainStrokePoint low{}, high{};
-    bool const         stroke = edit.operation == AssetOperation::SculptTerrain && edit.terrain_brush;
-    if (stroke) {
-        auto const& brush = *edit.terrain_brush;
-        low = high = edit.terrain_stroke.empty() ? TerrainStrokePoint{brush.x_m, brush.z_m} : edit.terrain_stroke.front();
-        auto const expand = [&](TerrainStrokePoint point) {
-            for (unsigned axis = 0; axis < 2; ++axis) {
-                low[axis] = std::min(low[axis], point[axis]);
-                high[axis] = std::max(high[axis], point[axis]);
-            }
-        };
-        for (auto point : edit.terrain_stroke) {
-            expand(point);
-        }
-        if (brush.slope) {
-            expand(brush.slope->start);
-            expand(brush.slope->end);
-        }
+    auto const grid = collect(graph, edit.entity);
+    auto const affected = edit_grid(edits, grid, *target->terrain_region, *original->terrain, request);
+    if (affected.empty()) {
+        return {.selected = edit.asset, .changed = false};
     }
-    for (auto const& [_, region] : grid) {
-        float const dx = (region.coord.x - target->terrain_region->x) * source.width_m;
-        float const dz = (region.coord.z - target->terrain_region->z) * source.depth_m;
-        if (stroke && region.id != edit.entity) {
-            float const x = .5F * source.width_m + edit.terrain_brush->radius_m;
-            float const z = .5F * source.depth_m + edit.terrain_brush->radius_m;
-            if (dx + x < low[0] || dx - x > high[0] || dz + z < low[1] || dz - z > high[1]) {
-                continue;
-            }
-        }
-        auto local = request;
-        if (region.id != edit.entity) {
-            local.terrain_stroke_source.reset();
-            if (stroke) {
-                auto& brush = *local.terrain_brush;
-                brush.x_m -= dx;
-                brush.z_m -= dz;
-                for (auto& point : local.terrain_stroke) {
-                    translate(point, dx, dz);
-                }
-                if (brush.slope) {
-                    translate(brush.slope->start, dx, dz);
-                    translate(brush.slope->end, dx, dz);
-                }
-            } else if (edit.operation != AssetOperation::SetTerrainPaintMaterial && edit.operation != AssetOperation::SetMeshSlotMaterial &&
-                       !(edit.operation == AssetOperation::SetTerrainParameter && edit.property != "clear_heights")) {
-                continue;
-            }
-            local.asset = edits.asset(region.id);
-        }
-        if (edit.operation == AssetOperation::SetTerrainParameter && (edit.property == "width_m" || edit.property == "depth_m")) {
-            throw std::invalid_argument("Set region extents before creating a grid. Scale its parent to resize the whole landscape.");
-        }
-        if (apply_asset_edit(edits.catalog, local).changed) {
-            for (int z = -1; z <= 1; ++z) {
-                for (int x = -1; x <= 1; ++x) {
-                    auto const neighbor = grid.find({region.coord.x + x, region.coord.z + z});
-                    if (neighbor != grid.end()) {
-                        affected.insert(neighbor->second.id);
-                    }
-                }
-            }
-        }
-    }
-    bool const changed = !affected.empty();
-    bool       level_changed = false;
-    if (changed) {
-        reconcile(edits, grid, edit.entity, 0, affected);
-        level_changed = edits.publish(graph, database);
-    }
-    return {.selected = edit.asset, .changed = changed, .affects_world = changed, .level_changed = level_changed};
+    reconcile(edits, grid, edit.entity, 0, affected);
+    return {.selected = edit.asset, .changed = true, .affects_world = true, .level_changed = edits.publish(graph, database)};
 }
 } // namespace tajs::scene

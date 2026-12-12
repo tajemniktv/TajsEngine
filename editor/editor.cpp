@@ -2514,6 +2514,37 @@ private:
                                                                                       : L"Composition overrides reverted.");
     }
 
+    void export_terrain(AssetEvent const& event) {
+        bool const weights = event.action == AssetAction::ExportTerrainPaintWeights;
+        auto const path = context_window().select_exr_destination(weights ? L"Paint weights.exr" : L"Heightmap.exr");
+        if (path.empty()) {
+            return;
+        }
+        if (CompareStringOrdinal(path.extension().c_str(), -1, L".exr", -1, TRUE) != CSTR_EQUAL) {
+            throw std::invalid_argument("Choose an .exr file.");
+        }
+        auto const& database = *project_.session().database();
+        auto const  layer = event.property == "1" ? 1U : 0U;
+        if (event.entity) {
+            auto const* view = views_.find(views_.active(context_host_));
+            auto const* graph = view ? active_graph(*view) : nullptr;
+            auto const  data = graph ? scene::terrain_data(*graph, database, event.entity) : nullptr;
+            if (!data) {
+                throw std::invalid_argument("Select a terrain to export.");
+            }
+            if (weights) {
+                scene::export_terrain_paint_weights(*data, path, layer);
+            } else {
+                scene::export_terrain_heightmap(*data, path);
+            }
+        } else if (weights) {
+            scene::export_terrain_paint_weights(database, event.asset, path, layer);
+        } else {
+            scene::export_terrain_heightmap(database, event.asset, path);
+        }
+        context_workspace().set_status(L"Exported " + path.filename().wstring());
+    }
+
     void dispatch_native_asset(AssetEvent const& event) {
         using enum AssetAction;
         if (actions_.transition()) {
@@ -2660,35 +2691,9 @@ private:
                 break;
             }
             case ExportTerrainHeightmap:
-            case ExportTerrainPaintWeights: {
-                bool const weights = event.action == ExportTerrainPaintWeights;
-                auto const path = context_window().select_exr_destination(weights ? L"Paint weights.exr" : L"Heightmap.exr");
-                if (!path.empty()) {
-                    if (CompareStringOrdinal(path.extension().c_str(), -1, L".exr", -1, TRUE) != CSTR_EQUAL) {
-                        throw std::invalid_argument("Choose an .exr file.");
-                    }
-                    auto const& database = *project_.session().database();
-                    if (event.entity) {
-                        auto const* view = views_.find(views_.active(context_host_));
-                        auto const* graph = view ? active_graph(*view) : nullptr;
-                        auto const  data = graph ? scene::terrain_data(*graph, database, event.entity) : nullptr;
-                        if (!data) {
-                            throw std::invalid_argument("Select a terrain to export.");
-                        }
-                        if (weights) {
-                            scene::export_terrain_paint_weights(*data, path, event.property == "1" ? 1U : 0U);
-                        } else {
-                            scene::export_terrain_heightmap(*data, path);
-                        }
-                    } else if (weights) {
-                        scene::export_terrain_paint_weights(database, event.asset, path, event.property == "1" ? 1U : 0U);
-                    } else {
-                        scene::export_terrain_heightmap(database, event.asset, path);
-                    }
-                    context_workspace().set_status(L"Exported " + path.filename().wstring());
-                }
+            case ExportTerrainPaintWeights:
+                export_terrain(event);
                 break;
-            }
             case SaveTerrainAsset: {
                 auto const* view = views_.find(views_.active(context_host_));
                 auto const* graph = view ? active_graph(*view) : nullptr;
@@ -3025,7 +3030,8 @@ private:
             if (!view || !view->level_state) {
                 throw std::invalid_argument("Open the Scene containing this terrain.");
             }
-            assets::AssetId created;
+            assets::AssetId                      created;
+            std::optional<assets::AssetDatabase> asset_only;
             static_cast<void>(edit_graph(*view, [&](auto& draft, GraphAssets& catalog) -> std::optional<scene::EntityId> {
                 auto const* authored = authored_graph(*view);
                 if (!draft.contains(event.entity) ||
@@ -3036,9 +3042,16 @@ private:
                 if (operation == scene::AssetOperation::BakeTerrainMesh) {
                     created = result.selected;
                 }
+                if (result.changed && !result.level_changed) {
+                    // A shared stroke or mesh bake has no placement edit to publish.
+                    asset_only = std::move(catalog.staged);
+                    return std::nullopt;
+                }
                 return result.changed ? std::optional{event.entity} : std::nullopt;
             }));
-            if (created) {
+            if (asset_only) {
+                change_native_assets(std::move(*asset_only), created);
+            } else if (created) {
                 set_asset_catalog(created);
             }
             return;

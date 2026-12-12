@@ -135,6 +135,14 @@ def main():
     assert set(scene[prop + 1]["components"]["terrain"]) == {"mesh"}
     assert scene[prop + 1]["components"]["terrain"]["mesh"] == asset["id"]
     assert "data" in scene[terrain]["components"]["terrain"]
+    before_placement = level.read_bytes()
+    execute("edit-shared-surface", [
+        perform(f"outliner.entity.{prop + 1}"),
+        perform("details.terrain.width_m", "set-value", "42"),
+        "assert\tdocument.tab.1\tlabel\tMain", *menu(101),
+    ])
+    assert json.loads(asset_path.read_bytes())["payload"]["terrain"]["width_m"] == 42
+    assert level.read_bytes() == before_placement, "Editing shared terrain rewrote its placement"
     # Exercise the native Scene container as well as a standalone Level.
     sample = Path(__file__).resolve().parents[2] / "projects" / "Hillside"
     project = run / "Hillside" / "Hillside.tproject"

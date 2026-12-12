@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace tajs::scene {
 assets::StaticMeshAsset const* entity_mesh(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId entity) {
@@ -97,46 +98,64 @@ std::size_t terrain_cell_bytes(assets::StaticMeshAsset const& mesh) {
     return bytes;
 }
 
+namespace {
+using CellOwners = std::unordered_map<EntityId, std::size_t>;
+
+WorldCell terrain_cell(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId entity,
+                       std::optional<EntityTransforms>& transforms) {
+    auto const* asset = entity_mesh(graph, database, entity);
+    if (!asset || !asset->terrain) {
+        throw std::invalid_argument("A terrain region requires a native heightfield.");
+    }
+    if (!transforms) {
+        transforms.emplace(graph);
+    }
+    auto const matrix = transforms->world(transforms->index(entity).value());
+    auto       bounds = mesh_bounds(*asset->primitives.front().mesh, matrix);
+    auto const bytes = terrain_cell_bytes(*asset);
+    for (auto const& primitive : asset->primitives) {
+        auto const box = mesh_bounds(*primitive.mesh, matrix);
+        DirectX::XMStoreFloat3(&bounds.min, DirectX::XMVectorMin(DirectX::XMLoadFloat3(&box.min), DirectX::XMLoadFloat3(&bounds.min)));
+        DirectX::XMStoreFloat3(&bounds.max, DirectX::XMVectorMax(DirectX::XMLoadFloat3(&box.max), DirectX::XMLoadFloat3(&bounds.max)));
+    }
+    return {entity, bounds, bytes, {entity}};
+}
+
+std::optional<std::size_t> parent_cell(EntityWorld const& graph, CellOwners const& owners, EntityId entity) {
+    if (owners.contains(entity)) {
+        return std::nullopt;
+    }
+    for (auto parent = graph.get<ParentComponent>(entity).entity; parent; parent = graph.get<ParentComponent>(parent).entity) {
+        if (auto const owner = owners.find(parent); owner != owners.end()) {
+            return owner->second;
+        }
+    }
+    return std::nullopt;
+}
+
+void add_cell_members(WorldCellIndex& index, EntityWorld const& graph, CellOwners const& owners) {
+    for (auto const id : graph.entities()) {
+        if (auto const owner = parent_cell(graph, owners, id)) {
+            index.cells[*owner].members.push_back(id);
+        }
+    }
+}
+} // namespace
+
 WorldCellIndex index_world_cells(EntityWorld const& graph, assets::AssetDatabase const& database) {
-    WorldCellIndex                            index;
-    std::unordered_map<EntityId, std::size_t> owners;
-    std::optional<EntityTransforms>           transforms;
+    WorldCellIndex                  index;
+    CellOwners                      owners;
+    std::optional<EntityTransforms> transforms;
     for (auto const id : graph.entities()) {
         auto const* component = geometry_component(graph, id);
-        if (!component || !component->terrain_region) {
-            continue;
+        if (component && component->terrain_region) {
+            auto cell = terrain_cell(graph, database, id, transforms);
+            owners.emplace(id, index.cells.size());
+            index.cells.push_back(std::move(cell));
         }
-        auto const* asset = entity_mesh(graph, database, id);
-        if (!asset || !asset->terrain) {
-            throw std::invalid_argument("A terrain region requires a native heightfield.");
-        }
-        if (!transforms) {
-            transforms.emplace(graph);
-        }
-        auto const matrix = transforms->world(transforms->index(id).value());
-        auto       bounds = mesh_bounds(*asset->primitives.front().mesh, matrix);
-        auto const bytes = terrain_cell_bytes(*asset);
-        for (auto const& primitive : asset->primitives) {
-            auto const& mesh = *primitive.mesh;
-            auto const  box = mesh_bounds(mesh, matrix);
-            DirectX::XMStoreFloat3(&bounds.min, DirectX::XMVectorMin(DirectX::XMLoadFloat3(&box.min), DirectX::XMLoadFloat3(&bounds.min)));
-            DirectX::XMStoreFloat3(&bounds.max, DirectX::XMVectorMax(DirectX::XMLoadFloat3(&box.max), DirectX::XMLoadFloat3(&bounds.max)));
-        }
-        owners.emplace(id, index.cells.size());
-        index.cells.push_back({id, bounds, bytes, {id}});
     }
     if (!owners.empty()) {
-        for (auto id : graph.entities()) {
-            if (owners.contains(id)) {
-                continue;
-            }
-            for (auto parent = graph.get<ParentComponent>(id).entity; parent; parent = graph.get<ParentComponent>(parent).entity) {
-                if (auto const owner = owners.find(parent); owner != owners.end()) {
-                    index.cells[owner->second].members.push_back(id);
-                    break;
-                }
-            }
-        }
+        add_cell_members(index, graph, owners);
     }
     return index;
 }

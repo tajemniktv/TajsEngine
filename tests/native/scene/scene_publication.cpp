@@ -64,7 +64,7 @@ void run(const std::filesystem::path& assets, bool validate) {
     scene::set_material_slot(document, left, slot, left_material);
     scene::set_material_slot(document, right, slot, right_material);
 
-    graphics::Device   device(true, validate);
+    graphics::Device   device(test::use_warp(), validate);
     renderer::Renderer renderer(device, assets);
     renderer.resize(width, height);
     const auto initial = renderer.set_world(scene::extract_render_world(document, library), true);

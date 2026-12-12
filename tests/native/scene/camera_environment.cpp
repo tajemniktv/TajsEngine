@@ -1,4 +1,4 @@
-#include "tests/support/environment.h"
+#include "tests/support/graphics.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/native_level.h"
 #include "engine/assets/engine_content.h"
@@ -58,6 +58,8 @@ void authored_components() {
     document.active_camera = camera_id;
     document.active_environment = environment_id;
     document.active_sun = sun;
+    // Exercise visibility of exactly the two authored lights, without a generated moon.
+    scene::apply_property_edit(document, {environment_id, "environment.clock.enabled", "false"});
     scene::apply_property_edit(document, {camera_id, "camera.far", "0"});
     scene::apply_property_edit(document, {camera_id, "camera.aspect", "1.25"});
     auto       world = scene::extract_render_world(document, assets);
@@ -92,7 +94,7 @@ void authored_components() {
 }
 
 void orthographic_occlusion(std::filesystem::path const& shaders) {
-    graphics::Device   device(true, graphics::ValidationMode::Api);
+    graphics::Device   device(test::use_warp(), graphics::ValidationMode::Api);
     renderer::Renderer view(device, shaders);
     view.resize(128, 96);
     auto world = test::world();

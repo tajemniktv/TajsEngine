@@ -667,6 +667,36 @@ void collect_reference(Json const& object, std::string_view key, std::vector<ass
     }
 }
 
+void inspect_mesh_component(Json const& components, std::string_view key, Json const& entity, GraphReferences& result) {
+    auto const component = components.find(key);
+    if (component == components.end()) {
+        return;
+    }
+    auto const& mesh = *component;
+    require_object(mesh);
+    assets::AssetId mesh_id;
+    if (auto const data = mesh.find("data"); data != mesh.end()) {
+        auto const dependencies = assets::inspect_local_terrain(*data);
+        result.dependencies.insert(result.dependencies.end(), dependencies.begin(), dependencies.end());
+    } else {
+        mesh_id = read_id(mesh.at("mesh"));
+        result.dependencies.push_back(mesh_id);
+    }
+    auto const materials = mesh.find("materials");
+    if (materials == mesh.end()) {
+        return;
+    }
+    require_object(*materials);
+    auto const entity_id = read_unsigned(entity.at("id"));
+    for (auto const& [slot, material] : materials->items()) {
+        auto const material_id = read_id(material);
+        result.dependencies.push_back(material_id);
+        if (mesh_id) {
+            result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
+        }
+    }
+}
+
 GraphReferences inspect_graph(Json const& graph) {
     GraphReferences result;
     for (auto const& entity : graph_entities(graph)) {
@@ -682,32 +712,8 @@ GraphReferences inspect_graph(Json const& graph) {
             continue;
         }
         require_object(*components);
-        for (auto const key : {"static_mesh", "terrain"}) {
-            auto const mesh = components->find(key);
-            if (mesh == components->end()) {
-                continue;
-            }
-            require_object(*mesh);
-            assets::AssetId mesh_id;
-            if (auto const data = mesh->find("data"); data != mesh->end()) {
-                auto const dependencies = assets::inspect_local_terrain(*data);
-                result.dependencies.insert(result.dependencies.end(), dependencies.begin(), dependencies.end());
-            } else {
-                mesh_id = read_id(mesh->at("mesh"));
-                result.dependencies.push_back(mesh_id);
-            }
-            if (auto const materials = mesh->find("materials"); materials != mesh->end()) {
-                require_object(*materials);
-                auto const entity_id = read_unsigned(entity.at("id"));
-                for (auto const& [slot, material] : materials->items()) {
-                    auto const material_id = read_id(material);
-                    result.dependencies.push_back(material_id);
-                    if (mesh_id) {
-                        result.mesh_slots.push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
-                    }
-                }
-            }
-        }
+        inspect_mesh_component(*components, "static_mesh", entity, result);
+        inspect_mesh_component(*components, "terrain", entity, result);
         if (auto const environment = components->find("environment"); environment != components->end()) {
             collect_reference(*environment, "texture", result.dependencies);
         }

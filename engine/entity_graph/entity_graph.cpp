@@ -632,6 +632,21 @@ void validate_components(EntityWorld const& document) {
     });
 }
 
+namespace {
+void append_terrain_references(TerrainComponent const& terrain, std::vector<assets::AssetId>& references) {
+    if (terrain.surface.mesh) {
+        references.push_back(terrain.surface.mesh);
+    }
+    for (auto const& override : terrain.surface.materials) {
+        references.push_back(override.material);
+    }
+    if (terrain.local) {
+        auto const used = assets::terrain_data_references(*terrain.local);
+        references.insert(references.end(), used.begin(), used.end());
+    }
+}
+} // namespace
+
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
     std::vector<assets::AssetId> references;
     if (entity.composition) {
@@ -646,17 +661,7 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
         }
     }
     if (parts.terrain) {
-        auto const& terrain = *parts.terrain;
-        if (terrain.surface.mesh) {
-            references.push_back(terrain.surface.mesh);
-        }
-        for (auto const& override : terrain.surface.materials) {
-            references.push_back(override.material);
-        }
-        if (terrain.local) {
-            auto const used = assets::terrain_data_references(*terrain.local);
-            references.insert(references.end(), used.begin(), used.end());
-        }
+        append_terrain_references(*parts.terrain, references);
     }
     if (parts.environment && parts.environment->texture) {
         references.push_back(parts.environment->texture);
@@ -687,12 +692,7 @@ std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document)
             references.push_back(slot.material);
         }
     });
-    document.each<TerrainComponent>([&](EntityId, TerrainComponent const& terrain) {
-        EntityRecord record;
-        record.components.terrain = terrain;
-        auto const used = entity_asset_references(record);
-        references.insert(references.end(), used.begin(), used.end());
-    });
+    document.each<TerrainComponent>([&](EntityId, TerrainComponent const& terrain) { append_terrain_references(terrain, references); });
     document.each<Environment>([&](EntityId, Environment const& environment) {
         if (environment.texture) {
             references.push_back(environment.texture);

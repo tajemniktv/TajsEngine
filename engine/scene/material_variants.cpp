@@ -66,6 +66,14 @@ bool matches(VariantMesh const& placed, std::span<MaterialSlotOverride const> ma
         return slot_material(placed.component->materials, slot) == slot_material(mappings, slot);
     });
 }
+
+void publish_variant_surface(EntityWorld& graph, EntityId entity, StaticMeshComponent component) {
+    if (graph.has<TerrainComponent>(entity)) {
+        graph.patch<TerrainComponent>(entity, [&](auto& value) { value.surface = std::move(component); });
+    } else {
+        graph.set<StaticMeshComponent>(entity, std::move(component));
+    }
+}
 } // namespace
 
 MaterialVariantOptions material_variant_options(EntityWorld const& graph, assets::AssetDatabase const& database, EntityId root) {
@@ -125,11 +133,7 @@ bool apply_material_variant(EntityWorld& graph, assets::AssetDatabase const& dat
     }
     auto staged = graph;
     for (auto& [entity, component] : changes) {
-        if (staged.has<TerrainComponent>(entity)) {
-            staged.patch<TerrainComponent>(entity, [&](auto& value) { value.surface = std::move(component); });
-        } else {
-            staged.set<StaticMeshComponent>(entity, std::move(component));
-        }
+        publish_variant_surface(staged, entity, std::move(component));
     }
     validate_authored_graph(staged, database);
     graph = std::move(staged);
