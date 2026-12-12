@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/scene/cloth.h"
 #include "engine/scene/document.h"
 #include "engine/scene/world_cells.h"
 
@@ -48,6 +49,8 @@ public:
     void update_streaming(DirectX::XMFLOAT3 focus);
     // Logical resident terrain mesh bytes, not Jolt's allocated memory.
     [[nodiscard]] std::size_t resident_terrain_bytes() const;
+    // Snapshot the pinned panels after all fixed ticks for the current frame.
+    [[nodiscard]] std::vector<scene::ClothPose> cloth_poses() const;
     // Layers 1-15 are moving layers; layer 0 is reserved for authored static collision.
     void set_layers_collide(CollisionLayer a, CollisionLayer b, bool enabled);
     CharacterId create_character(DirectX::XMFLOAT3 foot_position, CharacterSettings settings = {});

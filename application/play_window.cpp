@@ -4,7 +4,9 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/renderer.h"
+#include "application/play_hud.h"
 #include "engine/runtime/play_session.h"
+#include "engine/ui/d3d12_compositor.h"
 
 #include <algorithm>
 #include <bitset>
@@ -12,6 +14,7 @@
 #include <cstddef>
 #include <exception>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,12 +27,15 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     bool                      closed = false;
     std::exception_ptr        input_error;
     std::bitset<button_count> captured_buttons;
+    runtime::PlayHud          hud(session);
     platform::Window          window(nullptr, owner, SIZE{960, 540});
     window.set_quit_on_destroy(false);
     auto const can_blend = owner && std::ranges::any_of(session.animation_playback(), [&](auto const& player) {
                                return player.clip_count > 1 && scene::entity_layer_active(session.level(), player.entity);
                            });
-    auto const title = can_blend ? L"TajsEngine - Play  |  N  Next animation" : owner ? L"TajsEngine - Play" : L"TajsPlayer";
+    auto const title = can_blend ? L"TajsEngine - Play  |  N  Next animation  |  F1  Lighting"
+                       : owner   ? L"TajsEngine - Play  |  F1  Lighting"
+                                 : L"TajsPlayer";
     window.title(std::wstring(title) + L" - Preparing scene");
     window.set_handler([&closed](UINT const message, WPARAM, LPARAM) -> std::optional<LRESULT> {
         if (message == WM_CLOSE) {
@@ -42,8 +48,13 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
         [&](core::InputEvent const& event) {
             using enum core::InputType;
             try {
+                if (hud.input(event)) {
+                    captured_buttons.reset();
+                    window.set_ui_capture(hud.captured());
+                    return true;
+                }
                 session.input(event);
-                if (event.type == KeyDown && event.key == VK_ESCAPE) {
+                if (event.type == KeyDown && event.key == VK_ESCAPE && !event.repeat) {
                     closed = true;
                 }
                 if (event.type == PointerCancel || event.type == FocusLost) {
@@ -64,13 +75,16 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
     auto& device = resources->device();
     auto  options = renderer::frame_options(session.settings());
     options.frame_generation = false;
-    bool const                   ray_queries = renderer::frame_needs_ray_scene(options);
-    auto const                   surface = device.create_presentation_surface(window.handle());
-    renderer::Renderer           renderer(device, assets, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
-                                          options.ray_geometry_mode);
-    std::optional<std::uint64_t> scene_revision;
-    auto                         camera_revision = session.camera_revision();
-    std::uint64_t                frames = 0;
+    bool const         ray_queries = renderer::frame_needs_ray_scene(options);
+    auto const         surface = device.create_presentation_surface(window.handle());
+    renderer::Renderer renderer(device, assets, resources, options.descriptor_binding, renderer::RendererLifetime::WaitForIdle,
+                                options.ray_geometry_mode);
+    std::optional<ui::D3D12Compositor> compositor;
+    ui::DrawList                       hud_draw;
+    std::wstring_view                  previous_heading;
+    std::optional<std::uint64_t>       scene_revision;
+    auto                               camera_revision = session.camera_revision();
+    std::uint64_t                      frames = 0;
     window.show();
     std::string_view preparation_step;
     auto             last_tick = steady_clock::now();
@@ -119,7 +133,17 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             platform::Window::wait_for_events(8);
             continue;
         }
-        device.begin();
+        auto const dpi = window.dpi_scale();
+        if (hud.visible()) {
+            if (!compositor) {
+                compositor.emplace(device, assets);
+            }
+            ui::Size const viewport{static_cast<float>(width) / dpi, static_cast<float>(height) / dpi};
+            hud_draw.clear();
+            hud_draw.image({.width = viewport.width, .height = viewport.height}, 1);
+            hud.draw(hud_draw, viewport);
+        }
+        auto& commands = device.begin();
         try {
             renderer.record(camera, options);
             auto const preview = renderer.preview_texture();
@@ -128,7 +152,15 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             }
             static_assert(renderer::PreviewTexture::format == graphics::Device::color_format);
             static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
-            device.copy_to_back_buffer(*surface, *preview.resource);
+            if (hud.visible()) {
+                static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) != 0);
+                ui::ImageBinding const image{1, preview.resource, renderer::PreviewTexture::format};
+                auto const             destination = device.begin_back_buffer(*surface);
+                compositor->record(commands, destination, width, height, dpi, hud_draw, std::span(&image, 1));
+                device.end_back_buffer();
+            } else {
+                device.copy_to_back_buffer(*surface, *preview.resource);
+            }
             device.submit(*surface, true, true);
         } catch (...) {
             if (device.is_recording()) {
@@ -136,10 +168,13 @@ std::uint64_t run_play_window(runtime::PlaySession& session, std::filesystem::pa
             }
             throw;
         }
-        if (++frames == 1 || !preparation_step.empty()) {
+        auto const heading = hud.visible() ? hud.heading() : std::wstring_view{};
+        if (++frames == 1 || !preparation_step.empty() || heading != previous_heading) {
             preparation_step = {};
+            previous_heading = heading;
             last_tick = steady_clock::now();
-            window.title(title);
+            window.title(heading.empty() ? std::wstring(title)
+                                         : std::wstring(owner ? L"TajsEngine - Play  |  " : L"TajsPlayer  |  ") + std::wstring(heading));
         }
     }
     if (input_error) {

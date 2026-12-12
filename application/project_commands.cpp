@@ -7,8 +7,11 @@
 #include "engine/assets/material_properties.h"
 #include "engine/assets/native_import.h"
 #include "engine/core/document_json.h"
+#include "engine/platform/atomic_file.h"
+#include "engine/platform/pfm_image.h"
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring_session.h"
+#include "engine/renderer/transport/photon_caustics.h"
 #include "engine/scene/components.h"
 #include "engine/scene/glb_snapshot.h"
 #include "engine/scene/scene_instances.h"
@@ -175,6 +178,34 @@ void export_glb(std::filesystem::path const& source, std::filesystem::path const
                  "paint layers and advanced shading are omitted.\n";
 }
 
+void export_caustics(std::filesystem::path const& source, std::filesystem::path const& destination) {
+    if (destination.extension() != L".pfm" || destination.filename().native().find(L':') != std::wstring::npos ||
+        std::filesystem::exists(destination)) {
+        throw std::invalid_argument("Choose a new .pfm file. Existing destinations cannot be overwritten.");
+    }
+    auto const opened = scene::open_scene(source);
+    auto const world = scene::extract_render_world(opened.document, opened.assets);
+    if (!world.camera_entity) {
+        throw std::invalid_argument("Caustic export requires a Scene camera.");
+    }
+    renderer::CausticSettings const settings;
+    auto const                      result = renderer::capture_photon_caustics(world, settings);
+    auto const                      bytes = platform::encode_pfm(result.image);
+    platform::write_atomic_file(
+        destination,
+        [&](std::ostream& out) { out.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); },
+        platform::FilePublication::CreateNew);
+    std::cout << std::format("Wrote {}x{} linear RGB caustics for light {} and camera {}. Radius {} m, event limit {}, seed {}.\n",
+                             result.image.width, result.image.height, result.light, world.camera_entity, settings.radius_m,
+                             settings.max_specular_events, settings.seed)
+              << std::format("Sections: {} specular, {} diffuse, {} unsupported (opaque blockers).\n", result.specular_sections,
+                             result.receiver_sections, result.unsupported_sections)
+              << std::format("Photons: {} launched, {} deposited, {} truncated, {} unsupported paths.\n", result.launched, result.deposited,
+                             result.truncated, result.unsupported_paths)
+              << std::format("RGB flux: launched ({}, {}, {}), deposited ({}, {}, {}).\n", result.launched_flux[0], result.launched_flux[1],
+                             result.launched_flux[2], result.deposited_flux[0], result.deposited_flux[1], result.deposited_flux[2]);
+}
+
 void write_entities_list(std::filesystem::path const& source) {
     namespace scene = tajs::scene;
     if (!scene::is_native_project(source) && !scene::is_native_scene(source)) {
@@ -214,6 +245,7 @@ void write_entities_list(std::filesystem::path const& source) {
         component(parts.script.has_value(), "script");
         component(parts.data_layer.has_value(), "data-layer");
         component(parts.particle_emitter.has_value(), "particle-emitter");
+        component(parts.cloth_panel.has_value(), "cloth-panel");
         component(parts.layer_membership.has_value(), "layer-membership");
         auto const* origin = scene::scene_origin(resolved, entity.id);
         auto const  instance = scene::scene_instance(opened.get<assets::SceneAsset>()->graph, resolved, entity.id);
@@ -433,6 +465,13 @@ void author_native_assets(Options const& options) {
 } // namespace
 
 std::optional<int> run_project_query(Options const& options, int argc) {
+    if (!options.export_caustics.empty()) {
+        if (argc != 5 || options.capture.input.empty()) {
+            throw std::invalid_argument("Use --open FILE.tproject or FILE.tscene with --export-caustics NEW_FILE.pfm only.");
+        }
+        export_caustics(options.capture.input, options.export_caustics);
+        return 0;
+    }
     if (!options.export_glb.empty()) {
         if (argc != 5 || options.capture.input.empty()) {
             throw std::invalid_argument("Use --open FILE.tproject or FILE.tscene with --export-glb NEW_FILE.glb only.");

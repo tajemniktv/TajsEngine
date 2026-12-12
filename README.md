@@ -93,6 +93,11 @@ collision. Play uses project render settings with frame generation disabled.
 To start Play from your current view, select the Scene camera in the Outliner
 and choose **Align camera to viewport** in Details. This edits the Scene camera.
 
+Press **F1** to adjust lights during Play. Use **Tab** and **Enter** or the
+mouse to change lights, adjust intensity, or switch between English and Polish.
+The simulation keeps running. **Esc** dismisses the controls first. Press
+**N** to crossfade to the next animation on players with multiple clips.
+
 Developers can also [check a saved project outside the editor](docs/DEVELOPMENT.md#check-a-saved-project).
 Exporting a standalone game from the editor is not yet supported.
 

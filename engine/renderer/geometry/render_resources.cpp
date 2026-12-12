@@ -89,7 +89,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     }
     for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
         if (auto resident = candidate->lock();
-            resident && (resident->attributes != nullptr) == deformed &&
+            resident && resident->kind == kind &&
             std::ranges::all_of(placements, [&](auto const& input) { return !needed(input) || resident->atlas->contains(*input.blas); })) {
             return {.buffers = std::move(resident)};
         }
@@ -145,7 +145,8 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
         {.bytes = attributes, .final_state = sampled, .name = L"Ray pose attributes", .subsystem = graphics::MemorySubsystem::RayTracing}};
     auto buffers = graphics::upload_static_buffers(device_, std::span(uploads).first(deformed ? 3U : 2U));
     auto resident = std::make_shared<RenderRayGeometry const>(
-        RenderRayGeometry{.atlas = std::move(atlas),
+        RenderRayGeometry{.kind = kind,
+                          .atlas = std::move(atlas),
                           .triangles = std::move(buffers[0]),
                           .nodes = std::move(buffers[1]),
                           .attributes = deformed ? std::move(buffers[2]) : Microsoft::WRL::ComPtr<ID3D12Resource>{}});

@@ -384,9 +384,10 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
     ++surface_revision_;
 }
 
-void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, DepthPyramid const* depth, bool frustum) {
+void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
+                       DepthPyramid const* depth) {
     if (instance_buffer_) {
-        culling_.record(list, view_projection, *instance_buffer_.Get(), depth, frustum);
+        culling_.record(list, view_projection, *instance_buffer_.Get(), options, depth);
     }
 }
 

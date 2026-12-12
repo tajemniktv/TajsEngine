@@ -44,7 +44,7 @@ def write_model(path):
 
 
 def preview(process):
-    hwnd = play_window(process, "TajsEngine - Play  |  N  Next animation")
+    hwnd = play_window(process, "TajsEngine - Play  |  N  Next animation  |  F1  Lighting")
     assert user32.PostMessageW(hwnd, 0x100, ord("N"), 0)
     assert user32.PostMessageW(hwnd, 0x101, ord("N"), 0)
     time.sleep(.5)

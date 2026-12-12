@@ -11,6 +11,7 @@ struct ClusteredMesh;
 
 namespace tajs::scene {
 class AnimationSystem;
+struct ClothPose;
 class SkyBakeQueue;
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
@@ -119,7 +120,7 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
 RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
                                          SkyClock const* playback_clock = nullptr, CameraViewSelection view = {},
-                                         std::chrono::nanoseconds particle_time = {});
+                                         std::chrono::nanoseconds particle_time = {}, std::span<ClothPose const> cloth = {});
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

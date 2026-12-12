@@ -263,6 +263,13 @@ struct LayerMembershipComponent {
     bool operator==(LayerMembershipComponent const&) const = default;
 };
 
+struct ClothPanelComponent {
+    float width_m = 2.F;
+    float height_m = 2.F;
+    float wind_mps2 = 4.F;
+    bool operator==(ClothPanelComponent const&) const = default;
+};
+
 struct ParticleEmitterComponent {
     std::uint32_t seed = 17;
     std::uint32_t rate = 12;
@@ -327,6 +334,7 @@ struct TestLinkComponent {
     X(DataLayer, DataLayerComponent, data_layer, "data-layer", "Data Layer", Standard) \
     X(LayerMembership, LayerMembershipComponent, layer_membership, "layer-membership", "Layer Membership", Hidden) \
     X(ParticleEmitter, ParticleEmitterComponent, particle_emitter, "particle-emitter", "Particle Emitter", Standard) \
+    X(ClothPanel, ClothPanelComponent, cloth_panel, "cloth-panel", "Cloth Panel", Standard) \
     X(AnimationPlayer, AnimationPlayerComponent, animation_player, "animation-player", "Animation Player", Standard) \
     X(AnimationNode, AnimationNodeComponent, animation_node, "animation-node", "Animation Node", Standard) \
     TAJS_SCENE_TEST_TYPES(X)
@@ -357,6 +365,13 @@ template <> struct ComponentFields<DataLayerComponent> : FieldDefaults<DataLayer
 template <> struct ComponentFields<LayerMembershipComponent> : FieldDefaults<LayerMembershipComponent> {
     static constexpr auto scalar_fields() { return std::tuple{}; }
     static constexpr auto entity_fields() { return std::array{EntityField{"layer", &LayerMembershipComponent::layer}}; }
+};
+template <> struct ComponentFields<ClothPanelComponent> : FieldDefaults<ClothPanelComponent> {
+    static constexpr auto scalar_fields() {
+        using P = ClothPanelComponent;
+        return std::make_tuple(std::pair{"width_m", &P::width_m}, std::pair{"height_m", &P::height_m},
+                               std::pair{"wind_mps2", &P::wind_mps2});
+    }
 };
 template <> struct ComponentFields<ParticleEmitterComponent> : FieldDefaults<ParticleEmitterComponent> {
     static constexpr auto scalar_fields() {
@@ -615,6 +630,7 @@ void validate_camera_clip(Camera const& camera);
 void validate_camera_clip(CameraComponent const& camera);
 void validate_light(LightKind kind, LightProperties const& light);
 void validate_particle_emitter(ParticleEmitterComponent const& emitter);
+void validate_cloth_panel(ClothPanelComponent const& panel);
 void validate_environment(Environment const& environment);
 EntityTransforms validate_graph(EntityWorld const& document, TransformValidation validation = TransformValidation::Invertible);
 

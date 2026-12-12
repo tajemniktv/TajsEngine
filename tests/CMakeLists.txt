@@ -79,6 +79,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/primitive_topology.cpp
     native/renderer/probe_lighting.cpp
     native/renderer/probe_updates.cpp
+    native/renderer/photon_caustics.cpp
     native/renderer/ray_traversal.cpp
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
@@ -95,6 +96,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/volume_sampling.cpp
     native/runtime/level_simulation.cpp
     native/runtime/play_session.cpp
+    native/runtime/play_hud.cpp
     native/runtime/player_controls.cpp
     native/scene/animation.cpp
     native/scene/camera_environment.cpp
@@ -116,6 +118,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/outdoor.cpp
     native/scene/world_layers.cpp
     native/scene/particles.cpp
+    native/scene/cloth.cpp
     native/ui/tajs_ui.cpp
     native/ui/ui_composition.cpp
 )

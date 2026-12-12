@@ -88,6 +88,39 @@ void check_motion(renderer::Renderer& view, float x, float y, bool valid) {
     require(static_pixels != 0U, "The fixture must exercise both static and previous-pose input stream strides.");
 }
 
+void verify_shared_atlases(graphics::Device& device, std::filesystem::path const& shader_assets) {
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer unified(device, shader_assets, resources);
+    renderer::Renderer split(device, shader_assets, resources, scene::DescriptorBinding::Automatic, renderer::RendererLifetime::WaitForIdle,
+                             scene::RayGeometryMode::SplitDeformations);
+    auto               world = test::world();
+    auto               rest = sheet();
+    world.sections = {test::section(moving_id), test::section(static_id)};
+    auto& moving = world.sections.front();
+    moving.material.double_sided = true;
+    moving.authored_outward_normals = false;
+    moving.mesh = pose(rest, nullptr, .25F, .3F);
+    test::set_translation(world.sections.back(), {4.F, 0, 0});
+
+    // The combined generation covers both objects, but borrowing it as the
+    // split view's static atlas would keep the animated pose alive indefinitely.
+    EXPECT_TRUE(test::publish(unified, world, true).ray_static_atlas_uploaded);
+    auto const first = test::publish(split, world, true);
+    EXPECT_TRUE(first.ray_static_atlas_uploaded);
+    EXPECT_TRUE(first.ray_deformed_atlas_uploaded);
+
+    moving.mesh = pose(rest, moving.mesh, .5F, .1F);
+    EXPECT_TRUE(test::publish(unified, world, true).ray_static_atlas_uploaded);
+    auto const second = test::publish(split, world, true);
+    EXPECT_FALSE(second.ray_static_atlas_uploaded);
+    EXPECT_TRUE(second.ray_deformed_atlas_uploaded);
+    EXPECT_EQ(second.ray_blas_refits, 1U);
+    for (auto* view : {&unified, &split}) {
+        EXPECT_EQ(view->trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(view->trace_shadow_segment({4, 0, -6}, {4, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
+    }
+}
+
 void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets, scene::RayGeometryMode mode,
                    scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic) {
     auto               resources = std::make_shared<renderer::RenderResources>(device);
@@ -190,6 +223,15 @@ void verify_motion(graphics::Device& device, std::filesystem::path const& shader
     EXPECT_EQ(software.trace_shadow_segment({0, 0, -6}, {0, 0, 6}).status, renderer::ShadowSegmentStatus::Blocked);
 }
 } // namespace
+
+TEST(RendererDeformationMotionGpu, SharedAtlasKinds) {
+    graphics::Device device(test::use_warp(), test::validation());
+    if (device.capabilities().resource_binding < D3D12_RESOURCE_BINDING_TIER_2) {
+        GTEST_SKIP() << "Split ray geometry requires resource binding tier 2.";
+    }
+    verify_shared_atlases(device, test::shader_assets());
+    device.wait_idle();
+}
 
 TEST(RendererDeformationMotionGpu, Contracts) {
     bool             warp = tajs::test::use_warp();

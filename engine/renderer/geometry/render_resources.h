@@ -52,7 +52,10 @@ struct RenderEnvironment {
     std::shared_ptr<assets::ImageBasedEnvironment const> image_based{};
 };
 
+enum class RayAtlasKind { Unified, Static, Deformed };
+
 struct RenderRayGeometry {
+    RayAtlasKind                             kind;
     std::shared_ptr<PackedRayGeometry const> atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
     Microsoft::WRL::ComPtr<ID3D12Resource>   attributes;
@@ -67,8 +70,6 @@ struct RayGeometryBinding {
     std::shared_ptr<RenderRayGeometry const> buffers;
     bool                                     uploaded = false;
 };
-
-enum class RayAtlasKind { Unified, Static, Deformed };
 
 // One render thread shares immutable uploads across views of the same device. Published views
 // hold strong references, and the device's command queue retains in-flight GPU resources.

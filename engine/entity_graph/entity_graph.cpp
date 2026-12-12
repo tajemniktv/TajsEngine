@@ -455,6 +455,15 @@ void validate_camera_clip(CameraComponent const& camera) {
     }
 }
 
+void validate_cloth_panel(ClothPanelComponent const& panel) {
+    if (!(panel.width_m >= .1F && panel.width_m <= 20.F && panel.height_m >= .1F && panel.height_m <= 20.F)) {
+        throw std::invalid_argument("Cloth width and height must each be between 0.1 and 20 m.");
+    }
+    if (!(panel.wind_mps2 >= -20.F && panel.wind_mps2 <= 20.F)) {
+        throw std::invalid_argument("Cloth wind acceleration must be between -20 and 20 m/s².");
+    }
+}
+
 void validate_particle_emitter(ParticleEmitterComponent const& emitter) {
     auto const in_range = [](float value, float minimum, float maximum) { return value >= minimum && value <= maximum; };
     if (emitter.rate > 4096 || !in_range(emitter.lifetime_s, 0.001F, 120.F)) {
@@ -694,6 +703,7 @@ void validate_value(ScriptComponent const& script) {
 void validate_value(VisibilityComponent const&) {}
 void validate_value(DataLayerComponent const&) {}
 void validate_value(ParticleEmitterComponent const& emitter) { validate_particle_emitter(emitter); }
+void validate_value(ClothPanelComponent const& panel) { validate_cloth_panel(panel); }
 void validate_value(LayerMembershipComponent const&) {}
 #ifdef TAJS_SCENE_TEST_COMPONENT
 void validate_value(TestLinkComponent const& link) {

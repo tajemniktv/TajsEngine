@@ -62,6 +62,7 @@ private:
     std::uint64_t                       camera_revision_ = 1;
     std::chrono::nanoseconds            particle_time_{};
     bool                                particles_active_ = false;
+    bool                                cloth_active_ = false;
     bool                                simulation_changed_ = false;
     std::optional<physics::CharacterId> walking_character_;
     std::set<scene::EntityId>           changed_lights_;

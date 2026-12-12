@@ -514,6 +514,38 @@ TEST(RendererFramePlan, UnknownShadowTechnique) { verify_unknown_shadow_techniqu
 
 TEST(RendererFramePlan, MinimalViews) { verify_minimal_views(); }
 
+TEST(RendererFramePlan, WaveCulling) {
+    FrameOptions options;
+    options.output = Output::SurfaceId;
+    options.mesh_cluster_culling = true;
+    FrameAvailability world{.has_instances = true};
+    auto              plan = make_frame_plan(options, world);
+    EXPECT_TRUE(plan.requested.wave_culling);
+    EXPECT_FALSE(plan.effective.wave_culling);
+    EXPECT_TRUE(plan.effective.mesh_cluster_culling);
+    EXPECT_TRUE(plan.executes(Stage::Culling));
+
+    world.wave_operations = true;
+    plan = make_frame_plan(options, world);
+    EXPECT_TRUE(plan.effective.wave_culling);
+    EXPECT_TRUE(plan.effective.mesh_cluster_culling);
+    options.wave_culling = false;
+    plan = make_frame_plan(options, world);
+    EXPECT_FALSE(plan.effective.wave_culling);
+    EXPECT_TRUE(plan.executes(Stage::Culling));
+
+    options.wave_culling = true;
+    options.gpu_frustum_culling = false;
+    EXPECT_FALSE(make_frame_plan(options, world).effective.wave_culling);
+    options.gpu_occlusion_culling = true;
+    plan = make_frame_plan(options, world);
+    EXPECT_FALSE(plan.executes(Stage::Culling));
+    EXPECT_TRUE(plan.executes(Stage::OcclusionCulling));
+    EXPECT_TRUE(plan.effective.wave_culling);
+    world.has_instances = false;
+    EXPECT_FALSE(make_frame_plan(options, world).effective.wave_culling);
+}
+
 TEST(RendererFramePlan, RayAvailability) { verify_ray_availability(); }
 
 TEST(RendererFramePlan, HybridShadows) {

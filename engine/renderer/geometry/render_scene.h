@@ -53,12 +53,12 @@ public:
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list);
-    PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
-        return culling_.poll_pipeline(worker, required, wait);
+    PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait) {
+        return culling_.poll_pipeline(worker, plan, wait);
     }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
-    void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, DepthPyramid const* depth = nullptr,
-              bool frustum = true);
+    void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
+              DepthPyramid const* depth = nullptr);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();

@@ -117,6 +117,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.paged_local_shadows);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
+        mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
         mix(o.mesh_cluster_culling);
         mix(o.mesh_page_budget_kib);
@@ -502,6 +503,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .paged_local_shadows = settings.paged_local_shadows,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
+            .wave_culling = settings.wave_culling,
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
             .terrain_cell_proxies = settings.terrain_cell_proxies,
             .mesh_cluster_culling = settings.mesh_cluster_culling,
@@ -652,7 +654,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
                                      camera.medium_scattering.z > 0.F,
             .has_complex_path_transport = scene_.has_complex_path_transport(),
             .has_thin_path_transport = scene_.has_thin_path_transport(),
-            .ray_geometry_mode = scene_.effective_ray_geometry_mode()};
+            .ray_geometry_mode = scene_.effective_ray_geometry_mode(),
+            .wave_operations = graphics_.capabilities().wave_operations};
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
@@ -662,8 +665,7 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
                            graphics::graphics_diagnostics_options().ray_counters, wait);
     auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
     auto const exposure = eye_adaptation_.poll_pipelines(worker, plan.pass(Stage::EyeAdaptation).required, wait);
-    auto const culling =
-        scene_.poll_culling_pipeline(worker, plan.pass(Stage::Culling).required || plan.pass(Stage::OcclusionCulling).required, wait);
+    auto const culling = scene_.poll_culling_pipeline(worker, plan, wait);
     for (auto const preparation : {graphics, depth, culling, exposure})
         if (preparation.state == PipelinePreparation::State::Failed)
             return preparation;
@@ -947,7 +949,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     camera_culling_ = plan.executes(Stage::Culling);
     stamp_stage(Stage::Culling);
     if (camera_culling_) {
-        scene_.cull(list, frame.view_projection);
+        scene_.cull(list, frame.view_projection, options);
     }
 
     bind_view(list, slot.constants->GetGPUVirtualAddress());
@@ -968,7 +970,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::OcclusionCulling);
     if (plan.executes(Stage::OcclusionCulling)) {
-        scene_.cull(list, frame.view_projection, &depth_pyramid_, options.gpu_frustum_culling);
+        scene_.cull(list, frame.view_projection, options, &depth_pyramid_);
         camera_culling_ = true;
         bind_view(list, slot.constants->GetGPUVirtualAddress());
     }

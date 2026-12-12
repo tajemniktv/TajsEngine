@@ -26,6 +26,7 @@ struct FrameAvailability {
     bool                   has_complex_path_transport = false;
     bool                   has_thin_path_transport = false;
     scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild;
+    bool                   wave_operations = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)

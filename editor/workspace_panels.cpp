@@ -1641,6 +1641,14 @@ void Workspace::State::build_details(Item& root, Box b) {
             case AnimationNode:
                 inspect(8U, inspect_animation_node, false);
                 break;
+            case ClothPanel:
+                if (section("details.disclosure.cloth-panel", L"Cloth Panel", &descriptor)) {
+                    auto const& panel = *parts.cloth_panel;
+                    setting_field("cloth.width_m", L"Width", panel.width_m);
+                    setting_field("cloth.height_m", L"Height", panel.height_m);
+                    setting_field("cloth.wind_mps2", L"Wind (m/s²)", number(panel.wind_mps2));
+                }
+                break;
             case ParticleEmitter:
                 if (section("details.disclosure.particle-emitter", L"Particle Emitter", &descriptor)) {
                     auto const& emitter = *parts.particle_emitter;

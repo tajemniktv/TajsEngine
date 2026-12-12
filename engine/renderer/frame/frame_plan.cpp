@@ -400,6 +400,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         plan.output_producer.effective = Provider::Unavailable;
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
+    plan.effective.wave_culling = false;
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
@@ -414,6 +415,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
+    plan.effective.wave_culling =
+        requested.wave_culling && availability.wave_operations && (culling || plan.effective.gpu_occlusion_culling);
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
     bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
     bool const directional_map = output == Output::ShadowMap || raster_visibility;

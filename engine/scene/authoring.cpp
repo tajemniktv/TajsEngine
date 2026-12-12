@@ -245,6 +245,26 @@ bool edit_environment_source_property(EntityWorld& document, PropertyEdit const&
 } // namespace
 
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
+    if (edit.property.starts_with("cloth.")) {
+        auto const&               current = document.get<ClothPanelComponent>(edit.entity);
+        auto                      staged = current;
+        ClothPanelComponent const defaults;
+        if (edit.property == "cloth.width_m") {
+            staged.width_m = edit.value ? parse_distance_meters(*edit.value) : defaults.width_m;
+        } else if (edit.property == "cloth.height_m") {
+            staged.height_m = edit.value ? parse_distance_meters(*edit.value) : defaults.height_m;
+        } else if (edit.property == "cloth.wind_mps2") {
+            staged.wind_mps2 = edit.value ? parse_finite_number(*edit.value) : defaults.wind_mps2;
+        } else {
+            throw std::invalid_argument("Unknown cloth property.");
+        }
+        validate_cloth_panel(staged);
+        if (current == staged) {
+            return false;
+        }
+        document.set(edit.entity, staged);
+        return true;
+    }
     if (edit.property.starts_with("particles.")) {
         auto const&                    current = document.get<ParticleEmitterComponent>(edit.entity);
         auto                           staged = current;

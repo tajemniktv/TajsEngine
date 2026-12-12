@@ -68,9 +68,15 @@ def pose(output):
 
 def two_sessions(process):
     for close in (False, True):
-        hwnd = play_window(process, "TajsEngine - Play")
+        title = "TajsEngine - Play  |  F1  Lighting"
+        hwnd = play_window(process, title)
         owner = user32.GetWindow(hwnd, 4)  # GW_OWNER
         assert owner and not user32.IsWindowEnabled(owner)
+        if not close:
+            assert user32.PostMessageW(hwnd, 0x100, 0x70, 0)  # F1
+            assert play_window(process, "TajsEngine - Play  |  Lighting") == hwnd
+            assert user32.PostMessageW(hwnd, 0x100, 0x1B, 0)  # Escape dismisses the HUD first.
+            assert play_window(process, title) == hwnd
         exercise(hwnd, close=close)
         wait_for(lambda: not user32.IsWindow(hwnd), "Play window to close")
 

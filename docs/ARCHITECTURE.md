@@ -381,6 +381,12 @@ camera preview and source-edit projection stay in the editor. The editor pauses
 all workspace windows while the [Play window](../application/play_window.cpp)
 borrows its graphics device.
 
+The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
+language selection. Opening it clears held movement and pointer input.
+Lighting controls edit the live World and skip lights driven by the sky clock.
+The host composites the panel over the display image after rendering, so
+metering and path accumulation never see the interface.
+
 The [development host](../application/player_main.cpp) checks the saved startup
 Scene without editor services. It creates its own graphics device and uses the
 same PlaySession and Play window. Keep simulation and input semantics in the
@@ -423,6 +429,13 @@ are local to the emitter. Particles follow its transform and pass through
 surfaces. They use a shared opaque octahedron in raster and ray views and
 do not cast shadow-map or direct shadow-ray occlusion. An emitter keeps its
 newest 256 particles. Visible emitters share 2,048 slots in document order.
+
+A **Cloth Panel** hangs from a pinned top seam. The editor shows its rest
+pose. Play simulates the first eight visible panels in document order as
+9 × 9 Jolt soft bodies with gravity, signed wind acceleration normal to
+the initial panel and contacts against static colliders. Each panel keeps
+its own deformed vertices and previous positions for rendering. Stopping
+discards the deformation. Panels do not collide with each other.
 
 [Input actions](../engine/input/actions.h) map platform events to held controls
 per context. Focus loss, deactivation and rebinding clear held inputs. The
@@ -541,6 +554,11 @@ The visibility buffer keeps whole sections to preserve primitive indices.
 Exceeding the dispatch count or 64 MiB of extra instance rows falls back
 to whole-instance culling. All three geometry controls default to off.
 
+**Wave operations for culling** selects the compaction shader for both
+frustum and depth culling. Turning it off forces scalar compaction. A device
+without wave operations also uses the scalar path. The effective setting is
+false when neither pass runs.
+
 ### Frame planning
 
 The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested output,
@@ -605,6 +623,16 @@ hit. Only the light index persists, in the private path history alpha
 channel. Camera or scene edits discard it with the path history. This can
 increase noise for small, strongly occluded or sharply specular sources.
 Subsequent bounces and participating media use the complete light list.
+
+For a separate CPU diagnostic, run
+`TajsEngine --open Scene.tscene --export-caustics NewFile.pfm`. The output
+is a linear RGB caustic contribution, with no direct light. The first active
+directional light emits 256 × 256 stratified photons. The estimator follows
+up to six smooth mirror or solid glass events, then gathers on diffuse
+receivers within 8 cm. It treats roughness up to 0.06 as a delta lobe and
+unsupported materials as opaque blockers. This approximation is biased.
+The command reports flux and skipped paths and requires a Scene camera,
+fully resident geometry and a new destination.
 
 A finite target counts accumulated samples per pixel. The sampling rate
 controls how many samples each pixel receives per rendered frame. Fractional

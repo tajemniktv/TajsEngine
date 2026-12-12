@@ -134,6 +134,7 @@ add_library(tajs_engine STATIC
         renderer/shadows/local_shadow_maps.cpp
         renderer/shadows/directional_cascades.cpp
         renderer/shadows/shadow_system.cpp
+        renderer/transport/photon_caustics.cpp
         renderer/transport/ray_acceleration.cpp
         renderer/transport/ray_scene.cpp
         renderer/visibility/frustum_culling.cpp
@@ -155,6 +156,7 @@ add_library(tajs_engine STATIC
         scene/document.cpp
         scene/document_validation.cpp
         scene/particles.cpp
+        scene/cloth.cpp
         scene/render_world.cpp
         scene/glb_snapshot.cpp
         scene/sky_bake_queue.cpp

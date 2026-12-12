@@ -11,6 +11,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
@@ -20,6 +21,8 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
+#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 
 #include <algorithm>
 #include <array>
@@ -36,6 +39,8 @@ namespace {
 using namespace JPH;
 using namespace DirectX;
 constexpr ObjectLayer static_layer = 0;
+// Cosmetic panels can drape over the static world without pushing players or rigid bodies.
+constexpr ObjectLayer cloth_layer = 16;
 class Layers final : public BroadPhaseLayerInterface {
 public:
     uint GetNumBroadPhaseLayers() const override { return 2; }
@@ -51,7 +56,12 @@ public:
             row.fill(true);
         enabled[0][0] = false;
     }
-    bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override { return a < 16 && b < 16 && enabled[a][b]; }
+    bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override {
+        if (a == cloth_layer || b == cloth_layer) {
+            return a == static_layer || b == static_layer;
+        }
+        return a < 16 && b < 16 && enabled[a][b];
+    }
     std::array<std::array<bool, 16>, 16> enabled{};
 };
 class BroadFilter final : public ObjectVsBroadPhaseLayerFilter {
@@ -158,6 +168,11 @@ scene::Bounds world_bounds(scene::Bounds bounds, FXMMATRIX matrix) {
 } // namespace
 
 struct PhysicsWorld::Impl {
+    struct Panel {
+        scene::EntityId entity;
+        JPH::BodyID     body;
+        XMFLOAT3        wind_mps2;
+    };
     struct Character {
         Ref<CharacterVirtual> value;
         CharacterSettings     settings;
@@ -183,6 +198,7 @@ struct PhysicsWorld::Impl {
     std::vector<JPH::BodyID>                                      triggers;
     std::vector<Ref<Constraint>>                                  constraints;
     std::vector<Character>                                        characters;
+    std::vector<Panel>                                            panels;
 
     Impl(scene::SceneDocument const& level, assets::AssetDatabase const& db, std::size_t cell_budget)
         : database(db), resolved(scene::resolve_scene_instances(level, database)), budget(cell_budget) {
@@ -198,6 +214,10 @@ struct PhysicsWorld::Impl {
             system.RemoveConstraint(constraint);
         constraints.clear();
         auto& api = system.GetBodyInterface();
+        for (auto const& panel : panels) {
+            api.RemoveBody(panel.body);
+            api.DestroyBody(panel.body);
+        }
         for (auto const& [id, list] : statics)
             for (auto body : list) {
                 api.RemoveBody(body);
@@ -210,6 +230,34 @@ struct PhysicsWorld::Impl {
         for (auto body : triggers) {
             api.RemoveBody(body);
             api.DestroyBody(body);
+        }
+    }
+    void build_panels(scene::EntityTransforms const& transforms) {
+        auto const poses = scene::rest_cloth_panels(resolved.graph, transforms);
+        panels.reserve(poses.size());
+        for (auto const& pose : poses) {
+            Ref<SoftBodySharedSettings> shared = new SoftBodySharedSettings();
+            for (unsigned i = 0; i < scene::cloth_vertices; ++i) {
+                auto const p = pose.offsets[i];
+                shared->mVertices.emplace_back(Float3(p.x, p.y, p.z), Float3(0, 0, 0), i < scene::cloth_side ? 0.F : 1.F);
+            }
+            auto const& indices = scene::cloth_indices;
+            for (std::size_t i = 0; i < indices.size(); i += 3) {
+                shared->AddFace({indices[i], indices[i + 1], indices[i + 2]});
+            }
+            SoftBodySharedSettings::VertexAttributes const attributes;
+            shared->CreateConstraints(&attributes, 1, SoftBodySharedSettings::EBendType::None);
+            shared->Optimize();
+            SoftBodyCreationSettings settings(shared, vector(pose.origin), Quat::sIdentity(), cloth_layer);
+            settings.mUpdatePosition = false;
+            settings.mAllowSleeping = false;
+            settings.mNumIterations = 8;
+            settings.mLinearDamping = 1.F;
+            auto const body = system.GetBodyInterface().CreateAndAddSoftBody(settings, EActivation::Activate);
+            if (body.IsInvalid()) {
+                throw std::runtime_error("Physics body capacity exceeded while creating cloth.");
+            }
+            panels.push_back({pose.entity, body, pose.wind_mps2});
         }
     }
     void add(scene::EntityId id, RefConst<Shape> shape, RVec3Arg position, QuatArg rotation = Quat::sIdentity()) {
@@ -331,8 +379,11 @@ void PhysicsWorld::update_streaming(XMFLOAT3 focus) {
     auto  selected = p.cells.select(focus, p.budget);
     if (p.selection_ready && p.excluded == selected.excluded)
         return;
-    auto&                        api = p.system.GetBodyInterface();
-    auto                         transforms = scene::validate_graph(p.resolved.graph);
+    auto& api = p.system.GetBodyInterface();
+    auto  transforms = scene::validate_graph(p.resolved.graph);
+    if (!p.selection_ready) {
+        p.build_panels(transforms);
+    }
     std::vector<scene::EntityId> added;
     added.reserve(p.resolved.graph.entities().size());
     try {
@@ -367,6 +418,26 @@ void PhysicsWorld::update_streaming(XMFLOAT3 focus) {
     p.selection_ready = true;
 }
 std::size_t PhysicsWorld::resident_terrain_bytes() const { return impl_->resident_bytes; }
+std::vector<scene::ClothPose> PhysicsWorld::cloth_poses() const {
+    std::vector<scene::ClothPose> poses;
+    poses.reserve(impl_->panels.size());
+    for (auto const& panel : impl_->panels) {
+        BodyLockRead lock(impl_->system.GetBodyLockInterface(), panel.body);
+        if (!lock.Succeeded()) {
+            throw std::runtime_error("Missing cloth body during pose extraction.");
+        }
+        auto const& body = lock.GetBody();
+        auto const& vertices = static_cast<SoftBodyMotionProperties const*>(body.GetMotionProperties())->GetVertices();
+        auto&       pose = poses.emplace_back();
+        pose.entity = panel.entity;
+        pose.origin = point(body.GetPosition());
+        pose.wind_mps2 = panel.wind_mps2;
+        for (unsigned i = 0; i < scene::cloth_vertices; ++i) {
+            pose.offsets[i] = point(vertices[i].mPosition);
+        }
+    }
+    return poses;
+}
 void PhysicsWorld::set_layers_collide(CollisionLayer a, CollisionLayer b, bool enabled) {
     if (a >= 16 || b >= 16 || (a == 0 && b == 0))
         throw std::invalid_argument("Invalid physics layer pair.");
@@ -518,6 +589,11 @@ void PhysicsWorld::step(float seconds) {
         auto const layer = character.settings.layer;
         c.ExtendedUpdate(seconds, gravity, update, p.system.GetDefaultBroadPhaseLayerFilter(layer), p.system.GetDefaultLayerFilter(layer),
                          {}, {}, p.allocator);
+    }
+    for (auto const& panel : p.panels) {
+        // Jolt distributes force over all vertices, including the fixed row.
+        // The free vertices each have unit mass.
+        p.system.GetBodyInterface().AddForce(panel.body, vector(panel.wind_mps2) * static_cast<float>(scene::cloth_vertices));
     }
     if (p.system.Update(seconds, 1, &p.allocator, &p.jobs) != EPhysicsUpdateError::None)
         throw std::runtime_error("Physics update capacity exceeded.");

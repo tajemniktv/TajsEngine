@@ -68,6 +68,7 @@ struct RenderSettings {
     RayGeometryMode        ray_geometry_mode = RayGeometryMode::Rebuild;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
+    bool                   wave_culling = true;
     float                  static_mesh_lod_error_pixels = 0;
     bool                   terrain_cell_proxies = false;
     bool                   mesh_cluster_culling = false;

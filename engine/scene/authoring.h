@@ -88,7 +88,8 @@ enum class EntityTemplate {
     Capsule,
     Terrain,
     DataLayer,
-    ParticleEmitter
+    ParticleEmitter,
+    ClothPanel
 };
 
 struct EntityTemplateDescriptor {
@@ -127,6 +128,7 @@ inline constexpr std::array entity_template_descriptors{
     component_entity_template(EntityTemplate::Terrain, ComponentKind::Terrain),
     component_entity_template(EntityTemplate::DataLayer, ComponentKind::DataLayer),
     component_entity_template(EntityTemplate::ParticleEmitter, ComponentKind::ParticleEmitter),
+    component_entity_template(EntityTemplate::ClothPanel, ComponentKind::ClothPanel),
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);

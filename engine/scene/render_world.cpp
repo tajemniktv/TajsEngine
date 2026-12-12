@@ -8,6 +8,7 @@
 #include "engine/scene/document_validation.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/scene/animation.h"
+#include "engine/scene/cloth.h"
 #include "engine/scene/particles.h"
 #include "engine/scene/sky_bake_queue.h"
 
@@ -383,7 +384,8 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
 
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
-                   assets::AssetDatabase const& database, AnimationSystem* animation, std::chrono::nanoseconds particle_time = {}) {
+                   assets::AssetDatabase const& database, AnimationSystem* animation, std::chrono::nanoseconds particle_time = {},
+                   std::span<ClothPose const> cloth = {}) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
     world.lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
@@ -413,6 +415,16 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
         }
         extract_light(world, entity, component, transforms, transforms.index(entity).value());
     });
+    if (document.registry().count<ClothPanelComponent>()) {
+        std::vector<ClothPose> rest;
+        if (cloth.empty()) {
+            rest = rest_cloth_panels(document, transforms);
+            cloth = rest;
+        }
+        for (auto const& pose : cloth) {
+            add_section(world, cloth_section(pose));
+        }
+    }
     // Admit particles in document order so sparse-pool churn cannot change
     // which emitters receive the remaining world budget.
     if (document.registry().count<ParticleEmitterComponent>()) {
@@ -578,7 +590,7 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
 
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
                                          SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view,
-                                         std::chrono::nanoseconds particle_time) {
+                                         std::chrono::nanoseconds particle_time, std::span<ClothPose const> cloth) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
     if (needs_scene_resolution(authored)) {
@@ -610,7 +622,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     if (world.camera_entity) {
         world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, view.clipping);
     }
-    extract_graph(world, document, transforms, database, animation, particle_time);
+    extract_graph(world, document, transforms, database, animation, particle_time, cloth);
     extract_foliage(world, document, transforms, database);
     auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     auto const& environment = scene_environment(document);

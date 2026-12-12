@@ -4,6 +4,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/visibility/depth_pyramid.h"
 
 #include <algorithm>
@@ -72,9 +73,8 @@ bool valid_bounds(CullingBounds const& box) {
 } // namespace
 
 FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& assets, unsigned const instance_stride)
-    : device_(device), shader_(assets / (device.capabilities().wave_operations ? "CullInstances-wave.dxil" : "CullInstances.dxil")),
-      null_depth_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                  L"Culling fallback depth"),
+    : device_(device), assets_(assets), null_depth_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1U,
+                                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, L"Culling fallback depth"),
       instance_stride_(instance_stride) {
     if (constexpr auto max_element_stride = graphics::d3d_uint<D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES>();
         instance_stride_ == 0U || instance_stride_ % 4U != 0U || instance_stride_ > max_element_stride) {
@@ -137,16 +137,22 @@ FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& asse
     check(native.CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
 }
 
-PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, bool required, bool wait) {
-    if (!required) {
-        pipeline_job_.cancel();
+PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait) {
+    bool const wave = plan.effective.wave_culling;
+    auto&      variant = wave ? wave_ : scalar_;
+    auto&      unused = wave ? scalar_ : wave_;
+    unused.job.cancel();
+    if (!plan.pass(Stage::Culling).required && !plan.pass(Stage::OcclusionCulling).required) {
+        variant.job.cancel();
         return {};
     }
-    if (pipeline_)
+    if (variant.pipeline) {
         return {};
-    return pipeline_job_.poll(
-        worker, wait, "Create frustum culling pipeline",
-        [file = shader_, root = root_, device = ComPtr<ID3D12Device>(&device_.native()),
+    }
+    return variant.job.poll(
+        worker, wait, wave ? "Create wave culling pipeline" : "Create scalar culling pipeline",
+        [file = assets_ / (wave ? "CullInstances-wave.dxil" : "CullInstances.dxil"), root = root_,
+         device = ComPtr<ID3D12Device>(&device_.native()),
          warm = worker && device_.diagnostics_status().gpu_validation](std::stop_token cancel) {
             NativePipeline result;
             auto const     shader = graphics::load_shader(file);
@@ -161,7 +167,7 @@ PipelinePreparation FrustumCulling::poll_pipeline(FramePipelineWorker* worker, b
             }
             return result;
         },
-        [&](NativePipeline result) { pipeline_ = std::move(result); });
+        [&](NativePipeline result) { variant.pipeline = std::move(result); });
 }
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> const  bounds,
@@ -241,7 +247,7 @@ void FrustumCulling::publish(Publication publication) {
 }
 
 void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
-                            DepthPyramid const* depth, bool const frustum) {
+                            FrameOptions const& options, DepthPyramid const* depth) {
     if (batch_count_ == 0U) {
         return;
     }
@@ -252,11 +258,11 @@ void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& v
     Device::transition(list, *visible_instances_.Get(), recorded_ ? original_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
     Device::transition(list, *draw_arguments_.Get(), recorded_ ? indirect_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
 
-    auto const            frame = constants(view_projection, instance_stride_, depth, frustum);
+    auto const            frame = constants(view_projection, instance_stride_, depth, options.gpu_frustum_culling);
     ID3D12DescriptorHeap* heaps[]{depth ? depth->heap() : null_depth_.native()};
     list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());
-    list.SetPipelineState(pipeline_.Get());
+    list.SetPipelineState((options.wave_culling ? wave_ : scalar_).pipeline.Get());
     list.SetComputeRoot32BitConstants(0U, constant_count, &frame, 0U);
     list.SetComputeRootShaderResourceView(1U, instances.GetGPUVirtualAddress());
     list.SetComputeRootShaderResourceView(2U, bounds_->GetGPUVirtualAddress());

@@ -1,7 +1,9 @@
 #include "engine/runtime/play_session.h"
 
+#include "engine/scene/cloth.h"
 #include "engine/scene/scene_instances.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -24,6 +26,7 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                            }
                        }
                        simulation_changed_ |= animation_.advance(std::chrono::duration<float>(tick.step).count());
+                       simulation_changed_ |= cloth_active_;
                        if (particles_active_) {
                            if (particle_time_ > std::chrono::nanoseconds::max() - tick.step) {
                                throw std::overflow_error("Particle playback exceeded its time range.");
@@ -41,6 +44,11 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
     level().each<scene::ParticleEmitterComponent>([this](scene::EntityId id, scene::ParticleEmitterComponent const& emitter) {
         particles_active_ |= emitter.rate != 0 && scene::entity_visible(level(), id);
     });
+    level().each<scene::ClothPanelComponent>(
+        [this](scene::EntityId id, scene::ClothPanelComponent const&) { cloth_active_ |= scene::entity_visible(level(), id); });
+    if (cloth_active_) {
+        enable_physics();
+    }
     if (!world_.camera_entity) {
         world_.camera.near_distance_m = settings_.camera_clipping().near_distance_m;
         world_.camera.far_distance_m = settings_.camera_clipping().far_distance_m;
@@ -103,8 +111,21 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
     auto const& clock = scene::scene_environment(level()).sky_clock;
     bool const  sky_changed = world_.environment.celestial && clock != requested_clock_;
     if (simulation_changed_ || sky_bake_.ready() || (sky_changed && !sky_bake_.pending())) {
+        std::vector<scene::ClothPose> cloth;
+        if (cloth_active_) {
+            cloth = simulation_.physics_world()->cloth_poses();
+            // History tracks published frames, even when one frame runs several fixed ticks.
+            for (auto& pose : cloth) {
+                auto const prior = std::ranges::find_if(world_.sections, [&](auto const& section) {
+                    return section.id == pose.entity && section.primitive == scene::cloth_primitive;
+                });
+                if (prior != world_.sections.end()) {
+                    pose.previous_mesh = prior->mesh;
+                }
+            }
+        }
         auto next = scene::extract_render_world(level(), database_, &animation_, &sky_bake_, nullptr,
-                                                {.clipping = settings_.camera_clipping()}, particle_time_);
+                                                {.clipping = settings_.camera_clipping()}, particle_time_, cloth);
         requested_clock_ = clock;
         if (simulation_changed_ || next.environment != world_.environment) {
             next.camera = world_.camera;

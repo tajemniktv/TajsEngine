@@ -172,11 +172,20 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     require(std::ranges::find(baseline, 12U) != baseline.end(), "Missing grid coverage in direct draw.");
     options.gpu_frustum_culling = true;
     options.mesh_cluster_culling = true;
+    options.wave_culling = false;
     viewer.draw(world.camera, options);
+    EXPECT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling);
+    EXPECT_FALSE(viewer.frame_plan().effective.wave_culling);
     require(viewer.capture_surface_ids().pixels == baseline, "Cluster culling lost visible pixels or changed source identity.");
     auto const counts = viewer.capture_culling_counts();
     require(counts.size() > 1 && std::ranges::find(counts, 0U) != counts.end() && std::ranges::find(counts, 1U) != counts.end(),
             "The GPU must actually reject some clusters while retaining visible clusters.");
+    options.wave_culling = true;
+    viewer.draw(world.camera, options);
+    EXPECT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling);
+    EXPECT_EQ(viewer.frame_plan().effective.wave_culling, device.capabilities().wave_operations);
+    EXPECT_EQ(viewer.capture_culling_counts(), counts);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
     options.visibility_buffer = true;
     viewer.draw(world.camera, options);
     require(!viewer.frame_plan().effective.mesh_cluster_culling && viewer.capture_surface_ids().pixels == baseline,

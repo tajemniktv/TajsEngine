@@ -49,8 +49,11 @@ public:
     };
 
     FrustumCulling(graphics::Device& device, std::filesystem::path const& assets, unsigned instance_stride);
-    PipelinePreparation poll_pipeline(FramePipelineWorker* worker, bool required, bool wait);
-    void retry_pipeline() { pipeline_job_.retry(); }
+    PipelinePreparation poll_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait);
+    void retry_pipeline() {
+        scalar_.job.retry();
+        wave_.job.retry();
+    }
 
     // Commands write disjoint output ranges. Multiple commands for one mesh
     // can read the same source instances with distinct bounds and index ranges.
@@ -60,7 +63,7 @@ public:
     // The source enters/leaves VERTEX_AND_CONSTANT_BUFFER | PIXEL_SHADER_RESOURCE.
     // Optional current-frame depth augments frustum culling without changing stable order.
     void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
-                DepthPyramid const* depth = nullptr, bool frustum = true);
+                FrameOptions const& options, DepthPyramid const* depth = nullptr);
     [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
     void draw(ID3D12GraphicsCommandList& list, unsigned batch_index, unsigned command_count) const;
     // Explicit diagnostics only: submits one aggregate readback, never used by normal frames.
@@ -68,9 +71,13 @@ public:
 
 private:
     using NativePipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
+    struct Variant {
+        PipelineJob<NativePipeline> job;
+        NativePipeline              pipeline;
+    };
     graphics::Device&                              device_;
-    std::filesystem::path                          shader_;
-    PipelineJob<NativePipeline>                    pipeline_job_;
+    std::filesystem::path                          assets_;
+    Variant                                        scalar_, wave_;
     graphics::DescriptorHeap                       null_depth_;
     unsigned                                       instance_stride_;
     unsigned                                       stream_bytes_ = 0;
@@ -78,7 +85,6 @@ private:
     unsigned                                       batch_count_ = 0;
     bool                                           recorded_ = false;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>    pipeline_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_;
     Microsoft::WRL::ComPtr<ID3D12Resource>         bounds_;
     Microsoft::WRL::ComPtr<ID3D12Resource>         batches_;

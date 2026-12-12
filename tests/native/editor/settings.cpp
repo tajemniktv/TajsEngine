@@ -161,6 +161,7 @@ void check_render() {
     scene::edit_render_setting(settings, "hybrid_shadow_distance_m", "725 cm");
     scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ray_geometry_mode", "split_deformations");
+    scene::edit_render_setting(settings, "wave_culling", "false");
     scene::edit_render_setting(settings, "mesh_light_sampling", "true");
     scene::edit_render_setting(settings, "spectral_absorption", "true");
     scene::edit_render_setting(settings, "direct_light_sampling", "reservoir_reuse");
@@ -181,6 +182,7 @@ void check_render() {
     auto const frame = renderer::frame_options(reopened);
     expect(frame.terrain_cell_proxies, "Distant terrain proxy settings must reach the viewport.");
     expect(frame.ray_geometry_mode == scene::RayGeometryMode::SplitDeformations, "Ray geometry mode must survive project serialization.");
+    expect(!frame.wave_culling, "Forcing scalar culling must survive project serialization.");
     expect(frame.mesh_light_sampling && frame.spectral_absorption &&
                frame.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse,
            "Opt-in path estimators must survive project serialization.");

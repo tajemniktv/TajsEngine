@@ -225,8 +225,10 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
             options.visibility_buffer = visbuffer;
             options.gpu_frustum_culling = frustum;
             options.gpu_occlusion_culling = true;
+            options.wave_culling = false;
             direct.draw(world.camera, reference);
             tested.draw(world.camera, options);
+            EXPECT_FALSE(tested.frame_plan().effective.wave_culling);
             compare_ids(direct, tested);
             auto const counts = tested.capture_culling_counts();
             require(std::accumulate(counts.begin(), counts.end(), 0U) < world.sections.size(),
@@ -235,6 +237,11 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
                         tested.frame_plan().executes(renderer::Stage::DepthPyramid) &&
                         tested.frame_plan().executes(renderer::Stage::OcclusionCulling),
                     "Current-depth culling must report its real coverage, pyramid, and compaction work.");
+            options.wave_culling = true;
+            tested.draw(world.camera, options);
+            EXPECT_EQ(tested.frame_plan().effective.wave_culling, device.capabilities().wave_operations);
+            EXPECT_EQ(tested.capture_culling_counts(), counts);
+            compare_ids(direct, tested);
         }
     }
 
@@ -443,11 +450,15 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     options = reference;
     options.gpu_frustum_culling = true;
     direct.draw(world.camera, reference);
-    tested.draw(world.camera, options);
-    compare_ids(direct, tested);
-    auto const compacted = tested.capture_culling_counts();
-    require(compacted.size() == 1 && compacted.front() == 171U,
-            "Stable wave/chunk compaction must preserve all 171 surviving instances in one indirect batch.");
+    for (bool const wave : {false, true}) {
+        options.wave_culling = wave;
+        tested.draw(world.camera, options);
+        EXPECT_EQ(tested.frame_plan().effective.wave_culling, wave && device.capabilities().wave_operations);
+        compare_ids(direct, tested);
+        auto const compacted = tested.capture_culling_counts();
+        require(compacted.size() == 1 && compacted.front() == 171U,
+                "Stable compaction must preserve all 171 surviving instances in one indirect batch.");
+    }
 
     options = reference;
     options.visibility_buffer = true;
