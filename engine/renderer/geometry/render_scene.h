@@ -66,7 +66,7 @@ public:
     PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-              DepthPyramid const* depth = nullptr);
+              DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();

@@ -45,6 +45,12 @@ struct CullingBlock {
     unsigned first_argument;
 };
 
+// The visibility pass consumes one extra root constant before each draw.
+struct IdentityDraw {
+    unsigned                     first_primitive;
+    D3D12_DRAW_INDEXED_ARGUMENTS arguments;
+};
+
 struct CullingVolume {
     std::array<DirectX::XMFLOAT4, 6U> planes;
 };
@@ -60,7 +66,9 @@ struct IndirectDrawLayout {
     std::vector<CullingCommand> commands;
     std::vector<CullingBlock>   blocks;
     unsigned                    view_bytes = 0;
-    unsigned                    regular_blocks = 0;
+    unsigned                    camera_bytes = 0;
+    [[nodiscard]] bool has_clusters() const { return camera_bytes != view_bytes; }
+    unsigned regular_blocks = 0;
     [[nodiscard]] unsigned dispatch_groups() const {
         return regular_blocks + (static_cast<unsigned>(blocks.size()) - regular_blocks + 63U) / 64U;
     }
@@ -69,9 +77,9 @@ struct IndirectDrawLayout {
                                       std::size_t source_count);
     [[nodiscard]] unsigned shadow_capacity() const { return view_bytes ? shadow_budget / view_bytes : 0U; }
     [[nodiscard]] unsigned count_offset(unsigned block) const { return block * sizeof(unsigned); }
-    [[nodiscard]] unsigned argument_offset(unsigned block) const;
+    [[nodiscard]] unsigned argument_offset(unsigned block, bool identity) const;
     // Explicit diagnostics only. Decode merged draws back to the same per-
     // cluster counts for all visibility providers and verify source ranges.
-    [[nodiscard]] std::vector<unsigned> counts(std::span<std::byte const> data) const;
+    [[nodiscard]] std::vector<unsigned> counts(std::span<std::byte const> data, bool identity) const;
 };
 } // namespace tajs::renderer

@@ -985,10 +985,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         counters = slot.ray_counters;
     }
     if (plan.path_transport)
-        recorded->shader_variant = std::string(plan.complex_path_transport ? "TraceReference"
-                                               : plan.thin_path_transport  ? "TraceReferenceThin"
-                                                                           : "TraceReferenceOpaque") +
-                                   (instrument_rays ? "Counters" : "") + pipelines_.material_shader_suffix_ + ".dxil";
+        recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
     graphics_.observe_recording(
         [recorded, timestamps = slot.timestamps, counters, destination = diagnostic_state_](auto const& submission) {
             complete_render_frame(recorded, timestamps, counters, destination, submission);
@@ -1011,7 +1008,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     camera_culling_ = plan.executes(Stage::Culling);
     stamp_stage(Stage::Culling);
     if (camera_culling_) {
-        scene_.cull(list, frame.view_projection, options);
+        scene_.cull(list, frame.view_projection, options, nullptr, options.visibility_buffer ? pipelines_.identity_draws_.Get() : nullptr);
     }
 
     stamp_stage(Stage::ShadowCulling);
@@ -1322,6 +1319,8 @@ void Renderer::draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan cons
     if (identity) {
         // The visibility atlas encodes triangle identities only. Point and line
         // camera coverage is rasterized into the resolved products afterward.
+        // Direct draws and whole-mesh indirect draws start at primitive zero.
+        list.SetGraphicsRoot32BitConstant(primitive_base_root, 0U, 0U);
         scene_.draw(list, camera_culling_, plan.path_transport);
     } else {
         scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_depth_pipeline_.Get()), plan.path_transport);

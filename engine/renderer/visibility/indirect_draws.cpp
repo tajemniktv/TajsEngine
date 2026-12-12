@@ -12,6 +12,9 @@ namespace {
 using DirectX::XMFLOAT4;
 using Argument = D3D12_DRAW_INDEXED_ARGUMENTS;
 static_assert(sizeof(Argument) == 20U);
+static_assert(sizeof(IdentityDraw) == 24U && offsetof(IdentityDraw, arguments) == 4U);
+
+constexpr unsigned draw_stride(bool identity) { return identity ? sizeof(IdentityDraw) : sizeof(Argument); }
 static_assert(sizeof(CullingBounds) == 28U && offsetof(CullingBounds, casts_shadows) == 24U);
 static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
 static_assert(sizeof(CullingCommand) == 20U && offsetof(CullingCommand, first_index) == 16U);
@@ -87,20 +90,23 @@ IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, 
             result.blocks.push_back({batch.first_command, 1, 0, 1, result.commands[batch.first_command].first});
         }
     }
-    auto const bytes = result.blocks.size() * sizeof(unsigned) + row * sizeof(Argument);
-    if (bytes > std::numeric_limits<unsigned>::max()) {
+    auto const header = result.blocks.size() * sizeof(unsigned);
+    bool const clustered = result.commands.size() > batches.size();
+    auto const camera_bytes = header + row * draw_stride(clustered);
+    if (camera_bytes > std::numeric_limits<unsigned>::max()) {
         throw std::invalid_argument("Indirect count and draw buffers exceed 32-bit addressing.");
     }
-    result.view_bytes = static_cast<unsigned>(bytes);
+    result.view_bytes = static_cast<unsigned>(header + row * sizeof(Argument));
+    result.camera_bytes = static_cast<unsigned>(camera_bytes);
     return result;
 }
 
-unsigned IndirectDrawLayout::argument_offset(unsigned block) const {
-    return static_cast<unsigned>(blocks.size() * sizeof(unsigned) + blocks[block].first_argument * sizeof(Argument));
+unsigned IndirectDrawLayout::argument_offset(unsigned block, bool identity) const {
+    return static_cast<unsigned>(blocks.size() * sizeof(unsigned) + blocks[block].first_argument * draw_stride(identity));
 }
 
-std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data) const {
-    if (data.size() != view_bytes)
+std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data, bool identity) const {
+    if (data.size() != (identity ? camera_bytes : view_bytes) || (identity && !has_clusters()))
         throw std::invalid_argument("Unexpected indirect draw readback size.");
     std::vector<unsigned> result(commands.size());
     for (unsigned index = 0; index < blocks.size(); ++index) {
@@ -111,7 +117,11 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
         auto const ranges = std::span(commands).subspan(block.first_command, block.command_count);
         auto       next = block.first_row;
         for (unsigned i = 0; i < draws; ++i) {
-            auto const draw = read<Argument>(data, argument_offset(index) + i * sizeof(Argument));
+            auto const address = argument_offset(index, identity) + i * draw_stride(identity);
+            auto const draw = read<Argument>(data, address + (identity ? offsetof(IdentityDraw, arguments) : 0U));
+            if (identity && read<unsigned>(data, address) != draw.StartIndexLocation / 3U) {
+                throw std::runtime_error("Indirect visibility draw lost its first primitive.");
+            }
             auto const start = std::ranges::lower_bound(ranges, draw.StartIndexLocation, {}, &CullingCommand::first_index);
             if (start == ranges.end() || draw.StartIndexLocation != start->first_index || draw.BaseVertexLocation ||
                 draw.StartInstanceLocation < start->source_first || !draw.InstanceCount || !draw.IndexCountPerInstance ||

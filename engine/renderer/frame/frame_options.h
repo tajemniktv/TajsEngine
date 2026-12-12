@@ -151,11 +151,9 @@ struct FrameOptions {
     scene::RayBuildSettings    ray_build{};
 };
 
-// Visibility-buffer primitive IDs are draw-relative. Their resolve requires
-// a single draw for the entire section until a base primitive is encoded.
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
     return options.mesh_cluster_culling && options.output != Output::PathReference && options.output != Output::ShadowMap &&
-           !options.visibility_buffer && !options.software_primary && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
+           !options.software_primary && (options.gpu_frustum_culling || options.gpu_occlusion_culling);
 }
 
 // Hybrid resolves both providers at the same reconstructed primary surface.

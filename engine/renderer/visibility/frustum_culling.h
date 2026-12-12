@@ -42,7 +42,7 @@ public:
     void publish(Publication publication);
 
     void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                DepthPyramid const* depth = nullptr);
+                DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr);
     // The dirty views form a dense prefix independent of the physical atlas
     // slice. Views beyond the scratch budget retain the direct draw path.
     void record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options);
@@ -61,7 +61,7 @@ private:
     };
     void dispatch(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
                   DepthPyramid const* depth, ID3D12Resource* volumes);
-    [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views);
+    [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views, bool identity);
 
     graphics::Device&                              device_;
     std::filesystem::path                          assets_;
@@ -72,7 +72,7 @@ private:
     bool                                           shadow_recorded_ = false;
     unsigned                                       shadow_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
-    Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_;
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_, recorded_identity_;
     Buffer                                         bounds_, commands_, blocks_;
     Buffer                                         draw_arguments_, shadow_arguments_;
 };

@@ -45,6 +45,7 @@ cbuffer Cull : register(b0)
     uint block_count;
     uint view_bytes;
     uint shadow_views;
+    uint identity_draws;
 };
 
 StructuredBuffer<Block> blocks : register(t0);
@@ -192,7 +193,12 @@ uint run_length(uint2 bits, uint lane)
 
 void emit_draw(uint base, uint offset, uint indices, uint instances, uint first_index, uint source)
 {
-    uint address = base + block_count * 4u + offset * 20u;
+    uint address = base + block_count * 4u + offset * (20u + 4u * identity_draws);
+    if (identity_draws != 0u)
+    {
+        draw_arguments.Store(address, first_index / 3u);
+        address += 4u;
+    }
     draw_arguments.Store4(address, uint4(indices, instances, first_index, 0u));
     draw_arguments.Store(address + 16u, source);
 }

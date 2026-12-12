@@ -98,7 +98,7 @@ void visibility_commands(std::span<SceneInstance const> sections, std::span<Cull
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
     // instanced mesh would overflow the visibility budget, cull whole instances.
     constexpr std::size_t row_limit = std::numeric_limits<UINT>::max() / sizeof(InstanceData);
-    constexpr std::size_t extra_bytes = sizeof(CullingBounds) + sizeof(CullingCommand) + sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+    constexpr std::size_t extra_bytes = sizeof(CullingBounds) + sizeof(CullingCommand) + sizeof(IdentityDraw);
     std::size_t           extra_rows = std::min(row_limit - sections.size(), 16U * 1024U * 1024U / extra_bytes);
     bounds.reserve(sections.size());
     commands.reserve(batches.size());
@@ -395,9 +395,9 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
 }
 
 void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                       DepthPyramid const* depth) {
+                       DepthPyramid const* depth, ID3D12CommandSignature* identity) {
     if (instance_buffer_) {
-        culling_.record(list, view_projection, options, depth);
+        culling_.record(list, view_projection, options, depth, identity);
     }
 }
 

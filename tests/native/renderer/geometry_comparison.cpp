@@ -158,6 +158,62 @@ TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
     device.wait_idle();
 }
 
+TEST(RendererGeometryComparisonGpu, ClusteredVisibilityResolvesOriginalTriangles) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer direct(device, test::shader_assets()), culled(device, test::shader_assets());
+    direct.resize(width, height);
+    culled.resize(width, height);
+    auto world = textured_grid();
+    auto right = world.sections.front();
+    right.id = 19;
+    test::set_scale(right, {-1.F, 1.F, 1.F});
+    test::set_translation(right, {8, 0, 0});
+    test::set_translation(world.sections.front(), {-8, 0, 0});
+    world.sections.push_back(right);
+    test::publish(direct, world, false);
+    test::publish(culled, world, false);
+    renderer::FrameOptions control;
+    control.visibility_buffer = true;
+    control.gpu_frustum_culling = control.gpu_shadow_culling = control.ambient_occlusion = false;
+    control.technique = renderer::Technique::Off;
+    auto options = control;
+    options.gpu_frustum_culling = options.mesh_cluster_culling = true;
+    std::vector<unsigned> reference;
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        SCOPED_TRACE(frame);
+        options.wave_culling = (frame & 1U) != 0;
+        options.gpu_occlusion_culling = frame >= 2U;
+        world.camera.position.x = frame < 2U ? 0.F : 0.125F * float(frame);
+        direct.draw(world.camera, control);
+        culled.draw(world.camera, options);
+        auto const& plan = culled.frame_plan();
+        ASSERT_TRUE(plan.effective.visibility_buffer && plan.effective.mesh_cluster_culling);
+        ASSERT_TRUE(plan.executes(Stage::Culling) && plan.executes(Stage::DepthPrepass));
+        ASSERT_EQ(plan.executes(Stage::OcclusionCulling), options.gpu_occlusion_culling);
+        auto const ids = direct.capture_surface_ids().pixels;
+        ASSERT_GT(std::ranges::count(ids, 12U), width * height / 3U);
+        ASSERT_GT(std::ranges::count(ids, 19U), width * height / 3U);
+        EXPECT_EQ(culled.capture_surface_ids().pixels, ids);
+        // Durable IDs alone would miss a draw-relative primitive indexing
+        // another triangle of the same mesh. Check UVs, facing and history.
+        EXPECT_EQ(relative_rgb_error(culled.capture_linear(), direct.capture_linear()), 0.);
+        for (auto output : {renderer::Output::Normals, renderer::Output::MotionVectors}) {
+            auto const expected = direct.capture_linear(output);
+            auto const actual = culled.capture_linear(output);
+            EXPECT_EQ(actual.pixels, expected.pixels);
+        }
+        auto const counts = culled.capture_culling_counts();
+        EXPECT_GT(counts.size(), 64U);
+        EXPECT_GT(std::ranges::count(counts, 0U), 0);
+        EXPECT_GT(std::ranges::count_if(counts, [](unsigned n) { return n != 0U; }), 0);
+        if (!frame)
+            reference = counts;
+        if (frame == 1)
+            EXPECT_EQ(counts, reference);
+    }
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
     graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {

@@ -134,7 +134,7 @@ std::array const schema{
         "terrain_cell_proxies", "Distant terrain proxies",
         "Use spare cell memory to show coarse terrain beyond loaded regions. Excludes props and collision.", Group::Geometry),
     field<&Settings::mesh_cluster_culling>("mesh_cluster_culling", "Mesh cluster culling",
-                                           "Cull groups of triangles within static meshes when GPU culling is enabled in raster views.",
+                                           "Cull triangle groups in static meshes with raster or visibility-buffer camera culling.",
                                            Group::Geometry),
     field<&Settings::mesh_page_budget_kib>("mesh_page_budget_kib", "Detail page budget",
                                            "Fine geometry for large static meshes. Zero disables paging. Uses the LOD error or 1 px.",
@@ -317,9 +317,7 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
         case Group::Geometry:
             if (key == "terrain_cell_proxies" && path)
                 return composable;
-            if (key == "mesh_cluster_culling" && s.primary_visibility != PrimaryVisibility::Raster)
-                return "Requires raster primary visibility.";
-            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling"))
+            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "mesh_cluster_culling"))
                 return "Requires raster or visibility buffer.";
             if (!camera_culling && key == "mesh_cluster_culling")
                 return "Enable camera frustum or occlusion culling.";

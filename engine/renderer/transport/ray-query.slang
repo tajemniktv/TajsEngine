@@ -461,15 +461,50 @@ RayCompressedBounds ray_compressed_bounds(uint base, uint geometry_layout)
     return bounds;
 }
 
-RayBvhNode ray_child_bounds(RayCompressedBounds bounds, uint slot)
+float4 ray_plane(uint word)
 {
-    const uint shift = (slot & 3u) * 8u;
-    const uint3 low = slot < 4u ? bounds.low0 : bounds.low1;
-    const uint3 high = slot < 4u ? bounds.high0 : bounds.high1;
-    // Keep the FP32 reconstruction checked by the CPU encoder.
-    precise float3 minimum = bounds.origin + bounds.scale * float3((low >> shift) & 255u);
-    precise float3 maximum = bounds.origin + bounds.scale * float3((high >> shift) & 255u);
-    return {minimum, 0u, maximum, 0u};
+    return float4((word >> uint4(0u, 8u, 16u, 24u)) & 255u);
+}
+
+// Each component covers one child. Compare in the same precision and
+// coordinate system as the enclosing scalar boxes to preserve slab ties.
+uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 upper,
+        float maximum, uint start, inout float nearest, inout uint selected)
+{
+    float4 entry = ray.minimum;
+    float4 exit_t = maximum;
+    [unroll] for (uint axis = 0u; axis < 3u; ++axis)
+    {
+        precise float4 lo = box.origin[axis] + ray_plane(lower[axis]) * box.scale[axis];
+        precise float4 hi = box.origin[axis] + ray_plane(upper[axis]) * box.scale[axis];
+        const float origin = ray.origin[axis];
+        if (ray.direction[axis] == 0.0)
+        {
+            exit_t = select((lo > origin) | (hi < origin), -3.402823466e38, exit_t);
+        }
+        else
+        {
+            const float4 low = lo - origin;
+            const float4 high = hi - origin;
+            const float4 a = select(low == 0.0, 0.0, low * ray.inverse_direction[axis]);
+            const float4 b = select(high == 0.0, 0.0, high * ray.inverse_direction[axis]);
+            entry = max(entry, min(a, b));
+            exit_t = min(exit_t, max(a, b));
+        }
+    }
+    const uint4 slot = start + uint4(0u, 1u, 2u, 3u);
+    const bool4 accepted = (entry <= exit_t) & (slot < box.count);
+    const uint4 masks = select(accepted, 1u << slot, 0u);
+    float4 distance = select(accepted, entry, 3.402823466e38);
+    const float minimum = min(min(distance.x, distance.y), min(distance.z, distance.w));
+    const uint4 chosen = select(distance == minimum, masks, 0u);
+    uint best = chosen.x | chosen.y | chosen.z | chosen.w;
+    if (best != 0u && (minimum < nearest || selected == 8u))
+    {
+        nearest = minimum;
+        selected = uint(firstbitlow(best));
+    }
+    return masks.x | masks.y | masks.z | masks.w;
 }
 
 RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layout)
@@ -497,8 +532,15 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
         RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
         inout RayCandidate candidate)
 {
+#if defined(TAJS_COMPRESSED8_PATH)
+    // The compressed pipeline only receives packed groups or ordinary binary
+    // fallbacks. Binary roots bypass this function in both query paths.
+    const bool stackless = false;
+    const bool compressed = true;
+#else
     const bool stackless = root.right_or_count == 0u;
     const bool compressed = root.right_or_count == 8u;
+#endif
     const uint first_or_end = root.left_or_first & ~ray_alternate_root;
     uint cursor = root_index + 1u;
     // At least two binary levels per descent, one pending mask per level. At depth
@@ -536,38 +578,34 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             if ((node.right_or_count & ray_leaf_flag) == 0u)
             {
                 float nearest = candidate.distance;
-                uint count = node.right_or_count;
-                RayCompressedBounds bounds = {};
                 if (compressed)
                 {
-                    bounds = ray_compressed_bounds(group.x, geometry_layout);
-                    count = bounds.count;
+                    const RayCompressedBounds bounds = ray_compressed_bounds(group.x, geometry_layout);
+                    ray_counter_add(2u, bounds.count);
+                    slot = 8u;
+                    group.y = ray_packet(ray, bounds, bounds.low0, bounds.high0, candidate.distance, 0u, nearest, slot);
+                    group.y |= ray_packet(ray, bounds, bounds.low1, bounds.high1, candidate.distance, 4u, nearest, slot);
                 }
-                [loop] for (uint i = 0u; i < count; ++i)
+                else
                 {
-                    RayBvhNode child;
-                    if (compressed)
+                    [loop] for (uint i = 0u; i < node.right_or_count; ++i)
                     {
-                        child = ray_child_bounds(bounds, i);
-                    }
-                    else
-                    {
-                        child = ray_blas_node(group.x + i, geometry_layout);
-                    }
-                    float entry;
-                    if (ray_intersects_bounds(ray, child, candidate.distance, entry))
-                    {
-                        if (group.y == 0u || entry < nearest)
+                        const RayBvhNode child = ray_blas_node(group.x + i, geometry_layout);
+                        float entry;
+                        if (ray_intersects_bounds(ray, child, candidate.distance, entry))
                         {
-                            nearest = entry;
-                            slot = i;
+                            if (group.y == 0u || entry < nearest)
+                            {
+                                nearest = entry;
+                                slot = i;
+                            }
+                            group.y |= 1u << i;
                         }
-                        group.y |= 1u << i;
                     }
                 }
             }
-            // Descend into the nearest child first, then consume the other
-            // intersected siblings in slot order at the updated distance.
+            // Visit the nearest child first. Later siblings retain their
+            // original mask, and leaf tests use the current closest distance.
             if (group.y == 0u)
             {
                 if (pending == 0u)

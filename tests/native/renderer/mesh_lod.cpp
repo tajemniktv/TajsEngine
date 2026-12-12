@@ -188,8 +188,9 @@ TEST(RendererMeshLodGpu, IndexedClustersPreserveIdentity) {
     EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
     options.visibility_buffer = true;
     viewer.draw(world.camera, options);
-    require(!viewer.frame_plan().effective.mesh_cluster_culling && viewer.capture_surface_ids().pixels == baseline,
-            "Visibility resolve must retain whole-mesh primitive indices.");
+    ASSERT_TRUE(viewer.frame_plan().effective.mesh_cluster_culling && viewer.frame_plan().effective.visibility_buffer);
+    EXPECT_EQ(viewer.capture_culling_counts(), counts);
+    EXPECT_EQ(viewer.capture_surface_ids().pixels, baseline);
     options.visibility_buffer = false;
     options.mesh_page_budget_kib = 1;
     viewer.draw(world.camera, options);

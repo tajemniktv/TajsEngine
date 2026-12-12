@@ -39,10 +39,11 @@ struct CullConstants {
     unsigned                 block_count;
     unsigned                 view_bytes;
     unsigned                 shadow_views;
+    unsigned                 identity_draws;
 };
 
 constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
-static_assert(constant_count == 51U);
+static_assert(constant_count == 52U);
 static_assert(constant_count + 5U * 2U + 1U <= 64U);
 
 ComPtr<ID3D12Resource> allocate_arguments(Device& device, unsigned bytes, wchar_t const* name) {
@@ -160,13 +161,13 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
 
     Publication next;
     next.layout = IndirectDrawLayout::prepare(batches, std::move(commands), bounds.size(), source_count);
-    next.resized = next.layout.view_bytes != layout_.view_bytes;
+    next.resized = next.layout.camera_bytes != layout_.camera_bytes;
     if (next.layout.view_bytes) {
         next.bounds = device_.upload(std::as_bytes(bounds));
         next.blocks = device_.upload(std::as_bytes(std::span(next.layout.blocks)));
         next.commands = device_.upload(std::as_bytes(std::span(next.layout.commands)));
         next.draw_arguments =
-            next.resized ? allocate_arguments(device_, next.layout.view_bytes, L"Camera indirect ranges") : draw_arguments_;
+            next.resized ? allocate_arguments(device_, next.layout.camera_bytes, L"Camera indirect ranges") : draw_arguments_;
     }
     return next;
 }
@@ -182,12 +183,15 @@ void FrustumCulling::publish(Publication publication) {
     draw_arguments_ = std::move(publication.draw_arguments);
     layout_ = std::move(publication.layout);
     shadow_count_ = 0;
-    if (publication.resized)
+    if (publication.resized) {
         recorded_ = false;
+        recorded_identity_.Reset();
+    }
 }
 
 void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                            DepthPyramid const* depth) {
+                            DepthPyramid const* depth, ID3D12CommandSignature* identity) {
+    recorded_identity_ = layout_.has_clusters() ? identity : nullptr;
     if (!layout_.blocks.empty())
         dispatch(list, view_projection, options, depth, nullptr);
 }
@@ -227,7 +231,8 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
                                 .pyramid = {depth ? depth->padded_width() : 0U, depth ? depth->padded_height() : 0U},
                                 .block_count = static_cast<unsigned>(layout_.blocks.size()),
                                 .view_bytes = layout_.view_bytes,
-                                .shadow_views = shadows ? shadow_count_ : 0U};
+                                .shadow_views = shadows ? shadow_count_ : 0U,
+                                .identity_draws = !shadows && recorded_identity_ ? 1U : 0U};
     ID3D12DescriptorHeap* heaps[]{depth ? depth->heap() : null_depth_.native()};
     list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());
@@ -251,16 +256,19 @@ void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& b
     if ((shadow ? view >= shadow_count_ : !recorded_ || view != 0U) || !batch.block_count || batch.first_block >= layout_.blocks.size() ||
         batch.block_count > layout_.blocks.size() - batch.first_block)
         throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
-    auto*      arguments = shadow ? shadow_arguments_.Get() : draw_arguments_.Get();
-    auto const base = std::uint64_t{view} * layout_.view_bytes;
+    auto*       arguments = shadow ? shadow_arguments_.Get() : draw_arguments_.Get();
+    bool const  identity = !shadow && recorded_identity_;
+    auto* const signature = identity ? recorded_identity_.Get() : signature_.Get();
+    auto const  base = std::uint64_t{view} * layout_.view_bytes;
     for (unsigned i = batch.first_block; i < batch.first_block + batch.block_count; ++i) {
-        list.ExecuteIndirect(signature_.Get(), layout_.blocks[i].row_count, arguments, base + layout_.argument_offset(i), arguments,
+        list.ExecuteIndirect(signature, layout_.blocks[i].row_count, arguments, base + layout_.argument_offset(i, identity), arguments,
                              base + layout_.count_offset(i));
     }
 }
 
-std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& buffer, unsigned views) {
-    auto const bytes = std::uint64_t{views} * layout_.view_bytes;
+std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& buffer, unsigned views, bool identity) {
+    auto const stride = identity ? layout_.camera_bytes : layout_.view_bytes;
+    auto const bytes = std::uint64_t{views} * stride;
     auto       readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                                   L"Indirect range diagnostics", graphics::MemorySubsystem::Diagnostics);
     auto&      list = device_.begin();
@@ -282,20 +290,20 @@ std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& b
     std::vector<std::vector<unsigned>> result;
     result.reserve(views);
     for (unsigned view = 0; view < views; ++view)
-        result.push_back(layout_.counts(data.subspan(view * layout_.view_bytes, layout_.view_bytes)));
+        result.push_back(layout_.counts(data.subspan(view * stride, stride), identity));
     return result;
 }
 
 std::vector<unsigned> FrustumCulling::capture_counts() {
     if (!recorded_ || !draw_arguments_)
         return {};
-    auto result = read_counts(*draw_arguments_.Get(), 1);
+    auto result = read_counts(*draw_arguments_.Get(), 1, recorded_identity_ != nullptr);
     return std::move(result.front());
 }
 
 std::vector<std::vector<unsigned>> FrustumCulling::capture_shadow_counts() {
     if (!shadow_count_)
         return {};
-    return read_counts(*shadow_arguments_.Get(), shadow_count_);
+    return read_counts(*shadow_arguments_.Get(), shadow_count_, false);
 }
 } // namespace tajs::renderer

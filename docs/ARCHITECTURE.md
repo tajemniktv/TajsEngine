@@ -597,10 +597,12 @@ vertices once per page. It excludes CPU source data, the fallback and GPU
 upload buffers. A residency change rebuilds the affected indexed mesh.
 Camera route reports expose requests, resident bytes and budget misses.
 
-**Mesh cluster culling** partitions eligible raster meshes into ranges of
-at most 64 vertices and 124 triangles. The visibility buffer keeps whole
-sections to preserve primitive indices. Extra cluster bounds, commands and
-camera draw records have a 16 MiB budget. A mesh that exceeds the remaining
+**Mesh cluster culling** partitions eligible static meshes into ranges of
+at most 64 vertices and 124 triangles. Visibility-buffer draws prepend
+the first triangle of each range to the indexed arguments. The pixel shader
+adds this base to the draw-relative primitive ID before tagging the facing
+bit, so material resolve addresses the same triangle after culling.
+Extra bounds, commands and camera draw records have a 16 MiB budget. A mesh that exceeds the remaining
 budget falls back to whole-instance culling.
 
 Camera and light views share [indexed draw ranges](../engine/renderer/visibility/indirect_draws.cpp).
@@ -621,6 +623,12 @@ four-child groups or eight-child groups with conservative byte bounds.
 Wide uploads compact the node stream and remap placement roots. Triangle offsets
 stay fixed. A mesh that cannot be encoded conservatively in its original space
 keeps its binary tree. A single leaf needs no traversal.
+
+Compressed traversal intersects two groups of four child boxes at a time,
+then follows the nearest candidate before the other surviving siblings.
+For path transport the renderer selects a dedicated compressed shader
+from the effective mesh layout. It still handles binary fallback meshes.
+Other passes can consume either representation through the shared query code.
 
 Rigid movement refits changed TLAS branches. A nonzero **Instance rebuild
 threshold** permits a fresh build when the estimated cost rises by the given

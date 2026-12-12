@@ -4,6 +4,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/scene.h"
 #include "engine/renderer/geometry/render_resources.h"
@@ -366,7 +367,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         describe(desc, destination, operation, false, name);
     };
     D3D12_DESCRIPTOR_RANGE texture_ranges[4]{};
-    D3D12_ROOT_PARAMETER   parameters[surface_instances_root + 1U]{};
+    D3D12_ROOT_PARAMETER   parameters[primitive_base_root + 1U]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[0].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 0U};
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -383,9 +384,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         texture.DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &texture_ranges[index]};
         texture.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    bool const extended = material_capacity > MaterialTextures::tier1_capacity;
-    bool const direct_bindless = extended && graphics.capabilities().direct_heap_indexing;
-    material_shader_suffix_ = extended ? (direct_bindless ? "-bindless" : "-extended") : "";
+    bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
+    bool const                   direct_bindless = extended && graphics.capabilities().direct_heap_indexing;
     D3D12_DESCRIPTOR_RANGE const materials{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                                            .NumDescriptors = extended ? std::numeric_limits<UINT>::max() : material_capacity,
                                            .BaseShaderRegister = 0U,
@@ -407,6 +407,11 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     parameters[surface_instances_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[surface_instances_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 2U};
     parameters[surface_instances_root].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    // Keep the draw-relative primitive base separate from the pass constants.
+    // The same indirect list can be replayed by shadow, material and surface passes.
+    parameters[primitive_base_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters[primitive_base_root].Constants = {.ShaderRegister = 2U, .RegisterSpace = 0U, .Num32BitValues = 1U};
+    parameters[primitive_base_root].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     constexpr D3D12_STATIC_SAMPLER_DESC  sampler{.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
                                                  .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                                                  .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -469,6 +474,14 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     root_signature_bytes_.assign(root_bytes, root_bytes + serialized->GetBufferSize());
     check(device.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frame root signature");
+    D3D12_INDIRECT_ARGUMENT_DESC identity_arguments[2]{};
+    identity_arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
+    identity_arguments[0].Constant = {.RootParameterIndex = primitive_base_root, .DestOffsetIn32BitValues = 0U, .Num32BitValuesToSet = 1U};
+    identity_arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC const identity_commands{
+        .ByteStride = graphics::d3d_uint<sizeof(IdentityDraw)>(), .NumArgumentDescs = 2U, .pArgumentDescs = identity_arguments};
+    check(device.CreateCommandSignature(&identity_commands, root_.Get(), IID_PPV_ARGS(&identity_draws_)),
+          "Create visibility primitive range signature");
 
     auto const material_shader = [&](std::filesystem::path file) {
         if (extended) {
@@ -514,9 +527,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const probes_vs = assets / "ProbeUpdateVertex.dxil";
     auto const material_ps = material_shader("MaterialPreview.dxil");
     auto const sky_ps = assets / "SkyPreview.dxil";
-    auto const path_ps = material_shader("TraceReference.dxil");
-    auto const path_opaque_ps = material_shader("TraceReferenceOpaque.dxil");
-    auto const path_thin_ps = material_shader("TraceReferenceThin.dxil");
 
     Description desc(geometry_pipeline);
     desc.pRootSignature = root_.Get();
@@ -708,23 +718,21 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[0] = reference_format;
     desc.pixel = assets / "ResolvePathPhase.dxil";
     create_pipeline(desc, path_phase_pipeline_, "Create path phase resolve pipeline");
-    desc.pixel = path_ps;
-    create_pipeline(desc, path_pipeline_, "Create software reference pipeline", L"Path transport: optical and participating media");
-    desc.pixel = path_opaque_ps;
-    create_pipeline(desc, path_opaque_pipeline_, "Create opaque software reference pipeline", L"Path transport: opaque vacuum");
-    desc.pixel = path_thin_ps;
-    create_pipeline(desc, path_thin_pipeline_, "Create thin software reference pipeline", L"Path transport: thin surface");
-    auto const counter_path = [&](Pipeline& destination, char const* file, char const* operation, wchar_t const* name) {
-        desc.pixel = material_shader(file);
-        create_pipeline(desc, destination, operation, name);
-        entries_.at(std::addressof(destination)).recipe.instrumented = true;
+    auto const path_variants = [&](PathKernels& paths, char const* suffix) {
+        auto const add = [&](std::array<Pipeline, 2>& pair, char const* entry, wchar_t const* name) {
+            for (unsigned counters = 0; counters < pair.size(); ++counters) {
+                desc.pixel = material_shader(std::string(entry) + (counters ? "Counters" : "") + suffix + ".dxil");
+                auto& destination = pair[counters];
+                create_pipeline(desc, destination, counters ? "Create instrumented path pipeline" : "Create path pipeline", name);
+                entries_.at(std::addressof(destination)).recipe.instrumented = counters != 0;
+            }
+        };
+        add(paths.optical, "TraceReference", L"Path transport: optical and participating media");
+        add(paths.opaque, "TraceReferenceOpaque", L"Path transport: opaque vacuum");
+        add(paths.thin, "TraceReferenceThin", L"Path transport: thin surface");
     };
-    counter_path(path_counter_pipeline_, "TraceReferenceCounters.dxil", "Create instrumented optical path pipeline",
-                 L"Instrumented path transport: optical and participating media");
-    counter_path(path_opaque_counter_pipeline_, "TraceReferenceOpaqueCounters.dxil", "Create instrumented opaque path pipeline",
-                 L"Instrumented path transport: opaque vacuum");
-    counter_path(path_thin_counter_pipeline_, "TraceReferenceThinCounters.dxil", "Create instrumented thin path pipeline",
-                 L"Instrumented path transport: thin surface");
+    path_variants(generic_paths_, "");
+    path_variants(compressed_paths_, "-compressed8");
     desc.pixel = probes_ps;
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
@@ -763,11 +771,13 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    if (plan.complex_path_transport)
-        return instrumented ? path_counter_pipeline_ : path_pipeline_;
-    if (plan.thin_path_transport)
-        return instrumented ? path_thin_counter_pipeline_ : path_thin_pipeline_;
-    return instrumented ? path_opaque_counter_pipeline_ : path_opaque_pipeline_;
+    auto& paths = plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? compressed_paths_ : generic_paths_;
+    auto& variants = plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
+    return variants[instrumented ? 1U : 0U];
+}
+
+std::string FramePipelines::path_shader(FramePlan const& plan, bool instrumented) {
+    return entries_.at(std::addressof(path_pipeline(plan, instrumented))).recipe.pixel.filename().string();
 }
 
 FramePipelines::Signature FramePipelines::create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes) {
