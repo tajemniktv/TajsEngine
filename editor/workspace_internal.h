@@ -101,7 +101,7 @@ struct Workspace::State {
         std::function<void(unsigned)>                     respond;
         std::function<void(DirectX::XMFLOAT3)>            apply_color;
         std::function<void(std::wstring)>                 apply_text;
-        std::optional<ImportRequest>                      import;
+        std::optional<ImportRequest>                      import_request;
         std::function<void(ImportRequest const&)>         validate_import;
         std::function<void(std::optional<ImportRequest>)> respond_import;
         bool                                              import_managed = false, import_allow_missing_textures = false;

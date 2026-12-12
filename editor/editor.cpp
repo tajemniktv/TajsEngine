@@ -30,6 +30,7 @@
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/document_validation.h"
 #include "engine/scene/material_variants.h"
 #include "engine/scene/procedural_authoring.h"
 #include "engine/project/project_authoring_session.h"
@@ -3101,7 +3102,8 @@ private:
                 throw std::logic_error("Graph mutations must use the graph authoring command path.");
             }
             if (grid_is_asset) {
-                scene::replace_composition_graph(database, grid_owner, std::move(*grid_draft));
+                scene::validate_authored_level(*grid_draft, database);
+                database.replace(grid_owner, assets::CompositionAsset{.graph = std::move(*grid_draft)});
             } else {
                 auto const changed =
                     project_.session().commit({.level = grid_owner,

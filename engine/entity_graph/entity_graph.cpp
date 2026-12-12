@@ -637,8 +637,8 @@ void append_terrain_references(TerrainComponent const& terrain, std::vector<asse
     if (terrain.surface.mesh) {
         references.push_back(terrain.surface.mesh);
     }
-    for (auto const& override : terrain.surface.materials) {
-        references.push_back(override.material);
+    for (auto const& binding : terrain.surface.materials) {
+        references.push_back(binding.material);
     }
     if (terrain.local) {
         auto const used = assets::terrain_data_references(*terrain.local);

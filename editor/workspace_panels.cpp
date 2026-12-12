@@ -1921,11 +1921,11 @@ void Workspace::show_import(ImportRequest request, std::function<void(ImportRequ
     form.title = request.relink ? L"Relink source" : request.existing ? L"Reimport assets" : L"Import assets";
     form.accept_button = request.relink ? L"Relink" : request.existing ? L"Reimport" : L"Import";
     form.alternate_button.clear();
-    form.import.emplace(std::move(request));
+    form.import_request.emplace(std::move(request));
     form.validate_import = std::move(validate);
     form.respond_import = std::move(respond);
     s.refresh_import_defaults();
-    s.pending_focus = form.import->source.empty() ? "import.source" : "modal.save";
+    s.pending_focus = form.import_request->source.empty() ? "import.source" : "modal.save";
     s.request();
 }
 
@@ -1949,9 +1949,9 @@ void Workspace::State::finish_modal(unsigned const choice) {
     }
     commit_edit(choice != 0U);
     if (choice == 0U) {
-        if (modal->import) {
+        if (modal->import_request) {
             try {
-                modal->validate_import(*modal->import);
+                modal->validate_import(*modal->import_request);
                 modal->error.clear();
             } catch (std::exception const& error) {
                 modal->error = wide(error.what());
@@ -1969,7 +1969,7 @@ void Workspace::State::finish_modal(unsigned const choice) {
     pending_focus = std::exchange(modal_invoker, {});
     request();
     if (finished->respond_import) {
-        finished->respond_import(choice == 0U ? std::move(finished->import) : std::nullopt);
+        finished->respond_import(choice == 0U ? std::move(finished->import_request) : std::nullopt);
     } else if (finished->respond) {
         finished->respond(choice);
     } else if (choice == 0U && finished->apply_color) {
@@ -2389,7 +2389,7 @@ void Workspace::State::refresh_import_defaults() {
     auto& form = *modal;
     form.import_managed = false;
     form.import_allow_missing_textures = false;
-    auto const& request = *form.import;
+    auto const& request = *form.import_request;
     if (request.source.empty() && !request.existing) {
         return;
     }
@@ -2405,7 +2405,7 @@ void Workspace::State::refresh_import_defaults() {
 }
 
 void Workspace::State::build_import_options(Item& dialog, float const w) {
-    auto const& form = *modal->import;
+    auto const& form = *modal->import_request;
     bool const  editing_source = !form.existing || form.relink;
     bool const  editing_destination = project_open && !form.existing;
     auto const  source_kind = assets::native_import_source_kind(form.source);
@@ -2422,16 +2422,16 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
         format = form.source.empty() ? L"Choose a source file" : L"Unsupported source format";
     }
     auto const source_changed = [this](std::filesystem::path path) {
-        modal->import->source = std::move(path);
-        if (!modal->import->existing) {
-            modal->import->kind.reset();
+        modal->import_request->source = std::move(path);
+        if (!modal->import_request->existing) {
+            modal->import_request->kind.reset();
         }
         modal->error.clear();
         refresh_import_defaults();
         request();
     };
     auto const destination_changed = [this](std::filesystem::path path) {
-        modal->import->destination = std::move(path);
+        modal->import_request->destination = std::move(path);
         modal->error.clear();
         request();
     };
@@ -2467,7 +2467,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
         edit_field(dialog, "import.destination", {field_x, 112.F, field_width - 81.F, 27.F}, L"Content folder", form.destination.wstring(),
                    destination_changed);
         button(dialog, "import.destination.browse", {w - 92.F, 112.F, 75.F, 27.F}, L"Browse…", [this, browse, destination_changed] {
-            browse([this] { return window.select_folder(modal->import->destination); }, destination_changed);
+            browse([this] { return window.select_folder(modal->import_request->destination); }, destination_changed);
         });
     } else {
         label(dialog, "import.destination", {field_x, 112.F, field_width, 27.F},
@@ -2481,14 +2481,14 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
     button(
         dialog, "import.mode.reference", {field_x, 144.F, half, 27.F}, L"Reference original",
         [this] {
-            modal->import->mode = Standalone;
+            modal->import_request->mode = Standalone;
             request();
         },
         true, !managed, Role::Toggle, !managed ? L"On" : L"Off");
     button(
         dialog, "import.mode.managed", {field_x + half + 6.F, 144.F, half, 27.F}, L"Store project copy",
         [this] {
-            modal->import->mode = Managed;
+            modal->import_request->mode = Managed;
             request();
         },
         project_open, managed, Role::Toggle, managed ? L"On" : L"Off");
@@ -2498,7 +2498,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
         button(
             dialog, "import.allow_missing_textures", {17.F, 185.F, w - 34.F, 27.F}, L"Allow missing textures",
             [this, allow_missing] {
-                modal->import->allow_missing_textures = !allow_missing;
+                modal->import_request->allow_missing_textures = !allow_missing;
                 request();
             },
             true, allow_missing, Role::Toggle, allow_missing ? L"On" : L"Off");
@@ -2506,7 +2506,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
             button(
                 dialog, "import.place", {17.F, 217.F, w - 34.F, 27.F}, L"Place linked instance in Level",
                 [this] {
-                    modal->import->place = !modal->import->place;
+                    modal->import_request->place = !modal->import_request->place;
                     request();
                 },
                 true, form.place, Role::Toggle, form.place ? L"On" : L"Off");
@@ -2516,7 +2516,7 @@ void Workspace::State::build_import_options(Item& dialog, float const w) {
         button(
             dialog, "import.as_environment", {17.F, 185.F, w - 34.F, 27.F}, L"Import as environment map",
             [this, environment] {
-                modal->import->kind = environment ? assets::AssetKind::Texture2D : assets::AssetKind::EnvironmentTexture;
+                modal->import_request->kind = environment ? assets::AssetKind::Texture2D : assets::AssetKind::EnvironmentTexture;
                 request();
             },
             true, environment, Role::Toggle, environment ? L"On" : L"Off");
@@ -2533,13 +2533,13 @@ void Workspace::State::build_modal(Item& root) {
     auto const w = std::min(490.F, width - 24.0F);
     auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
-    auto const h = modal->import ? 326.F : pick ? 208.F : prompt_height;
+    auto const h = modal->import_request ? 326.F : pick ? 208.F : prompt_height;
     auto&      dialog =
         ui::add_modal_dialog(root, "modal", {.width = width, .height = height},
                              {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title, editor_theme);
     label(dialog, "modal.title", {.x = 16.0F, .y = 10.0F, .width = w - 32.0F, .height = 28.0F}, modal->title, accent, true);
     float y = 48.0F;
-    if (modal->import) {
+    if (modal->import_request) {
         build_import_options(dialog, w);
     } else if (pick) {
         float const             column = (w - 32.0F) / 3.0F;

@@ -420,10 +420,10 @@ AssetId save_terrain_asset(EntityWorld const& graph, AssetDatabase& database, En
         throw std::invalid_argument("Select a terrain to save.");
     }
     auto asset = *data;
-    for (auto const& override : geometry_component(graph, entity)->materials) {
-        auto const slot = std::ranges::find(asset.slots, override.slot, &MaterialSlot::identifier);
+    for (auto const& binding : geometry_component(graph, entity)->materials) {
+        auto const slot = std::ranges::find(asset.slots, binding.slot, &MaterialSlot::identifier);
         if (slot != asset.slots.end()) {
-            slot->material = override.material;
+            slot->material = binding.material;
         }
     }
     auto source = *asset.terrain;
