@@ -93,14 +93,13 @@ bool same_shadow_caster(SceneInstance const& left, SceneInstance const& right) {
            ((!a.alpha_blend && a.alpha_cutoff == 0.0F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
 }
 
-void camera_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
-                     std::vector<CullingCommand>& commands) {
+void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
+                         std::vector<CullingCommand>& commands) {
     // Reserve room for one full-mesh draw per remaining batch. If a heavily
-    // instanced mesh would overflow either budget, cull whole instances.
-    constexpr std::size_t command_limit = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    // instanced mesh would overflow the visibility budget, cull whole instances.
     constexpr std::size_t row_limit = std::numeric_limits<UINT>::max() / sizeof(InstanceData);
-    std::size_t           extra_commands = command_limit - std::min(batches.size(), command_limit);
-    std::size_t           extra_rows = std::min(row_limit - sections.size(), 64U * 1024U * 1024U / sizeof(InstanceData));
+    constexpr std::size_t extra_bytes = sizeof(CullingBounds) + sizeof(CullingCommand) + sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+    std::size_t           extra_rows = std::min(row_limit - sections.size(), 16U * 1024U * 1024U / extra_bytes);
     bounds.reserve(sections.size());
     commands.reserve(batches.size());
     for (auto& batch : batches) {
@@ -108,14 +107,13 @@ void camera_commands(std::span<SceneInstance const> sections, std::span<CullingB
         auto const  rows = sections.subspan(batch.first, batch.count);
         auto const& clustered = rows.front().mesh_clusters;
         auto const  count = clustered ? clustered->clusters.size() : 0U;
-        if (count < 2 || count - 1 > extra_commands || count - 1 > extra_rows / batch.count) {
+        if (count < 2 || count - 1 > extra_rows / batch.count) {
             commands.push_back({static_cast<unsigned>(bounds.size()), batch.count, batch.index_count, batch.first, 0U});
             for (auto const& row : rows) {
-                bounds.push_back({row.bounds.min, row.bounds.max});
+                bounds.push_back({row.bounds.min, row.bounds.max, row.casts_shadows ? 1U : 0U});
             }
             continue;
         }
-        extra_commands -= count - 1;
         extra_rows -= (count - 1) * batch.count;
         batch.command_count = static_cast<unsigned>(count);
         assets::MeshAsset local_box;
@@ -130,7 +128,7 @@ void camera_commands(std::span<SceneInstance const> sections, std::span<CullingB
             local_box.max = cluster.max;
             for (auto const& row : rows) {
                 auto const box = scene::mesh_bounds(local_box, XMLoadFloat4x4(&row.transform));
-                bounds.push_back({box.min, box.max});
+                bounds.push_back({box.min, box.max, row.casts_shadows ? 1U : 0U});
             }
         }
         if (end != batch.index_count) {
@@ -311,9 +309,8 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                          unsigned material_capacity, scene::RayGeometryMode ray_geometry_mode, scene::RayBuildSettings ray_build)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
-      material_textures_(resources, srvs, material_texture_srv, material_capacity),
-      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs, assets),
-      ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
+      material_textures_(resources, srvs, material_texture_srv, material_capacity), culling_(graphics_, assets),
+      rays_(resources_, srvs, assets), ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
       extended_bindings_(material_capacity > MaterialTextures::tier1_capacity),
       split_ray_geometry_(extended_bindings_ && ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
     auto&                                     device = graphics_.native();
@@ -400,7 +397,7 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
 void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
                        DepthPyramid const* depth) {
     if (instance_buffer_) {
-        culling_.record(list, view_projection, *instance_buffer_.Get(), options, depth);
+        culling_.record(list, view_projection, options, depth);
     }
 }
 
@@ -708,10 +705,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     bool const geometry_changed = !std::ranges::equal(instances_, sections, same_geometry);
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
-    bool const batches_changed = geometry_changed || layer_flags_changed;
     bool const casters_changed = !std::ranges::equal(instances_, sections, same_shadow_caster);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
+    bool const                  batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed;
     std::vector<CullingBounds>  culling_bounds;
     std::vector<CullingCommand> commands;
     std::vector<CullingBatch>   batches;
@@ -729,11 +726,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                 {.first = static_cast<unsigned>(first), .count = static_cast<unsigned>(end - first), .index_count = index_count});
             first = end;
         }
-        camera_commands(sections, batches, culling_bounds, commands);
+        visibility_commands(sections, batches, culling_bounds, commands);
     }
     std::vector<CullingBatch> shadow_batches;
-    if (batches_changed || caster_flags_changed) {
-        shadow_batches = caster_batches(batches_changed ? batches : batches_, sections);
+    if (batches_changed) {
+        shadow_batches = caster_batches(batches, sections);
     }
     std::vector<unsigned> view_layers;
     bool                  refractive_layers = false;
@@ -899,7 +896,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     std::optional<FrustumCulling::Publication> culling_publication;
     if (batches_changed) {
-        culling_publication = culling_.prepare(culling_bounds, commands, sections.size());
+        culling_publication = culling_.prepare(culling_bounds, batches, std::move(commands), sections.size());
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
@@ -1036,7 +1033,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (batches_changed) {
         batches_ = std::move(batches);
     }
-    if (batches_changed || caster_flags_changed) {
+    if (batches_changed) {
         shadow_batches_ = std::move(shadow_batches);
     }
     nontriangles_ = nontriangles;
@@ -1208,12 +1205,12 @@ void RenderScene::reset_surface_history() {
 }
 
 void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, bool const include_view_layers) const {
-    draw_batches(list, batches_, use_culling, !include_view_layers);
+    draw_batches(list, batches_, {.indirect = use_culling}, !include_view_layers);
 }
 
 void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, PrimitivePipelines const& pipelines,
                        bool const include_view_layers, bool const nontriangles_only, GeometryDrawCounts* recorded_draws) const {
-    draw_batches(list, batches_, use_culling, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
+    draw_batches(list, batches_, {.indirect = use_culling}, !include_view_layers, &pipelines, nontriangles_only, recorded_draws);
 }
 
 std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view) const {
@@ -1250,19 +1247,22 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
-void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list) const { draw_batches(list, shadow_batches_, false); }
+void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const {
+    if (view < culling_.shadow_count())
+        draw_batches(list, batches_, {.indirect = true, .shadow = true, .view = view});
+    else
+        draw_batches(list, shadow_batches_, {});
+}
 
-void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, bool const use_culling,
+void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, DrawVisibility visibility,
                                bool const opaque_only, PrimitivePipelines const* pipelines, bool const nontriangles_only,
                                GeometryDrawCounts* recorded_draws) const {
     if (batches.empty()) {
         return;
     }
-    D3D12_VERTEX_BUFFER_VIEW const instance_view =
-        use_culling ? culling_.vertex_view()
-                    : D3D12_VERTEX_BUFFER_VIEW{.BufferLocation = instance_buffer_->GetGPUVirtualAddress(),
-                                               .SizeInBytes = static_cast<UINT>(instances_.size() * sizeof(InstanceData)),
-                                               .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
+    D3D12_VERTEX_BUFFER_VIEW const instance_view{.BufferLocation = instance_buffer_->GetGPUVirtualAddress(),
+                                                 .SizeInBytes = static_cast<UINT>(instances_.size() * sizeof(InstanceData)),
+                                                 .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
     list.IASetVertexBuffers(1U, 1U, &instance_view);
     for (unsigned index = 0U; index < batches.size(); ++index) {
         auto const& batch = batches[index];
@@ -1280,24 +1280,25 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         if (pipelines)
             list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
         list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
-        if (use_culling) {
-            culling_.draw(list, batch.first_command, batch.command_count);
+        if (visibility.indirect) {
+            culling_.draw(list, batch, visibility.shadow, visibility.view);
         } else {
             list.DrawIndexedInstanced(batch.index_count, batch.count, 0U, 0, batch.first);
         }
         if (recorded_draws != nullptr) {
+            auto const calls = visibility.indirect ? batch.block_count : 1U;
             switch (instance.mesh->topology) {
                 case assets::MeshTopology::Triangles:
-                    ++recorded_draws->triangles;
+                    recorded_draws->triangles += calls;
                     break;
                 case assets::MeshTopology::Lines:
-                    ++recorded_draws->lines;
+                    recorded_draws->lines += calls;
                     break;
                 case assets::MeshTopology::Points:
-                    ++recorded_draws->points;
+                    recorded_draws->points += calls;
                     break;
             }
-            recorded_draws->indirect += use_culling ? batch.command_count : 0U;
+            recorded_draws->indirect += visibility.indirect ? calls : 0U;
         }
     }
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

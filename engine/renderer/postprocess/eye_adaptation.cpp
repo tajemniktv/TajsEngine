@@ -4,6 +4,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -65,7 +66,7 @@ EyeAdaptation::EyeAdaptation(Device& graphics, std::filesystem::path const& asse
     frame_layout::structured_view(graphics.native(), nullptr, 1U, stride, srvs.cpu(frame_layout::eye_adaptation_srv));
 }
 
-PipelinePreparation EyeAdaptation::poll_pipelines(FramePipelineWorker* worker, bool required, bool wait) {
+PipelinePreparation EyeAdaptation::poll_pipelines(RenderResources& resources, bool required, bool wait) {
     if (!required) {
         job_.cancel();
         return {};
@@ -73,6 +74,7 @@ PipelinePreparation EyeAdaptation::poll_pipelines(FramePipelineWorker* worker, b
     if (state_) {
         return {};
     }
+    auto* const worker = resources.pipeline_worker();
     return job_.poll(
         worker, wait, "Create eye adaptation pipelines",
         [assets = assets_, device = ComPtr<ID3D12Device>(&graphics_.native()),
@@ -102,7 +104,8 @@ PipelinePreparation EyeAdaptation::poll_pipelines(FramePipelineWorker* worker, b
                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             frame_layout::structured_view(graphics_.native(), state_.Get(), 1U, stride, srvs_.cpu(frame_layout::eye_adaptation_srv));
             pipelines_ = std::move(pipelines);
-        });
+        },
+        worker ? &resources.compute_pipelines(assets_).exposure : nullptr);
 }
 
 void EyeAdaptation::record(ID3D12GraphicsCommandList& list, ID3D12Resource& source, unsigned source_srv, FrameOptions const& options) {

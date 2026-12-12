@@ -174,6 +174,13 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("path_denoising"), false);
     EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
     EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);
+    EXPECT_EQ(captured.at("stages").at("shadow_culling").at("executed"), false);
+    auto const& shadow_draws = captured.at("gpu_shadow_culling");
+    EXPECT_EQ(shadow_draws.at("requested"), false);
+    EXPECT_EQ(shadow_draws.at("effective"), false);
+    EXPECT_EQ(shadow_draws.at("indirect_views"), 0U);
+    EXPECT_GT(shadow_draws.at("direct_views").get<unsigned>(), 0U);
+    EXPECT_EQ(shadow_draws.at("dirty_views"), shadow_draws.at("direct_views"));
     EXPECT_TRUE(captured.at("stages").at("culling").at("milliseconds").is_null());
 }
 

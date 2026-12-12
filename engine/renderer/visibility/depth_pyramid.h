@@ -16,7 +16,7 @@ namespace tajs::renderer {
 class DepthPyramid {
 public:
     DepthPyramid(graphics::Device& graphics, std::filesystem::path const& assets);
-    PipelinePreparation poll_pipelines(FramePipelineWorker* worker, bool required, bool wait);
+    PipelinePreparation poll_pipelines(RenderResources& resources, bool required, bool wait);
     void retry_pipelines() { pipelines_.retry(); }
     void prepare(ID3D12Resource& depth, unsigned width, unsigned height);
     // Input enters/leaves DEPTH_READ | PIXEL_SHADER_RESOURCE. Rebuilt from this

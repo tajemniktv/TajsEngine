@@ -6,6 +6,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
 #include <array>
@@ -69,13 +70,14 @@ DepthPyramid::DepthPyramid(Device& graphics, std::filesystem::path const& assets
           "Create depth pyramid root signature");
 }
 
-PipelinePreparation DepthPyramid::poll_pipelines(FramePipelineWorker* worker, bool required, bool wait) {
+PipelinePreparation DepthPyramid::poll_pipelines(RenderResources& resources, bool required, bool wait) {
     if (!required) {
         pipelines_.cancel();
         return {};
     }
     if (copy_ && reduce_)
         return {};
+    auto* const worker = resources.pipeline_worker();
     return pipelines_.poll(
         worker, wait, "Create depth pyramid pipelines",
         [assets = assets_, root = root_, device = ComPtr<ID3D12Device>(&graphics_.native()),
@@ -97,7 +99,8 @@ PipelinePreparation DepthPyramid::poll_pipelines(FramePipelineWorker* worker, bo
         [&](NativePipelines products) {
             copy_ = std::move(products[0]);
             reduce_ = std::move(products[1]);
-        });
+        },
+        worker ? &resources.compute_pipelines(assets_).depth_pyramid : nullptr);
 }
 
 void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned const height) {

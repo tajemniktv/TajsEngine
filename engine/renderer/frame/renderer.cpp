@@ -117,6 +117,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.paged_local_shadows);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
+        mix(o.gpu_shadow_culling);
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
         mix(o.mesh_cluster_culling);
@@ -522,6 +523,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .paged_local_shadows = settings.paged_local_shadows,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
+            .gpu_shadow_culling = settings.gpu_shadow_culling,
             .wave_culling = settings.wave_culling,
             .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
             .terrain_cell_proxies = settings.terrain_cell_proxies,
@@ -704,17 +706,17 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .ray_geometry_mode = scene_.effective_ray_geometry_mode(),
             .ray_build = build,
             .ray_build_pending = scene_.ray_build_pending(),
-            .wave_operations = graphics_.capabilities().wave_operations};
+            .wave_operations = graphics_.capabilities().wave_operations,
+            .shadow_culling_supported = scene_.shadow_culling_capacity() != 0};
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
-    auto* const worker = resources_->pipeline_worker();
-    auto const  graphics =
+    auto const graphics =
         pipelines_.prepare(plan, scene_.nontriangle_topologies(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
                            graphics::graphics_diagnostics_options().ray_counters, wait);
-    auto const depth = depth_pyramid_.poll_pipelines(worker, plan.pass(Stage::DepthPyramid).required, wait);
-    auto const exposure = eye_adaptation_.poll_pipelines(worker, plan.pass(Stage::EyeAdaptation).required, wait);
-    auto const culling = scene_.poll_culling_pipeline(worker, plan, wait);
+    auto const depth = depth_pyramid_.poll_pipelines(*resources_, plan.pass(Stage::DepthPyramid).required, wait);
+    auto const exposure = eye_adaptation_.poll_pipelines(*resources_, plan.pass(Stage::EyeAdaptation).required, wait);
+    auto const culling = scene_.poll_culling_pipeline(plan, wait);
     for (auto const preparation : {graphics, depth, culling, exposure})
         if (preparation.state == PipelinePreparation::State::Failed)
             return preparation;
@@ -962,6 +964,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     collect_diagnostics();
     slot.timestamps->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
+    auto const shadow_views = shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows);
+    plan.dirty_shadow_views = static_cast<unsigned>(shadow_views.size());
+    plan.gpu_shadow_views = options.gpu_shadow_culling ? std::min(plan.dirty_shadow_views, scene_.shadow_culling_capacity()) : 0U;
     recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = phase.completed_samples();
@@ -1009,6 +1014,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         scene_.cull(list, frame.view_projection, options);
     }
 
+    stamp_stage(Stage::ShadowCulling);
+    scene_.cull_shadows(list, shadow_views, options);
     bind_view(list, slot.constants->GetGPUVirtualAddress());
     stamp_stage(Stage::Shadow);
     if (plan.update_directional_shadow) {
@@ -1406,8 +1413,8 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     viewport(list, targets_.width_, targets_.height_);
     auto const target = rtvs_.cpu(0U);
     auto const depth = dsvs_.cpu(2U);
+    list.ClearRenderTargetView(target, occlusion_background.data(), 0U, nullptr);
     if (technique == Technique::Off) {
-        list.ClearRenderTargetView(target, occlusion_background.data(), 0U, nullptr);
         Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         return;
@@ -1415,7 +1422,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     bool const ray_traced = traces_shadows(technique);
     bool const primary = uses_primary_visibility_pass(options);
     list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary ? nullptr : &depth);
-    list.ClearRenderTargetView(target, visibility_background.data(), 0U, nullptr);
     if (!primary) {
         list.SetPipelineState(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get());
     }
@@ -1738,6 +1744,8 @@ std::vector<unsigned> Renderer::capture_culling_counts() {
     }
     return scene_.capture_culling_counts();
 }
+
+std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() { return scene_.capture_shadow_counts(); }
 
 SurfaceIdImage Renderer::capture_surface_ids() {
     if (!last_plan_.executes(Stage::Surface)) {

@@ -15,7 +15,7 @@ float PrimaryVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : 
     const float depth = primary_depth.Load(int3(pixel, 0));
     if (depth >= 1.0)
     {
-        return 0.12;
+        return 1.0;
     }
     const float4 geometry = primary_geometric_normal.Load(int3(pixel, 0));
     return directional_surface_visibility(surface_position(position.xy, depth, geometry), normalize(geometry.xyz),

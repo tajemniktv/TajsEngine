@@ -281,7 +281,15 @@ void schedule_shadows(FramePlan& plan, FrameAvailability const& availability, bo
 
     auto const writes = (plan.update_directional_shadow ? Product::DirectionalShadow : Product::None) |
                         (plan.update_local_shadows ? Product::LocalShadows : Product::None);
-    schedule(plan, Stage::Shadow, Product::RasterScene, writes, writes != Product::None);
+    auto       inputs = Product::RasterScene;
+    plan.effective.gpu_shadow_culling =
+        plan.requested.gpu_shadow_culling && availability.has_instances && availability.shadow_culling_supported;
+    if (plan.effective.gpu_shadow_culling) {
+        schedule(plan, Stage::ShadowCulling, Product::RasterScene, Product::ShadowDraws, writes != Product::None);
+        if (writes != Product::None)
+            inputs = inputs | Product::ShadowDraws;
+    }
+    schedule(plan, Stage::Shadow, inputs, writes, writes != Product::None);
     if (directional_map && availability.directional_shadow_cached) {
         plan.published = plan.published | Product::DirectionalShadow;
     }
@@ -421,6 +429,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
     plan.effective.wave_culling = false;
+    plan.effective.gpu_shadow_culling = false;
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
@@ -436,13 +445,13 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
-    plan.effective.wave_culling =
-        requested.wave_culling && availability.wave_operations && (culling || plan.effective.gpu_occlusion_culling);
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
     bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
     bool const directional_map = output == Output::ShadowMap || raster_visibility;
     bool const local_maps = needs.lighting && raster_visibility && availability.has_local_shadow_views;
     schedule_shadows(plan, availability, directional_map, local_maps);
+    plan.effective.wave_culling = requested.wave_culling && availability.wave_operations &&
+                                  (culling || plan.effective.gpu_occlusion_culling || plan.effective.gpu_shadow_culling);
     auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
     auto const geometry = frustum_geometry | (plan.effective.gpu_occlusion_culling ? Product::OcclusionVisibleInstances : Product::None);
     if (culling) {

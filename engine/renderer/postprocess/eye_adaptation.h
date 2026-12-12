@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/frame/compute_pipeline_cache.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 
 #include <chrono>
@@ -10,17 +11,14 @@ namespace tajs::renderer {
 class EyeAdaptation {
 public:
     EyeAdaptation(graphics::Device& graphics, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs);
-    PipelinePreparation poll_pipelines(FramePipelineWorker* worker, bool required, bool wait);
+    PipelinePreparation poll_pipelines(RenderResources& resources, bool required, bool wait);
     void retry_pipelines() { job_.retry(); }
     void reset() { last_frame_ = {}; }
     // The resolved HDR texture enters and leaves as a pixel shader resource.
     void record(ID3D12GraphicsCommandList& list, ID3D12Resource& source, unsigned source_srv, FrameOptions const& options);
 
 private:
-    struct Pipelines {
-        Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
-        Microsoft::WRL::ComPtr<ID3D12PipelineState> meter, adapt;
-    };
+    using Pipelines = ExposurePipelines;
 
     graphics::Device&                      graphics_;
     std::filesystem::path                  assets_;

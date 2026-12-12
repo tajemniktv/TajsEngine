@@ -191,11 +191,15 @@ TEST(RendererPrimitiveTopologyGpu, ReusePreparedViewsAndAddTopologiesOnDemand) {
     world.sections.back().mesh = geometry(assets::MeshTopology::Triangles);
     renderer::FrameOptions options;
     options.gpu_frustum_culling = false;
+    options.gpu_shadow_culling = options.gpu_occlusion_culling = options.eye_adaptation = true;
 
     renderer::Renderer editor(device, shaders, resources);
     editor.resize(width, height);
     test::publish(editor, world, true);
     editor.draw(world.camera, options);
+    ASSERT_TRUE(editor.frame_plan().executes(renderer::Stage::DepthPyramid));
+    ASSERT_TRUE(editor.frame_plan().executes(renderer::Stage::ShadowCulling));
+    ASSERT_TRUE(editor.frame_plan().executes(renderer::Stage::EyeAdaptation));
     auto const reference = editor.capture_surface_ids().pixels;
     ASSERT_GT(std::ranges::count(reference, background_id), 0);
 

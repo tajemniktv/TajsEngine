@@ -76,6 +76,7 @@ struct RenderSettings {
     bool                   gpu_binary_bvh = RayBuildSettings{}.gpu_binary;
     bool                   gpu_frustum_culling = true;
     bool                   gpu_occlusion_culling = false;
+    bool                   gpu_shadow_culling = true;
     bool                   wave_culling = true;
     float                  static_mesh_lod_error_pixels = 0;
     bool                   terrain_cell_proxies = false;

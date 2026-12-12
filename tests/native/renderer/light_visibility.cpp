@@ -229,7 +229,9 @@ void verify_directional_cascades(graphics::Device& device, std::filesystem::path
         renderer::Renderer fresh(device, assets);
         fresh.resize(width, height);
         static_cast<void>(test::publish(fresh, current, false));
-        fresh.draw(current.camera, frame);
+        auto control = frame;
+        control.gpu_shadow_culling = false;
+        fresh.draw(current.camera, control);
         return fresh.capture_linear();
     };
 
@@ -239,6 +241,10 @@ void verify_directional_cascades(graphics::Device& device, std::filesystem::path
     // Move only the view: camera-dependent depth must refresh without scene republication.
     warm.draw(world.camera, frame);
     require(warm.frame_plan().executes(renderer::Stage::Shadow), "Moving the camera must refresh changed directional cascades.");
+    EXPECT_TRUE(warm.frame_plan().executes(renderer::Stage::ShadowCulling));
+    EXPECT_GT(warm.frame_plan().gpu_shadow_views, 0U);
+    EXPECT_LE(warm.frame_plan().gpu_shadow_views, renderer::directional_cascade_count);
+    EXPECT_EQ(warm.capture_shadow_culling_counts().size(), warm.frame_plan().dirty_shadow_views);
     auto const moved_camera = warm.capture_linear();
     require_same_radiance(moved_camera, fresh_capture(world), "Camera-moved warm versus fresh directional cascades");
     warm.draw(world.camera, frame);
@@ -742,6 +748,120 @@ TEST(RendererShadowPages, ConservativeProjection) {
     EXPECT_EQ(Maps::caster_pages(projection, {{-.5F, -.5F, -1}, {.5F, .5F, 1}}), Maps::all_pages);
 }
 
+TEST(RendererLightVisibilityHardware, OffCameraCasterCulling) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         direct(device, test::shader_assets(), resources), culled(device, test::shader_assets(), resources);
+    direct.resize(width, height);
+    culled.resize(width, height);
+
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.vertical_fov_degrees = 32.F;
+    world.environment.strength = 0;
+    world.lights.clear();
+    scene::EvaluatedLight light;
+    light.entity = 40;
+    light.position = {-6, 0, -5};
+    light.properties.intensity = 350;
+    light.properties.shadows = true;
+    light.properties.range = 0; // Infinite far plane.
+    world.lights.push_back(light);
+
+    auto receiver = test::section(1);
+    test::set_scale(receiver, {6.F, 5.F, .1F});
+    receiver.casts_shadows = false;
+    auto blocker = receiver;
+    blocker.id = 0xFFFF'0000'0000'0001ULL;
+    blocker.casts_shadows = true;
+    test::set_translation(blocker, {-3.3F, 0, -2.75F});
+    test::set_scale(blocker, {-.7F, 1.F, .35F});
+    auto ignored = blocker;
+    ignored.id = 3;
+    ignored.casts_shadows = false;
+    test::set_translation(ignored, {9, 0, 0});
+    world.sections = {receiver, blocker, ignored};
+
+    FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
+    auto const   compare = [&] {
+        test::publish(direct, world, false);
+        test::publish(culled, world, false);
+        auto control = frame;
+        control.gpu_frustum_culling = control.gpu_occlusion_culling = control.gpu_shadow_culling = false;
+        direct.draw(world.camera, control);
+        culled.draw(world.camera, frame);
+        EXPECT_FALSE(direct.frame_plan().executes(Stage::ShadowCulling));
+        EXPECT_TRUE(direct.capture_shadow_culling_counts().empty());
+        auto const image = culled.capture_linear();
+        require_same_radiance(image, direct.capture_linear(), "Off-camera blocker versus all casters");
+        EXPECT_EQ(culled.capture_surface_ids().pixels, direct.capture_surface_ids().pixels);
+        if (frame.gpu_frustum_culling) {
+            EXPECT_EQ(culled.capture_culling_counts(), std::vector<unsigned>{1U});
+        } else {
+            EXPECT_FALSE(culled.frame_plan().executes(Stage::Culling));
+            EXPECT_TRUE(culled.frame_plan().executes(Stage::ShadowCulling));
+        }
+        return image;
+    };
+
+    for (bool wave : {false, true}) {
+        SCOPED_TRACE(wave);
+        frame.wave_culling = wave;
+        world.sections[1].casts_shadows = true;
+        auto const  shadowed = compare();
+        auto const& plan = culled.frame_plan();
+        ASSERT_TRUE(plan.executes(Stage::ShadowCulling));
+        EXPECT_EQ(plan.effective.wave_culling, wave && device.capabilities().wave_operations);
+        auto const shadow_counts = culled.capture_shadow_culling_counts();
+        EXPECT_EQ(plan.gpu_shadow_views, plan.dirty_shadow_views);
+        ASSERT_EQ(shadow_counts.size(), plan.dirty_shadow_views);
+        ASSERT_GE(shadow_counts.size(), 6U);
+        unsigned kept = 0U;
+        for (auto const& counts : std::span(shadow_counts).last(6)) {
+            ASSERT_EQ(counts.size(), 1U);
+            EXPECT_LE(counts.front(), 1U);
+            kept += counts.front();
+        }
+        EXPECT_GT(kept, 0U);
+        EXPECT_LT(kept, 6U);
+
+        auto const ids = culled.capture_surface_ids().pixels;
+        culled.draw(world.camera, frame);
+        EXPECT_FALSE(culled.frame_plan().executes(Stage::ShadowCulling));
+        EXPECT_EQ(culled.frame_plan().dirty_shadow_views, 0U);
+        EXPECT_TRUE(culled.capture_shadow_culling_counts().empty());
+
+        // Only the caster bit changes. All formerly occupied faces must
+        // clear even when the new indirect count is zero.
+        world.sections[1].casts_shadows = false;
+        auto const lit = compare();
+        require_receiver_shadow(lit, shadowed, ids, "Culled off-camera point shadow");
+        auto const cleared = culled.capture_shadow_culling_counts();
+        ASSERT_EQ(cleared.size(), shadow_counts.size());
+        for (auto const& counts : cleared)
+            EXPECT_EQ(counts, std::vector<unsigned>{0U});
+    }
+
+    // One finite cone instead of six infinite faces, with no camera cull.
+    auto& spot = world.lights.front();
+    spot.kind = scene::LightKind::Spot;
+    spot.properties.inner_degrees = 22;
+    spot.properties.outer_degrees = 36;
+    spot.properties.range = 18;
+    DirectX::XMStoreFloat3(&spot.properties.direction, DirectX::XMVector3Normalize(DirectX::XMVectorSet(6, 0, 5, 0)));
+    world.sections[1].casts_shadows = true;
+    frame.gpu_frustum_culling = false;
+    frame.gpu_occlusion_culling = false;
+    auto const shadowed = compare();
+    auto const ids = culled.capture_surface_ids().pixels;
+    auto const spot_counts = culled.capture_shadow_culling_counts();
+    ASSERT_FALSE(spot_counts.empty());
+    EXPECT_EQ(spot_counts.back(), std::vector<unsigned>{1U});
+    world.sections[1].casts_shadows = false;
+    require_receiver_shadow(compare(), shadowed, ids, "Culled off-camera spot shadow");
+}
+
 TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -798,11 +918,15 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     EXPECT_EQ(full.local_shadow_pages().mask_bytes, 0U);
     EXPECT_GE(paged.local_shadow_pages().mask_bytes, slices * sizeof(std::uint64_t));
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
+    EXPECT_EQ(paged.frame_plan().gpu_shadow_views, paged.frame_plan().dirty_shadow_views);
+    EXPECT_EQ(paged.capture_shadow_culling_counts().size(), paged.frame_plan().gpu_shadow_views);
     compare();
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, 0U);
     EXPECT_EQ(paged.local_shadow_pages().draw_regions, 0U);
     EXPECT_FALSE(full.frame_plan().update_local_shadows);
     EXPECT_FALSE(paged.frame_plan().update_local_shadows);
+    EXPECT_FALSE(paged.frame_plan().executes(Stage::ShadowCulling));
+    EXPECT_TRUE(paged.capture_shadow_culling_counts().empty());
 
     auto const local_ms = [&](Renderer const& view) {
         auto const completed = view.latest_completed_frame();
@@ -813,7 +937,10 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
                 "Expected filtered lighting using the requested local maps.");
         require(plan.pass(Stage::Shadow).writes == FrameProduct::LocalShadows && completed->timings.measured(Stage::Shadow),
                 "Expected a measured, local-only shadow pass.");
-        return completed->timings.stage(Stage::Shadow);
+        require(plan.executes(Stage::ShadowCulling) && completed->timings.measured(Stage::ShadowCulling) && plan.gpu_shadow_views > 0 &&
+                    plan.gpu_shadow_views == plan.dirty_shadow_views,
+                "Local-only updates must compact all and only the dirty views.");
+        return completed->timings.stage(Stage::Shadow) + completed->timings.stage(Stage::ShadowCulling);
     };
     // Warm up the split pass sequence, then repeat the same sweep with
     // reversed submission order for each position on its second visit.
@@ -841,8 +968,8 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
         std::ranges::sort(samples);
         return (samples[(samples.size() - 1) / 2] + samples[samples.size() / 2]) * .5;
     };
-    std::cout << "Moving caster, " << full_ms.size() << " pairs, median local shadow GPU ms (full/paged) " << median(full_ms) << "/"
-              << median(paged_ms) << ", total refreshed pages " << resident * full_ms.size() << "/" << updates << ", draw regions "
+    std::cout << "Moving caster, " << full_ms.size() << " pairs, median culling and local shadow GPU ms (full/paged) " << median(full_ms)
+              << "/" << median(paged_ms) << ", total refreshed pages " << resident * full_ms.size() << "/" << updates << ", draw regions "
               << full_regions << "/" << paged_regions << ", logical D32 bytes per atlas "
               << resident * LocalShadowMaps::page_extent * LocalShadowMaps::page_extent * sizeof(float) << ", CPU mask capacity bytes "
               << full.local_shadow_pages().mask_bytes << "/" << paged.local_shadow_pages().mask_bytes << ".\n";

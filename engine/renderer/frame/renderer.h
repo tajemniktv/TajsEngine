@@ -96,6 +96,8 @@ public:
     SurfaceIdImage capture_surface_ids();
     // Optional aggregate diagnostic readback of the latest indirect camera draws.
     std::vector<unsigned> capture_culling_counts();
+    // In dirty view order: primary, invalidated cascades, then local atlas slices.
+    std::vector<std::vector<unsigned>> capture_shadow_culling_counts();
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }

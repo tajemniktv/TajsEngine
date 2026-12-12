@@ -10,7 +10,7 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     const float depth = pass_input.Load(pixel).r;
     if (depth >= 1.0)
     {
-        return 0.12;
+        return 1.0;
     }
     if (!directional_shadows_enabled())
     {

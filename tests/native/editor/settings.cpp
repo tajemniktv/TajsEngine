@@ -161,6 +161,14 @@ void check_render() {
     scene::edit_render_setting(settings, "hybrid_shadow_distance_m", "725 cm");
     scene::edit_render_setting(settings, "paged_local_shadows", "true");
     scene::edit_render_setting(settings, "ray_geometry_mode", "split_deformations");
+    expect(settings.gpu_shadow_culling && scene::render_setting_inactive_reason(settings, "gpu_shadow_culling").empty(),
+           "Map culling starts enabled with hybrid lighting.");
+    scene::edit_render_setting(settings, "primary_visibility", "software_ray");
+    expect(scene::render_setting_inactive_reason(settings, "wave_culling").empty(),
+           "Lights can use GPU compaction independently of the camera.");
+    scene::edit_render_setting(settings, "gpu_shadow_culling", "false");
+    expect(!scene::render_setting_inactive_reason(settings, "wave_culling").empty(),
+           "A software camera and direct shadow draws have no culling waves.");
     scene::edit_render_setting(settings, "wave_culling", "false");
     scene::edit_render_setting(settings, "mesh_light_sampling", "true");
     scene::edit_render_setting(settings, "spectral_absorption", "true");
@@ -182,7 +190,8 @@ void check_render() {
     auto const frame = renderer::frame_options(reopened);
     expect(frame.terrain_cell_proxies, "Distant terrain proxy settings must reach the viewport.");
     expect(frame.ray_geometry_mode == scene::RayGeometryMode::SplitDeformations, "Ray geometry mode must survive project serialization.");
-    expect(!frame.wave_culling, "Forcing scalar culling must survive project serialization.");
+    expect(!frame.wave_culling && !frame.gpu_shadow_culling, "Scalar camera culling and direct shadow draws must survive serialization.");
+    expect(!scene::render_setting_inactive_reason(settings, "gpu_shadow_culling").empty(), "Path transport does not consume shadow maps.");
     expect(frame.mesh_light_sampling && frame.spectral_absorption &&
                frame.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse,
            "Opt-in path estimators must survive project serialization.");

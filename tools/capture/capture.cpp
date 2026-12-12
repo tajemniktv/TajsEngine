@@ -76,7 +76,11 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
     auto base = frame_options(settings);
     base.ambient_occlusion &= options.ambient_occlusion;
     base.screen_reflections |= options.screen_reflections;
-    base.gpu_frustum_culling &= options.gpu_frustum_culling;
+    if (!options.gpu_frustum_culling) {
+        base.gpu_frustum_culling = false;
+        base.gpu_occlusion_culling = false;
+        base.gpu_shadow_culling = false;
+    }
     if (options.path_samples != 0) {
         base.output = Output::PathReference;
         base.reference_samples = options.path_samples;

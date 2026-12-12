@@ -6,9 +6,10 @@ struct Bounds
 {
     float3 minimum;
     float3 maximum;
+    uint casts_shadows;
 };
 
-struct Batch
+struct Command
 {
     uint first;
     uint count;
@@ -17,29 +18,50 @@ struct Batch
     uint first_index;
 };
 
+struct Block
+{
+    uint first_command;
+    uint command_count;
+    uint first_row;
+    uint row_count;
+    uint first_argument;
+};
+
+struct Volume
+{
+    float4 planes[6];
+};
+
 cbuffer Cull : register(b0)
 {
     float4 planes[6];
-    uint instance_stride;
+    uint regular_blocks;
     uint frustum_enabled;
     uint occlusion_enabled;
     uint pyramid_mips;
     row_major float4x4 view_projection;
     uint2 viewport_size;
     uint2 pyramid_size;
+    uint block_count;
+    uint view_bytes;
+    uint shadow_views;
 };
 
-ByteAddressBuffer instances : register(t0);
+StructuredBuffer<Block> blocks : register(t0);
 StructuredBuffer<Bounds> bounds : register(t1);
-StructuredBuffer<Batch> batches : register(t2);
+StructuredBuffer<Command> commands : register(t2);
 Texture2D<float> depth_pyramid : register(t3);
-RWByteAddressBuffer visible_instances : register(u0);
-RWByteAddressBuffer draw_arguments : register(u1);
+StructuredBuffer<Volume> light_volumes : register(t4);
+RWByteAddressBuffer draw_arguments : register(u0);
 
 groupshared uint visibility_bits[2];
 
-bool camera_visible(Bounds box)
+bool inside_volume(Bounds box, uint view)
 {
+    if (shadow_views != 0u && box.casts_shadows == 0u)
+    {
+        return false;
+    }
     if (frustum_enabled == 0u)
     {
         return true;
@@ -48,6 +70,10 @@ bool camera_visible(Bounds box)
     for (uint i = 0; i < 6; ++i)
     {
         float4 plane = planes[i];
+        if (shadow_views != 0u)
+        {
+            plane = light_volumes[view].planes[i];
+        }
         float4 support = float4(plane.x < 0 ? box.minimum.x : box.maximum.x,
                 plane.y < 0 ? box.minimum.y : box.maximum.y,
                 plane.z < 0 ? box.minimum.z : box.maximum.z, 1.0);
@@ -110,79 +136,162 @@ bool depth_visible(Bounds box)
     return !isfinite(farthest) || closest <= farthest + 2e-5;
 }
 
-void copy_instance(uint source, uint destination)
+// Use group indices for the masks. Wave size and wave lane mapping must
+// never change draw order or select a different winner at equal depth.
+uint2 group_mask(bool present, uint lane)
 {
-    uint source_bytes = source * instance_stride;
-    uint destination_bytes = destination * instance_stride;
-    uint offset = 0;
-    for (; offset + 16 <= instance_stride; offset += 16)
+    if (lane < 2u)
     {
-        visible_instances.Store4(destination_bytes + offset, instances.Load4(
-                        source_bytes + offset));
+        visibility_bits[lane] = 0u;
     }
-    for (; offset < instance_stride; offset += 4)
+    GroupMemoryBarrierWithGroupSync();
+    uint word = lane / 32u;
+#if TAJS_WAVE_CULLING
+    // Arithmetic masking keeps both reductions converged even on sparse
+    // waves. Short-circuit predicates can split a wave op across branches.
+    const uint mask = uint(present) << (lane % 32u);
+    const uint lower = WaveActiveBitOr(mask * (1u - word));
+    const uint upper = WaveActiveBitOr(mask * word);
+    if (WaveIsFirstLane())
     {
-        visible_instances.Store(destination_bytes + offset, instances.Load(source_bytes + offset));
+        InterlockedOr(visibility_bits[0], lower);
+        InterlockedOr(visibility_bits[1], upper);
     }
+#else
+    if (present)
+    {
+        InterlockedOr(visibility_bits[word], 1u << (lane % 32u));
+    }
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    const uint2 result = uint2(visibility_bits[0], visibility_bits[1]);
+    GroupMemoryBarrierWithGroupSync();
+    return result;
+}
+
+uint prefix(uint2 bits, uint lane)
+{
+    const uint lower = (1u << (lane % 32u)) - 1u;
+    return lane < 32u ? countbits(bits.x & lower) : countbits(bits.x) + countbits(bits.y & lower);
+}
+
+uint run_length(uint2 bits, uint lane)
+{
+    const uint word = lane < 32u ? bits.x : bits.y;
+    const uint stops = ~word & (0xffffffffu << (lane % 32u));
+    if (stops != 0u)
+    {
+        return uint(firstbitlow(stops)) - lane % 32u;
+    }
+    if (lane < 32u && bits.y != 0xffffffffu)
+    {
+        return 32u - lane + uint(firstbitlow(~bits.y));
+    }
+    return 64u - lane;
+}
+
+void emit_draw(uint base, uint offset, uint indices, uint instances, uint first_index, uint source)
+{
+    uint address = base + block_count * 4u + offset * 20u;
+    draw_arguments.Store4(address, uint4(indices, instances, first_index, 0u));
+    draw_arguments.Store(address + 16u, source);
+}
+
+bool visible(Bounds box, uint view)
+{
+    return inside_volume(box, view) && depth_visible(box);
 }
 
 [numthreads(64, 1, 1)]
 void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    Batch batch = batches[group.x];
-    uint visible_count = 0;
-    uint word = lane / 32;
-    uint bit = 1u <<(lane % 32);
-    // Each group owns one batch. Prefix counts preserve input order across waves and chunks.
-    for (uint chunk = 0; chunk < batch.count; chunk += 64)
+    const uint work = group.x + group.z * 65535u;
+    const uint base = group.y * view_bytes;
+    if (work >= regular_blocks)
     {
-        if (lane < 2)
+        // Singleton batches share a group and reference the source VB directly.
+        const uint index = regular_blocks + (work - regular_blocks) * 64u + lane;
+        if (index < block_count)
         {
-            visibility_bits[lane] = 0;
+            const Block block = blocks[index];
+            const Command command = commands[block.first_command];
+            const bool pass = visible(bounds[command.first], group.y);
+            if (pass)
+            {
+                emit_draw(base, block.first_argument, command.index_count, 1u, command.first_index, command.source_first);
+            }
+            draw_arguments.Store(base + index * 4u, pass ? 1u : 0u);
         }
-        GroupMemoryBarrierWithGroupSync();
-
-        uint offset = chunk + lane;
-        uint source = batch.first + offset;
-        bool visible = false;
-        if (offset < batch.count)
-        {
-            visible = camera_visible(bounds[source]) && depth_visible(bounds[source]);
-        }
-#if TAJS_WAVE_CULLING
-        // Reduce group-index masks, not wave-lane ballots: stable compaction
-        // must not assume a particular lane count or lane-to-thread ordering.
-        const uint lower_mask = WaveActiveBitOr(visible && word == 0u ? bit : 0u);
-        const uint upper_mask = WaveActiveBitOr(visible && word == 1u ? bit : 0u);
-        if (WaveIsFirstLane())
-        {
-            InterlockedOr(visibility_bits[0], lower_mask);
-            InterlockedOr(visibility_bits[1], upper_mask);
-        }
-#else
-        if (visible)
-        {
-            InterlockedOr(visibility_bits[word], bit);
-        }
-#endif
-        GroupMemoryBarrierWithGroupSync();
-
-        uint lower = visibility_bits[0];
-        uint upper = visibility_bits[1];
-        GroupMemoryBarrierWithGroupSync();
-        if (visible)
-        {
-            uint prefix = word == 0 ? countbits(lower &(bit - 1)) : countbits(lower) + countbits(
-                    upper &(bit - 1));
-            copy_instance(batch.source_first + offset, batch.first + visible_count + prefix);
-        }
-        visible_count += countbits(lower) + countbits(upper);
+        return;
     }
-    if (lane == 0)
+
+    const Block block = blocks[work];
+    uint draws = 0u;
+    uint dense_instances = 0u;
+    for (uint chunk = 0u; chunk < block.row_count; chunk += 64u)
     {
-        // Each command has its own range in the mesh and in the compacted stream.
-        uint address = group.x * 20u;
-        draw_arguments.Store4(address, uint4(batch.index_count, visible_count, batch.first_index, 0));
-        draw_arguments.Store(address + 16u, batch.first);
+        const uint row = block.first_row + chunk + lane;
+        const uint cluster = row % block.command_count;
+        const uint instance = row / block.command_count;
+        const Command first = commands[block.first_command + cluster];
+        bool pass = false;
+        if (chunk + lane < block.row_count)
+        {
+            pass = visible(bounds[first.first + instance], group.y);
+        }
+        const uint2 bits = group_mask(pass, lane);
+        const uint active = min(block.row_count - chunk, 64u);
+        if (block.command_count == 1u && countbits(bits.x) + countbits(bits.y) == active)
+        {
+            // Consecutive fully visible instance chunks cost just one draw.
+            dense_instances += active;
+            if (chunk + active == block.row_count)
+            {
+                if (lane == 0u)
+                {
+                    emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first.first_index,
+                            first.source_first + block.first_row + chunk + active - dense_instances);
+                }
+                ++draws;
+            }
+            continue;
+        }
+        if (dense_instances != 0u)
+        {
+            if (lane == 0u)
+            {
+                emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first.first_index,
+                        first.source_first + block.first_row + chunk - dense_instances);
+            }
+            ++draws;
+            dense_instances = 0u;
+        }
+        const uint2 previous = uint2(bits.x << 1u, (bits.y << 1u) | (bits.x >> 31u));
+        uint2 starts = bits & ~previous;
+        const uint bit = 1u << (lane % 32u);
+        if (block.command_count > 1u)
+        {
+            // Never merge index ranges belonging to different instances.
+            starts = group_mask(pass && (cluster == 0u || (previous[lane / 32u] & bit) == 0u), lane);
+        }
+        if ((starts[lane / 32u] & bit) != 0u)
+        {
+            const uint run = run_length(bits, lane);
+            const uint draw = block.first_argument + draws + prefix(starts, lane);
+            uint indices = first.index_count;
+            if (block.command_count > 1u)
+            {
+                const uint last_cluster = cluster + min(run, block.command_count - cluster) - 1u;
+                const Command last = commands[block.first_command + last_cluster];
+                indices = last.first_index + last.index_count - first.first_index;
+            }
+            emit_draw(base, draw, indices, block.command_count == 1u ? run : 1u, first.first_index,
+                    first.source_first + instance);
+        }
+        draws += countbits(starts.x) + countbits(starts.y);
+    }
+    if (lane == 0u)
+    {
+        draw_arguments.Store(base + work * 4u, draws);
     }
 }

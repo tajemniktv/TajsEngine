@@ -268,6 +268,17 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     options.visibility_buffer = true;
     options.gpu_frustum_culling = true;
     options.gpu_occlusion_culling = true;
+    // Forward shading consumes the second cull's actual survivors. The
+    // visibility buffer can still resolve IDs from the earlier depth pass.
+    auto forward = options;
+    forward.visibility_buffer = false;
+    direct.draw(world.camera, reference);
+    tested.draw(world.camera, forward);
+    compare_ids(direct, tested);
+    auto const visible_counts = tested.capture_culling_counts();
+    EXPECT_EQ(std::accumulate(visible_counts.begin(), visible_counts.end(), 0U), 2U);
+    auto const cutout_ids = direct.capture_surface_ids().pixels;
+    EXPECT_NE(std::ranges::find(cutout_ids, hidden_id), cutout_ids.end());
     for (auto output : {renderer::Output::SurfaceId, renderer::Output::Normals, renderer::Output::Depth}) {
         reference.output = output;
         options.output = output;
@@ -472,6 +483,60 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
             "Removing all geometry must clear visibility products without retaining stale identities.");
 }
 } // namespace
+
+TEST(RendererVisibilityPipelineGpu, OriginalRowsAcrossIndirectBlocks) {
+    graphics::Device   device(test::validation());
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer control(device, test::shader_assets(), resources);
+    renderer::Renderer indirect(device, test::shader_assets(), resources);
+    control.resize(width, height);
+    indirect.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+
+    auto sheet = test::section(0x10'1234'5678ULL);
+    sheet.mesh = sloped_sheet();
+    test::set_scale(sheet, {.1F, .1F, .1F});
+    test::set_translation(sheet, {-3, 0, 0});
+    world.sections.push_back(sheet);
+    std::vector<unsigned> expected{1U, 0U};
+
+    // Dense runs, gaps crossing lanes 31/32 and 63/64, and a partial
+    // second block. All IDs have identical low words.
+    auto box = test::section(1);
+    for (unsigned row = 0; row < 4193U; ++row) {
+        bool const keep = row < 128 || (row % 64U != 31U && row % 64U != 32U && row % 7U != 0U);
+        box.id = (std::uint64_t{row + 100} << 32U) | 0x1234'5678ULL;
+        test::set_scale(box, {row % 2 ? -.075F : .075F, .055F, .09F});
+        test::set_translation(
+            box, {keep ? (static_cast<float>(row % 65U) - 32.F) * .09F : 200.F, (static_cast<float>(row / 65U) - 32.F) * .075F, 0.F});
+        world.sections.push_back(box);
+        expected[1] += keep ? 1U : 0U;
+    }
+    // More than one group of singleton meshes, sharing the same two
+    // source meshes but requiring distinct nonzero instance offsets.
+    for (unsigned i = 0; i < 67U; ++i) {
+        auto row = i % 2U ? box : sheet;
+        row.id = (std::uint64_t{i + 5000} << 32U) | 0x1234'5678ULL;
+        bool const keep = i % 3U == 0;
+        test::set_translation(row, {keep ? 3.4F : -100.F, (static_cast<float>(i) - 33.F) * .075F, 0.F});
+        world.sections.push_back(row);
+        expected.push_back(keep ? 1U : 0U);
+    }
+    test::publish(control, world, false);
+    test::publish(indirect, world, false);
+    renderer::FrameOptions frame{.output = renderer::Output::SurfaceId, .ambient_occlusion = false, .gpu_frustum_culling = false};
+    control.draw(world.camera, frame);
+    auto const ids = control.capture_surface_ids().pixels;
+    EXPECT_GT(std::ranges::count_if(ids, [](auto id) { return (id >> 32U) > 100U; }), 500);
+    frame.gpu_frustum_culling = true;
+    for (bool wave : {false, true}) {
+        frame.wave_culling = wave;
+        indirect.draw(world.camera, frame);
+        EXPECT_EQ(indirect.capture_culling_counts(), expected);
+        compare_ids(control, indirect);
+    }
+}
 
 TEST(RendererVisibilityPipelineGpu, Contracts) {
     auto validation = tajs::test::validation();

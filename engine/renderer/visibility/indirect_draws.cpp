@@ -1,0 +1,140 @@
+#include "engine/renderer/visibility/indirect_draws.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace tajs::renderer {
+namespace {
+using DirectX::XMFLOAT4;
+using Argument = D3D12_DRAW_INDEXED_ARGUMENTS;
+static_assert(sizeof(Argument) == 20U);
+static_assert(sizeof(CullingBounds) == 28U && offsetof(CullingBounds, casts_shadows) == 24U);
+static_assert(sizeof(CullingBlock) == 20U && offsetof(CullingBlock, first_argument) == 16U);
+static_assert(sizeof(CullingCommand) == 20U && offsetof(CullingCommand, first_index) == 16U);
+static_assert(sizeof(CullingVolume) == 96U);
+
+template <typename T> T read(std::span<std::byte const> data, std::size_t offset) {
+    T value;
+    std::memcpy(&value, data.data() + offset, sizeof(T));
+    return value;
+}
+} // namespace
+
+CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& m, float left, float right, float bottom, float top) {
+    // Row-vector projection and D3D depth [0,w]. Keep planes unnormalized:
+    // an infinite-range light can have a degenerate far-plane normal.
+    return {.planes = {XMFLOAT4{m._11 - left * m._14, m._21 - left * m._24, m._31 - left * m._34, m._41 - left * m._44},
+                       XMFLOAT4{right * m._14 - m._11, right * m._24 - m._21, right * m._34 - m._31, right * m._44 - m._41},
+                       XMFLOAT4{m._12 - bottom * m._14, m._22 - bottom * m._24, m._32 - bottom * m._34, m._42 - bottom * m._44},
+                       XMFLOAT4{top * m._14 - m._12, top * m._24 - m._22, top * m._34 - m._32, top * m._44 - m._42},
+                       XMFLOAT4{m._13, m._23, m._33, m._43}, XMFLOAT4{m._14 - m._13, m._24 - m._23, m._34 - m._33, m._44 - m._43}}};
+}
+
+IndirectDrawLayout IndirectDrawLayout::prepare(std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
+                                               std::size_t bounds_count, std::size_t source_count) {
+    if (bounds_count > std::numeric_limits<unsigned>::max() / sizeof(Argument)) {
+        throw std::invalid_argument("Indirect draws exceed the GPU buffer address range.");
+    }
+
+    IndirectDrawLayout result;
+    result.commands = std::move(commands);
+    result.blocks.reserve(batches.size());
+    std::size_t source = 0, row = 0, command = 0;
+    for (auto& batch : batches) {
+        if (batch.first != source || !batch.count || batch.count > source_count - source || batch.first_command != command ||
+            !batch.command_count || batch.command_count > result.commands.size() - command) {
+            throw std::invalid_argument("Visibility batches must cover contiguous nonempty source and command ranges.");
+        }
+        unsigned first_index = 0;
+        for (auto const& range : std::span(result.commands).subspan(command, batch.command_count)) {
+            if (range.first != row || range.source_first != source || range.count != batch.count || range.count > bounds_count - row ||
+                !range.index_count || range.first_index != first_index || range.index_count > batch.index_count - first_index) {
+                throw std::invalid_argument("Invalid mesh range in a visibility batch.");
+            }
+            first_index += range.index_count;
+            row += range.count;
+        }
+        if (first_index != batch.index_count) {
+            throw std::invalid_argument("Visibility commands must cover the entire mesh index buffer.");
+        }
+        // A whole batch of one needs only one lane. Pack those batches at
+        // the end so a wave can cull multiple unrelated meshes at once.
+        auto const rows = batch.count * batch.command_count;
+        if (rows > 1) {
+            batch.first_block = static_cast<unsigned>(result.blocks.size());
+            auto const base = static_cast<unsigned>(row) - rows;
+            for (unsigned first = 0; first < rows; first += block_rows) {
+                result.blocks.push_back(
+                    {batch.first_command, batch.command_count, first, std::min(block_rows, rows - first), base + first});
+            }
+            batch.block_count = static_cast<unsigned>(result.blocks.size()) - batch.first_block;
+        }
+        source += batch.count;
+        command += batch.command_count;
+    }
+    if (row != bounds_count || source != source_count || command != result.commands.size()) {
+        throw std::invalid_argument("Visibility publication has unused bounds, commands or instances.");
+    }
+    result.regular_blocks = static_cast<unsigned>(result.blocks.size());
+    for (auto& batch : batches) {
+        if (batch.count == 1 && batch.command_count == 1) {
+            batch.first_block = static_cast<unsigned>(result.blocks.size());
+            batch.block_count = 1;
+            result.blocks.push_back({batch.first_command, 1, 0, 1, result.commands[batch.first_command].first});
+        }
+    }
+    auto const bytes = result.blocks.size() * sizeof(unsigned) + row * sizeof(Argument);
+    if (bytes > std::numeric_limits<unsigned>::max()) {
+        throw std::invalid_argument("Indirect count and draw buffers exceed 32-bit addressing.");
+    }
+    result.view_bytes = static_cast<unsigned>(bytes);
+    return result;
+}
+
+unsigned IndirectDrawLayout::argument_offset(unsigned block) const {
+    return static_cast<unsigned>(blocks.size() * sizeof(unsigned) + blocks[block].first_argument * sizeof(Argument));
+}
+
+std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data) const {
+    if (data.size() != view_bytes)
+        throw std::invalid_argument("Unexpected indirect draw readback size.");
+    std::vector<unsigned> result(commands.size());
+    for (unsigned index = 0; index < blocks.size(); ++index) {
+        auto const& block = blocks[index];
+        auto const  draws = read<unsigned>(data, count_offset(index));
+        if (draws > block.row_count)
+            throw std::runtime_error("Indirect command count exceeds its reserved block.");
+        auto const ranges = std::span(commands).subspan(block.first_command, block.command_count);
+        auto       next = block.first_row;
+        for (unsigned i = 0; i < draws; ++i) {
+            auto const draw = read<Argument>(data, argument_offset(index) + i * sizeof(Argument));
+            auto const start = std::ranges::lower_bound(ranges, draw.StartIndexLocation, {}, &CullingCommand::first_index);
+            if (start == ranges.end() || draw.StartIndexLocation != start->first_index || draw.BaseVertexLocation ||
+                draw.StartInstanceLocation < start->source_first || !draw.InstanceCount || !draw.IndexCountPerInstance ||
+                (block.command_count != 1 && draw.InstanceCount != 1)) {
+                throw std::runtime_error("Indirect draw does not match a source range.");
+            }
+            auto const instance = draw.StartInstanceLocation - start->source_first;
+            if (instance >= start->count || draw.InstanceCount > start->count - instance)
+                throw std::runtime_error("Indirect instance range exceeds its source batch.");
+            auto const first = static_cast<unsigned>(start - ranges.begin());
+            auto       last = first;
+            auto       remaining = draw.IndexCountPerInstance;
+            while (remaining && last < block.command_count && ranges[last].index_count <= remaining) {
+                remaining -= ranges[last].index_count;
+                result[block.first_command + last] += draw.InstanceCount;
+                ++last;
+            }
+            auto const row = instance * block.command_count + first;
+            if (remaining || row < next || row + (last - first) * draw.InstanceCount > block.first_row + block.row_count)
+                throw std::runtime_error("Indirect draws overlap, are out of order or exceed their block.");
+            next = row + (last - first) * draw.InstanceCount;
+        }
+    }
+    return result;
+}
+} // namespace tajs::renderer

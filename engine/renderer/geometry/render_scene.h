@@ -30,8 +30,8 @@ struct ViewLayerDraw {
     ViewLayerKind kind;
 };
 
-// CPU-recorded indexed draw commands, including indirect commands whose GPU
-// instance count may become zero. These are not visible-primitive counts.
+// CPU-recorded indexed draw and ExecuteIndirect calls. A block can produce
+// zero or more GPU draws. Only explicit diagnostics read the visible counts.
 struct GeometryDrawCounts {
     unsigned triangles = 0;
     unsigned lines = 0;
@@ -63,9 +63,7 @@ public:
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
     [[nodiscard]] unsigned prepare_path_data(ID3D12GraphicsCommandList& list, bool sample_emitters);
-    PipelinePreparation poll_culling_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait) {
-        return culling_.poll_pipeline(worker, plan, wait);
-    }
+    PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
               DepthPyramid const* depth = nullptr);
@@ -79,7 +77,12 @@ public:
     // Draw rows retain source correspondence and are valid until the next publication.
     [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
     void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
-    void draw_shadows(ID3D12GraphicsCommandList& list) const;
+    void draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const;
+    void cull_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
+        culling_.record_shadows(list, views, options);
+    }
+    [[nodiscard]] unsigned shadow_culling_capacity() const { return culling_.shadow_capacity(); }
+    [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts() { return culling_.capture_shadow_counts(); }
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
@@ -125,8 +128,13 @@ private:
     std::vector<scene::EntityId>                   excluded_cells_;
     Microsoft::WRL::ComPtr<ID3D12Resource>         light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
-    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling, bool opaque_only = false,
-                      PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
+    struct DrawVisibility {
+        bool     indirect = false;
+        bool     shadow = false;
+        unsigned view = 0;
+    };
+    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, DrawVisibility visibility,
+                      bool opaque_only = false, PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false,
                       GeometryDrawCounts* recorded_draws = nullptr) const;
     std::shared_ptr<RenderVisibilityGeometry const> visibility_geometry_;
     Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;

@@ -516,6 +516,48 @@ TEST(RendererFramePlan, UnknownShadowTechnique) { verify_unknown_shadow_techniqu
 
 TEST(RendererFramePlan, MinimalViews) { verify_minimal_views(); }
 
+TEST(RendererFramePlan, ShadowCullingFollowsDirtyMaps) {
+    FrameOptions frame{.technique = Technique::Filtered, .output = Output::ShadowMap};
+    frame.gpu_frustum_culling = false;
+    FrameAvailability world{.has_instances = true, .has_local_shadow_views = true, .wave_operations = true};
+    auto              plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.executes(Stage::Culling));
+    EXPECT_TRUE(plan.effective.gpu_shadow_culling);
+    EXPECT_TRUE(plan.effective.wave_culling);
+    EXPECT_TRUE(plan.executes(Stage::ShadowCulling));
+    EXPECT_TRUE(includes(plan.pass(Stage::Shadow).reads, Product::ShadowDraws));
+
+    world.directional_shadow_cached = true;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.executes(Stage::ShadowCulling));
+    EXPECT_FALSE(plan.executes(Stage::Shadow));
+
+    frame.output = Output::Lighting;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::ShadowCulling));
+    EXPECT_FALSE(plan.update_directional_shadow);
+    EXPECT_TRUE(plan.update_local_shadows);
+
+    world.shadow_culling_supported = false;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.requested.gpu_shadow_culling);
+    EXPECT_FALSE(plan.effective.gpu_shadow_culling);
+    EXPECT_FALSE(plan.effective.wave_culling);
+    EXPECT_TRUE(plan.executes(Stage::Shadow));
+    EXPECT_FALSE(plan.pass(Stage::ShadowCulling).required);
+    EXPECT_FALSE(includes(plan.pass(Stage::Shadow).reads, Product::ShadowDraws));
+
+    world.shadow_culling_supported = true;
+    frame.technique = Technique::Off;
+    plan = make_frame_plan(frame, world);
+    EXPECT_FALSE(plan.effective.gpu_shadow_culling);
+    EXPECT_FALSE(plan.pass(Stage::ShadowCulling).required);
+}
+
 TEST(RendererFramePlan, WaveCulling) {
     FrameOptions options;
     options.output = Output::SurfaceId;

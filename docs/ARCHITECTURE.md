@@ -597,17 +597,18 @@ vertices once per page. It excludes CPU source data, the fallback and GPU
 upload buffers. A residency change rebuilds the affected indexed mesh.
 Camera route reports expose requests, resident bytes and budget misses.
 
-**Mesh cluster culling** partitions eligible raster meshes into indexed
-ranges of at most 64 vertices and 124 triangles. GPU frustum or depth
-culling tests each transformed range and writes ordinary indirect draws.
-The visibility buffer keeps whole sections to preserve primitive indices.
-Exceeding the dispatch count or 64 MiB of extra instance rows falls back
-to whole-instance culling. All three geometry controls default to off.
+**Mesh cluster culling** partitions eligible raster meshes into ranges of
+at most 64 vertices and 124 triangles. The visibility buffer keeps whole
+sections to preserve primitive indices. Extra cluster bounds, commands and
+camera draw records have a 16 MiB budget. A mesh that exceeds the remaining
+budget falls back to whole-instance culling.
 
-**Wave operations for culling** selects the compaction shader for both
-frustum and depth culling. Turning it off forces scalar compaction. A device
-without wave operations also uses the scalar path. The effective setting is
-false when neither pass runs.
+Camera and light views share [indexed draw ranges](../engine/renderer/visibility/indirect_draws.cpp).
+The GPU merges consecutive survivors in source order. Each draw references
+the original instance buffer, preserving material, entity and motion data.
+Only the camera can use its current depth pyramid. **Wave operations for
+culling** selects wave reductions for both kinds of view. Disabling it or
+using a device without wave operations selects scalar masks.
 
 ### Software ray geometry
 
@@ -671,6 +672,14 @@ Hybrid shadows use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
 view depth. Missing map coverage retains rays, and a view without a ray scene
 reports a filtered-map fallback.
+
+**GPU shadow culling** is on by default for shadow maps. Each updated
+directional map, cascade and local light slice tests caster bounds in its
+own light projection. Off-camera geometry can cast shadows. Cached views
+require no culling. A dirty local slice shares one conservative caster list
+across its clear rectangles. Indirect buffers have a 64 MiB budget per
+renderer. Additional views draw all eligible casters directly. Capture
+reports show the dirty, indirect and direct view counts.
 
 The optional local shadow cache divides each 512 × 512 atlas slice into
 64 × 64 texel pages. A caster edit invalidates pages under both its previous

@@ -2,11 +2,13 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 #include "engine/scene/document.h"
 
 #include <array>
 #include <cstddef>
 #include <type_traits>
+#include <vector>
 
 namespace tajs::renderer {
 class RenderScene;
@@ -34,6 +36,7 @@ public:
     void prepare(scene::Camera const& camera, float aspect, scene::Bounds const& bounds, DirectX::XMFLOAT3 direction);
     void invalidate();
     bool ready() const;
+    void append_dirty_views(std::vector<CullingVolume>& volumes);
     void record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const;
     void finish_update();
 
@@ -48,5 +51,6 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, graphics::CommandQueue::slot_count> metadata_;
     DirectionalCascadePlan                                                                 plan_{};
     std::array<bool, directional_cascade_count>                                            valid_{};
+    std::array<unsigned, directional_cascade_count>                                        view_indices_{};
 };
 } // namespace tajs::renderer

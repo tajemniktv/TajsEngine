@@ -148,6 +148,9 @@ std::array const schema{
         "hybrid_shadow_distance_m", "Hybrid shadow distance",
         "Blends near software rays into filtered maps over the last 20% of this view depth.", Group::Shadows, "m",
         core::SettingRange{Settings::min_hybrid_shadow_distance_m, Settings::max_hybrid_shadow_distance_m}),
+    field<&Settings::gpu_shadow_culling>("gpu_shadow_culling", "GPU shadow culling",
+                                         "Cull casters in each updated light view. Views beyond the GPU buffer budget draw all casters.",
+                                         Group::Shadows),
     field<&Settings::paged_local_shadows>("paged_local_shadows", "Cache local shadow pages",
                                           "Redraws changed regions of local shadow maps when casters move.", Group::Shadows),
     field<&Settings::diffuse_indirect>("diffuse_indirect", "Diffuse indirect lighting",
@@ -302,7 +305,9 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
     }
     bool const                 path = s.lighting_transport == LightingTransport::Path;
     bool const                 software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
-    bool const                 culling = s.gpu_frustum_culling || s.gpu_occlusion_culling;
+    bool const                 camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
+    bool const                 shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
+    bool const                 shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
     bool const                 shadows = s.shadow_method == ShadowMethod::RayTraced || s.shadow_method == ShadowMethod::Hybrid;
     bool const                 rays = path || software || shadows || s.diffuse_indirect == DiffuseIndirect::Probes ||
                                       (s.ao_enabled && s.ao_method == AmbientOcclusionMethod::RayTraced) ||
@@ -314,10 +319,12 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return composable;
             if (key == "mesh_cluster_culling" && s.primary_visibility != PrimaryVisibility::Raster)
                 return "Requires raster primary visibility.";
-            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "wave_culling"))
+            if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling"))
                 return "Requires raster or visibility buffer.";
-            if (!culling && (key == "mesh_cluster_culling" || key == "wave_culling"))
-                return "Enable frustum or occlusion culling.";
+            if (!camera_culling && key == "mesh_cluster_culling")
+                return "Enable camera frustum or occlusion culling.";
+            if (!camera_culling && !shadow_culling && key == "wave_culling")
+                return "Enable GPU camera or shadow culling.";
             break;
         case Group::Shadows:
             if (path)
@@ -327,7 +334,7 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
             if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
                 s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::Hybrid)
                 return "Requires filtered, soft or hybrid maps.";
-            if (key == "paged_local_shadows" && (s.shadow_method == ShadowMethod::Off || s.shadow_method == ShadowMethod::RayTraced))
+            if ((key == "paged_local_shadows" || key == "gpu_shadow_culling") && !shadow_maps)
                 return "Requires shadow maps.";
             break;
         case Group::GlobalIllumination:

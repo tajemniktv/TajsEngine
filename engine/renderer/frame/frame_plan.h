@@ -29,6 +29,7 @@ struct FrameAvailability {
     scene::RayBuildSettings ray_build{};
     bool                    ray_build_pending = false;
     bool                    wave_operations = false;
+    bool                    shadow_culling_supported = true;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -69,6 +70,7 @@ enum class FrameProduct : std::uint32_t {
     PresentationGuides = 1U << 28,
     ScreenDiffuseInputs = 1U << 29,
     ExposureState = 1U << 30,
+    ShadowDraws = 1U << 31,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -157,6 +159,8 @@ struct FramePlan {
     bool           uses_probes = false;
     bool           update_directional_shadow = false;
     bool           update_local_shadows = false;
+    unsigned       dirty_shadow_views = 0;
+    unsigned       gpu_shadow_views = 0;
     bool           composite_reflections = false;
     bool           composite_radiance = false;
     bool           path_transport = false;

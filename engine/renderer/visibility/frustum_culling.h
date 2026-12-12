@@ -2,6 +2,7 @@
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_pipelines.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 
 #include <d3d12.h>
 #include <DirectXMath.h>
@@ -10,6 +11,7 @@
 #include <array>
 #include <filesystem>
 #include <span>
+#include <vector>
 
 namespace tajs::graphics {
 class Device;
@@ -17,57 +19,39 @@ class Device;
 
 namespace tajs::renderer {
 class DepthPyramid;
-struct CullingBounds {
-    DirectX::XMFLOAT3 min;
-    DirectX::XMFLOAT3 max;
-};
-
-struct CullingBatch {
-    unsigned first;
-    unsigned count;
-    unsigned index_count;
-    unsigned first_command = 0;
-    unsigned command_count = 1;
-};
-
-struct CullingCommand {
-    unsigned first;
-    unsigned count;
-    unsigned index_count;
-    unsigned source_first;
-    unsigned first_index;
-};
-
 class FrustumCulling {
+    using Buffer = Microsoft::WRL::ComPtr<ID3D12Resource>;
+
 public:
     struct Publication {
-        Microsoft::WRL::ComPtr<ID3D12Resource> bounds, batches, visible_instances, draw_arguments;
-        unsigned                               stream_bytes = 0;
-        unsigned                               input_bytes = 0;
-        unsigned                               batch_count = 0;
-        bool                                   resized = false;
+        Buffer             bounds, commands, blocks, draw_arguments;
+        IndirectDrawLayout layout;
+        bool               resized = false;
     };
 
-    FrustumCulling(graphics::Device& device, std::filesystem::path const& assets, unsigned instance_stride);
-    PipelinePreparation poll_pipeline(FramePipelineWorker* worker, FramePlan const& plan, bool wait);
+    FrustumCulling(graphics::Device& device, std::filesystem::path const& assets);
+    PipelinePreparation poll_pipeline(RenderResources& resources, FramePlan const& plan, bool wait);
     void retry_pipeline() {
         scalar_.job.retry();
         wave_.job.retry();
     }
 
-    // Commands write disjoint output ranges. Multiple commands for one mesh
-    // can read the same source instances with distinct bounds and index ranges.
-    Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingCommand const> batches, std::size_t source_count);
+    Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
+                        std::size_t source_count);
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;
     void publish(Publication publication);
-    // The source enters/leaves VERTEX_AND_CONSTANT_BUFFER | PIXEL_SHADER_RESOURCE.
-    // Optional current-frame depth augments frustum culling without changing stable order.
-    void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
-                FrameOptions const& options, DepthPyramid const* depth = nullptr);
-    [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
-    void draw(ID3D12GraphicsCommandList& list, unsigned batch_index, unsigned command_count) const;
-    // Explicit diagnostics only: submits one aggregate readback, never used by normal frames.
+
+    void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
+                DepthPyramid const* depth = nullptr);
+    // The dirty views form a dense prefix independent of the physical atlas
+    // slice. Views beyond the scratch budget retain the direct draw path.
+    void record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options);
+    [[nodiscard]] unsigned shadow_capacity() const { return layout_.shadow_capacity(); }
+    [[nodiscard]] unsigned shadow_count() const { return shadow_count_; }
+    void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
+    // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();
+    [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts();
 
 private:
     using NativePipeline = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
@@ -75,20 +59,21 @@ private:
         PipelineJob<NativePipeline> job;
         NativePipeline              pipeline;
     };
+    void dispatch(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
+                  DepthPyramid const* depth, ID3D12Resource* volumes);
+    [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views);
+
     graphics::Device&                              device_;
     std::filesystem::path                          assets_;
     Variant                                        scalar_, wave_;
     graphics::DescriptorHeap                       null_depth_;
-    unsigned                                       instance_stride_;
-    unsigned                                       stream_bytes_ = 0;
-    unsigned                                       input_bytes_ = 0;
-    unsigned                                       batch_count_ = 0;
+    IndirectDrawLayout                             layout_;
     bool                                           recorded_ = false;
+    bool                                           shadow_recorded_ = false;
+    unsigned                                       shadow_count_ = 0;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>         bounds_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>         batches_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>         visible_instances_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>         draw_arguments_;
+    Buffer                                         bounds_, commands_, blocks_;
+    Buffer                                         draw_arguments_, shadow_arguments_;
 };
 } // namespace tajs::renderer

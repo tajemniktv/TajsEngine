@@ -1,0 +1,77 @@
+#pragma once
+
+#include <d3d12.h>
+#include <DirectXMath.h>
+
+#include <array>
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace tajs::renderer {
+struct CullingBounds {
+    DirectX::XMFLOAT3 min;
+    DirectX::XMFLOAT3 max;
+    unsigned          casts_shadows;
+};
+
+// A batch keeps mesh / pipeline bindings fixed. Both camera and shadow
+// commands address the original vertex and instance buffers directly.
+struct CullingBatch {
+    unsigned first;
+    unsigned count;
+    unsigned index_count;
+    unsigned first_command = 0;
+    unsigned command_count = 1;
+    unsigned first_block = 0;
+    unsigned block_count = 0;
+};
+
+struct CullingCommand {
+    unsigned first;
+    unsigned count;
+    unsigned index_count;
+    unsigned source_first;
+    unsigned first_index;
+};
+
+// One group owns a bounded range of instance-major (instance, cluster) pairs.
+// The table of bounds is cluster-major so all instances share index ranges.
+struct CullingBlock {
+    unsigned first_command;
+    unsigned command_count;
+    unsigned first_row;
+    unsigned row_count;
+    unsigned first_argument;
+};
+
+struct CullingVolume {
+    std::array<DirectX::XMFLOAT4, 6U> planes;
+};
+
+CullingVolume culling_volume(DirectX::XMFLOAT4X4 const& matrix, float left = -1.F, float right = 1.F, float bottom = -1.F, float top = 1.F);
+
+// Each view has one compacted command count per block, followed by space
+// for the worst case of one indirect draw per candidate. No CPU readback
+// or append counter reset is needed to submit the next view.
+struct IndirectDrawLayout {
+    static constexpr unsigned   block_rows = 4096;
+    static constexpr unsigned   shadow_budget = 64U * 1024U * 1024U;
+    std::vector<CullingCommand> commands;
+    std::vector<CullingBlock>   blocks;
+    unsigned                    view_bytes = 0;
+    unsigned                    regular_blocks = 0;
+    [[nodiscard]] unsigned dispatch_groups() const {
+        return regular_blocks + (static_cast<unsigned>(blocks.size()) - regular_blocks + 63U) / 64U;
+    }
+
+    static IndirectDrawLayout prepare(std::span<CullingBatch> batches, std::vector<CullingCommand> commands, std::size_t bounds_count,
+                                      std::size_t source_count);
+    [[nodiscard]] unsigned shadow_capacity() const { return view_bytes ? shadow_budget / view_bytes : 0U; }
+    [[nodiscard]] unsigned count_offset(unsigned block) const { return block * sizeof(unsigned); }
+    [[nodiscard]] unsigned argument_offset(unsigned block) const;
+    // Explicit diagnostics only. Decode merged draws back to the same per-
+    // cluster counts for all visibility providers and verify source ranges.
+    [[nodiscard]] std::vector<unsigned> counts(std::span<std::byte const> data) const;
+};
+} // namespace tajs::renderer

@@ -17,7 +17,6 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     }
     auto&                       device = graphics_.native();
     constexpr D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
-    constexpr auto              visibility_clear = color_clear(visibility_format, visibility_background);
     constexpr auto              lighting_clear = color_clear(lighting_format, light_background);
     constexpr auto              radiance_clear = color_clear(lighting_format, empty_background);
     constexpr auto              preview_clear = color_clear(PreviewTexture::format, preview_background);
@@ -27,7 +26,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
         create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                           D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Camera depth", graphics::MemorySubsystem::FrameTargets);
     auto visibility = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility",
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Light visibility",
                                         graphics::MemorySubsystem::FrameTargets);
     auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting",

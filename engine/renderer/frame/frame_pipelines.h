@@ -11,6 +11,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -56,11 +57,17 @@ public:
     ~PipelineJob() { cancel(); }
 
     template <class Build, class Publish>
-    PipelinePreparation poll(FramePipelineWorker* worker, bool wait, char const* operation, Build build, Publish publish) {
+    PipelinePreparation poll(FramePipelineWorker* worker, bool wait, char const* operation, Build build, Publish publish,
+                             std::optional<Product>* shared = nullptr) {
         using State = PipelinePreparation::State;
-        if (!failure_.empty())
-            return {State::Failed, failure_};
         try {
+            if (shared && *shared) {
+                cancel();
+                publish(**shared);
+                return {};
+            }
+            if (!failure_.empty())
+                return {State::Failed, failure_};
             if (!pending_.valid() && !wait) {
                 cancel_ = std::stop_source{};
                 auto                          token = cancel_.get_token();
@@ -70,7 +77,10 @@ public:
             }
             if (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 return {State::Pending, operation};
-            publish(pending_.valid() ? pending_.get() : build({}));
+            auto result = pending_.valid() ? pending_.get() : build({});
+            if (shared)
+                *shared = result;
+            publish(std::move(result));
             return {};
         } catch (std::exception const& error) {
             cancel();

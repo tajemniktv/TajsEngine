@@ -96,7 +96,6 @@ constexpr unsigned pass_constant_count = 16;
 constexpr auto     sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 constexpr std::array light_background{0.13F, 0.26F, 0.47F, 1.0F};
-constexpr std::array visibility_background{0.12F, 0.0F, 0.0F, 1.0F};
 constexpr std::array occlusion_background{1.0F, 0.0F, 0.0F, 1.0F};
 constexpr std::array preview_background{0.06F, 0.07F, 0.08F, 1.0F};
 constexpr std::array empty_background{0.0F, 0.0F, 0.0F, 0.0F};

@@ -4,6 +4,7 @@
 #include "engine/assets/surface_material.h"
 #include "engine/assets/image_based_environment.h"
 #include "engine/graphics/memory/texture_upload.h"
+#include "engine/renderer/frame/compute_pipeline_cache.h"
 #include "engine/renderer/transport/ray_build_queue.h"
 
 #include <filesystem>
@@ -127,12 +128,14 @@ public:
 
     // Interactive views of this device share published PSOs. Pending jobs and
     // failures belong to the requesting view, so replacing it can cancel safely.
+    ComputePipelineCache& compute_pipelines(std::filesystem::path const& shaders) { return compute_pipelines_[shaders]; }
     using FramePipelineCache = std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>;
     FramePipelineCache& frame_pipelines(std::filesystem::path const& shaders, unsigned material_capacity) {
         return frame_pipelines_[{shaders, material_capacity}];
     }
 
 private:
+    std::map<std::filesystem::path, ComputePipelineCache>                    compute_pipelines_;
     std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache> frame_pipelines_;
     std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>          gpu_bvh_builders_;
 

@@ -18,17 +18,11 @@ using graphics::Device;
 using graphics::create_texture_2d;
 
 namespace {
-struct PageRegions {
-    // Bound repeated scene draws when changes are scattered across a slice.
-    std::array<D3D12_RECT, 4> rectangles{};
-    unsigned                  count = 0;
-};
-
-PageRegions local_page_regions(std::uint64_t mask) {
+LocalShadowRegions local_page_regions(std::uint64_t mask) {
     constexpr unsigned side = LocalShadowMaps::pages_per_axis;
     constexpr LONG     extent = LocalShadowMaps::extent;
     constexpr LONG     page = LocalShadowMaps::page_extent;
-    PageRegions        regions;
+    LocalShadowRegions regions;
     while (mask) {
         if (regions.count == regions.rectangles.size()) {
             regions.rectangles[0] = {0, 0, extent, extent};
@@ -49,6 +43,23 @@ PageRegions local_page_regions(std::uint64_t mask) {
                                                static_cast<LONG>(x + width) * page, static_cast<LONG>(y + height) * page};
     }
     return regions;
+}
+
+CullingVolume local_volume(XMFLOAT4X4 const& matrix, LocalShadowRegions const& regions) {
+    if (!regions.count)
+        return culling_volume(matrix);
+    // Cull against the combined extent of the actual clears, including the
+    // full-slice fallback. Expand by a texel to cover raster rounding.
+    auto box = regions.rectangles.front();
+    for (unsigned i = 1; i < regions.count; ++i) {
+        auto const& rect = regions.rectangles[i];
+        box.left = std::min(box.left, rect.left);
+        box.right = std::max(box.right, rect.right);
+        box.top = std::min(box.top, rect.top);
+        box.bottom = std::max(box.bottom, rect.bottom);
+    }
+    constexpr auto ndc = [](LONG pixel) { return static_cast<float>(pixel) * (2.F / LocalShadowMaps::extent) - 1.F; };
+    return culling_volume(matrix, ndc(box.left - 1), ndc(box.right + 1), -ndc(box.bottom + 1), -ndc(box.top - 1));
 }
 } // namespace
 
@@ -121,6 +132,28 @@ void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect) {
     cascades_.prepare(camera, aspect, bounds_, {direction_to_light_.x, direction_to_light_.y, direction_to_light_.z});
 }
 
+std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, bool local) {
+    volumes_.clear();
+    local_updates_.clear();
+    if (directional) {
+        if (!directional_ready_)
+            volumes_.push_back(culling_volume(light_view_projection_));
+        cascades_.append_dirty_views(volumes_);
+    }
+    if (local) {
+        auto const matrices = local_shadows_.matrices();
+        for (unsigned index = 0; index < matrices.size(); ++index) {
+            auto const mask = tracks_local_pages() ? dirty_pages_[index] : LocalShadowMaps::all_pages;
+            if (mask == 0)
+                continue;
+            auto const regions = mask == LocalShadowMaps::all_pages ? LocalShadowRegions{} : local_page_regions(mask);
+            local_updates_.push_back({index, static_cast<unsigned>(volumes_.size()), regions});
+            volumes_.push_back(local_volume(matrices[index], regions));
+        }
+    }
+    return volumes_;
+}
+
 void ShadowSystem::finish_frame(bool const directional, bool const local) {
     directional_ready_ = directional_ready_ || directional;
     if (directional) {
@@ -141,7 +174,7 @@ void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderSce
         list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
         list.SetPipelineState(&pipeline);
-        scene.draw_shadows(list);
+        scene.draw_shadows(list, 0U);
         Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     cascades_.record(list, scene, cascade_pipeline);
@@ -152,30 +185,27 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene con
     viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
     list.SetPipelineState(&pipeline);
     auto const matrices = local_shadows_.matrices();
-    for (unsigned index = 0U; index < matrices.size(); ++index) {
-        auto const mask = tracks_local_pages() ? dirty_pages_[index] : LocalShadowMaps::all_pages;
-        if (mask == 0) {
-            continue;
-        }
-        auto const depth = local_shadows_.dsv(index);
+    for (auto const& update : local_updates_) {
+        auto const  index = update.slice;
+        auto const& regions = update.regions;
+        auto const  depth = local_shadows_.dsv(index);
         list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
-        if (mask == LocalShadowMaps::all_pages) {
+        if (!regions.count) {
             if (tracks_local_pages()) {
                 viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
             }
             list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
-            scene.draw_shadows(list);
+            scene.draw_shadows(list, update.view);
             ++local_page_stats_.draw_regions;
             local_page_stats_.updated_pages += LocalShadowMaps::pages_per_slice;
             continue;
         }
-        auto const regions = local_page_regions(mask);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, regions.count, regions.rectangles.data());
         for (unsigned region = 0; region < regions.count; ++region) {
             auto const& rect = regions.rectangles[region];
             list.RSSetScissorRects(1, &rect);
-            scene.draw_shadows(list);
+            scene.draw_shadows(list, update.view);
             ++local_page_stats_.draw_regions;
             local_page_stats_.updated_pages += static_cast<unsigned>((rect.right - rect.left) * (rect.bottom - rect.top)) /
                                                (LocalShadowMaps::page_extent * LocalShadowMaps::page_extent);

@@ -143,6 +143,7 @@ add_library(tajs_engine STATIC
         renderer/transport/ray_layout.cpp
         renderer/transport/ray_scene.cpp
         renderer/visibility/frustum_culling.cpp
+        renderer/visibility/indirect_draws.cpp
         renderer/visibility/visibility_geometry.cpp
         renderer/visibility/depth_pyramid.cpp
         input/actions.cpp

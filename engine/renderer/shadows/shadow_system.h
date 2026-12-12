@@ -4,8 +4,19 @@
 #include "engine/renderer/shadows/directional_cascades.h"
 #include "engine/scene/document.h"
 
+#include <array>
+#include <span>
+#include <vector>
+
 namespace tajs::renderer {
 class RenderScene;
+
+struct LocalShadowRegions {
+    // Limit repeated scene draws when changes are scattered across a slice.
+    // Zero rectangles denotes a full update.
+    std::array<D3D12_RECT, 4> rectangles{};
+    unsigned                  count = 0;
+};
 
 struct LocalShadowPageStats {
     unsigned    resident_pages = 0;
@@ -32,12 +43,22 @@ public:
     void publish(scene::Bounds const& bounds, DirectX::XMFLOAT3 direction, float clip_near, bool casters_changed, bool local_views_changed,
                  std::span<scene::Bounds const> changed_casters);
     void prepare_view(scene::Camera const& camera, float aspect);
+    // A dense draw index identifies a dirty light projection, independently
+    // of its atlas slice or the number of scissor rectangles it will draw.
+    std::span<CullingVolume const> prepare_updates(bool directional, bool local);
     void finish_frame(bool directional, bool local);
     void record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
                             ID3D12PipelineState& cascade_pipeline) const;
     void record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline);
 
 private:
+    struct LocalUpdate {
+        unsigned           slice;
+        unsigned           view;
+        LocalShadowRegions regions;
+    };
+    std::vector<CullingVolume>             volumes_;
+    std::vector<LocalUpdate>               local_updates_;
     graphics::DescriptorHeap const&        dsvs_;
     LocalShadowMaps                        local_shadows_;
     DirectionalCascades                    cascades_;

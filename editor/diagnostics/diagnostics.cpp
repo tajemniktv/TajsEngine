@@ -117,6 +117,7 @@ std::string frame_settings(renderer::FrameOptions const& frame) {
                   {"paged_local_shadows", frame.paged_local_shadows},
                   {"gpu_frustum_culling", frame.gpu_frustum_culling},
                   {"gpu_occlusion_culling", frame.gpu_occlusion_culling},
+                  {"gpu_shadow_culling", frame.gpu_shadow_culling},
                   {"wave_culling", frame.wave_culling},
                   {"static_mesh_lod_error_pixels", frame.static_mesh_lod_error_pixels},
                   {"terrain_cell_proxies", frame.terrain_cell_proxies},

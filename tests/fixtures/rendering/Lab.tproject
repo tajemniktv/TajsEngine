@@ -59,6 +59,7 @@
     "gpu_binary_bvh": true,
     "gpu_frustum_culling": true,
     "gpu_occlusion_culling": false,
+    "gpu_shadow_culling": true,
     "wave_culling": true,
     "hybrid_shadow_distance_m": 12.0,
     "light_half_life_s": 0.25,

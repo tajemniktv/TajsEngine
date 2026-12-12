@@ -191,6 +191,15 @@ bool DirectionalCascades::ready() const {
 }
 void DirectionalCascades::finish_update() { valid_.fill(true); }
 
+void DirectionalCascades::append_dirty_views(std::vector<CullingVolume>& volumes) {
+    for (unsigned index = 0; index < plan_.size(); ++index) {
+        if (!valid_[index]) {
+            view_indices_[index] = static_cast<unsigned>(volumes.size());
+            volumes.push_back(culling_volume(plan_[index].view_projection));
+        }
+    }
+}
+
 void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const {
     if (ready()) {
         return;
@@ -206,7 +215,7 @@ void DirectionalCascades::record(ID3D12GraphicsCommandList& list, RenderScene co
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &plan_[index].view_projection, 0);
-        scene.draw_shadows(list);
+        scene.draw_shadows(list, view_indices_[index]);
     }
     Device::transition(list, *depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, readable);
 }
