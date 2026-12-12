@@ -3,6 +3,7 @@
 #include "engine/scene/world_cells.h"
 
 #include "engine/assets/material_edit.h"
+#include "engine/platform/hdr_image.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/composition.h"
 #include "engine/scene/animation.h"
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <numbers>
 #include <unordered_map>
 #include <stdexcept>
@@ -149,8 +151,9 @@ struct ResolvedPrimitive {
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
 
 std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshComponent const& component,
-                                                  assets::AssetDatabase const& database, ResolvedMaterials& materials) {
-    auto const                                        placement = resolve_static_mesh_placement(entity, component, database);
+                                                  assets::AssetDatabase const& database, ResolvedMaterials& materials,
+                                                  assets::StaticMeshAsset const* local = nullptr) {
+    auto const                                        placement = resolve_static_mesh_placement(entity, component, database, local);
     std::shared_ptr<assets::MaskedSurfaceLayer const> paint;
     auto const resolve_paint = [&](assets::PaintedMeshSurface const* authored) -> std::shared_ptr<assets::MaskedSurfaceLayer const> {
         if (authored && authored->mask) {
@@ -265,12 +268,11 @@ void extract_foliage(RenderWorldSnapshot& world, LevelDocument const& document, 
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> meshes;
     for (auto const& instance : document.foliage) {
-        auto const* placement = document.try_get<StaticMeshComponent>(instance.terrain);
+        auto const* placement = geometry_component(document, instance.terrain);
         if (!placement || !placement->visible || !entity_visible(document, instance.terrain)) {
             continue;
         }
-        auto const* record = database.find(placement->mesh);
-        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        auto const* asset = entity_mesh(document, database, instance.terrain);
         if (!asset || !asset->terrain) {
             continue;
         }
@@ -345,26 +347,29 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                    assets::AssetDatabase const& database, AnimationSystem* animation) {
-    world.sections.reserve(document.registry().count<StaticMeshComponent>());
+    world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
     world.lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
-    document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) {
+    auto const extract = [&](EntityId entity, StaticMeshComponent const& component, assets::StaticMeshAsset const* local) {
         if (!entity_visible(document, entity)) {
             return;
         }
         auto const index = transforms.index(entity).value();
-        if (component.materials.empty()) {
+        if (!local && component.materials.empty()) {
             auto [entry, fresh] = shared_meshes.try_emplace(component.mesh);
             if (fresh) {
                 entry->second = resolve_scene_mesh(entity, component, database, materials);
             }
             extract_geometry(world, entity, component, transforms.world(index), entry->second, transforms, animation);
         } else {
-            extract_geometry(world, entity, component, transforms.world(index), resolve_scene_mesh(entity, component, database, materials),
-                             transforms, animation);
+            extract_geometry(world, entity, component, transforms.world(index),
+                             resolve_scene_mesh(entity, component, database, materials, local), transforms, animation);
         }
-    });
+    };
+    document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) { extract(entity, component, nullptr); });
+    document.each<TerrainComponent>(
+        [&](EntityId entity, TerrainComponent const& terrain) { extract(entity, terrain.surface, terrain.local.get()); });
     document.each<LightComponent>([&](EntityId entity, LightComponent const& component) {
         if (!entity_visible(document, entity)) {
             return;
@@ -424,12 +429,34 @@ void publish_clock_sky(EvaluatedEnvironment& environment, EntityId entity, XMFLO
     environment.sky_sun = product.celestial.sun;
 }
 
+std::shared_ptr<std::vector<std::uint8_t> const> solid_environment(std::array<float, 3> color) {
+    using Image = std::vector<std::uint8_t> const;
+    static std::mutex                                                         mutex;
+    static std::vector<std::pair<std::array<float, 3>, std::weak_ptr<Image>>> cache;
+    std::lock_guard                                                           lock(mutex);
+    std::erase_if(cache, [](auto const& entry) { return entry.second.expired(); });
+    for (auto const& [cached_color, pixels] : cache) {
+        if (cached_color == color) {
+            if (auto existing = pixels.lock()) {
+                return existing;
+            }
+        }
+    }
+    auto encoded = std::make_shared<Image>(
+        platform::encode_radiance_hdr({2U, 1U, {color[0], color[1], color[2], 1.F, color[0], color[1], color[2], 1.F}}));
+    cache.emplace_back(color, encoded);
+    return encoded;
+}
+
 void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                          Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
                          EvaluatedLight const* atmosphere_sun, SkyClock const* clock = nullptr, SkyBakeQueue* sky_bake = nullptr) {
     auto&      environment = world.environment;
     bool const visible = active_entity == 0U || entity_visible(document, active_entity);
-    environment = {.strength = visible ? active_environment.strength : 0,
+    auto const source = active_environment.sky_source();
+    bool const emitting = visible && (active_entity == 0U || (source != EnvironmentSource::None &&
+                                                              (source != EnvironmentSource::Texture || active_environment.texture)));
+    environment = {.strength = emitting ? active_environment.strength : 0,
                    .yaw_degrees = active_environment.yaw_degrees,
                    .texture = active_environment.texture,
                    .encoded = {}};
@@ -452,12 +479,15 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     if (environment.texture && !texture) {
         throw std::invalid_argument("An environment needs an Environment Texture asset.");
     }
-    if (visible && texture && texture->sky) {
-        environment.sky = *texture->sky;
+    auto const* sky = source == EnvironmentSource::ProceduralAtmosphere ? &active_environment.procedural_sky
+                      : texture && texture->sky                         ? &*texture->sky
+                                                                        : nullptr;
+    if (visible && sky) {
+        environment.sky = *sky;
         environment.atmosphere.aerial_strength = active_environment.aerial_strength;
-        environment.atmosphere.rayleigh_density = texture->sky->rayleigh_density;
-        environment.atmosphere.mie_density = texture->sky->mie_density;
-        environment.atmosphere.observer_altitude_m = texture->sky->observer_altitude_m;
+        environment.atmosphere.rayleigh_density = sky->rayleigh_density;
+        environment.atmosphere.mie_density = sky->mie_density;
+        environment.atmosphere.observer_altitude_m = sky->observer_altitude_m;
     }
     if (clock && environment.sky) {
         publish_clock_sky(environment, active_entity, orientation, *clock, sky_bake);
@@ -466,12 +496,16 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     if (sky_bake) {
         sky_bake->reset();
     }
-    if (!texture) {
+    if (visible && source == EnvironmentSource::SolidColor) {
+        environment.encoded = solid_environment(active_environment.solid_color);
         return;
     }
-    if (!texture->sky) {
+    if (!sky && texture) {
         environment.encoded = {record->payload_data(), &texture->encoded};
         environment.image_based = texture->image_based;
+        return;
+    }
+    if (!sky || (!visible && !texture)) {
         return;
     }
     if (atmosphere_sun) {
@@ -483,7 +517,7 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     // Use the same orientation and yaw as environment_uv to keep forward
     // scattering aligned with the direct source in world space.
     environment.encoded =
-        assets::procedural_sky_environment(*texture->sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
+        assets::procedural_sky_environment(*sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
 }
 
 bool needs_resolution(EntityWorld const& world) {
@@ -492,7 +526,7 @@ bool needs_resolution(EntityWorld const& world) {
 }
 
 RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
-                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock) {
+                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Level", tajs::diagnostics::Category::Scene);
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
@@ -526,7 +560,10 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     auto const& document = resolved ? *resolved : authored;
     auto const  transforms = validate_level(document, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
-    world.camera = evaluate_scene_camera(document, transforms);
+    world.camera_entity = view.entity ? *view.entity : select_runtime_camera(document);
+    if (world.camera_entity) {
+        world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, view.clipping);
+    }
     extract_graph(world, document, transforms, database, animation);
     extract_foliage(world, document, transforms, database);
     if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
@@ -577,8 +614,14 @@ RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::As
     auto const atmosphere_sun = std::ranges::find(world.lights, LightKind::Directional, &EvaluatedLight::kind);
     for (auto const entity : graph.entities()) {
         if (auto const* environment = graph.try_get<Environment>(entity)) {
+            auto const* clock = environment->sky_source() == EnvironmentSource::ProceduralAtmosphere && environment->sky_clock
+                                    ? &*environment->sky_clock
+                                    : nullptr;
             extract_environment(world, graph, transforms, *environment, entity, database,
-                                atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun);
+                                atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun, clock);
+            if (world.environment.celestial) {
+                apply_celestial_lights(world, atmosphere_sun == world.lights.end() ? 0 : atmosphere_sun->entity);
+            }
             break;
         }
     }

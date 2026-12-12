@@ -1,6 +1,7 @@
 #include "engine/scene/material_variants.h"
 
 #include "engine/scene/document_validation.h"
+#include "engine/scene/world_cells.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -39,12 +40,11 @@ std::vector<VariantMesh> descendant_meshes(EntityWorld const& graph, assets::Ass
         if (!included.contains(entity)) {
             continue;
         }
-        auto const* component = graph.try_get<StaticMeshComponent>(entity);
+        auto const* component = geometry_component(graph, entity);
         if (!component) {
             continue;
         }
-        auto const* record = database.find(component->mesh);
-        auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        auto const* mesh = entity_mesh(graph, database, entity);
         // An inspector must remain usable while a broken reference is repaired.
         if (!mesh) {
             continue;
@@ -65,6 +65,14 @@ bool matches(VariantMesh const& placed, std::span<MaterialSlotOverride const> ma
     return std::ranges::all_of(placed.mesh->slots, [&](auto const& slot) {
         return slot_material(placed.component->materials, slot) == slot_material(mappings, slot);
     });
+}
+
+void publish_variant_surface(EntityWorld& graph, EntityId entity, StaticMeshComponent component) {
+    if (graph.has<TerrainComponent>(entity)) {
+        graph.patch<TerrainComponent>(entity, [&](auto& value) { value.surface = std::move(component); });
+    } else {
+        graph.set<StaticMeshComponent>(entity, std::move(component));
+    }
 }
 } // namespace
 
@@ -125,7 +133,7 @@ bool apply_material_variant(EntityWorld& graph, assets::AssetDatabase const& dat
     }
     auto staged = graph;
     for (auto& [entity, component] : changes) {
-        staged.set<StaticMeshComponent>(entity, std::move(component));
+        publish_variant_surface(staged, entity, std::move(component));
     }
     validate_authored_graph(staged, database);
     graph = std::move(staged);

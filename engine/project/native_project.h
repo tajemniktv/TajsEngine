@@ -60,6 +60,7 @@ public:
     [[nodiscard]] NativeProjectDescriptor const& descriptor() const { return descriptor_; }
     [[nodiscard]] std::filesystem::path const& path() const { return path_; }
     [[nodiscard]] std::filesystem::path levels_directory() const;
+    [[nodiscard]] std::vector<std::filesystem::path> content_mounts() const;
     [[nodiscard]] std::filesystem::path checked_content_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path checked_level_path(std::filesystem::path const& path) const;
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
@@ -103,7 +104,6 @@ private:
     static std::pair<std::unique_ptr<NativeProject>, NativeLevelSnapshot> create(std::filesystem::path const& destination, std::string name,
                                                                                  NativeLevel level, assets::AssetDatabase const& database,
                                                                                  ProjectContentLayout layout, bool scene_format = false);
-    [[nodiscard]] std::vector<std::filesystem::path> level_roots() const;
     [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
     [[nodiscard]] std::vector<NativeLevelEntry> legacy_levels_locked() const;
     [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;

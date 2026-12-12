@@ -226,7 +226,7 @@ def main():
     assert observed(validation, "updated-outliner-menu", "outliner.context.delete")["label"].endswith("\tF8")
     distance_units = execute("distance-units", [
         step("perform", row, "activate"),
-        step("assert", number + ".unit", "label", "m"),
+        step("assert", "transform.row.1", "label", "Position (m)"),
         step("edit-activate", number, "-0.25", "command.101"),
         step("assert", number, "value", "-0.25"),
         step("assert", "status.save", "label", "Saved"),
@@ -236,7 +236,7 @@ def main():
         step("perform", "settings.apply", "activate"),
         step("perform", "settings.close", "activate"),
         step("assert", number, "value", "-25"),
-        step("assert", number + ".unit", "label", "cm"),
+        step("assert", "transform.row.1", "label", "Position (cm)"),
         step("assert", "status.save", "label", "Saved"),
         step("assert", scale, "value", "-12.125"),
         step("pointer", "down", number, ".2", ".5"),
@@ -252,7 +252,7 @@ def main():
     execute("distance-units-after-restart", [
         step("perform", row, "activate"),
         step("assert", number, "value", "-25"),
-        step("assert", number + ".unit", "label", "cm"),
+        step("assert", "transform.row.1", "label", "Position (cm)"),
         step("perform", number, "focus"),
         step("assert", number, "value", "-25"),
         step("key", "Escape"),

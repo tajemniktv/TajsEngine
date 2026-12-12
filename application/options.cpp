@@ -138,6 +138,11 @@ Options parse_options(int argc, wchar_t** argv) {
             } else {
                 options.save_level = argv[index];
             }
+        } else if (flag == L"--capture-camera") {
+            if (++index == argc || capture.camera_entity) {
+                throw std::invalid_argument("Specify one camera entity ID after --capture-camera.");
+            }
+            capture.camera_entity = entity_id(argv[index]);
         } else if (flag == L"--preview-scene-upgrade" || flag == L"--upgrade-scenes") {
             if (options.upgrade_scenes.has_value()) {
                 throw std::invalid_argument("Choose one Scene upgrade operation.");
@@ -328,7 +333,8 @@ Options parse_options(int argc, wchar_t** argv) {
 
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.all_levels || !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
-           capture.path_bounces || capture.technique || capture.output || capture.width != 1280 || capture.height != 720;
+           capture.path_bounces || capture.technique || capture.output || capture.camera_entity || capture.width != 1280 ||
+           capture.height != 720;
 }
 
 void write_usage() {
@@ -347,6 +353,7 @@ void write_usage() {
 #endif
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+    std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
     std::cout << "TajsEngine --list-properties\n";
     std::cout << "TajsEngine --open FILE.tproject --list-entities\n";

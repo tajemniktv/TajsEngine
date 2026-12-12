@@ -1,7 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/composition.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/components.h"
@@ -38,7 +38,7 @@ struct Fixture {
     explicit Fixture(fs::path const& root)
         : directory(fs::absolute(root) / assets::asset_id_string(assets::new_asset_id())), project(directory / L"Documents.tproject") {
         assets::AssetDatabase catalog;
-        first_material = ensure_default_material_asset(catalog);
+        first_material = catalog.duplicate(assets::engine_material_id, "Default Surface");
         second_material = catalog.create("Second material", assets::MaterialAsset{}, L"Materials");
         create_native_project(project, "Documents", {.id = first_level, .name = "Main", .document = create_default_level()}, catalog);
     }
@@ -235,6 +235,14 @@ void startup_level_selection(fs::path const& root) {
            "Reopening uses the chosen Level without changing other project settings.");
     expect(project.read_level(first_path).contents == first_contents && project.read_level(second_path).contents == second_contents,
            "Changing the startup Level must not change either Level file, identity, or references.");
+    reopened.set_startup_level({});
+    NativeProject overview(fixture.project);
+    expect(!overview.descriptor().startup_level && !overview.find_startup_level() && overview.levels().size() == 2,
+           "Overview mode retains both saved documents without designating a startup Scene.");
+    rejects([&] { static_cast<void>(overview.startup_level()); },
+            "Headless consumers must choose a Scene explicitly when no startup is set.");
+    overview.set_startup_level(first);
+    expect(overview.startup_level() == first_path, "A saved Level can become the startup again.");
 }
 
 void shared_save_history(fs::path const& root) {
@@ -336,7 +344,8 @@ void dependency_and_discard(fs::path const& root) {
     catalog->set_material_parameter(fixture.first_material, "roughness", "0.73");
     auto const material = catalog->create("New assigned material", assets::MaterialAsset{}, L"Materials");
     auto const mesh_entity = create_entity(draft, *catalog, EntityTemplate::Box, {});
-    auto const mesh = draft.record(draft.entities().back()).components.static_mesh->mesh;
+    auto const mesh = catalog->duplicate(draft.get<StaticMeshComponent>(mesh_entity).mesh, "Project box");
+    draft.patch<StaticMeshComponent>(mesh_entity, [&](auto& component) { component.mesh = mesh; });
     auto const slot = catalog->find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
     set_material_slot(draft, mesh_entity, slot, material);
     set_entity_name(sibling, sibling.active_camera, "Sibling edit in one transaction");

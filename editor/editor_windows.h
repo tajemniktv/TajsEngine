@@ -41,7 +41,7 @@ public:
 
     EditorWindow(graphics::Device& device, WindowRole role, HostId host, HWND owner = nullptr);
     [[nodiscard]] WindowExtent measure();
-    void set_file_import_handler(std::function<void(std::vector<std::filesystem::path>)> handler);
+    void set_file_import_handler(std::function<void(core::Point, std::vector<std::filesystem::path>)> handler);
     void update_dirty();
     void set_frame_limit(unsigned limit);
     void present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,

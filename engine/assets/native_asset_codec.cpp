@@ -32,8 +32,8 @@ constexpr std::uint64_t                    schema_version = 2U;
 constexpr std::uint64_t                    mesh_bulk_version = 3U;
 constexpr std::size_t                      first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr auto                             all_material_properties = ~MaterialMask{};
-constexpr std::array<std::string_view, 7U> asset_kinds{"static_mesh",         "material",    "material_instance", "texture_2d",
-                                                       "environment_texture", "composition", "animation_set"};
+constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material",    "material_instance", "texture_2d",
+                                                       "environment_texture", "composition", "animation_set",     "terrain"};
 constexpr std::array<std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
 constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
@@ -112,6 +112,9 @@ NativeAssetMetadata read_metadata(Json const& document) {
     metadata.id = read_id(document.at("id"));
     metadata.scene_document = document.at("kind") == "scene";
     metadata.kind = metadata.scene_document ? AssetKind::Composition : read_enum<AssetKind>(document.at("kind"), asset_kinds);
+    if (metadata.kind == AssetKind::StaticMesh && document.contains("payload") && document.at("payload").contains("terrain")) {
+        metadata.kind = AssetKind::Terrain;
+    }
     metadata.name = document.at("name").get<std::string>();
     metadata.revision = read_unsigned(document.at("revision"));
     if (metadata.revision == 0U || metadata.name.find_first_not_of(" \t") == std::string::npos ||
@@ -229,6 +232,17 @@ std::filesystem::path bulk_path(std::filesystem::path const& project_root, std::
 }
 
 std::vector<std::uint8_t> load_bulk(std::filesystem::path const& project_root, Json const& reference) {
+    if (project_root.empty()) {
+        auto const& encoded = reference.at("inline").get_ref<std::string const&>();
+        if (encoded.size() % 2U != 0U || encoded.find_first_not_of(hex_digits) != std::string::npos) {
+            throw std::invalid_argument("Invalid in-memory terrain data.");
+        }
+        std::vector<std::uint8_t> bytes(encoded.size() / 2U);
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<std::uint8_t>(hex_digits.find(encoded[i * 2U]) * 16U + hex_digits.find(encoded[i * 2U + 1U]));
+        }
+        return bytes;
+    }
     auto const hash = reference.at("sha256").get<std::string>();
     auto const size = read_unsigned(reference.at("bytes"), (std::numeric_limits<ULONG>::max)());
     auto const path = bulk_path(project_root, hash, false);
@@ -267,6 +281,15 @@ bool matching_bulk(std::filesystem::path const& path, std::span<std::uint8_t con
 Json publish_bulk(std::filesystem::path const& project_root, std::span<std::uint8_t const> bytes) {
     if (bytes.empty()) {
         throw std::runtime_error("A native asset bulk payload cannot be empty.");
+    }
+    if (project_root.empty()) {
+        std::string inline_data;
+        inline_data.reserve(bytes.size() * 2U);
+        for (auto const byte : bytes) {
+            inline_data.push_back(hex_digits[byte >> 4U]);
+            inline_data.push_back(hex_digits[byte & 15U]);
+        }
+        return {{"inline", std::move(inline_data)}};
     }
     auto const hash = digest(bytes);
     auto const path = bulk_path(project_root, hash, true);
@@ -442,6 +465,7 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
         }
     };
     switch (metadata.kind) {
+        case AssetKind::Terrain:
         case AssetKind::StaticMesh: {
             if (auto const paint = payload.find("paint"); paint != payload.end()) {
                 dependencies.push_back(read_id(paint->at("material")));
@@ -580,67 +604,7 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
     return source;
 }
 
-// Versions one and two omitted these fields. Their on-disk meaning stays
-// fixed when the defaults for newly created skies change.
-constexpr ProceduralSkyParameters pre_v3_sky{
-    .cloud_coverage = 0.0F, .cloud_height_m = 2'200.0F, .cloud_drift_mps = 8.0F, .star_strength = 1.0F, .night_exposure_ev = 0.0F};
-
-Json write_sky(ProceduralSkyParameters const& sky) {
-    validate_procedural_sky(sky);
-    Json recipe{{"version", 2U},
-                {"rayleigh_density", sky.rayleigh_density},
-                {"mie_density", sky.mie_density},
-                {"mie_anisotropy", sky.mie_anisotropy},
-                {"observer_altitude_m", sky.observer_altitude_m},
-                {"ground_albedo", sky.ground_albedo},
-                {"ozone_density", sky.ozone_density},
-                {"multiple_scattering", sky.multiple_scattering},
-                {"width", sky.width},
-                {"height", sky.height}};
-    if (sky.cloud_coverage != pre_v3_sky.cloud_coverage || sky.cloud_height_m != pre_v3_sky.cloud_height_m ||
-        sky.cloud_drift_mps != pre_v3_sky.cloud_drift_mps || sky.star_strength != pre_v3_sky.star_strength ||
-        sky.night_exposure_ev != pre_v3_sky.night_exposure_ev) {
-        recipe["version"] = 3U;
-        recipe["cloud_coverage"] = sky.cloud_coverage;
-        recipe["cloud_height_m"] = sky.cloud_height_m;
-        recipe["cloud_drift_mps"] = sky.cloud_drift_mps;
-        recipe["star_strength"] = sky.star_strength;
-        recipe["night_exposure_ev"] = sky.night_exposure_ev;
-    }
-    return recipe;
-}
-
-ProceduralSkyParameters read_sky(Json const& recipe) {
-    auto const version = read_unsigned(recipe.at("version"), 3U);
-    if (version == 0U) {
-        throw std::runtime_error("Unsupported native sky recipe version.");
-    }
-    ProceduralSkyParameters result{.rayleigh_density = read_number(recipe.at("rayleigh_density")),
-                                   .mie_density = read_number(recipe.at("mie_density")),
-                                   .mie_anisotropy = read_number(recipe.at("mie_anisotropy")),
-                                   .observer_altitude_m = read_number(recipe.at("observer_altitude_m")),
-                                   .ground_albedo = recipe.at("ground_albedo").get<std::array<float, 3U>>(),
-                                   .width = static_cast<unsigned>(read_unsigned(recipe.at("width"), 1024U)),
-                                   .height = static_cast<unsigned>(read_unsigned(recipe.at("height"), 512U)),
-                                   .ozone_density = version >= 2U ? read_number(recipe.at("ozone_density")) : 0.F,
-                                   .multiple_scattering = version >= 2U ? recipe.at("multiple_scattering").get<bool>() : false,
-                                   .cloud_coverage = pre_v3_sky.cloud_coverage,
-                                   .cloud_height_m = pre_v3_sky.cloud_height_m,
-                                   .cloud_drift_mps = pre_v3_sky.cloud_drift_mps,
-                                   .star_strength = pre_v3_sky.star_strength,
-                                   .night_exposure_ev = pre_v3_sky.night_exposure_ev};
-    if (version >= 3U) {
-        result.cloud_coverage = read_number(recipe.at("cloud_coverage"));
-        result.cloud_height_m = read_number(recipe.at("cloud_height_m"));
-        result.cloud_drift_mps = read_number(recipe.at("cloud_drift_mps"));
-        result.star_strength = read_number(recipe.at("star_strength"));
-        result.night_exposure_ev = read_number(recipe.at("night_exposure_ev"));
-    }
-    validate_procedural_sky(result);
-    return result;
-}
-
-Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& project_root) {
+Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& project_root, bool recipe_only = false) {
     auto slots = Json::array();
     for (auto const& slot : asset.slots) {
         Json authored{{"id", slot.identifier()}, {"name", slot.name}, {"material", write_optional_id(slot.material)}};
@@ -649,26 +613,26 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
         }
         slots.push_back(std::move(authored));
     }
-    auto sections = Json::array();
-    for (auto const& primitive : asset.primitives) {
-        Json section{{"slot", asset.slots.at(primitive.slot).identifier()}};
-        if (primitive.authored_outward_normals) {
-            section["outward_normals"] = true;
+    Json payload{{"material_slots", std::move(slots)}, {"collision", collisions.at(static_cast<unsigned>(asset.collision))}};
+    if (!recipe_only) {
+        auto sections = Json::array();
+        for (auto const& primitive : asset.primitives) {
+            Json section{{"slot", asset.slots.at(primitive.slot).identifier()}};
+            if (primitive.authored_outward_normals) {
+                section["outward_normals"] = true;
+            }
+            if (primitive.cylindrical_bounds) {
+                section["unit_cylinder_bounds"] = true;
+            }
+            sections.push_back(std::move(section));
         }
-        if (primitive.cylindrical_bounds) {
-            section["unit_cylinder_bounds"] = true;
-        }
-        sections.push_back(std::move(section));
+        std::ostringstream output(std::ios::binary);
+        write_static_mesh_bulk(output, asset);
+        auto const geometry = output.view();
+        payload["sections"] = std::move(sections);
+        payload["geometry_version"] = mesh_bulk_version;
+        payload["geometry"] = publish_bulk(project_root, {reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()});
     }
-    std::ostringstream output(std::ios::binary);
-    write_static_mesh_bulk(output, asset);
-    auto const geometry = output.view();
-    auto       payload =
-        Json{{"material_slots", std::move(slots)},
-             {"sections", std::move(sections)},
-             {"collision", collisions.at(static_cast<unsigned>(asset.collision))},
-             {"geometry_version", mesh_bulk_version},
-             {"geometry", publish_bulk(project_root, {reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()})}};
     if (asset.weld_vertices) {
         payload["geometry_settings"] = {{"weld_vertices", true}};
     }
@@ -725,11 +689,7 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
     return payload;
 }
 
-StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& project_root) {
-    auto const version = read_unsigned(payload.at("geometry_version"), mesh_bulk_version);
-    if (version == 0U) {
-        throw std::runtime_error("Unsupported native mesh geometry version.");
-    }
+StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& project_root, bool recipe_only = false) {
     StaticMeshAsset asset;
     if (auto const entry = payload.find("collision"); entry != payload.end()) {
         asset.collision = read_enum<SharedCollision>(*entry, collisions);
@@ -742,45 +702,55 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
     }
     asset.slots = read_material_slots(payload);
     asset.variants = read_material_variants(payload, asset.slots);
-    auto const  sections = payload.find("sections");
-    auto const& section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
-    if (asset.slots.empty() || section_data.empty()) {
-        throw std::runtime_error("A native mesh needs geometry and material slots.");
-    }
-    auto const       recipe = payload.find("terrain");
-    auto             source = recipe != payload.end() ? std::optional{read_terrain(*recipe, project_root)} : std::nullopt;
-    auto             bytes = load_bulk(project_root, payload.at("geometry"));
-    std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
-    auto geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version), source && !source->cutout_cells.empty());
-    if (geometry.size() != section_data.size()) {
-        throw std::runtime_error("Native mesh geometry and section counts disagree.");
-    }
-    for (std::size_t index = 0U; index < geometry.size(); ++index) {
-        auto const& section = section_data[index];
-        if (sections == payload.end()) {
-            auto const slot = static_cast<unsigned>(read_unsigned(section, asset.slots.size() - 1U));
-            asset.primitives.push_back({.mesh = std::move(geometry[index]), .slot = slot});
-        } else {
-            auto const id = section.at("slot").get<std::string>();
-            auto const slot = std::ranges::find(asset.slots, id, &MaterialSlot::identifier);
-            if (slot == asset.slots.end()) {
-                throw std::runtime_error("The mesh section references an unknown slot.");
+    auto const recipe = payload.find("terrain");
+    auto       source = recipe != payload.end() ? std::optional{read_terrain(*recipe, project_root)} : std::nullopt;
+    if (recipe_only) {
+        if (!source || asset.slots.size() != 1U) {
+            throw std::invalid_argument("Local terrain requires a heightfield and one surface material slot.");
+        }
+    } else {
+        auto const version = read_unsigned(payload.at("geometry_version"), mesh_bulk_version);
+        if (version == 0U) {
+            throw std::runtime_error("Unsupported native mesh geometry version.");
+        }
+        auto const  sections = payload.find("sections");
+        auto const& section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
+        if (asset.slots.empty() || section_data.empty()) {
+            throw std::runtime_error("A native mesh needs geometry and material slots.");
+        }
+        auto             bytes = load_bulk(project_root, payload.at("geometry"));
+        std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
+        auto geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version), source && !source->cutout_cells.empty());
+        if (geometry.size() != section_data.size()) {
+            throw std::runtime_error("Native mesh geometry and section counts disagree.");
+        }
+        for (std::size_t index = 0U; index < geometry.size(); ++index) {
+            auto const& section = section_data[index];
+            if (sections == payload.end()) {
+                auto const slot = static_cast<unsigned>(read_unsigned(section, asset.slots.size() - 1U));
+                asset.primitives.push_back({.mesh = std::move(geometry[index]), .slot = slot});
+            } else {
+                auto const id = section.at("slot").get<std::string>();
+                auto const slot = std::ranges::find(asset.slots, id, &MaterialSlot::identifier);
+                if (slot == asset.slots.end()) {
+                    throw std::runtime_error("The mesh section references an unknown slot.");
+                }
+                asset.primitives.push_back({.mesh = std::move(geometry[index]),
+                                            .slot = static_cast<unsigned>(slot - asset.slots.begin()),
+                                            .authored_outward_normals = section.value("outward_normals", false),
+                                            .cylindrical_bounds = section.value("unit_cylinder_bounds", false)});
             }
-            asset.primitives.push_back({.mesh = std::move(geometry[index]),
-                                        .slot = static_cast<unsigned>(slot - asset.slots.begin()),
-                                        .authored_outward_normals = section.value("outward_normals", false),
-                                        .cylindrical_bounds = section.value("unit_cylinder_bounds", false)});
+        }
+        if (source) {
+            auto const columns = (source->columns - 2U) / source->chunk_cells + 1U;
+            auto const rows = (source->rows - 2U) / source->chunk_cells + 1U;
+            if (asset.slots.size() != 1U || asset.primitives.size() != static_cast<std::size_t>(columns) * rows ||
+                std::ranges::any_of(asset.primitives, [](auto const& primitive) { return primitive.slot != 0U; })) {
+                throw std::runtime_error("A native terrain must retain its complete chunk grid and one shared material slot.");
+            }
         }
     }
     if (source) {
-        auto const columns = (source->columns - 2U) / source->chunk_cells + 1U;
-        auto const rows = (source->rows - 2U) / source->chunk_cells + 1U;
-        if (asset.slots.size() != 1U || asset.primitives.size() != static_cast<std::size_t>(columns) * rows ||
-            std::ranges::any_of(asset.primitives, [](auto const& primitive) { return primitive.slot != 0U; })) {
-            throw std::runtime_error("A native terrain must retain its complete chunk grid and one shared material slot.");
-        }
-        // The recipe is authoritative. Regeneration prevents stale cached mesh
-        // data from silently disagreeing with the editable heightfield.
         rebuild_terrain_geometry(asset, std::move(*source));
     }
     if (auto const paint = payload.find("paint"); paint != payload.end()) {
@@ -866,7 +836,8 @@ std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json c
         result->irradiance[index] = {coefficients[index][0], coefficients[index][1], coefficients[index][2]};
     }
     auto const& mips = read_array(value.at("radiance_mips"));
-    if (!std::has_single_bit(result->source_face_size) || mips.empty() || mips.size() > std::bit_width(result->source_face_size)) {
+    if (!std::has_single_bit(result->source_face_size) || mips.empty() ||
+        mips.size() > static_cast<std::size_t>(std::bit_width(result->source_face_size))) {
         throw std::runtime_error("Invalid native image-based roughness mip chain.");
     }
     for (std::size_t mip = 0; mip < mips.size(); ++mip) {
@@ -900,6 +871,8 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
     switch (metadata.kind) {
         case AssetKind::StaticMesh:
             return read_mesh(payload, root);
+        case AssetKind::Terrain:
+            return read_mesh(payload, root, !payload.contains("geometry"));
         case AssetKind::Material: {
             MaterialMask present;
             if (payload.value("shading_model", std::string("pbr")) != "pbr") {
@@ -930,7 +903,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
         case AssetKind::EnvironmentTexture: {
             EnvironmentTextureAsset result{.encoded = load_bulk(root, payload.at("image"))};
             if (auto const recipe = payload.find("sky"); recipe != payload.end()) {
-                result.sky = read_sky(*recipe);
+                result.sky = scene::native_graph_json::read_sky(*recipe);
                 result.encoded = *procedural_sky_environment(*result.sky);
             }
             if (auto const image_based = payload.find("image_based"); image_based != payload.end()) {
@@ -942,7 +915,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
             return result;
         }
         case AssetKind::Composition: {
-            auto graph = scene::SceneDocument{scene::native_graph_json::decode(payload.at("graph"))};
+            auto graph = scene::SceneDocument{scene::native_graph_json::decode(payload.at("graph"), root)};
             if (metadata.scene_document) {
                 scene::native_graph_json::decode_scene_settings(payload.at("settings"), graph);
             } else {
@@ -960,7 +933,7 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
     return std::visit(
         [&]<class T>(T const& asset) -> Json {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-                return write_mesh(asset, project_root);
+                return write_mesh(asset, project_root, asset.terrain.has_value());
             } else if constexpr (std::is_same_v<T, MaterialAsset>) {
                 if (asset.shading_model != ShadingModel::PhysicallyBased) {
                     throw std::runtime_error("Unknown shading model.");
@@ -981,14 +954,14 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
                 Json result{{"image", publish_bulk(project_root, asset.encoded)}};
                 if (asset.sky) {
-                    result["sky"] = write_sky(*asset.sky);
+                    result["sky"] = scene::native_graph_json::write_sky(*asset.sky);
                 }
                 if (asset.image_based) {
                     result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
                 }
                 return result;
             } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-                return {{"graph", scene::native_graph_json::encode(asset.graph)}};
+                return {{"graph", scene::native_graph_json::encode(asset.graph, project_root)}};
             } else if constexpr (std::is_same_v<T, AnimationSetAsset>) {
                 return encode_animation_asset(asset);
             } else {
@@ -1000,6 +973,43 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
 } // namespace
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes) { return digest(bytes); }
+
+document_json::Json encode_local_terrain(StaticMeshAsset const& terrain, std::filesystem::path const& project_root) {
+    return write_mesh(terrain, project_root, true);
+}
+
+std::shared_ptr<StaticMeshAsset const> decode_local_terrain(document_json::Json const& payload, std::filesystem::path const& project_root) {
+    return std::make_shared<StaticMeshAsset const>(read_mesh(payload, project_root, true));
+}
+
+std::vector<AssetId> terrain_data_references(StaticMeshAsset const& asset) {
+    std::vector<AssetId> dependencies;
+    for (auto const& slot : asset.slots) {
+        if (slot.material) {
+            dependencies.push_back(slot.material);
+        }
+    }
+    if (asset.paint) {
+        dependencies.push_back(asset.paint->material);
+    }
+    for (auto const& paint : asset.paint_layers) {
+        dependencies.push_back(paint.material);
+    }
+    for (auto const& variant : asset.variants) {
+        for (auto const& binding : variant.materials) {
+            dependencies.push_back(binding.material);
+        }
+    }
+    return dependencies;
+}
+
+std::vector<AssetId> inspect_local_terrain(document_json::Json const& payload) {
+    NativeAssetMetadata metadata{};
+    metadata.kind = AssetKind::Terrain;
+    inspect_dependencies(metadata, payload);
+    std::erase(metadata.dependencies, AssetId{});
+    return std::move(metadata.dependencies);
+}
 
 std::filesystem::path native_asset_filename(std::string_view const name) {
     using namespace project::native_files;

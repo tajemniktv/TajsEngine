@@ -1,7 +1,9 @@
 """Recover a model with missing textures, then explicitly repair its material through the Windows editor."""
 
 import argparse
+import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +29,16 @@ def wait_for(widget, field, value):
 
 def menu_command(command):
     return [perform("command.100"), perform(f"command.{command}.menu")]
+
+
+def open_import(source):
+    return [*menu_command(664), wait_for("modal.title", "label", "Import assets"),
+            perform("import.source", "set-value", str(source))]
+
+
+def drop_import(source):
+    return [f"drop-file\tcontent.entries\t{source}", wait_for("modal.title", "label", "Import assets"),
+            perform("modal.save")]
 
 
 def records():
@@ -59,6 +71,20 @@ def write_dds(path, color):
                           (108, 0x1000), (128, 28), (132, 3), (140, 1), (144, 1)]:
         struct.pack_into("<I", data, offset, value)
     path.write_bytes(data + bytes(color) * 4)
+
+
+def write_chair(path):
+    faces = [(4, 3, 2, 1), (5, 6, 7, 8), (1, 2, 6, 5), (2, 3, 7, 6), (3, 4, 8, 7), (4, 1, 5, 8)]
+    lines = ["mtllib Chair.mtl", "o Chair frame", "usemtl CherryWood"]
+    boxes = [(-.30, .45, -.27, .30, .54, .27), (-.30, .54, .19, .30, 1.10, .27)]
+    boxes.extend((x, 0, z, x + .08, .45, z + .08) for x in (-.26, .18) for z in (-.23, .15))
+    for index, (x0, y0, z0, x1, y1, z1) in enumerate(boxes):
+        corners = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+                   (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+        lines.extend(f"v {x} {y} {z}" for x, y, z in corners)
+        lines.extend("f " + " ".join(str(vertex + 8 * index) for vertex in face) for face in faces)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.with_suffix(".mtl").write_text("newmtl CherryWood\nKd 0.62 0.13 0.06\nPr 0.45\n", encoding="utf-8")
 
 
 def execute(phase, steps):
@@ -95,8 +121,10 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
 
-source = run / "Source" / "Recovery.obj"
+source = project.parent / "Content" / "Source" / "Recovery.obj"
 source.parent.mkdir(parents=True)
+destination = project.parent / "Content" / "Locations" / "Castle"
+destination.mkdir(parents=True)
 source.write_text("""mtllib Recovery.mtl
 o Recovery
 v -1 0 0
@@ -129,7 +157,7 @@ initial = records()
 
 execute("cancel-and-strict-errors", [
     perform("command.126"),
-    f"drop-file\tcontent.entries\t{source}",
+    *drop_import(source),
     wait_for("modal.title", "label", "Missing textures"),
     "assert\tmodal.save\tlabel\tImport without missing textures",
     "assert-missing\tmodal.discard",
@@ -138,7 +166,7 @@ execute("cancel-and-strict-errors", [
     "assert-missing\tmodal",
     perform("command.100"), "assert\tcommand.109.menu\tenabled\tfalse",
     "click\toutliner.entities", "assert-missing\tmenu.file",
-    f"drop-file\tcontent.entries\t{broken}",
+    *open_import(broken), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Broken.obj:"),
     "assert-missing\tmodal",
     "snapshot\tStrict missing-file failure kept the catalog unchanged",
@@ -148,7 +176,20 @@ print("PASS strict import: explicit missing-image choice, Cancel, no draft undo 
 
 events = execute("recover-and-save", [
     perform("command.126"),
-    f"drop-file\tcontent.entries\t{source}",
+    perform("content.asset_search", "set-value", source.name),
+    f"click\tcontent.path.{source.as_posix()}\tright",
+    "assert\tbrowser.open_externally\tlabel\tOpen externally",
+    "key\tEscape",
+    f"click\tcontent.path.{source.as_posix()}\tdouble",
+    wait_for("modal.title", "label", "Import assets"),
+    "assert\timport.format\tlabel\tOBJ",
+    "assert\timport.mode.reference\tvalue\tOn",
+    perform("import.destination", "set-value", str(project.parent)),
+    perform("modal.save"),
+    "assert\tmodal.title\tlabel\tImport assets",
+    wait_for("modal.error", "label-prefix", "Project path is outside the project"),
+    perform("import.destination", "set-value", str(destination)),
+    perform("modal.save"),
     wait_for("modal.title", "label", "Missing textures"),
     "assert\tmodal.save\tlabel\tImport without missing textures",
     "assert-missing\tmodal.discard",
@@ -183,6 +224,7 @@ assert all(value["source"]["options"]["allow_missing_textures"] for value in mem
 assert all(value["source"]["options"]["source_mode"] == "standalone" for value in members.values()), members
 assert all(value["source"]["group"] == composition["source"]["group"] for value in members.values()), members
 assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values()), members
+assert {read(path)["id"] for path in destination.glob("*.tasset")} == set(members), "Import escaped the chosen folder"
 assert any(value.get("components", {}).get("static_mesh", {}).get("mesh") == mesh["id"]
            for value in composition["payload"]["graph"]["entities"]), composition
 assert all(not (value["kind"] == "texture_2d" and value["name"] == "Restored") for value in members.values()), members
@@ -192,9 +234,10 @@ write_tga(source.parent / "textures" / "Restored.tga", (25, 160, 225))
 execute("reimport-and-place", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
     f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
-    wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
+    wait_for("modal.title", "label", "Reimport assets"),
+    "assert\timport.allow_missing_textures\tvalue\tOn", perform("import.place"), perform("modal.save"),
+    wait_for("status.message", "label-prefix", "Reimported Recovery.obj and placed linked instance"),
     "assert-missing\tmodal",
-    f"click\tcontent.asset.{composition['id']}\tright", perform("asset.place"),
     "assert\tdetails.composition.source\tlabel\tSource: " + composition["name"],
     *menu_command(101),
     "snapshot\tReimported model placed as a linked instance",
@@ -203,6 +246,7 @@ refreshed = records()
 assert set(recovered).issubset(refreshed), "Reimport lost an existing native asset identity"
 restored = source_member(refreshed, "texture:path:textures/Restored.tga")
 assert set(refreshed) - set(recovered) == {restored["id"]}, (set(refreshed) - set(recovered), restored)
+assert any(read(path)["id"] == restored["id"] for path in destination.glob("*.tasset")), restored
 assert texture_binding(refreshed[found["id"]]) == texture_binding(found), "Reimport replaced an authored texture binding"
 assert texture_binding(refreshed[missing["id"]]) is None, "Reimport silently filled an authored empty material slot"
 assert refreshed[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"], "Reimport changed an unchanged hierarchy"
@@ -229,6 +273,7 @@ assert set(assigned) == set(refreshed), "Assigning an existing texture created d
 execute("reopen-and-preserve-repair", [
     perform("command.126"), perform("content.asset_search", "set-value", composition["name"]),
     f"click\tcontent.asset.{composition['id']}\tright", perform("asset.reimport"),
+    wait_for("modal.title", "label", "Reimport assets"), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Reimported Recovery.obj"),
     perform("content.asset_search", "set-value", missing["name"]), perform(f"content.asset.{missing['id']}"),
     f"assert\t{TEXTURE_FIELD}\tlabel\t{restored['name']}",
@@ -245,9 +290,10 @@ write_tga(direct_tga, (80, 160, 240))
 write_dds(direct_dds, (210, 130, 40, 192))
 execute("direct-texture-drops", [
     perform("command.126"),
-    f"drop-file\tcontent.entries\t{direct_tga}",
+    perform("content.add"), perform("content.import"), wait_for("modal.title", "label", "Import assets"),
+    perform("import.source", "set-value", str(direct_tga)), perform("import.mode.managed"), perform("modal.save"),
     wait_for("status.message", "label-prefix", "Imported " + direct_tga.name),
-    f"drop-file\tcontent.entries\t{direct_dds}",
+    *drop_import(direct_dds),
     wait_for("status.message", "label-prefix", "Imported " + direct_dds.name),
     "snapshot\tDirect TGA and DDS drops saved as native textures",
 ])
@@ -263,11 +309,11 @@ for path in (direct_tga, direct_dds):
     assert texture["payload"]["image"] == {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                           "bytes": path.stat().st_size}, texture
     assert not texture["source"]["options"]["allow_missing_textures"], texture
+    assert texture["source"]["options"]["source_mode"] == ("managed" if path == direct_tga else "standalone"), texture
 
 steps = [perform("command.126")]
 for path in (direct_tga, direct_dds):
-    steps += [f"drop-file\tcontent.entries\t{path}",
-              wait_for("status.message", "label-prefix", "Imported " + path.name)]
+    steps += [*drop_import(path), wait_for("status.message", "label-prefix", "Imported " + path.name)]
 for texture in textures.values():
     steps += [perform("content.asset_search", "set-value", texture["name"]),
               perform(f"content.asset.{texture['id']}"),
@@ -276,3 +322,116 @@ steps += ["snapshot\tSaved texture identities reused after reopen and repeated d
 execute("reopen-direct-textures", steps)
 assert set(records()) == set(dropped), "Repeated source drops after reopen created duplicate texture assets"
 print("PASS direct texture drops: mixed-case TGA/DDS extensions, native image bytes and dimensions, automatic save, reopen, and stable reuse.", flush=True)
+
+characters = project.parent / "Content" / "Characters"
+characters.mkdir()
+execute("create-and-move-in-content", [
+    perform("command.126"), perform(f"content.path.{characters.as_posix()}"),
+    perform("content.add"), perform("content.asset_new.material"),
+    perform("modal.asset_value", "set-value", "Knight Armor"), perform("modal.apply"),
+    perform("content.add"), perform("content.new_level"),
+    *menu_command(101),
+    perform(f"content.crumb.{(project.parent / 'Content').as_posix()}"),
+    perform("content.asset_search", "set-value", mesh["name"]),
+    f"click\tcontent.asset.{mesh['id']}\tright", perform("asset.move"),
+    perform("modal.asset_value", "set-value", "Characters"), perform("modal.apply"),
+    *menu_command(101),
+    "snapshot\tCreated a Level and material and moved a referenced mesh to Characters",
+])
+assert read(characters / "Untitled.tlevel")["name"] == "Untitled"
+assert {record["name"] for path in characters.glob("*.tasset") if (record := read(path))} == {"Knight Armor", mesh["name"]}
+assert records()[mesh["id"]]["id"] == mesh["id"]
+assert records()[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"]
+print("PASS author folders: created a Level and material, and moved a mesh without changing its linked Composition.", flush=True)
+
+project = run / "ChairProject" / "Chairs.tproject"
+
+
+def cli(*arguments):
+    result = subprocess.run([args.exe, *arguments], env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")),
+                            capture_output=True, text=True, encoding="utf-8", timeout=180)
+    if result.returncode:
+        raise RuntimeError(result.stdout + result.stderr)
+    return result.stdout
+
+
+cli("--project", project, "--init-project", "Chair authoring")
+cli("--project", project, "--upgrade-scenes")
+main = project.parent / "Content" / "Levels" / "Main.tscene"
+furniture = project.parent / "Content" / "Furniture"
+furniture.mkdir()
+chair = run / "Chair.obj"
+write_chair(chair)
+execute("chair-import-and-first-placement", [
+    perform("command.126"), perform("content.add"), perform("content.asset_new.material"),
+    perform("modal.asset_value", "set-value", "Painted Wood"), perform("modal.apply"),
+    *open_import(chair), perform("import.destination", "set-value", str(furniture)),
+    perform("import.place"), perform("modal.save"),
+    wait_for("status.message", "label-prefix", "Imported Chair.obj and placed linked instance"),
+    perform("details.field.1", "set-value", "-0.8"), perform("details.field.2", "set-value", "-0.5"),
+    perform("details.field.3", "set-value", "3"),
+    *menu_command(659),
+])
+chair_scene_path, = furniture.glob("*.tscene")
+chair_scene = read(chair_scene_path)
+chair_source_bytes = chair_scene_path.read_bytes()
+chair_id = chair_scene["id"]
+
+
+def chair_instances():
+    return [entity for entity in read(main)["payload"]["graph"]["entities"]
+            if entity.get("composition", {}).get("source") == chair_id]
+
+
+first_placement, = chair_instances()
+execute("place-second-chair", [
+    perform("command.126"), perform("content.asset_search", "set-value", chair_scene["name"]),
+    f"click\tcontent.level.{chair_id}\tright", perform("browser.place_scene"),
+    perform("details.field.1", "set-value", "0.8"), perform("details.field.2", "set-value", "-0.5"),
+    perform("details.field.3", "set-value", "3"),
+    *menu_command(101),
+])
+left, right = sorted(chair_instances(), key=lambda item: item["position"][0])
+assert left == first_placement and left["id"] != right["id"], (left, right)
+assert left["position"][0] < 0 < right["position"][0], (left, right)
+
+resolved = list(csv.DictReader(io.StringIO(cli("--open", main, "--list-entities")), delimiter="\t"))
+members_by_instance = {int(row["instance"]): int(row["id"]) for row in resolved
+                       if row["origin"] == "linked-member" and row["source"] == chair_id and row["components"] == "static-mesh"}
+left_widget = f"outliner.entity.{members_by_instance[left['id']]}"
+right_widget = f"outliner.entity.{members_by_instance[right['id']]}"
+finish, = (record for record in records().values() if record["name"] == "Painted Wood")
+slot = "details.mesh_component.material.0"
+
+
+def assert_material(name):
+    return f"assert\t{slot}\tlabel\t{name}"
+
+
+execute("chair-instance-override-and-undo", [
+    perform(left_widget), assert_material("CherryWood"), perform(slot), perform(f"asset.choice.{finish['id']}"),
+    assert_material("Painted Wood"),
+    perform(right_widget), assert_material("CherryWood"),
+    perform(left_widget), *menu_command(109), assert_material("CherryWood"),
+    *menu_command(110), assert_material("Painted Wood"),
+    *menu_command(101), "snapshot\tOne chair with a local material override",
+])
+left, right = sorted(chair_instances(), key=lambda item: item["position"][0])
+overrides = left["composition"].get("overrides", [])
+assert finish["id"] in json.dumps(overrides), left
+assert not right["composition"].get("overrides"), right
+assert chair_scene_path.read_bytes() == chair_source_bytes, "Saving the instance override rewrote its shared source"
+execute("chair-reopen-and-check-overrides", [
+    perform(left_widget), assert_material("Painted Wood"),
+    perform(right_widget), assert_material("CherryWood"),
+])
+capture = run / "chair-capture"
+report = run / "chair-capture.json"
+saved_scene = main.read_bytes()
+cli("--open", main, *([] if args.hardware else ["--warp"]), "--capture-dir", capture, "--capture-report", report,
+    "--output", "base-color", "--technique", "filtered", "--size", "320x180")
+png, = capture.glob("*.png")
+header = png.read_bytes()[:24]
+assert header.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", header[16:]) == (320, 180), png
+assert read(report)["status"] == "success" and main.read_bytes() == saved_scene
+print("PASS Chair Scene: two linked copies, independent material override, Undo/Redo, save, reopen, and 320×180 base-color capture.", flush=True)

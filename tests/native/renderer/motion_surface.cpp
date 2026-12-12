@@ -1,6 +1,6 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 
 #include <algorithm>
 #include <array>
@@ -173,7 +173,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     hierarchy_camera.position = {0, 0, -6};
     auto                  hierarchy = scene::create_default_level(hierarchy_camera);
     assets::AssetDatabase hierarchy_assets;
-    const auto            mesh_id = scene::ensure_primitive_asset(hierarchy_assets, assets::PrimitiveKind::Box);
+    const auto            mesh_id = tajs::assets::engine_primitive_id(assets::PrimitiveKind::Box);
     hierarchy.next_entity_id = 12;
     scene::EntityRecord child;
     child.id = 10;

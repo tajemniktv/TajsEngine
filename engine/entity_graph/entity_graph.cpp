@@ -136,6 +136,7 @@ EntityRecord EntityWorld::record(EntityId const id) const {
         }
     };
     read(value.components.static_mesh);
+    read(value.components.terrain);
     read(value.components.light);
     read(value.components.camera);
     read(value.components.environment);
@@ -171,6 +172,7 @@ void EntityWorld::prepare_record(ecs::Entity const entity, EntityRecord const& v
         }
     };
     prepare(value.components.static_mesh);
+    prepare(value.components.terrain);
     prepare(value.components.light);
     prepare(value.components.camera);
     prepare(value.components.environment);
@@ -205,6 +207,7 @@ void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
         }
     };
     commit(value.components.static_mesh);
+    commit(value.components.terrain);
     commit(value.components.light);
     commit(value.components.camera);
     commit(value.components.environment);
@@ -373,10 +376,14 @@ EntityId allocate_entity_id(EntityWorld& document) {
 void validate_camera_clip(Camera const& camera) {
     validate_camera_clip(CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees, camera.projection_kind,
                                          camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m,
-                                         camera.medium_absorption, camera.medium_scattering, camera.medium_anisotropy});
+                                         camera.medium_absorption, camera.medium_scattering, camera.medium_anisotropy, false,
+                                         camera.aperture_f_number});
 }
 
 void validate_camera_clip(CameraComponent const& camera) {
+    if (!std::isfinite(camera.aperture_f_number) || camera.aperture_f_number <= 0.F) {
+        throw std::runtime_error("Camera aperture must be a positive f-number.");
+    }
     bool const orthographic = camera.projection_kind == CameraProjection::Orthographic;
     if ((!orthographic && camera.projection_kind != CameraProjection::Perspective) || !std::isfinite(camera.near_distance_m) ||
         !std::isfinite(camera.far_distance_m) || camera.near_distance_m < (orthographic ? 0.0F : std::numeric_limits<float>::min()) ||
@@ -462,7 +469,41 @@ SkyClock advance_sky_clock(SkyClock clock, double const minutes) {
     return clock;
 }
 
+namespace {
+constexpr std::array<std::string_view, 4> environment_source_keys{"none", "procedural_atmosphere", "texture", "solid_color"};
+}
+
+std::string_view environment_source_key(EnvironmentSource source) { return environment_source_keys.at(static_cast<std::size_t>(source)); }
+
+EnvironmentSource parse_environment_source(std::string_view key) {
+    auto const found = std::ranges::find(environment_source_keys, key);
+    if (found == environment_source_keys.end()) {
+        throw std::invalid_argument("Unknown environment sky source.");
+    }
+    return static_cast<EnvironmentSource>(found - environment_source_keys.begin());
+}
+
+void validate_procedural_sky(ProceduralSkyParameters const& parameters) {
+    auto const in_range = [](float value, float minimum, float maximum) {
+        return std::isfinite(value) && value >= minimum && value <= maximum;
+    };
+    if (!in_range(parameters.rayleigh_density, 0.0F, 20.0F) || !in_range(parameters.mie_density, 0.0F, 20.0F) ||
+        !in_range(parameters.ozone_density, 0.0F, 20.0F) || !in_range(parameters.mie_anisotropy, 0.0F, 0.95F) ||
+        !in_range(parameters.observer_altitude_m, 0.01F, 70'000.0F) || !in_range(parameters.cloud_coverage, 0.0F, 1.0F) ||
+        !in_range(parameters.cloud_height_m, 100.0F, 15'000.0F) || !in_range(parameters.cloud_drift_mps, -100.0F, 100.0F) ||
+        !in_range(parameters.star_strength, 0.0F, 16.0F) || !in_range(parameters.night_exposure_ev, -8.0F, 12.0F) ||
+        !std::ranges::all_of(parameters.ground_albedo, [&](float value) { return in_range(value, 0.0F, 1.0F); }) ||
+        parameters.width < 16U || parameters.width > 1024U || parameters.height < 8U || parameters.height > 512U) {
+        throw std::invalid_argument("Procedural sky parameters are outside their finite supported ranges.");
+    }
+}
+
 void validate_environment(Environment const& environment) {
+    static_cast<void>(environment_source_key(environment.source));
+    validate_procedural_sky(environment.procedural_sky);
+    if (std::ranges::any_of(environment.solid_color, [](float channel) { return !(channel >= 0.F && channel <= 1.F); })) {
+        throw std::runtime_error("Environment color channels must be between 0 and 1.");
+    }
     if (!std::isfinite(environment.strength) || environment.strength < 0.0F) {
         throw std::runtime_error("Environment strength must be finite and nonnegative.");
     }
@@ -509,10 +550,10 @@ EntityId place_mesh(EntityWorld& document, assets::AssetId const mesh, std::stri
 }
 
 void set_material_slot(EntityWorld& document, EntityId const entity, std::string_view const slot, assets::AssetId const material) {
-    if (!document.has<StaticMeshComponent>(entity) || slot.empty()) {
-        throw std::invalid_argument("A material assignment needs a Static Mesh component and a named slot.");
+    if (!geometry_component(document, entity) || slot.empty()) {
+        throw std::invalid_argument("A material assignment needs a geometry component and a named slot.");
     }
-    document.patch<StaticMeshComponent>(entity, [&](StaticMeshComponent& mesh) {
+    auto const assign = [&](StaticMeshComponent& mesh) {
         auto&      overrides = mesh.materials;
         auto const found = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
         if (!material) {
@@ -524,7 +565,22 @@ void set_material_slot(EntityWorld& document, EntityId const entity, std::string
         } else {
             found->material = material;
         }
-    });
+    };
+    if (document.has<TerrainComponent>(entity)) {
+        document.patch<TerrainComponent>(entity, [&](auto& terrain) { assign(terrain.surface); });
+    } else {
+        document.patch<StaticMeshComponent>(entity, assign);
+    }
+}
+
+StaticMeshComponent const* geometry_component(EntityWorld const& graph, EntityId entity) {
+    if (!graph.contains(entity)) {
+        return nullptr;
+    }
+    if (auto const* terrain = graph.try_get<TerrainComponent>(entity)) {
+        return &terrain->surface;
+    }
+    return graph.try_get<StaticMeshComponent>(entity);
 }
 
 void validate_components(EntityWorld const& document) {
@@ -539,16 +595,25 @@ void validate_components(EntityWorld const& document) {
         }
     });
     document.each<CompositionInstance>([](EntityId, CompositionInstance const& instance) { validate_composition_instance(instance); });
-    document.each<StaticMeshComponent>([](EntityId, StaticMeshComponent const& mesh) {
-        if (!mesh.mesh) {
-            throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
-        }
+    auto const validate_materials = [](StaticMeshComponent const& mesh) {
         std::unordered_set<std::string_view> slots;
         for (auto const& override : mesh.materials) {
             if (override.slot.empty() || !override.material || !slots.insert(override.slot).second) {
                 throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
             }
         }
+    };
+    document.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
+        if (!mesh.mesh) {
+            throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
+        }
+        validate_materials(mesh);
+    });
+    document.each<TerrainComponent>([&](EntityId id, TerrainComponent const& terrain) {
+        if (document.has<StaticMeshComponent>(id) || bool(terrain.local) == bool(terrain.surface.mesh) || terrain.surface.anchor_height_m) {
+            throw std::invalid_argument("A Terrain component requires one local heightfield or shared terrain asset.");
+        }
+        validate_materials(terrain.surface);
     });
     document.each<LightComponent>([](EntityId, LightComponent const& light) { validate_light(light.kind, light.properties); });
     document.each<CameraComponent>([](EntityId, CameraComponent const& camera) { validate_camera_clip(camera); });
@@ -567,6 +632,21 @@ void validate_components(EntityWorld const& document) {
     });
 }
 
+namespace {
+void append_terrain_references(TerrainComponent const& terrain, std::vector<assets::AssetId>& references) {
+    if (terrain.surface.mesh) {
+        references.push_back(terrain.surface.mesh);
+    }
+    for (auto const& binding : terrain.surface.materials) {
+        references.push_back(binding.material);
+    }
+    if (terrain.local) {
+        auto const used = assets::terrain_data_references(*terrain.local);
+        references.insert(references.end(), used.begin(), used.end());
+    }
+}
+} // namespace
+
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
     std::vector<assets::AssetId> references;
     if (entity.composition) {
@@ -579,6 +659,9 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
         for (auto const& override : parts.static_mesh->materials) {
             references.push_back(override.material);
         }
+    }
+    if (parts.terrain) {
+        append_terrain_references(*parts.terrain, references);
     }
     if (parts.environment && parts.environment->texture) {
         references.push_back(parts.environment->texture);
@@ -609,6 +692,7 @@ std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document)
             references.push_back(slot.material);
         }
     });
+    document.each<TerrainComponent>([&](EntityId, TerrainComponent const& terrain) { append_terrain_references(terrain, references); });
     document.each<Environment>([&](EntityId, Environment const& environment) {
         if (environment.texture) {
             references.push_back(environment.texture);
@@ -630,6 +714,14 @@ GraphReferences graph_references(EntityWorld const& graph) {
     graph.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& mesh) {
         for (auto const& material : mesh.materials) {
             result.mesh_slots.push_back({.mesh = mesh.mesh, .slot = material.slot, .entity = entity, .material = material.material});
+        }
+    });
+    graph.each<TerrainComponent>([&](EntityId entity, TerrainComponent const& terrain) {
+        if (terrain.surface.mesh) {
+            for (auto const& material : terrain.surface.materials) {
+                result.mesh_slots.push_back(
+                    {.mesh = terrain.surface.mesh, .slot = material.slot, .entity = entity, .material = material.material});
+            }
         }
     });
     return result;

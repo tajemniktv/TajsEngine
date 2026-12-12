@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "engine/assets/engine_content.h"
 #include "engine/ui/controls/interactions.h"
 
 #include "editor/scene_tools.h"
@@ -67,7 +68,7 @@ AssetDropFeedback Workspace::asset_drop(ContentEntry const& entry, Point point, 
             if (folder != s.asset_drop_folders.end()) {
                 targeted = true;
                 destination = widget->bounds;
-                if (folder->second != entry.path.parent_path()) {
+                if (!assets::reserved_engine_id(id) && folder->second != entry.path.parent_path()) {
                     intent = AssetDropIntent{{.action = AssetAction::Move, .asset = id, .destination = folder->second},
                                              L"Move to " + folder->second.filename().wstring()};
                 }
@@ -137,6 +138,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     }
 
     constexpr float options_width = 26.F;
+    constexpr float add_width = 26.F;
     constexpr float actions_width = 60.F;
     constexpr float folder_gap = 7.F;
     constexpr float field_gap = 5.F;
@@ -144,11 +146,12 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     constexpr float minimum_search_with_sidebar = 92.F;
     auto const      options_x = b.width - options_width - 8.F;
     auto const      actions_x = options_x - actions_width - field_gap;
+    auto const      add_x = actions_x - add_width - field_gap;
     auto const*     mount = content.mount_for(content.folder());
     float           start = 8.F;
     auto const      sidebar_width = std::clamp(b.width * .26F, 94.F, 170.F);
     auto const      sidebar_end = start + sidebar_width + folder_gap;
-    if (mount && (actions_x - sidebar_end - field_gap) * mounted_search_share >= minimum_search_with_sidebar) {
+    if (mount && (add_x - sidebar_end - field_gap) * mounted_search_share >= minimum_search_with_sidebar) {
         build_content_folders(dock,
                               {.x = start, .y = toolbar_y, .width = sidebar_width, .height = std::max(0.F, b.height - toolbar_y - 7.F)});
         start = sidebar_end;
@@ -159,21 +162,38 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         selected_entry
             ? std::ranges::find_if(entries, [&selected_entry](ContentEntry const& entry) { return entry.selection() == *selected_entry; })
             : entries.end();
-    auto const search_width = std::min(244.F, std::max(0.F, actions_x - start - field_gap) * (mount ? mounted_search_share : 1.F));
-    auto const search_x = actions_x - search_width - field_gap;
-    if (mount) {
+    auto const search_width = std::min(244.F, std::max(0.F, add_x - start - field_gap) * (mount ? mounted_search_share : 1.F));
+    auto const search_x = add_x - search_width - field_gap;
+    if (content.browsing_engine()) {
+        auto const width = std::max(0.F, search_x - start - 5.F);
+        style_button(button(dock, "content.project", {start, toolbar_y, width, 25.F}, L"Project Content",
+                            [this] {
+                                content.show_engine_content(false);
+                                request();
+                            }),
+                     Icon::FolderOpen, false, width < 120.F);
+    } else if (mount) {
         build_content_navigation(dock, {.x = start, .y = toolbar_y, .width = std::max(0.F, search_x - start - 5.F), .height = 25.F},
                                  *mount);
     }
     edit_field(
-        dock, "content.asset_search", {.x = search_x, .y = toolbar_y, .width = search_width, .height = 25.F}, L"Search project assets",
-        content.search(),
+        dock, "content.asset_search", {.x = search_x, .y = toolbar_y, .width = search_width, .height = 25.F},
+        content.browsing_engine() ? L"Search Engine Content" : L"Search project assets", content.search(),
         [this](std::wstring value) {
             content.set_search(std::move(value));
             request();
         },
         true, true);
     content_action_available = action_entry != entries.end();
+    style_button(button(
+                     dock, "content.add", {add_x, toolbar_y, add_width, 25.F}, L"Add content",
+                     [this] {
+                         if (auto const* anchor = tree.find("content.add")) {
+                             open_content_create(anchor->bounds);
+                         }
+                     },
+                     !content.browsing_engine()),
+                 Icon::Plus, false, true, true);
     auto& actions = button(
         dock, "content.actions", {actions_x, toolbar_y, actions_width, 25.F}, L"Actions",
         [this] { send({.action = Action::ContentActions}); }, content_action_available);
@@ -210,7 +230,7 @@ void Workspace::show_content_actions() {
 
 void Workspace::State::open_content_options(Box anchor, bool grid) {
     auto const checked = [](bool active, std::wstring_view title) { return active ? L"✓ " + std::wstring(title) : std::wstring(title); };
-    constexpr std::array  categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels"};
+    constexpr std::array  categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels", L"Terrain"};
     std::vector<MenuItem> filters;
     for (unsigned i = 0; i < categories.size(); ++i) {
         auto const filter = static_cast<ContentFilter>(i);
@@ -231,7 +251,14 @@ void Workspace::State::open_content_options(Box anchor, bool grid) {
     }
     open_menu(
         "menu.content.options", anchor,
-        {{.id = "content.filter", .label = L"Filter", .children = std::move(filters)},
+        {{.id = "content.namespace",
+          .label = content.browsing_engine() ? L"Project Content" : L"Engine Content (read-only)",
+          .choose =
+              [this] {
+                  content.show_engine_content(!content.browsing_engine());
+                  request();
+              }},
+         {.id = "content.filter", .label = L"Filter", .children = std::move(filters)},
          {.id = "content.sort",
           .label = content.descending() ? L"Sort A–Z" : L"Sort Z–A",
           .choose =
@@ -280,8 +307,17 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
     auto const      extent = static_cast<float>(rows.size()) * row_height;
     auto&           offset = content.folder_scroll();
     auto&           panel = region(dock, "content.folder_panel", Role::Panel, view, L"Folders", header);
-    auto&           list =
-        scroll(panel, "content.folders", {.x = 3.F, .y = 3.F, .width = view.width - 13.F, .height = std::max(0.F, view.height - 6.F)},
+    auto&           engine = button(
+        panel, "content.engine", {3.F, view.height - 29.F, view.width - 6.F, 26.F}, L"Engine Content",
+        [this] {
+            content.show_engine_content(true);
+            request();
+        },
+        true, content.browsing_engine());
+    style_button(engine, Icon::Box, content.browsing_engine(), false, true);
+    tooltips[engine.id] = L"Read-only primitives, materials and textures";
+    auto& list =
+        scroll(panel, "content.folders", {.x = 3.F, .y = 3.F, .width = view.width - 13.F, .height = std::max(0.F, view.height - 34.F)},
                L"Folders", offset, extent);
     list.role = Role::Tree;
     auto const range = visible_items(rows.size(), row_height, offset, list.placement.height);
@@ -291,7 +327,7 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
         auto const y = static_cast<float>(i) * row_height - offset;
         auto const indent = std::min(static_cast<float>(depth) * 12.F, list.placement.width * .3F);
         bool const open = content.expanded(path);
-        bool const active = path == content.folder();
+        bool const active = !content.browsing_engine() && path == content.folder();
         auto const x = indent + 17.F;
         auto&      folder = button(
             list, id, {.x = x, .y = y, .width = list.placement.width - x, .height = row_height - 1.F}, path.filename().wstring(),
@@ -358,6 +394,10 @@ void Workspace::State::open_content_entry(ContentEntry const& entry) {
         open_document(scene::DocumentKind::Level, entry.id);
     } else if (entry.kind == ContentEntryKind::Asset) {
         open_document(scene::DocumentKind::Asset, entry.id);
+    } else if (assets::native_import_source_kind(entry.path)) {
+        if (!assets_busy) {
+            send_asset({.action = AssetAction::Import, .path = entry.path, .destination = content.folder()});
+        }
     } else {
         send_asset({.action = AssetAction::BrowseOpen, .path = entry.path});
     }
@@ -404,6 +444,14 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
                                               entry.path.stem().wstring() + L" Copy" + (level ? L"" : entry.path.extension().wstring()),
                                               level ? AssetAction::DuplicateLevel : AssetAction::BrowseDuplicate);
                                    }}};
+    if (entry.kind == ContentEntryKind::File && assets::native_import_source_kind(entry.path)) {
+        actions.front().label = L"Import…";
+        actions.front().enabled = !assets_busy;
+        actions.insert(actions.begin() + 1,
+                       {.id = "browser.open_externally", .label = L"Open externally", .choose = [this, path = entry.path] {
+                            send_asset({.action = AssetAction::BrowseOpen, .path = path});
+                        }});
+    }
     if (auto const* record = level ? native_assets().find(entry.id) : nullptr) {
         auto const choose = [this, id = entry.id](AssetAction action) { send_asset({.action = action, .asset = id}); };
         actions.push_back({.id = "browser.place_scene",
@@ -429,6 +477,11 @@ std::vector<ui::MenuItem> Workspace::State::content_file_actions(ContentEntry co
         actions.push_back({.id = "browser.set_startup",
                            .label = scene::is_native_scene(entry.path) ? L"Set as Startup Scene" : L"Set as Startup Level",
                            .choose = [this, id = entry.id] { send_asset({.action = AssetAction::SetStartupLevel, .asset = id}); }});
+    }
+    if (level && entry.id == content.startup()) {
+        actions.push_back({.id = "browser.clear_startup", .label = L"Start in project overview", .choose = [this, id = entry.id] {
+                               send_asset({.action = AssetAction::SetStartupLevel, .asset = id, .property = "clear"});
+                           }});
     }
     append_content_removal_actions(actions, entry);
     return actions;
@@ -539,11 +592,12 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
     std::string const list_id = mounted                                     ? "content.entries"
                                 : content.filter() == ContentFilter::Levels ? "content.levels"
                                                                             : "content.native_assets";
-    auto&             list = scroll(dock, list_id, view, L"Project content", assets_y, height);
+    auto&             list =
+        scroll(dock, list_id, view, content.browsing_engine() ? L"Engine Content (read-only)" : L"Project content", assets_y, height);
     list.role = grid ? Role::Grid : Role::List;
     list.semantics.selection = ui::SelectionSemantics{.selected = {}, .multiple = true};
     list.on_input = [this, scroll_input = std::move(list.on_input)](Item& widget, InputEvent const& event) {
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
+        if (!content.browsing_engine() && event.type == InputType::PointerDown && event.button == PointerButton::Right) {
             open_content_create({.x = event.position.x, .y = event.position.y});
             return InputReply::Handled;
         }
@@ -592,7 +646,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         if (entry.kind == ContentEntryKind::Folder) {
             asset_drop_folders.emplace(tile.id, entry.path);
         }
-        tooltips[tile.id] = mounted ? entry.path.filename().wstring() : entry.name;
+        tooltips[tile.id] = content.browsing_engine() ? entry.name + L" · Engine Content (read-only)"
+                            : mounted                 ? entry.path.filename().wstring()
+                                                      : entry.name;
         auto semantic_open = tile.on_action;
         ui::bind_clickable(
             tile, [select](InputEvent const& event) { select(event.control, event.shift); }, {.double_on_press = true, .keyboard = false},

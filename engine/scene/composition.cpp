@@ -441,7 +441,7 @@ bool store_composition_edits(LevelDocument& authored, ResolvedCompositionGraph c
     staged.active_sun = edited.active_sun;
     staged.foliage = edited.foliage;
     std::erase_if(staged.foliage, [&](auto const& instance) {
-        return instance.id >= first_composition_entity_id || !staged.has<StaticMeshComponent>(instance.terrain);
+        return instance.id >= first_composition_entity_id || !geometry_component(staged, instance.terrain);
     });
     for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
         auto const* origin = composition_origin(before, *active);

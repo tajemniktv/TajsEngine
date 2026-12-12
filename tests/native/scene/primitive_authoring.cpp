@@ -1,7 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/assets/primitive_mesh.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
 #include "engine/scene/render_world.h"
 #include "engine/project/project_authoring_session.h"
 
@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <span>
@@ -108,55 +109,35 @@ void geometry_and_stable_assets() {
         auto const geometry = primitive_mesh(descriptor.kind);
         require(primitive_mesh(descriptor.kind) == geometry, "Immutable built-in geometry must be cached between placements.");
         verify_geometry(descriptor.kind, *geometry);
-        auto const asset = ensure_primitive_asset(database, descriptor.kind);
-        require(asset == primitive_asset_id(descriptor.kind), "Fresh built-ins must use their persistent engine identities.");
-        database.rename(asset, "Renamed " + std::string(descriptor.label));
-        database.move(asset, "Workshop/Geometry");
-        auto const count = database.records().size();
-        require(ensure_primitive_asset(database, descriptor.kind) == asset && database.records().size() == count,
-                "Renaming or moving a built-in mesh must not create another copy on placement.");
+        auto const asset = engine_primitive_id(descriptor.kind);
+        require(database.find(asset)->get<StaticMeshAsset>()->primitives.front().mesh == geometry,
+                "Engine identity must resolve to cached geometry.");
+        rejects([&] { database.rename(asset, "Renamed"); }, "Engine mesh must be read-only.");
+        rejects([&] { database.move(asset, "Workshop/Geometry"); }, "Engine mesh cannot move.");
     }
-    require(database.records().size() == primitive_descriptors.size() + 1U,
-            "All primitives must share one ordinary reusable Material asset.");
-    auto const material = ensure_default_material_asset(database);
+    require(database.records().empty(), "Built-ins must not be stored in a project.");
+    auto const material = engine_material_id;
     auto const neutral = database.resolve_material(material);
     require(neutral.base_color.x == .5F && neutral.base_color.y == .5F && neutral.base_color.z == .5F && neutral.roughness == .5F &&
                 neutral.metallic == 0.F && neutral.opacity == 1.F,
             "A new default surface must be an explicit neutral opaque dielectric.");
-    database.rename(material, "Workshop neutral");
-    database.move(material, "Workshop/Finishes");
-    database.set_material_parameter(material, "roughness", ".27");
-    auto const revision = database.find(material)->revision;
-    require(ensure_default_material_asset(database) == material && database.resolve_material(material).roughness == .27F &&
-                database.find(material)->revision == revision,
-            "The canonical default material must retain authored values, name, folder, and revision.");
-
-    auto const box = primitive_asset_id(PrimitiveKind::Box);
-    auto       altered = *database.find(box)->get<StaticMeshAsset>();
-    auto       mesh = std::make_shared<MeshAsset>(*altered.primitives.front().mesh);
-    mesh->min.x = -.75F;
-    altered.primitives.front().mesh = mesh;
-    database.replace(box, std::move(altered));
-    auto const original_revision = database.find(box)->revision;
-    auto const replacement = ensure_primitive_asset(database, PrimitiveKind::Box);
-    require(replacement != box && database.find(box)->revision == original_revision &&
-                database.find(box)->get<StaticMeshAsset>()->primitives.front().mesh->min.x == -.75F,
-            "An edited canonical mesh must be retained rather than overwritten with built-in geometry.");
-    database.rename(replacement, "Second neutral cube");
-    database.move(replacement, "Workshop/Alternates");
-    require(ensure_primitive_asset(database, PrimitiveKind::Box) == replacement,
-            "A regenerated primitive must also be reusable after renaming and moving.");
-    require(database.find(replacement)->get<StaticMeshAsset>()->slots.front().material == material,
-            "Regenerated geometry must keep using the edited, renamed shared default material.");
-
+    rejects([&] { database.set_material_parameter(material, "roughness", ".27"); }, "Engine material must be read-only.");
+    rejects([&] { database.erase(material); }, "Cannot erase engine material.");
+    auto const copy = database.duplicate(material, "Workshop neutral");
+    database.move(copy, "Workshop/Finishes");
+    database.set_material_parameter(copy, "roughness", ".27");
+    require(database.resolve_material(material).roughness == .5F && database.resolve_material(copy).roughness == .27F,
+            "Only the duplicated material changes.");
+    auto const legacy = AssetId{0xbd12e3b07345561bULL, 0xaac2f6871ca274cfULL};
+    database.create_with_id(legacy, "Legacy surface", MaterialAsset{});
+    database.set_material_parameter(legacy, "roughness", ".42");
+    require(database.resolve_material(legacy).roughness == .42F, "Existing project-owned defaults must remain editable.");
     AssetDatabase collisions;
-    collisions.create_with_id(primitive_asset_id(PrimitiveKind::Sphere), "Occupied sphere ID", MaterialAsset{});
-    rejects([&] { ensure_primitive_asset(collisions, PrimitiveKind::Sphere); },
-            "A built-in identity collision with another asset kind must fail.");
-    require(collisions.records().size() == 1U && !collisions.find(default_material_asset_id),
-            "A rejected primitive identity collision must not create collateral assets.");
-    rejects([&] { collisions.create_with_id(primitive_asset_id(PrimitiveKind::Sphere), "Duplicate identity", MaterialAsset{}); },
-            "Explicit asset creation must reject an occupied ID.");
+    rejects([&] { collisions.create_with_id(engine_primitive_id(PrimitiveKind::Sphere), "Occupied sphere ID", MaterialAsset{}); },
+            "Project assets cannot shadow Engine Content.");
+    rejects([&] { collisions.create("Broken", MaterialInstanceAsset{.parent = {engine_content_namespace, 9999}}); },
+            "Unknown engine revisions must fail dependency validation.");
+    require(collisions.records().empty(), "Rejected writes must preserve the project catalog.");
     rejects([&] { collisions.create_with_id({}, "Empty identity", MaterialAsset{}); }, "Explicit asset creation must reject an empty ID.");
 }
 
@@ -189,23 +170,21 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
     document = *session.find_level(level)->document;
     catalog = std::make_shared<AssetDatabase>(*session.database());
     auto const sphere = std::ranges::find(entities, PrimitiveKind::Sphere, &std::pair<PrimitiveKind, EntityId>::first)->second;
-    auto const accent = catalog->create("Accent", MaterialInstanceAsset{.parent = default_material_asset_id}, "Materials");
+    auto const accent = catalog->create("Accent", MaterialInstanceAsset{.parent = engine_material_id}, "Materials");
     catalog->set_material_parameter(accent, "roughness", ".14");
     catalog->set_material_parameter(accent, "metallic", ".8");
     set_material_slot(document, sphere, "surface", accent);
-    catalog->rename(default_material_asset_id, "Neutral project surface");
-    catalog->move(default_material_asset_id, "Workshop/Finishes");
-    for (auto const& [kind, entity] : entities) {
-        auto const mesh = document.get<StaticMeshComponent>(entity).mesh;
-        catalog->rename(mesh, "Project " + std::string(primitive_descriptor(kind).label));
-        catalog->move(mesh, "Workshop/Geometry");
-    }
+    auto const project_mesh = catalog->duplicate(engine_primitive_id(PrimitiveKind::Box), "Project box");
+    catalog->move(project_mesh, "Workshop/Geometry");
     session.commit({.level = level, .document = std::move(document), .database = std::move(catalog)});
     auto const published = extract_render_world(*session.find_level(level)->document, *session.database());
     auto const section = std::ranges::find(published.sections, sphere, &EvaluatedStaticMeshSection::id);
     require(section != published.sections.end() && section->material.roughness == .14F && section->material.metallic == .8F,
             "A primitive's assigned Material Instance must reach render-world publication.");
     session.save({DocumentKind::Level, level});
+    require(!session.project()->asset_store().find(project_mesh) && session.dirty({DocumentKind::Asset, project_mesh}),
+            "Saving one Level must not publish the unrelated explicit mesh copy.");
+    session.save({DocumentKind::Asset, project_mesh});
 
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(path));
@@ -215,18 +194,30 @@ void history_material_assignment_and_reopen(std::filesystem::path const& root) {
     auto const    saved_count = reused.records().size();
     for (auto const& [kind, entity] : entities) {
         auto const mesh = world.get<StaticMeshComponent>(entity).mesh;
-        require(mesh == primitive_asset_id(kind) && ensure_primitive_asset(reused, kind) == mesh,
-                "Native save/reopen must retain mesh identities and reuse them after renaming and moving.");
+        require(mesh == engine_primitive_id(kind), "Native save/reopen must retain engine mesh identities.");
         verify_geometry(kind, *reused.find(mesh)->get<StaticMeshAsset>()->primitives.front().mesh);
     }
-    require(ensure_default_material_asset(reused) == default_material_asset_id && reused.records().size() == saved_count &&
-                reused.find(default_material_asset_id)->name == "Neutral project surface" &&
-                reused.find(default_material_asset_id)->folder == std::filesystem::path("Workshop/Finishes"),
-            "The renamed shared default must retain its identity and folder through native persistence.");
+    require(saved_count == initial_assets + 2 && reused.find(project_mesh)->folder == std::filesystem::path("Workshop/Geometry"),
+            "Only the explicit mesh copy and material instance belong to the project.");
+    auto const closure = reopened.project()->asset_store().load_closure(std::array{accent, engine_primitive_id(PrimitiveKind::Box)});
+    require(closure.size() == 1 && closure.front().id == accent, "Disk closure should load only project assets.");
     auto const restored = extract_render_world(world, reused);
     auto const material = std::ranges::find(restored.sections, sphere, &EvaluatedStaticMeshSection::id);
     require(material != restored.sections.end() && material->material.roughness == .14F && material->material.metallic == .8F,
             "The entity's assigned Material Instance and inherited default must survive saving and reopening.");
+}
+TEST(ScenePrimitiveAuthoring, StandaloneLevelResolvesEngineDependencies) {
+    test::TestDirectory temp;
+    AssetDatabase       assets;
+    auto                level = create_default_level();
+    auto const          box = create_entity(level, assets, EntityTemplate::Box, {});
+    auto const          file = temp.path() / "Standalone.tlevel";
+    std::ofstream(file, std::ios::binary) << encode_native_level({new_asset_id(), "Standalone", 1, level});
+    auto const opened = open_level(file);
+    auto const id = opened.document.get<StaticMeshComponent>(box).mesh;
+    EXPECT_EQ(id, engine_primitive_id(PrimitiveKind::Box));
+    EXPECT_EQ(opened.assets.find(id), engine_asset(id));
+    EXPECT_EQ(extract_render_world(opened.document, opened.assets).sections.size(), 1U);
 }
 } // namespace
 

@@ -21,7 +21,7 @@ struct ContentAssetPath {
 };
 
 enum class ContentEntryKind { Folder, Asset, Level, File };
-enum class ContentFilter { All, Meshes, Materials, Textures, Compositions, Levels };
+enum class ContentFilter { All, Meshes, Materials, Textures, Compositions, Levels, Terrain };
 
 using ContentSelection = std::variant<scene::DocumentKey, std::filesystem::path>;
 
@@ -41,6 +41,8 @@ public:
     void set_levels(std::span<scene::NativeLevelEntry const> levels);
     void remap(std::filesystem::path const& source, std::filesystem::path const& destination);
     void reset_selection();
+    void show_engine_content(bool show);
+    [[nodiscard]] bool browsing_engine() const { return engine_; }
     [[nodiscard]] bool navigate(std::filesystem::path path);
     [[nodiscard]] bool navigate_history(bool forward);
     void set_expanded(std::filesystem::path const& path, bool expanded);
@@ -104,6 +106,7 @@ private:
     std::optional<bool>                                                           grid_;
     float                                                                         thumbnail_width_ = 132.F;
     float                                                                         scroll_ = 0.F;
+    bool                                                                          engine_ = false;
     bool                                                                          descending_ = false;
 };
 } // namespace tajs::editor

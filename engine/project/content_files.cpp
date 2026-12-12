@@ -17,9 +17,8 @@ bool native_document(fs::path const& path) {
 
 fs::path ordinary_path(NativeProject const& project, fs::path const& path) {
     auto const resolved = project.checked_content_path(path);
-    bool const mount = std::ranges::any_of(project.descriptor().layout.content_roots,
-                                           [&](auto const& root) { return same_path(resolved, project.path().parent_path() / root); });
-    if (native_document(resolved) || mount || same_path(resolved, project.levels_directory())) {
+    bool const mount = std::ranges::any_of(project.content_mounts(), [&](auto const& root) { return same_path(resolved, root); });
+    if (native_document(resolved) || mount) {
         throw std::invalid_argument("Use the asset or Level command for native documents. Content roots cannot be changed here.");
     }
     return resolved;

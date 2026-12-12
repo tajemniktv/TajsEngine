@@ -191,7 +191,7 @@ Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstr
         if (command->icon) {
             style_button(widget, static_cast<Icon>(command->icon), active);
         }
-        tooltips[widget.id] = shortcut_hint(action, std::wstring(command->label));
+        tooltips[widget.id] = shortcut_hint(action, action == Action::Save ? save_label() : std::wstring(command->label));
     }
     return widget;
 }
@@ -320,6 +320,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
+        case Action::ImportAssets:
+            return !assets_busy;
         case Action::ContentActions:
             return content_action_available;
         case Action::DetachDocument:
@@ -356,9 +358,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::ChooseParent:
         case Action::SetParent:
         case Action::DuplicateObject:
-            return structural && (explicit_entity || tab->level_state->selected_component.empty());
         case Action::DeleteObject:
-            return selected && (structural || (!explicit_entity && !tab->level_state->selected_component.empty()));
+            return structural;
         case Action::RenameObject:
         case Action::ToggleObjectVisibility:
             return selected;
@@ -390,10 +391,6 @@ void Workspace::State::send(Event event) {
     if (!history && !command_available(event.action, event.entity != 0)) {
         return;
     }
-    if (event.action == Action::DeleteObject && !event.entity && object && !level_view().selected_component.empty()) {
-        send_asset({.action = AssetAction::RemoveComponent, .property = level_view().selected_component, .entity = object->id});
-        return;
-    }
     switch (event.action) {
         case Action::SaveAs:
         case Action::Save:
@@ -404,6 +401,7 @@ void Workspace::State::send(Event event) {
         case Action::Close:
         case Action::NewLevel:
         case Action::OpenFile:
+        case Action::ImportAssets:
         case Action::Undo:
         case Action::Redo:
         case Action::SelectObject:
@@ -479,6 +477,14 @@ void Workspace::State::apply_layout(WorkspacePreferences value, bool const persi
     request();
 }
 
+std::wstring Workspace::State::save_label() const {
+    if (!source_edit_name.empty()) {
+        return L"Save Source Scene";
+    }
+    auto const* record = native_assets().find(active_document(scene::DocumentKind::Scene));
+    return record && record->scene_document ? L"Save Scene" : L"Save All";
+}
+
 void Workspace::State::build_header(Item& root) {
     auto& title = add_window_caption(root, window, width, L"TajsEngine", 149.F);
     for (auto const& child : title.children) {
@@ -489,7 +495,10 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, L"File", Action::Open), Icon::None, false, false,
                  false, true);
     if (width >= save_toolbar_width) {
-        style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
+        bool const save_all = save_label() == L"Save All";
+        style_button(
+            command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, save_all ? L"Save All" : L"Save", Action::Save),
+            save_all ? Icon::None : Icon::Save);
         auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
         auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
@@ -811,6 +820,74 @@ void Workspace::State::build_terrain_toolbar(Item& root, LevelDocumentViewState&
     }
 }
 
+void Workspace::State::build_overview(Item& root, Box area) {
+    if (area.width < 64.F || area.height < 30.F) {
+        return;
+    }
+    auto&      panel = region(root, "workspace.overview", Role::Panel, area, L"Project overview");
+    auto const w = std::min(area.width - 36.F, 570.F);
+    auto const x = (area.width - w) * .5F;
+    auto const inset = std::clamp(area.height * .08F, 10.F, 46.F);
+    bool const stacked = w < 260.F;
+    auto const cell = stacked ? w : (w - 8.F) * .5F;
+    auto&      list = panel.add(node("overview.list", Role::Panel, {x, 0.F, w, area.height}, L"Project documents"));
+    float      y = inset;
+    auto       heading = [&](std::string id, std::wstring name) {
+        label(list, std::move(id), {0.F, y, w, 28.F}, std::move(name), text, true);
+        y += 34.F;
+    };
+    heading("workspace.no_document", L"Project overview");
+    style_button(button(list, "overview.new", {0.F, y, cell, 30.F}, L"New Level", [this] { send({.action = Action::NewLevel}); }),
+                 Icon::Plus);
+    if (stacked) {
+        y += 36.F;
+    }
+    style_button(button(list, "overview.open", {stacked ? 0.F : cell + 8.F, y, cell, 30.F}, L"Open document",
+                        [this] { send({.action = Action::OpenFile}); }),
+                 Icon::FolderOpen);
+    y += 48.F;
+    auto entry = [&](std::string id, scene::DocumentKey key, std::wstring name) {
+        style_button(button(list, std::move(id), {0.F, y, w, 28.F}, std::move(name), [this, key] { open_document(key.kind, key.id); }),
+                     key.kind == scene::DocumentKind::Level ? Icon::Globe : Icon::Box, false, false, true);
+        y += 31.F;
+    };
+    bool first = true;
+    for (auto const key : recent_documents) {
+        std::wstring name;
+        if (key.kind == scene::DocumentKind::Level) {
+            auto const found = std::ranges::find_if(content.levels(), [&](auto const& item) { return item.metadata.id == key.id; });
+            if (found == content.levels().end()) {
+                continue;
+            }
+            name = wide(found->metadata.name);
+        } else if (auto const* record = native_assets().find(key.id)) {
+            name = wide(record->name);
+        } else {
+            continue;
+        }
+        if (first) {
+            heading("overview.recent", L"Recent documents");
+            first = false;
+        }
+        entry("overview.recent." + assets::asset_id_string(key.id), key, std::move(name));
+    }
+    if (!first) {
+        y += 12.F;
+    }
+    heading("overview.levels", L"Project Levels");
+    for (auto const& item : content.levels()) {
+        auto const id = item.metadata.id;
+        entry("overview.level." + assets::asset_id_string(id), {scene::DocumentKind::Level, id},
+              wide(item.metadata.name) + (id == content.startup() ? L"  ·  Startup" : L""));
+    }
+    if (content.levels().empty()) {
+        label(list, "overview.empty", {0.F, y, w, 26.F}, L"No Levels yet", muted);
+        y += 30.F;
+    }
+    controls.layout_scroll_content(list, overview_scroll, y + inset);
+    scrollbar(panel, "overview.scroll", {area.width - 12.F, 0.F, 10.F, area.height}, overview_scroll, y + inset);
+}
+
 void Workspace::State::build_viewport(Item& root) {
     auto const v = box(regions_.viewport);
     if (v.width <= 0.0F || v.height <= 0.0F) {
@@ -924,9 +1001,18 @@ void Workspace::State::build_viewport(Item& root) {
         tooltips[snapping.id] = shortcut_hint(Action::ToggleTransformSnap, L"Snap in 0.25 m, 15°, and 10% steps");
     }
 
-    if (level && level->terrain_sculpt_available) {
-        auto const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap);
-        build_terrain_toolbar(root, *level, {.x = left, .y = top_row, .width = available, .height = bottom - top_row});
+    bool const  side_brush = sculpt && available >= 802.F;
+    float const footer_space = available - (side_brush ? 370.F + gap : 0.F);
+    float const axis_inset = footer_space >= 455.F ? 86.F : 0.F;
+    float const footer_left = left + axis_inset;
+    float const footer_width = footer_space - axis_inset;
+    float const controls_width = std::min(footer_width, 196.F);
+    bool const  stack_camera = footer_width < controls_width + gap + 148.F;
+    if (sculpt) {
+        auto const bottom = v.bottom() - inset - (pipeline_status.empty() ? 0.F : band + gap) -
+                            (side_brush ? 0.F : (stack_camera ? 2.F : 1.F) * (band + gap));
+        build_terrain_toolbar(root, *level,
+                              {.x = side_brush ? right - 370.F : left, .y = top_row, .width = available, .height = bottom - top_row});
     }
 
     auto badge =
@@ -986,40 +1072,79 @@ void Workspace::State::build_viewport(Item& root) {
         tooltips["viewport.source_edit.name"] = L"Edits and Save target the source Scene. Linked instances pick up the changes.";
     }
 
-    constexpr float footer_width = 360.0F;
     constexpr float sample_width = 124.0F;
     bool const      path = renderer::frame_uses_path_transport(frame);
-    bool const      compact_footer = path && available < footer_width + 2.0F * (sample_width + gap);
-    float const     bottom_row = v.bottom() - inset - band;
-    auto&           bottom = group("viewport.footer",
-                                   {.x = compact_footer ? left : middle - footer_width * .5F,
-                                    .y = compact_footer ? bottom_row - band - gap : bottom_row,
-                                    .width = footer_width,
-                                    .height = band},
-                                   L"Viewport actions");
+    bool const      nav = level && level->navigation_tools;
+    auto const      bottom_row = v.bottom() - inset - band - (pipeline_status.empty() ? 0.F : band + gap);
+    auto&           bottom = group("viewport.footer", {footer_left, bottom_row, controls_width, band}, L"Viewport actions");
     icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CaptureMenu, Icon::Camera, L"Capture PNG",
                 L"Save a snapshot or export a converged PNG");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
-    button(bottom, "viewport.navigation.settings", {.x = 71.F, .y = 3.F, .width = 65.F, .height = 29.F}, L"Nav…", [this] {
-        auto const nav = navigation_settings.value_or(scene::NavigationSettings{.bounds = {{-10, -5, -10}, {10, 10, 10}}});
-        auto const initial = std::format(L"{} {} {}  {} {} {}  {} {} {} {} {}", nav.bounds.min.x, nav.bounds.min.y, nav.bounds.min.z,
-                                         nav.bounds.max.x, nav.bounds.max.y, nav.bounds.max.z, nav.cell_m, nav.agent_height_m,
-                                         nav.agent_radius_m, nav.step_m, nav.slope_degrees);
-        ask_asset_text(L"Navigation: min XYZ, max XYZ, cell, height, radius, step, slope", initial,
-                       [this](std::wstring value) { send_asset({.action = AssetAction::SetNavigation, .value = std::move(value)}); });
-    });
-    button(bottom, "viewport.navigation.bake", {.x = 137.F, .y = 3.F, .width = 48.F, .height = 29.F}, L"Bake",
-           [this] { send_asset({.action = AssetAction::BakeNavigation}); });
-    button(bottom, "viewport.navigation.exclude", {.x = 186.F, .y = 3.F, .width = 68.F, .height = 29.F}, L"Exclude",
-           [this] { send_asset({.action = AssetAction::ExcludeNavigationSelection}); });
-    tooltips["viewport.navigation.exclude"] = L"Exclude the selected object's world bounds from navigation";
-    button(bottom, "viewport.navigation.clear", {.x = 255.F, .y = 3.F, .width = 46.F, .height = 29.F}, L"Clear",
-           [this] { send_asset({.action = AssetAction::ClearNavigationExclusions}); });
-    tooltips["viewport.navigation.clear"] = L"Clear navigation exclusions";
-    command(bottom, {.x = 302.F, .y = 3.F, .width = 55.F, .height = 29.F}, L"Walk", Action::ToggleWalking);
+    auto& mode = button(bottom, "viewport.mode", {70.F, 3.F, controls_width - 73.F, 29.F},
+                        sculpt ? L"Terrain"
+                        : nav  ? L"Navigation"
+                               : L"Select",
+                        [this, level] {
+                            auto const* anchor = tree.find("viewport.mode");
+                            if (!anchor || !level) {
+                                return;
+                            }
+                            auto const choose = [this, level](bool terrain, bool navigation) {
+                                level->terrain_sculpt = terrain;
+                                level->navigation_tools = navigation;
+                                if (terrain_input) {
+                                    terrain_input({.type = InputType::PointerLeave}, {});
+                                }
+                                request();
+                            };
+                            open_menu("menu.viewport.mode", anchor->bounds,
+                                      {{.id = "mode.select", .label = L"Select", .choose = [choose] { choose(false, false); }},
+                                       {.id = "mode.terrain",
+                                        .label = L"Terrain",
+                                        .choose = [choose] { choose(true, false); },
+                                        .enabled = level->terrain_sculpt_available,
+                                        .tooltip = L"Select a terrain to sculpt or paint."},
+                                       {.id = "mode.navigation", .label = L"Navigation", .choose = [choose] { choose(false, true); }}},
+                                      false, true);
+                        });
+    style_button(mode, Icon::None, false, false, true, true);
+    tooltips[mode.id] = L"Choose viewport tools";
+    float const camera_width = stack_camera ? std::min(240.F, footer_width) : std::min(240.F, footer_width - controls_width - gap);
+    auto const  camera_y = stack_camera ? bottom_row - band - gap : bottom_row;
+    build_camera_toolbar(root, {stack_camera ? footer_left : footer_left + controls_width + gap, camera_y, camera_width, band});
+    if (nav) {
+        float const nav_width = std::min(footer_width, 375.F);
+        bool const  compact = nav_width < 362.F;
+        float const row_height = compact ? band * 2.F : band;
+        auto&       palette =
+            group("viewport.navigation", {footer_left, camera_y - gap - row_height, nav_width, row_height}, L"Navigation tools");
+        button(palette, "viewport.navigation.settings", {3.F, 3.F, 82.F, 29.F}, L"Bounds…", [this] {
+            auto const nav = navigation_settings.value_or(scene::NavigationSettings{.bounds = {{-10, -5, -10}, {10, 10, 10}}});
+            auto const initial = std::format(L"{} {} {}  {} {} {}  {} {} {} {} {}", nav.bounds.min.x, nav.bounds.min.y, nav.bounds.min.z,
+                                             nav.bounds.max.x, nav.bounds.max.y, nav.bounds.max.z, nav.cell_m, nav.agent_height_m,
+                                             nav.agent_radius_m, nav.step_m, nav.slope_degrees);
+            ask_asset_text(L"Navigation: min XYZ, max XYZ, cell, height, radius, step, slope", initial,
+                           [this](std::wstring value) { send_asset({.action = AssetAction::SetNavigation, .value = std::move(value)}); });
+        });
+        button(palette, "viewport.navigation.bake", {87.F, 3.F, 56.F, 29.F}, L"Bake",
+               [this] { send_asset({.action = AssetAction::BakeNavigation}); });
+        float const dx = compact ? 3.F : 145.F;
+        float const dy = compact ? 38.F : 3.F;
+        float const cell = (nav_width - dx - 3.F) / 3.F;
+        button(
+            palette, "viewport.navigation.exclude", {dx, dy, cell, 29.F}, L"Exclude",
+            [this] { send_asset({.action = AssetAction::ExcludeNavigationSelection}); }, selection >= 0);
+        tooltips["viewport.navigation.exclude"] = L"Exclude the selected object's world bounds from navigation";
+        button(palette, "viewport.navigation.clear", {dx + cell, dy, cell, 29.F}, L"Clear",
+               [this] { send_asset({.action = AssetAction::ClearNavigationExclusions}); });
+        tooltips["viewport.navigation.clear"] = L"Clear navigation exclusions";
+        command(palette, {dx + cell * 2.F, dy, cell, 29.F}, L"Walk", Action::ToggleWalking);
+    }
     if (path) {
-        auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = bottom_row, .width = sample_width, .height = band},
+        float const samples_y =
+            sculpt || nav || footer_width < controls_width + camera_width + sample_width + 2.F * gap ? performance_top + 45.F : bottom_row;
+        auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = samples_y, .width = sample_width, .height = band},
                               sample_progress);
         samples.on_paint = [](Item const& self, DrawList& out) {
             if (self.label.empty()) {
@@ -1206,7 +1331,7 @@ void Workspace::State::build_chrome(Item& root) {
                     apply_layout(next);
                 },
                 true, dock->active == pane, Role::Tab);
-            style_button(tab, Icon::None, dock->active == pane, false, true);
+            style_button(tab, Icon::None, dock->count > 1U && dock->active == pane, false, true);
             dock_drag(tab, pane);
         }
         ui::bind_tabs(tabs, tree, key("dock.pane", static_cast<unsigned>(dock->active)));
@@ -1262,6 +1387,8 @@ void Workspace::State::build_status(Item& root) {
     }
     label(footer, "status.save", {.x = width - 293.F, .y = 0.F, .width = 106.F, .height = 27.F},
           unsaved_actions ? std::format(L"Unsaved ({})", unsaved_actions) : L"Saved", unsaved_actions ? warning : muted);
+    tooltips["status.save"] = unsaved_actions ? L"Project changes across all documents. Use Save All to publish them together."
+                                              : L"All project changes are saved.";
     label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = 27.0F},
           std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load.gpu), percentage(system_load.cpu)), muted);
 }
@@ -1271,7 +1398,9 @@ void Workspace::State::build_document_commands(Item& root) {
     add_window_caption(root, window, width, tab ? tab->title : L"TajsEngine");
     auto& toolbar =
         region(root, "workspace.document_commands", Role::Group, {0.F, window_caption_height, width, 36.F}, L"Project commands", header);
-    style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, L"Save", Action::Save), Icon::Save);
+    bool const save_all = save_label() == L"Save All";
+    style_button(command(toolbar, {7.F, 5.F, 75.F, 26.F}, save_all ? L"Save All" : L"Save", Action::Save),
+                 save_all ? Icon::None : Icon::Save);
     style_button(command(toolbar, {85.F, 5.F, 29.F, 26.F}, L"Undo", Action::Undo), Icon::Undo, false, true, true);
     style_button(command(toolbar, {115.F, 5.F, 29.F, 26.F}, L"Redo", Action::Redo), Icon::Redo, false, true, true);
     command(toolbar, {369.F, 5.F, 123.F, 26.F}, L"Redock document", Action::RedockDocument);
@@ -1353,11 +1482,16 @@ void Workspace::State::arrange_workspace() {
     content_action_available = false;
     asset_drop_targets.clear();
     asset_drop_folders.clear();
-    RECT const client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
-    regions_ = visible_layout(client, layout, focus_viewport, diagnostics_visible, floating_panels);
+    RECT const  client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
+    auto const* tab = active_tab();
+    bool const  settings = tab && tab->document.kind == scene::DocumentKind::ProjectSettings;
+    auto        visible = layout;
+    if (settings) {
+        visible.outliner_visible = visible.details_visible = false;
+    }
+    regions_ = visible_layout(client, visible, focus_viewport, diagnostics_visible, floating_panels);
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
-    auto const* tab = active_tab();
     if (detached_panel) {
         regions_ = {};
         auto const redock_x = width - window_caption_buttons_width(window) - 139.F;
@@ -1387,14 +1521,10 @@ void Workspace::State::arrange_workspace() {
                 build_diagnostics_workspace(root, area);
                 break;
         }
-    } else if (tab && tab->document.kind == scene::DocumentKind::ProjectSettings) {
-        float const top = detached_document ? window_caption_height + 39.F : 86.F;
-        if (detached_document) {
-            build_document_commands(root);
-        } else {
-            build_header(root);
-        }
-        Box const bounds{3.F, top, width - 6.F, height - top - 30.F};
+    } else if (detached_document && settings) {
+        build_document_commands(root);
+        constexpr float top = window_caption_height + 39.F;
+        Box const       bounds{3.F, top, width - 6.F, height - top - 30.F};
         if (tab->project_settings && tab->project_settings_state->project_selected) {
             build_project_settings_document(root, bounds, *tab);
         } else if (preferences_view) {
@@ -1408,27 +1538,25 @@ void Workspace::State::arrange_workspace() {
         }
     } else {
         build_header(root);
-        if (tab && tab->document.kind == scene::DocumentKind::Level) {
+        if (settings) {
+            auto const bounds = box(regions_.viewport_frame);
+            if (tab->project_settings && tab->project_settings_state->project_selected) {
+                build_project_settings_document(root, bounds, *tab);
+            } else if (preferences_view) {
+                build_preferences(root, bounds);
+            }
+        } else if (tab && tab->document.kind == scene::DocumentKind::Level) {
             build_viewport(root);
-            if (auto const b = box(regions_.outliner); b.width > 0.F) {
-                build_outliner(root, b);
-            }
-            if (auto const b = box(regions_.details); b.width > 0.F) {
-                build_details(root, b);
-            }
         } else if (tab) {
             build_asset_document(root, box(regions_.viewport_frame), *tab);
-            if (tab->level_state) {
-                if (auto const b = box(regions_.outliner); b.width > 0.F) {
-                    build_outliner(root, b);
-                }
-                if (auto const b = box(regions_.details); b.width > 0.F) {
-                    build_details(root, b);
-                }
-            }
-        } else if (auto const area = box(regions_.viewport_frame); area.width > 20.F) {
-            label(root, "workspace.no_document", {.x = area.x + 12.F, .y = area.y + 12.F, .width = area.width - 24.F, .height = 30.F},
-                  document_tabs.empty() ? L"Open a Level or asset from Content." : L"Choose a document tab.", muted);
+        } else {
+            build_overview(root, box(regions_.viewport_frame));
+        }
+        if (auto const b = box(regions_.outliner); b.width > 0.F) {
+            build_outliner(root, b);
+        }
+        if (auto const b = box(regions_.details); b.width > 0.F) {
+            build_details(root, b);
         }
         if (auto const b = box(regions_.assets); b.width > 0.0F) {
             build_content(root, b);
@@ -1498,8 +1626,7 @@ bool Workspace::viewport_input_allowed() const { return !state_->modal && !state
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
     s.arrange_workspace();
-    return (!s.active_tab() || s.active_tab()->document.kind != scene::DocumentKind::ProjectSettings) && !s.modal && !s.popup_menu.open() &&
-           State::box(s.regions_.assets).contains(point);
+    return !s.modal && !s.popup_menu.open() && State::box(s.regions_.assets).contains(point);
 }
 
 std::optional<ui::Rect> Workspace::text_caret() const { return state_->controls.text_caret(); }
@@ -1601,8 +1728,8 @@ bool Workspace::input(InputEvent const& event) {
         auto const  id = focused ? std::string_view(focused->id) : std::string_view{};
         bool const  text = focused && focused->role == Role::TextField;
         bool const  composing_key = text && !event.control && !event.alt && (event.key < VK_F1 || event.key > VK_F24);
-        bool const  outliner = id == "outliner.entities" || id.starts_with("outliner.entity.") || id.starts_with("outliner.component.") ||
-                               id.starts_with("outliner.disclosure.") || id.starts_with("outliner.visibility.") ||
+        bool const  outliner = id == "outliner.entities" || id.starts_with("outliner.entity.") || id.starts_with("outliner.disclosure.") ||
+                               id.starts_with("outliner.visibility.") ||
                                (!focused && s.graph_input_focus == State::GraphInputFocus::Outliner);
         auto const  scope = text                         ? ShortcutScope::Workspace
                             : outliner                   ? ShortcutScope::Outliner
@@ -1696,6 +1823,14 @@ void Workspace::set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, 
     }
     s.document_tabs = std::move(tabs);
     s.active_view = active;
+    if (auto const* tab = s.active_tab(); tab && tab->document.kind != scene::DocumentKind::ProjectSettings && !detached) {
+        std::erase(s.recent_documents, tab->document);
+        s.recent_documents.insert(s.recent_documents.begin(), tab->document);
+        if (s.recent_documents.size() > 5U) {
+            s.recent_documents.pop_back();
+        }
+        s.overview_scroll = 0.F;
+    }
     s.detached_document = detached;
     s.update_title();
     s.request();
@@ -1824,7 +1959,7 @@ void Workspace::set_presentation_rate(double fps) {
     auto& s = *state_;
     auto  rate = s.diagnostics_view && !s.diagnostics_view->settings.show_hud ? std::wstring{}
                  : fps > 0.0                                                  ? std::format(L"Host CPU {:.0f}/s", fps)
-                                                                              : L"Host CPU cadence —";
+                                                                              : L"Host CPU —";
     if (rate != s.timing) {
         s.timing = std::move(rate);
         if (auto* readout = s.tree.find("viewport.timing")) {
@@ -2018,6 +2153,9 @@ std::wstring Workspace::drag_title() const {
 void Workspace::transfer_panel_state(DockPanel panel, Workspace const& source) {
     if (panel == DockPanel::Content) {
         state_->content = source.state_->content;
+    } else if (panel == DockPanel::Details) {
+        state_->copied_component = source.state_->copied_component;
+        state_->copied_values = source.state_->copied_values;
     } else if (panel == DockPanel::OutputLog) {
         state_->log_y = source.state_->log_y;
         state_->log_selected = source.state_->log_selected;
@@ -2039,10 +2177,6 @@ void Workspace::rename_selection() {
     if (!s.object || !s.command_available(Action::RenameObject)) {
         return;
     }
-    auto& view = s.level_view();
-    view.selected_component.clear();
-    view.inspected_component.clear();
-    view.focus_component = false;
     reveal_selection();
     show_inspector();
     s.pending_focus.clear();
@@ -2151,15 +2285,10 @@ void Workspace::show_open_menu() {
                                .choose = [&s, action] { s.send({.action = action}); },
                                .enabled = s.command_available(action)};
     };
-    auto const                   level = s.active_document(scene::DocumentKind::Scene);
-    auto const*                  record = level ? s.native_assets().find(level) : nullptr;
-    bool const                   source_edit = !s.source_edit_name.empty();
-    bool const                   scene_save = source_edit || (record && record->scene_document);
-    std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::NewLevel),
-                                       entry(Action::Save, source_edit  ? L"Save Source Scene"
-                                                           : scene_save ? L"Save Scene"
-                                                                        : L"Save All")};
-    if (scene_save) {
+    auto const                   save = s.save_label();
+    std::vector<State::MenuItem> items{entry(Action::OpenFile), entry(Action::ImportAssets), entry(Action::NewLevel),
+                                       entry(Action::Save, save)};
+    if (save != L"Save All") {
         items.push_back(entry(Action::SaveAll));
     }
     items.insert(items.end(),
@@ -2194,7 +2323,6 @@ std::vector<Workspace::State::MenuItem> Workspace::State::entity_creation_items(
                           graph_input_focus = GraphInputFocus::Outliner;
                           view.expand_objects = true;
                           view.collapsed_entities.erase(parent);
-                          view.selected_component.clear();
                           send_asset({.action = AssetAction::CreateEntity, .property = std::string(key), .entity = parent});
                       }};
         (descriptor.primitive ? primitives : items).push_back(std::move(item));

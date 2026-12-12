@@ -1,4 +1,5 @@
 #include "editor/content_browser.h"
+#include "engine/assets/engine_content.h"
 
 #include "editor/scene_tools.h"
 #include "engine/platform/native_file_transaction.h"
@@ -25,6 +26,66 @@ struct ContentSelectionHash {
         return fs::hash_value(std::get<fs::path>(selection));
     }
 };
+
+using ContentPaths = std::unordered_set<fs::path>;
+
+template <typename Append>
+void append_mounted_assets(std::span<ContentAssetPath const> paths, assets::AssetDatabase const& database, ContentPaths& native_paths,
+                           Append const& append) {
+    for (auto const& entry : paths) {
+        native_paths.insert(entry.path);
+        if (auto const* record = database.find(entry.id); record && !record->scene_document) {
+            append(*record, entry.path);
+        }
+    }
+}
+
+template <typename Append>
+void append_catalog_assets(std::span<assets::AssetRecord const> records, bool include_scenes, Append const& append) {
+    for (auto const& record : records) {
+        if (include_scenes || !record.scene_document) {
+            append(record, record.folder);
+        }
+    }
+}
+
+template <typename Include>
+void append_levels(std::span<scene::NativeLevelEntry const> levels, assets::AssetId startup, ContentFilter filter,
+                   ContentPaths& native_paths, std::vector<ContentEntry>& result, Include const& include) {
+    bool const show_levels = filter == ContentFilter::All || filter == ContentFilter::Levels;
+    for (auto const& level : levels) {
+        native_paths.insert(level.path);
+        // Inclusion also discovers parent folders, regardless of the category filter.
+        if (!include(level.path) || !show_levels) {
+            continue;
+        }
+        bool const canonical = scene::is_native_scene(level.path);
+        result.push_back({.path = level.path,
+                          .kind = ContentEntryKind::Level,
+                          .id = level.metadata.id,
+                          .name = wide(level.metadata.name),
+                          .subtitle = canonical ? (level.metadata.id == startup ? L"Startup Scene" : L"Scene")
+                                                : (level.metadata.id == startup ? L"Startup Level" : L"Level")});
+    }
+}
+
+template <typename Entries>
+void append_disk_entries(Entries const& entries, ContentPaths const& native_paths, ContentFilter filter, ContentPaths& folders,
+                         std::vector<ContentEntry>& result) {
+    for (auto const& entry : entries) {
+        if (native_paths.contains(entry.path)) {
+            continue;
+        }
+        if (entry.directory && !entry.link) {
+            folders.insert(entry.path);
+        } else if (filter == ContentFilter::All) {
+            result.push_back({.path = entry.path,
+                              .kind = ContentEntryKind::File,
+                              .name = entry.path.filename().wstring(),
+                              .subtitle = entry.link ? L"Link" : entry.path.extension().wstring()});
+        }
+    }
+}
 }
 
 ContentSelection ContentEntry::selection() const {
@@ -49,7 +110,7 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     startup_ = startup;
     selection_.reconcile([this](ContentSelection const& entry) {
         if (auto const* doc = std::get_if<scene::DocumentKey>(&entry)) {
-            return doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
+            return assets::engine_asset(doc->id) || doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
                    std::ranges::contains(asset_paths_, doc->id, &ContentAssetPath::id);
         }
         std::error_code error;
@@ -95,6 +156,16 @@ void ContentBrowser::remap(fs::path const& source, fs::path const& destination) 
     });
 }
 
+void ContentBrowser::show_engine_content(bool show) {
+    if (engine_ == show) {
+        return;
+    }
+    reset_selection();
+    engine_ = show;
+    search_.clear();
+    filter_ = ContentFilter::All;
+}
+
 void ContentBrowser::reset_selection() {
     selection_.clear();
     collection_ = {};
@@ -135,6 +206,7 @@ bool ContentBrowser::navigate_history(bool forward) {
 }
 
 void ContentBrowser::enter_folder(fs::path path) {
+    show_engine_content(false);
     folder_ = std::move(path);
     if (auto const* mount = mount_for(folder_)) {
         auto const relative = folder_.lexically_relative(*mount);
@@ -235,6 +307,8 @@ bool ContentBrowser::allows(assets::AssetKind kind) const {
             return kind == Composition;
         case ContentFilter::Levels:
             return false;
+        case ContentFilter::Terrain:
+            return kind == Terrain;
     }
     return false;
 }
@@ -272,11 +346,11 @@ void ContentBrowser::scan(bool recursive) {
 }
 
 std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& database) {
-    bool const                   mounted = !folder_.empty();
-    bool const                   recursive = !search_.empty();
-    std::vector<ContentEntry>    result;
-    std::unordered_set<fs::path> native_paths, folders;
-    auto const                   include = [&](fs::path const& path) {
+    bool const                mounted = !engine_ && !folder_.empty();
+    bool const                recursive = !search_.empty();
+    std::vector<ContentEntry> result;
+    ContentPaths              native_paths, folders;
+    auto const                include = [&](fs::path const& path) {
         if (!mounted) {
             return true;
         }
@@ -299,47 +373,19 @@ std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& d
                               .subtitle = wide(assets::asset_kind_name(record.kind()))});
         }
     };
-    if (mounted) {
-        for (auto const& entry : asset_paths_) {
-            native_paths.insert(entry.path);
-            if (auto const* record = database.find(entry.id); record && !record->scene_document) {
-                add_asset(*record, entry.path);
-            }
-        }
+    if (engine_) {
+        append_catalog_assets(assets::engine_content(), true, add_asset);
+    } else if (mounted) {
+        append_mounted_assets(asset_paths_, database, native_paths, add_asset);
     } else {
-        for (auto const& record : database.records()) {
-            if (!record.scene_document) {
-                add_asset(record, record.folder);
-            }
-        }
+        append_catalog_assets(database.records(), false, add_asset);
     }
-    for (auto const& level : levels_) {
-        native_paths.insert(level.path);
-        if (include(level.path) && (filter_ == ContentFilter::All || filter_ == ContentFilter::Levels)) {
-            bool const canonical = scene::is_native_scene(level.path);
-            result.push_back({.path = level.path,
-                              .kind = ContentEntryKind::Level,
-                              .id = level.metadata.id,
-                              .name = wide(level.metadata.name),
-                              .subtitle = canonical ? (level.metadata.id == startup_ ? L"Startup Scene" : L"Scene")
-                                                    : (level.metadata.id == startup_ ? L"Startup Level" : L"Level")});
-        }
+    if (!engine_) {
+        append_levels(levels_, startup_, filter_, native_paths, result, include);
     }
     if (mounted) {
         scan(recursive);
-        for (auto const& entry : disk_entries_) {
-            if (native_paths.contains(entry.path)) {
-                continue;
-            }
-            if (entry.directory && !entry.link) {
-                folders.insert(entry.path);
-            } else if (filter_ == ContentFilter::All) {
-                result.push_back({.path = entry.path,
-                                  .kind = ContentEntryKind::File,
-                                  .name = entry.path.filename().wstring(),
-                                  .subtitle = entry.link ? L"Link" : entry.path.extension().wstring()});
-            }
-        }
+        append_disk_entries(disk_entries_, native_paths, filter_, folders, result);
     }
     for (auto const& path : folders) {
         result.push_back({.path = path, .kind = ContentEntryKind::Folder, .name = path.filename().wstring(), .subtitle = L"Folder"});

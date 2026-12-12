@@ -290,12 +290,54 @@ std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph,
     return result;
 }
 
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden) {
+namespace {
+std::unordered_set<scene::EntityId> camera_transform_chain(scene::LevelDocument const& authored, scene::EntityId camera) {
+    std::unordered_set<scene::EntityId> chain;
+    if (!authored.has<scene::CameraComponent>(camera)) {
+        return chain;
+    }
+    for (auto entity = camera; entity;) {
+        chain.insert(entity);
+        auto const* parent = authored.try_get<scene::ParentComponent>(entity);
+        entity = parent ? parent->entity : 0U;
+    }
+    return chain;
+}
+
+void hide_viewport_entity(scene::LevelDocument& preview, scene::EntityId id, bool retain_camera_transform, bool clock_binds_sun) {
+    if (id == preview.active_camera) {
+        preview.active_camera = 0;
+    }
+    if (id == preview.active_environment) {
+        preview.active_environment = 0;
+    }
+    if (retain_camera_transform) {
+        // A hidden camera still needs its authored pose and complete parent transform.
+        preview.set<scene::VisibilityComponent>(id, {false});
+        return;
+    }
+    if (id == preview.active_sun && clock_binds_sun) {
+        // Retain the binding so a hidden authored sun does not become an unbound, generated light.
+        preview.set<scene::VisibilityComponent>(id, {false});
+        preview.set<scene::ParentComponent>(id, {});
+        return;
+    }
+    if (id == preview.active_sun) {
+        preview.active_sun = 0;
+    }
+    // The visibility mask includes descendants, so no remaining entity loses its parent.
+    static_cast<void>(preview.erase(id));
+}
+} // namespace
+
+ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden,
+                             scene::EntityId preview_camera) {
     ViewportScene result{.preview = {}, .hidden = hidden_graph_entities(authored, hidden)};
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
     auto&       preview = result.preview.emplace(authored);
+    auto const  camera_ancestors = camera_transform_chain(authored, preview_camera);
     auto const* environment = scene::authored_environment(authored);
     bool const  clock_binds_sun = environment && environment->sky_clock && !result.is_hidden(*authored.index(authored.active_environment));
     for (std::size_t remaining = authored.size(); remaining != 0; --remaining) {
@@ -304,23 +346,7 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
             continue;
         }
         auto const id = authored.entities()[index];
-        if (id == preview.active_camera) {
-            preview.active_camera = 0;
-        }
-        if (id == preview.active_environment) {
-            preview.active_environment = 0;
-        }
-        if (id == preview.active_sun && clock_binds_sun) {
-            // Retain the binding so a hidden authored sun does not become an unbound, generated light.
-            preview.set<scene::VisibilityComponent>(id, {false});
-            preview.set<scene::ParentComponent>(id, {});
-            continue;
-        }
-        if (id == preview.active_sun) {
-            preview.active_sun = 0;
-        }
-        // The visibility mask includes descendants, so no remaining entity loses its parent.
-        static_cast<void>(preview.erase(id));
+        hide_viewport_entity(preview, id, camera_ancestors.contains(id), clock_binds_sun);
     }
     return result;
 }

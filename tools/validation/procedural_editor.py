@@ -91,16 +91,22 @@ def main():
     for key, setting in [("lighting_transport", "composable"), ("ao_enabled", "false"),
                          ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
         cli("--project", project, "--set-render-setting", key, setting)
-    created = execute("create-native-assets", [
-        perform("command.600"), perform("create.entity.terrain"), *menu(101),
+    execute("create-native-assets", [
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
+        "click\tcontent.entries\tright", perform("content.asset_new.terrain"),
+        perform("modal.asset_value", "set-value", "Terrain"), perform("modal.apply"), *menu(101),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
         perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(101),
         "snapshot\tNative terrain and sky created",
     ])
     records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
     terrain_path, terrain = next((path, item) for path, item in records if "terrain" in item["payload"])
-    terrain_row = next(node["id"] for node in created["Native terrain and sky created"]["nodes"]
+    placed = execute("place-shared-terrain", [
+        perform("command.126"), perform("content.asset_search", "set-value", "Terrain"),
+        f"click\tcontent.asset.{terrain['id']}\tright", perform("asset.place"), *menu(101),
+        "snapshot\tShared terrain placed",
+    ])
+    terrain_row = next(node["id"] for node in placed["Shared terrain placed"]["nodes"]
                        if node["id"].startswith("outliner.entity.") and node["label"] == "Terrain")
     sky_path, sky = next((path, item) for path, item in records if "sky" in item["payload"])
     assert terrain["payload"]["terrain"]["version"] == 2 and sky["payload"]["sky"]["version"] == 2
@@ -156,7 +162,8 @@ def main():
     terrain_saved = read(terrain_path)
     source = terrain_saved["payload"]["terrain"]
     assert (source["columns"], source["rows"], source["chunk_cells"], source["lod_error_pixels"]) == (33, 25, 8, 1.25), source
-    assert len(terrain_saved["payload"]["sections"]) == 12, terrain_saved
+    # The 12 render chunks are derived on reopen from the authored heightfield.
+    assert terrain_saved["kind"] == "terrain" and "sections" not in terrain_saved["payload"], terrain_saved
     bulk = project.parent / "Bulk" / (source["heights_f32le"]["sha256"] + ".bin")
     assert sha256(bulk) == source["heights_f32le"]["sha256"] and bulk.stat().st_size == 33 * 25 * 4
     heights = struct.unpack("<" + "f" * (33 * 25), bulk.read_bytes())
@@ -189,7 +196,7 @@ def main():
 
     def sculpt_view():
         return [f"click\t{terrain_row}\tright", perform("outliner.context.frame"),
-                perform("viewport.terrain.toggle"), value("viewport.terrain.toggle", "On")]
+                perform("viewport.mode"), perform("mode.terrain"), value("viewport.terrain.toggle", "On")]
 
     execute("viewport-sculpt", [
         *open_asset(terrain_saved, show_content=True), perform("document.tab.1"), *sculpt_view(),
@@ -248,7 +255,7 @@ def main():
     baked_path, baked = next((path, item) for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "Cave terrain mesh")
     baked_bytes = baked_path.read_bytes()
     assert "terrain" not in baked["payload"] and baked["id"] != terrain_saved["id"]
-    assert baked["payload"]["geometry"] == read(terrain_path)["payload"]["geometry"]
+    assert baked["payload"]["geometry"]["bytes"] > 0 and "geometry" not in read(terrain_path)["payload"]
     execute("fill-reopened-cutout", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.5"), value("viewport.terrain.mode.5", "On"),
@@ -295,7 +302,8 @@ def main():
     assert paint["material"] == paint_material["id"] and (paint["columns"], paint["rows"]) == (33, 25)
     assert sha256(weight_bulk) == paint["weights_u8"]["sha256"] and sum(bool(weight) for weight in weight_bulk.read_bytes()) > 10
     assert painted["payload"]["terrain"] == sloped and baked_path.read_bytes() == baked_bytes
-    second = read(project.parent / "Content" / "Materials" / "Default Surface.tasset")
+    second = {"id": painted["payload"]["material_slots"][0]["material"], "name": "Default Surface"}
+    assert not list(project.parent.rglob("Default Surface.tasset"))
     first_layer, second_layer = (f"asset_inspector.terrain.paint_material.{index}" for index in range(2))
     execute("blend-and-reorder", [
         *open_asset(painted, show_content=True), value(first_layer, paint_material["name"]),

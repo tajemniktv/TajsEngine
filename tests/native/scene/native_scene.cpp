@@ -89,7 +89,9 @@ void native_scene() {
            "a material slot override leaves the other slot inherited");
     expect(close(published.sections[2].material.roughness, .8f) && close(published.sections[3].material.roughness, .8f),
            "explicit slot assignments can share a material instance");
-    expect(published.lights.size() == 1, "a mesh entity can have a point light component");
+    expect(std::ranges::count_if(published.lights,
+                                 [&](auto const& light) { return light.kind == scene::LightKind::Point && light.entity == first; }) == 1,
+           "a mesh entity can have a point light component");
     expect(close(scene::evaluate_scene_camera(scene_doc).position.y, 2) &&
                close(scene::evaluate_scene_camera(scene_doc).vertical_fov_degrees, 37),
            "camera component is selected and transformed");
@@ -179,7 +181,8 @@ void shared_authoring() {
 
     auto       assets = std::make_shared<assets::AssetDatabase>(*session.database());
     const auto entity = create_entity(staged, *assets, EntityTemplate::Box, {});
-    const auto asset = staged.record(staged.entities().back()).components.static_mesh->mesh;
+    auto const asset = assets->duplicate(staged.get<StaticMeshComponent>(entity).mesh, "Project box");
+    staged.patch<StaticMeshComponent>(entity, [&](auto& component) { component.mesh = asset; });
     const auto next_entity = staged.next_entity_id;
     rejected = false;
     try {

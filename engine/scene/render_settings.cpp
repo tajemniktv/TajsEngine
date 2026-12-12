@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -182,6 +183,12 @@ std::array const schema{
     field<&Settings::descriptor_binding>(
         "descriptor_binding", "Descriptor binding",
         "Automatic uses supported direct heap indexing; bounded forces the bounded shader and binding path.", Group::Implementation),
+    field<&Settings::camera_near_m>("camera_near_m", "Default near clip", "Near clipping distance for cameras using project defaults.",
+                                    Group::Camera, "m",
+                                    core::SettingRange{std::numeric_limits<float>::min(), std::numeric_limits<float>::max()}),
+    field<&Settings::camera_far_m>("camera_far_m", "Default far clip", "Far clipping distance for cameras using project defaults.",
+                                   Group::Camera, "m",
+                                   core::SettingRange{std::numeric_limits<float>::min(), std::numeric_limits<float>::max()}),
 };
 } // namespace
 
@@ -198,6 +205,7 @@ void validate_render_settings(RenderSettings const& settings) {
     for (auto const& definition : schema) {
         core::validate_setting_value(definition, definition.get(settings));
     }
+    validate_camera_clip(Camera{.near_distance_m = settings.camera_near_m, .far_distance_m = settings.camera_far_m});
 }
 
 void validate_project_render_settings(ProjectRenderSettings const& settings) {

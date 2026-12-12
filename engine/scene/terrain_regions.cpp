@@ -13,10 +13,56 @@ namespace {
 using namespace assets;
 struct Region {
     EntityId      id;
-    AssetId       asset;
     TerrainRegion coord;
 };
 using Grid = std::map<std::pair<int, int>, Region>;
+
+// Region reconciliation and the existing procedural editor use catalog entries.
+// Stage local data in a private catalog and publish changed immutable payloads
+// back to their owning entities before the draft can reach project history.
+class TerrainEdits {
+public:
+    TerrainEdits(EntityWorld const& source, AssetDatabase const& database) : graph(source), catalog(database) {}
+
+    AssetId asset(EntityId entity) {
+        auto const* placement = geometry_component(graph, entity);
+        if (!placement) {
+            throw std::invalid_argument("Select a native terrain region.");
+        }
+        if (placement->mesh) {
+            return placement->mesh;
+        }
+        auto& id = local_[entity];
+        if (!id) {
+            // Entity names are neither unique nor valid asset names in general.
+            id = new_asset_id();
+            catalog.create_with_id(id, asset_id_string(id), *graph.get<TerrainComponent>(entity).local);
+        }
+        return id;
+    }
+
+    bool publish(EntityWorld& destination, AssetDatabase& database) {
+        bool changed = false;
+        for (auto const& [entity, id] : local_) {
+            auto const& record = *catalog.find(id);
+            if (record.revision != 1U) {
+                changed = true;
+                graph.patch<TerrainComponent>(entity,
+                                              [&](auto& value) { value.local = {record.payload_data(), record.get<StaticMeshAsset>()}; });
+            }
+            catalog.erase(id);
+        }
+        destination = std::move(graph);
+        database = std::move(catalog);
+        return changed;
+    }
+
+    EntityWorld   graph;
+    AssetDatabase catalog;
+
+private:
+    std::unordered_map<EntityId, AssetId> local_;
+};
 
 StaticMeshAsset const& require_region(AssetDatabase const& database, AssetId id) {
     auto const* record = database.find(id);
@@ -27,13 +73,13 @@ StaticMeshAsset const& require_region(AssetDatabase const& database, AssetId id)
     return *mesh;
 }
 
-Grid collect(EntityWorld const& graph, EntityId origin) {
+Grid collect(EntityWorld const& graph, EntityId origin, EntityId excluded = 0) {
     Grid grid;
     for (auto id : graph.entities()) {
-        auto const* component = graph.try_get<StaticMeshComponent>(id);
-        if (component && component->terrain_region && same_terrain_grid(graph, origin, id)) {
+        auto const* component = geometry_component(graph, id);
+        if (id != excluded && component && component->terrain_region && same_terrain_grid(graph, origin, id)) {
             auto coord = *component->terrain_region;
-            if (!grid.emplace(std::pair{coord.x, coord.z}, Region{id, component->mesh, coord}).second) {
+            if (!grid.emplace(std::pair{coord.x, coord.z}, Region{id, coord}).second) {
                 throw std::invalid_argument("Two regions occupy the same terrain cell.");
             }
         }
@@ -131,7 +177,7 @@ void join(StaticMeshAsset& dst, StaticMeshAsset const& src, Boundary boundary) {
     }
 }
 
-void reconcile(AssetDatabase& database, Grid const& grid, EntityId priority, EntityId last = 0,
+void reconcile(TerrainEdits& edits, Grid const& grid, EntityId priority, EntityId last = 0,
                std::unordered_set<EntityId> const& affected = {}) {
     // Each shared sample has one writer. Imported samples win, new/moved regions inherit existing boundaries.
     std::vector<Region> order;
@@ -149,7 +195,7 @@ void reconcile(AssetDatabase& database, Grid const& grid, EntityId priority, Ent
     };
     std::map<std::pair<int, int>, Owner> corners;
     for (auto const& r : order) {
-        auto& dst = work.emplace(std::pair{r.coord.x, r.coord.z}, require_region(database, r.asset)).first->second;
+        auto& dst = work.emplace(std::pair{r.coord.x, r.coord.z}, require_region(edits.catalog, edits.asset(r.id))).first->second;
         for (unsigned side = 0; side < 4; ++side) {
             auto const delta = directions[side];
             auto const neighbor = work.find({r.coord.x + delta.x, r.coord.z + delta.z});
@@ -167,7 +213,8 @@ void reconcile(AssetDatabase& database, Grid const& grid, EntityId priority, Ent
     }
     for (auto const& r : order) {
         auto&       next = work.at({r.coord.x, r.coord.z});
-        auto const& old = require_region(database, r.asset);
+        auto const  id = edits.asset(r.id);
+        auto const& old = require_region(edits.catalog, id);
         auto&       source = *next.terrain;
         source.uv_origin_m = {r.coord.x * source.width_m, r.coord.z * source.depth_m};
         for (unsigned side = 0; side < 4; ++side) {
@@ -205,7 +252,7 @@ void reconcile(AssetDatabase& database, Grid const& grid, EntityId priority, Ent
         }
         if (geometry_changed || paint_changed || modifiers_changed) {
             // Keep the reconciled samples available to the following region's halo.
-            database.replace(r.asset, next);
+            edits.catalog.replace(id, std::move(next));
         }
     }
 }
@@ -218,13 +265,138 @@ TerrainRegion destination(TerrainRegion origin, int dx, int dz) {
 }
 
 void place_region(EntityWorld& graph, EntityId id, TerrainRegion coord, TerrainSource const& source) {
-    graph.patch<StaticMeshComponent>(id, [&](auto& mesh) { mesh.terrain_region = coord; });
+    if (graph.has<TerrainComponent>(id)) {
+        graph.patch<TerrainComponent>(id, [&](auto& terrain) { terrain.surface.terrain_region = coord; });
+    } else {
+        graph.patch<StaticMeshComponent>(id, [&](auto& mesh) { mesh.terrain_region = coord; });
+    }
     graph.set<TransformComponent>(id, {.position = {coord.x * source.width_m, 0, coord.z * source.depth_m}});
 }
 
 void translate(TerrainStrokePoint& point, float dx, float dz) {
     point[0] -= dx;
     point[1] -= dz;
+}
+
+void bind_local_paint_source(AssetEdit& request, TerrainEdits const& edits, TerrainSource const& source) {
+    if (!request.terrain_stroke_source || !request.terrain_brush ||
+        (request.terrain_brush->mode != TerrainBrushMode::Paint && request.terrain_brush->mode != TerrainBrushMode::ErasePaint)) {
+        return;
+    }
+    if (request.terrain_stroke_source.get() != &source) {
+        throw std::invalid_argument("The terrain paint changed during this stroke.");
+    }
+    auto const& record = *edits.catalog.find(request.asset);
+    request.terrain_stroke_source = {record.payload_data(), &*record.get<StaticMeshAsset>()->terrain};
+}
+
+AssetEditResult edit_single_terrain(TerrainEdits& edits, AssetEdit const& request, AssetId shared_asset, EntityWorld& graph,
+                                    AssetDatabase& database) {
+    auto result = apply_asset_edit(edits.catalog, request);
+    if (!result.changed) {
+        return result;
+    }
+    result.level_changed = edits.publish(graph, database);
+    if (result.selected == request.asset) {
+        result.selected = shared_asset;
+    }
+    return result;
+}
+
+struct StrokeBounds {
+    TerrainStrokePoint low, high, reach;
+
+    void include(TerrainStrokePoint point) {
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            low[axis] = std::min(low[axis], point[axis]);
+            high[axis] = std::max(high[axis], point[axis]);
+        }
+    }
+
+    bool misses_region(float dx, float dz) const {
+        return dx + reach[0] < low[0] || dx - reach[0] > high[0] || dz + reach[1] < low[1] || dz - reach[1] > high[1];
+    }
+};
+
+std::optional<StrokeBounds> stroke_bounds(AssetEdit const& request, TerrainSource const& source) {
+    if (request.operation != AssetOperation::SculptTerrain || !request.terrain_brush) {
+        return std::nullopt;
+    }
+    auto const&  brush = *request.terrain_brush;
+    auto const   start = request.terrain_stroke.empty() ? TerrainStrokePoint{brush.x_m, brush.z_m} : request.terrain_stroke.front();
+    StrokeBounds bounds{start, start, {.5F * source.width_m + brush.radius_m, .5F * source.depth_m + brush.radius_m}};
+    for (auto point : request.terrain_stroke) {
+        bounds.include(point);
+    }
+    if (brush.slope) {
+        bounds.include(brush.slope->start);
+        bounds.include(brush.slope->end);
+    }
+    return bounds;
+}
+
+void offset_stroke(AssetEdit& request, float dx, float dz) {
+    auto& brush = *request.terrain_brush;
+    brush.x_m -= dx;
+    brush.z_m -= dz;
+    for (auto& point : request.terrain_stroke) {
+        translate(point, dx, dz);
+    }
+    if (brush.slope) {
+        translate(brush.slope->start, dx, dz);
+        translate(brush.slope->end, dx, dz);
+    }
+}
+
+bool affects_grid(AssetEdit const& edit) {
+    return edit.operation == AssetOperation::SetTerrainPaintMaterial || edit.operation == AssetOperation::SetMeshSlotMaterial ||
+           (edit.operation == AssetOperation::SetTerrainParameter && edit.property != "clear_heights");
+}
+
+void include_neighboring_regions(Grid const& grid, TerrainRegion coord, std::unordered_set<EntityId>& affected) {
+    for (int z = -1; z <= 1; ++z) {
+        for (int x = -1; x <= 1; ++x) {
+            auto const neighbor = grid.find({coord.x + x, coord.z + z});
+            if (neighbor != grid.end()) {
+                affected.insert(neighbor->second.id);
+            }
+        }
+    }
+}
+
+bool apply_grid_region_edit(TerrainEdits& edits, AssetEdit const& request, EntityId entity, TerrainStrokePoint offset,
+                            std::optional<StrokeBounds> const& bounds) {
+    bool const neighboring = entity != request.entity;
+    auto const [dx, dz] = offset;
+    // Reject distant cells before copying a stroke or rebuilding its per-dab working field.
+    if (neighboring && (bounds ? bounds->misses_region(dx, dz) : !affects_grid(request))) {
+        return false;
+    }
+    auto local = request;
+    if (neighboring && bounds) {
+        offset_stroke(local, dx, dz);
+    }
+    if (neighboring) {
+        local.terrain_stroke_source.reset();
+        local.asset = edits.asset(entity);
+    }
+    if (request.operation == AssetOperation::SetTerrainParameter && (request.property == "width_m" || request.property == "depth_m")) {
+        throw std::invalid_argument("Set region extents before creating a grid. Scale its parent to resize the whole landscape.");
+    }
+    return apply_asset_edit(edits.catalog, local).changed;
+}
+
+std::unordered_set<EntityId> edit_grid(TerrainEdits& edits, Grid const& grid, TerrainRegion origin, TerrainSource const& source,
+                                       AssetEdit const& request) {
+    std::unordered_set<EntityId> affected;
+    auto const                   bounds = stroke_bounds(request, source);
+    for (auto const& [_, region] : grid) {
+        TerrainStrokePoint const offset{(region.coord.x - origin.x) * source.width_m, (region.coord.z - origin.z) * source.depth_m};
+        if (apply_grid_region_edit(edits, request, region.id, offset, bounds)) {
+            include_neighboring_regions(grid, region.coord, affected);
+        }
+    }
+    return affected;
 }
 } // namespace
 
@@ -235,21 +407,53 @@ bool same_terrain_grid(EntityWorld const& graph, EntityId a, EntityId b) {
     if (!a || !b || !graph.contains(a) || !graph.contains(b)) {
         return false;
     }
-    auto const* first = graph.try_get<StaticMeshComponent>(a);
-    auto const* second = graph.try_get<StaticMeshComponent>(b);
+    auto const* first = geometry_component(graph, a);
+    auto const* second = geometry_component(graph, b);
     return first && second && first->terrain_region && second->terrain_region &&
            graph.get<ParentComponent>(a).entity == graph.get<ParentComponent>(b).entity;
 }
 
+AssetId save_terrain_asset(EntityWorld const& graph, AssetDatabase& database, EntityId entity, std::string name,
+                           std::filesystem::path folder) {
+    auto const data = terrain_data(graph, database, entity);
+    if (!data) {
+        throw std::invalid_argument("Select a terrain to save.");
+    }
+    auto asset = *data;
+    for (auto const& binding : geometry_component(graph, entity)->materials) {
+        auto const slot = std::ranges::find(asset.slots, binding.slot, &MaterialSlot::identifier);
+        if (slot != asset.slots.end()) {
+            slot->material = binding.material;
+        }
+    }
+    auto source = *asset.terrain;
+    source.halo = {};
+    source.uv_origin_m = {};
+    rebuild_terrain_geometry(asset, std::move(source));
+    return database.create(std::move(name), std::move(asset), std::move(folder));
+}
+
 EntityId add_terrain_region(EntityWorld& graph, AssetDatabase& database, EntityId origin, int dx, int dz) {
-    auto        staged = graph;
-    auto        catalog = database;
-    auto const  original = staged.record(origin);
-    auto const& placement = staged.get<StaticMeshComponent>(origin);
-    auto        mesh = require_region(catalog, placement.mesh);
-    auto const  coord = destination(placement.terrain_region.value_or(TerrainRegion{}), dx, dz);
-    auto        parent = original.parent;
+    TerrainEdits edits(graph, database);
+    auto&        staged = edits.graph;
+    auto const   original = staged.record(origin);
+    auto const   asset = terrain_data(graph, database, origin);
+    if (!asset) {
+        throw std::invalid_argument("Select a native terrain region.");
+    }
+    auto const placement = *geometry_component(staged, origin);
+    auto       mesh = *asset;
+    auto const coord = destination(placement.terrain_region.value_or(TerrainRegion{}), dx, dz);
+    auto       parent = original.parent;
     if (!placement.terrain_region) {
+        // A new grid owns its stitched edges, halos and UV origin. Keep the
+        // reusable source and all its other placements independent.
+        if (placement.mesh) {
+            TerrainComponent local{.surface = placement, .local = asset};
+            local.surface.mesh = {};
+            staged.remove<StaticMeshComponent>(origin);
+            staged.set<TerrainComponent>(origin, std::move(local));
+        }
         auto group = original;
         group.id = allocate_entity_id(staged);
         group.name = "Terrain regions";
@@ -277,121 +481,64 @@ EntityId add_terrain_region(EntityWorld& graph, AssetDatabase& database, EntityI
     rebuild_terrain_geometry(mesh, source);
     auto const id = allocate_entity_id(staged);
     auto const name = std::format("Region {} {} ({})", coord.x, coord.z, id);
-    auto const asset = catalog.create(name, std::move(mesh), L"Meshes/Terrain");
-    auto       component = *original.components.static_mesh;
-    component.mesh = asset;
+    auto       component = placement;
+    component.mesh = {};
     EntityRecord added{.name = name, .id = id, .parent = parent};
-    added.components.static_mesh = std::move(component);
+    added.components.terrain =
+        TerrainComponent{.surface = std::move(component), .local = std::make_shared<StaticMeshAsset const>(std::move(mesh))};
     staged.insert(std::move(added));
     place_region(staged, id, coord, source);
-    reconcile(catalog, collect(staged, origin), 0, id);
-    graph = std::move(staged);
-    database = std::move(catalog);
+    reconcile(edits, collect(staged, origin), 0, id);
+    edits.publish(graph, database);
     return id;
 }
 
-void unlink_terrain_region(EntityWorld const& graph, AssetDatabase& database, EntityId entity) {
-    auto grid = collect(graph, entity);
-    std::erase_if(grid, [&](auto const& entry) { return entry.second.id == entity; });
-    auto catalog = database;
-    reconcile(catalog, grid, 0);
-    database = std::move(catalog);
+void unlink_terrain_region(EntityWorld& graph, AssetDatabase& database, EntityId entity) {
+    TerrainEdits edits(graph, database);
+    reconcile(edits, collect(edits.graph, entity, entity), 0);
+    edits.publish(graph, database);
 }
 
 void move_terrain_region(EntityWorld& graph, AssetDatabase& database, EntityId entity, int dx, int dz) {
-    auto const& mesh = graph.get<StaticMeshComponent>(entity);
-    if (!mesh.terrain_region) {
+    auto const* mesh = geometry_component(graph, entity);
+    auto const  data = terrain_data(graph, database, entity);
+    if (!mesh || !mesh->terrain_region || !data) {
         throw std::invalid_argument("Add a neighboring region first.");
     }
-    auto staged = graph;
-    auto catalog = database;
-    place_region(staged, entity, destination(*mesh.terrain_region, dx, dz), *require_region(database, mesh.mesh).terrain);
-    reconcile(catalog, collect(staged, entity), 0, entity);
-    graph = std::move(staged);
-    database = std::move(catalog);
+    TerrainEdits edits(graph, database);
+    place_region(edits.graph, entity, destination(*mesh->terrain_region, dx, dz), *data->terrain);
+    reconcile(edits, collect(edits.graph, entity), 0, entity);
+    edits.publish(graph, database);
 }
 
-AssetEditResult edit_terrain_regions(EntityWorld const& graph, AssetDatabase& database, AssetEdit const& edit) {
-    auto const* target = edit.entity ? graph.try_get<StaticMeshComponent>(edit.entity) : nullptr;
-    if (!target || !target->terrain_region) {
+AssetEditResult edit_terrain_regions(EntityWorld& graph, AssetDatabase& database, AssetEdit const& edit) {
+    auto const* target = edit.entity ? geometry_component(graph, edit.entity) : nullptr;
+    if (!target) {
         return apply_asset_edit(database, edit);
     }
-    if (target->mesh != edit.asset) {
+    if (edit.asset && target->mesh != edit.asset) {
         throw std::invalid_argument("The selected terrain changed.");
     }
-    auto const                   grid = collect(graph, edit.entity);
-    auto const&                  source = *require_region(database, edit.asset).terrain;
-    auto                         catalog = database;
-    std::unordered_set<EntityId> affected;
-    // Reject distant cells before copying a stroke or rebuilding its per-dab working field.
-    TerrainStrokePoint low{}, high{};
-    bool const         stroke = edit.operation == AssetOperation::SculptTerrain && edit.terrain_brush;
-    if (stroke) {
-        auto const& brush = *edit.terrain_brush;
-        low = high = edit.terrain_stroke.empty() ? TerrainStrokePoint{brush.x_m, brush.z_m} : edit.terrain_stroke.front();
-        auto const expand = [&](TerrainStrokePoint point) {
-            for (unsigned axis = 0; axis < 2; ++axis) {
-                low[axis] = std::min(low[axis], point[axis]);
-                high[axis] = std::max(high[axis], point[axis]);
-            }
-        };
-        for (auto point : edit.terrain_stroke) {
-            expand(point);
-        }
-        if (brush.slope) {
-            expand(brush.slope->start);
-            expand(brush.slope->end);
-        }
+    auto const shared_asset = target->mesh;
+    auto const original = terrain_data(graph, database, edit.entity);
+    if (!original) {
+        throw std::invalid_argument("Select a native terrain region.");
     }
-    for (auto const& [_, region] : grid) {
-        float const dx = (region.coord.x - target->terrain_region->x) * source.width_m;
-        float const dz = (region.coord.z - target->terrain_region->z) * source.depth_m;
-        if (stroke && region.id != edit.entity) {
-            float const x = .5F * source.width_m + edit.terrain_brush->radius_m;
-            float const z = .5F * source.depth_m + edit.terrain_brush->radius_m;
-            if (dx + x < low[0] || dx - x > high[0] || dz + z < low[1] || dz - z > high[1]) {
-                continue;
-            }
-        }
-        auto local = edit;
-        if (region.id != edit.entity) {
-            local.asset = region.asset;
-            local.terrain_stroke_source.reset();
-            if (stroke) {
-                auto& brush = *local.terrain_brush;
-                brush.x_m -= dx;
-                brush.z_m -= dz;
-                for (auto& point : local.terrain_stroke) {
-                    translate(point, dx, dz);
-                }
-                if (brush.slope) {
-                    translate(brush.slope->start, dx, dz);
-                    translate(brush.slope->end, dx, dz);
-                }
-            } else if (edit.operation != AssetOperation::SetTerrainPaintMaterial && edit.operation != AssetOperation::SetMeshSlotMaterial &&
-                       !(edit.operation == AssetOperation::SetTerrainParameter && edit.property != "clear_heights")) {
-                continue;
-            }
-        }
-        if (edit.operation == AssetOperation::SetTerrainParameter && (edit.property == "width_m" || edit.property == "depth_m")) {
-            throw std::invalid_argument("Set region extents before creating a grid. Scale its parent to resize the whole landscape.");
-        }
-        if (apply_asset_edit(catalog, local).changed) {
-            for (int z = -1; z <= 1; ++z) {
-                for (int x = -1; x <= 1; ++x) {
-                    auto const neighbor = grid.find({region.coord.x + x, region.coord.z + z});
-                    if (neighbor != grid.end()) {
-                        affected.insert(neighbor->second.id);
-                    }
-                }
-            }
-        }
+    TerrainEdits edits(graph, database);
+    auto         request = edit;
+    request.asset = edits.asset(edit.entity);
+    if (!shared_asset) {
+        bind_local_paint_source(request, edits, *original->terrain);
     }
-    bool const changed = !affected.empty();
-    if (changed) {
-        reconcile(catalog, grid, edit.entity, 0, affected);
-        database = std::move(catalog);
+    if (!target->terrain_region || edit.operation == AssetOperation::BakeTerrainMesh) {
+        return edit_single_terrain(edits, request, shared_asset, graph, database);
     }
-    return {.selected = edit.asset, .changed = changed, .affects_world = changed};
+    auto const grid = collect(graph, edit.entity);
+    auto const affected = edit_grid(edits, grid, *target->terrain_region, *original->terrain, request);
+    if (affected.empty()) {
+        return {.selected = edit.asset, .changed = false};
+    }
+    reconcile(edits, grid, edit.entity, 0, affected);
+    return {.selected = edit.asset, .changed = true, .affects_world = true, .level_changed = edits.publish(graph, database)};
 }
 } // namespace tajs::scene

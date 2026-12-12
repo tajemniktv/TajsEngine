@@ -273,7 +273,7 @@ private:
 
 void raster_entity(CollisionRaster& raster, EntityWorld const& graph, EntityId id, assets::AssetDatabase const& database,
                    EntityTransforms const& transforms) {
-    auto const* placement = graph.try_get<StaticMeshComponent>(id);
+    auto const* placement = geometry_component(graph, id);
     auto const* collider = graph.try_get<ColliderComponent>(id);
     if (!collider && (!placement || !placement->collision_enabled)) {
         return;
@@ -284,9 +284,8 @@ void raster_entity(CollisionRaster& raster, EntityWorld const& graph, EntityId i
         raster.obstacle(world_bounds({{-.5F * size.x, -.5F * size.y, -.5F * size.z}, {.5F * size.x, .5F * size.y, .5F * size.z}}, matrix));
         return;
     }
-    auto const  asset_id = collider ? collider->mesh : placement->mesh;
-    auto const* record = asset_id ? database.find(asset_id) : nullptr;
-    auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    auto const* record = collider ? database.find(collider->mesh) : nullptr;
+    auto const* asset = collider ? (record ? record->get<assets::StaticMeshAsset>() : nullptr) : entity_mesh(graph, database, id);
     if (!asset || (!collider && asset->collision == assets::SharedCollision::None)) {
         return;
     }
@@ -384,13 +383,9 @@ std::uint64_t navigation_source_key(LevelDocument const& level, assets::AssetDat
     settings.navigation = settings_without_bake(*level.navigation);
     hash.text(native_graph_json::encode_scene_settings(settings).dump());
     for (auto const id : resolved.graph.entities()) {
-        auto const* placement = resolved.graph.try_get<StaticMeshComponent>(id);
         auto const* collider = resolved.graph.try_get<ColliderComponent>(id);
-        auto const  asset_id = collider && collider->kind == ColliderComponent::Kind::Mesh ? collider->mesh
-                               : placement                                                 ? placement->mesh
-                                                                                           : assets::AssetId{};
-        auto const* record = asset_id ? database.find(asset_id) : nullptr;
-        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        auto const* record = collider && collider->kind == ColliderComponent::Kind::Mesh ? database.find(collider->mesh) : nullptr;
+        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : entity_mesh(resolved.graph, database, id);
         hash.integer(id);
         if (!asset) {
             hash.integer(0);

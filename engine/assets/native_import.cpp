@@ -648,6 +648,22 @@ bool is_model_source(fs::path const& path) {
            _wcsicmp(extension.c_str(), L".pbrt") == 0 || _wcsicmp(extension.c_str(), L".blend") == 0;
 }
 
+std::optional<AssetKind> native_import_source_kind(fs::path const& path) {
+    if (is_model_source(path)) {
+        return AssetKind::StaticMesh;
+    }
+    auto const extension = path.extension().wstring();
+    auto const matches = [&](wchar_t const* value) { return _wcsicmp(extension.c_str(), value) == 0; };
+    if (matches(L".hdr") || matches(L".pfm") || matches(L".exr")) {
+        return AssetKind::EnvironmentTexture;
+    }
+    if (matches(L".png") || matches(L".jpg") || matches(L".jpeg") || matches(L".tif") || matches(L".tiff") || matches(L".bmp") ||
+        matches(L".tga") || matches(L".dds") || matches(L".webp") || matches(L".ktx2")) {
+        return AssetKind::Texture2D;
+    }
+    return std::nullopt;
+}
+
 ModelSource load_model_source(fs::path const& path, ModelSourceFile const& observe, bool const include_unused_images,
                               ModelImportOptions options) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Source", tajs::diagnostics::Category::Asset);

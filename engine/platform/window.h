@@ -72,14 +72,13 @@ public:
     [[nodiscard]] float dpi_scale() const;
     void title(std::wstring const& text) const;
     [[nodiscard]] std::filesystem::path select_document_file() const;
-    [[nodiscard]] std::filesystem::path select_mesh_asset() const;
-    [[nodiscard]] std::filesystem::path select_material_texture() const;
+    [[nodiscard]] std::filesystem::path select_asset_source() const;
+    [[nodiscard]] std::filesystem::path select_folder(std::filesystem::path const& initial) const;
     [[nodiscard]] std::filesystem::path select_heightmap() const;
     [[nodiscard]] std::filesystem::path select_exr_destination(std::wstring const& filename) const;
     static void wait_for_events(DWORD timeout = INFINITE);
     [[nodiscard]] std::filesystem::path select_level_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;
-    [[nodiscard]] std::filesystem::path select_environment() const;
     [[nodiscard]] std::filesystem::path select_capture(std::wstring const& filename) const;
     void open_document(std::filesystem::path const& path) const;
 

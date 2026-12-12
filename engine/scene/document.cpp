@@ -35,6 +35,12 @@ bool is_gltf(std::filesystem::path const& path) {
     return extension == L".gltf" || extension == L".glb";
 }
 
+LevelDocument create_default_level() {
+    auto document = create_default_level(Camera{});
+    document.patch<CameraComponent>(document.active_camera, [](CameraComponent& camera) { camera.inherit_clipping = true; });
+    return document;
+}
+
 LevelDocument create_default_level(Camera camera) {
     LevelDocument document;
     EntityRecord  camera_entity;
@@ -47,10 +53,18 @@ LevelDocument create_default_level(Camera camera) {
     }
     camera_basis.r[3] = XMVectorSet(0, 0, 0, 1);
     XMStoreFloat4x4(&camera_entity.local_basis, camera_basis);
-    camera_entity.components.camera =
-        CameraComponent{camera.near_distance_m,   camera.far_distance_m,       camera.vertical_fov_degrees,  camera.projection_kind,
-                        camera.aspect_ratio,      camera.orthographic_width_m, camera.orthographic_height_m, camera.medium_absorption,
-                        camera.medium_scattering, camera.medium_anisotropy};
+    camera_entity.components.camera = CameraComponent{camera.near_distance_m,
+                                                      camera.far_distance_m,
+                                                      camera.vertical_fov_degrees,
+                                                      camera.projection_kind,
+                                                      camera.aspect_ratio,
+                                                      camera.orthographic_width_m,
+                                                      camera.orthographic_height_m,
+                                                      camera.medium_absorption,
+                                                      camera.medium_scattering,
+                                                      camera.medium_anisotropy,
+                                                      false,
+                                                      camera.aperture_f_number};
     document.active_camera = camera_entity.id;
     document.insert(std::move(camera_entity));
 
@@ -86,9 +100,9 @@ void validate_level_foliage(LevelDocument const& document) {
     std::unordered_set<EntityId> identities;
     for (auto const& instance : document.foliage) {
         if (!instance.id || instance.id >= document.next_entity_id || document.contains(instance.id) ||
-            !identities.insert(instance.id).second || !document.try_get<StaticMeshComponent>(instance.terrain) || !instance.mesh ||
-            !std::isfinite(instance.x_m) || !std::isfinite(instance.z_m) || !std::isfinite(instance.yaw) ||
-            !(instance.scale >= .1F && instance.scale <= 10.F)) {
+            !identities.insert(instance.id).second || !document.contains(instance.terrain) ||
+            !geometry_component(document, instance.terrain) || !instance.mesh || !std::isfinite(instance.x_m) ||
+            !std::isfinite(instance.z_m) || !std::isfinite(instance.yaw) || !(instance.scale >= .1F && instance.scale <= 10.F)) {
             throw std::invalid_argument("A foliage instance needs a reserved identity, placed terrain, mesh, and finite pose.");
         }
     }

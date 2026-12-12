@@ -23,8 +23,8 @@ struct NativeLevelMetadata {
     std::vector<MeshSlotReference> mesh_slots{};
 };
 
-std::string encode_native_level(NativeLevel const& level);
-NativeLevel decode_native_level(std::string_view source);
+std::string encode_native_level(NativeLevel const& level, std::filesystem::path const& project_root = {});
+NativeLevel decode_native_level(std::string_view source, std::filesystem::path const& project_root = {});
 NativeLevelMetadata inspect_native_level(std::string_view source);
 
 } // namespace tajs::scene

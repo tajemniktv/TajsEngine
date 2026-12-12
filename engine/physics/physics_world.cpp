@@ -252,7 +252,7 @@ struct PhysicsWorld::Impl {
     }
     void build_entity(scene::EntityId id, scene::EntityTransforms const& transforms) {
         auto const& graph = resolved.graph;
-        auto const* placement = graph.try_get<scene::StaticMeshComponent>(id);
+        auto const* placement = scene::geometry_component(graph, id);
         auto const* collider = graph.try_get<scene::ColliderComponent>(id);
         if (!collider && (!placement || !placement->collision_enabled))
             return;
@@ -262,9 +262,9 @@ struct PhysicsWorld::Impl {
             box(id, world_bounds({{-.5F * s.x, -.5F * s.y, -.5F * s.z}, {.5F * s.x, .5F * s.y, .5F * s.z}}, matrix));
             return;
         }
-        auto        asset_id = collider ? collider->mesh : placement->mesh;
-        auto const* record = asset_id ? database.find(asset_id) : nullptr;
-        auto const* asset = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+        auto const* record = collider ? database.find(collider->mesh) : nullptr;
+        auto const* asset =
+            collider ? (record ? record->get<assets::StaticMeshAsset>() : nullptr) : scene::entity_mesh(graph, database, id);
         if (!asset || (!collider && asset->collision == assets::SharedCollision::None))
             return;
         if (!collider && asset->collision == assets::SharedCollision::Bounds) {

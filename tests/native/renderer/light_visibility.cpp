@@ -483,7 +483,11 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame, bool warp
     auto const            floor = scene::create_entity(document, assets, scene::EntityTemplate::Plane, {0, 0, 1});
     auto const            caster = scene::create_entity(document, assets, scene::EntityTemplate::Box, {0, .65F, 1});
     document.active_environment = scene::create_entity(document, assets, scene::EntityTemplate::Environment, {});
-    document.patch<scene::Environment>(document.active_environment, [](auto& environment) { environment.strength = 0; });
+    // Keep the two authored lights independent. A running sky model drives the selected sun even at zero ambient intensity.
+    document.patch<scene::Environment>(document.active_environment, [](auto& environment) {
+        environment.sky_clock.reset();
+        environment.strength = 0;
+    });
     document.patch<scene::StaticMeshComponent>(floor, [](auto& mesh) { mesh.casts_shadows = false; });
     document.patch<scene::TransformComponent>(floor, [](auto& pose) { XMStoreFloat4x4(&pose.local_basis, XMMatrixScaling(9, 1, 9)); });
     document.patch<scene::TransformComponent>(caster,

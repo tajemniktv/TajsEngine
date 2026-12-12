@@ -35,15 +35,26 @@ and Direct3D 12.
 
 ### What is saved
 
-A project descriptor (`.tproject`) identifies content roots, settings and the
-startup Scene. Opening a project and selecting its startup Level are separate
-operations. If the startup reference is missing, the editor can keep the project
-open for recovery. A command requesting a particular missing Scene must fail
-rather than silently operate on a different one.
+A project descriptor (`.tproject`) identifies content roots, settings and an
+optional startup Scene. A null startup opens the project overview. A dangling
+reference also opens the overview with a recovery warning. Neither case picks a
+replacement or changes the descriptor. Headless rendering requires a resolvable
+startup or an explicit Scene.
 
 [Assets](../engine/assets/) owns typed content identities, dependencies, codecs
-and payload lifetimes. Import converts external data into native records.
-Reimport uses source identity to reconcile changes with authored edits.
+and payload lifetimes. Import records the source identity and management policy.
+Reimport uses that identity to reconcile changes with authored edits. The chosen
+folder controls placement in Content. Renames and moves preserve asset IDs.
+
+[Engine Content](../engine/assets/engine_content.cpp) ships in the executable.
+Its read-only catalog resolves reserved IDs through the same lookup as project
+assets, including in dependency checks and captures. Only project records enter
+the native store and disk dependency closure. Keep each published ID bound to its
+original revision. Changes to a built-in that alter existing scenes require a new
+ID and retention of the old definition in every host that loads those scenes.
+A project cannot shadow a reserved ID. Unknown revisions fail resolution.
+Previously saved project meshes and materials keep their original, editable IDs.
+An explicit duplicate receives a new project ID and retains its dependencies.
 
 [Project](../engine/project/) publishes records and the immutable bulk data they
 reference. A saved mesh can depend on geometry in `Bulk/` even when the original
@@ -106,7 +117,6 @@ placement during reparenting, validate the proposed hierarchy and local
 transform before committing either.
 
 A Level and a reusable Scene share the [document model](../engine/scene/document.h).
-A Level supplies the context for active selections such as the camera.
 A linked Composition places reusable content in a containing graph.
 
 - The source owns its structure and entity IDs. The placement owns its local
@@ -119,7 +129,28 @@ A linked Composition places reusable content in a containing graph.
   what dependent placements inherit. Saving preserves links and overrides.
   Flattening the evaluated graph would lose that distinction.
 
+The editor camera belongs to a document view. Preview evaluates a selected
+camera entity without writing through to the editor camera or changing capture
+selection. Capture can request an entity explicitly with `--capture-camera`.
+Otherwise an authored camera designation wins, followed by the camera with the
+lowest persistent entity ID. New cameras inherit project clipping settings
+unless overridden. Previously authored clip distances remain explicit.
+
+The global Environment owns the selected sky source and local procedural
+settings. An HDRI references an environment texture. A procedural sky's
+generated lighting is derived from the authoring parameters.
+
 ### Terrain and residency
+
+A new Terrain component owns its heightfield and paint data in the Scene. The
+Scene manifest stores terrain settings and content-addressed references to
+authored samples in project Bulk. The engine rebuilds render chunks, the LOD
+hierarchy and fine collision geometry from those samples. Save Terrain as Asset
+copies one placement's surface into a reusable Terrain asset. Placing that asset
+keeps a shared reference. Starting a new region grid from a shared placement
+makes that placement local so stitched edges and halos cannot change other
+placements. Existing generated terrain assets and their placements
+retain their IDs and continue to load with their original data.
 
 A terrain placement identifies a cell even when its grid coordinates change.
 Props anchored to terrain follow the change in surface height during evaluation.

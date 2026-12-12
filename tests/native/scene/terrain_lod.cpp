@@ -164,8 +164,8 @@ void native_and_history(std::filesystem::path const& root) {
     auto const level = session.open_level(session.project()->startup_level());
     auto       document = *session.find_level(level)->document;
     auto       catalog = std::make_shared<AssetDatabase>(*session.database());
-    auto const entity = create_entity(document, *catalog, EntityTemplate::Terrain, {});
-    auto const id = document.get<StaticMeshComponent>(entity).mesh;
+    auto const id = create_terrain_asset(*catalog, "Shared terrain");
+    auto const entity = place_asset(document, *catalog, id);
     auto const legacy_json = nlohmann::json::parse(encode_native_asset(*catalog->find(id), directory));
     for (auto const& [property, value] :
          std::array{std::pair{"columns", "17"}, std::pair{"rows", "13"}, std::pair{"width_m", "16"}, std::pair{"depth_m", "12"},
@@ -230,6 +230,7 @@ void native_and_history(std::filesystem::path const& root) {
                                                                }),
             "ECS extraction for picking must retain fine section geometry and the native LOD recipe.");
     auto legacy = legacy_json;
+    legacy["kind"] = "static_mesh";
     legacy["payload"]["terrain"]["version"] = 1U;
     legacy["payload"]["terrain"].erase("chunk_cells");
     legacy["payload"]["terrain"].erase("lod_error_pixels");

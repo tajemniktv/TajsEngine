@@ -1,7 +1,9 @@
-#include "tests/support/environment.h"
+#include "tests/support/graphics.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/native_level.h"
-#include "engine/scene/primitive_authoring.h"
+#include "engine/assets/engine_content.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/scene/render_settings.h"
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
@@ -56,6 +58,8 @@ void authored_components() {
     document.active_camera = camera_id;
     document.active_environment = environment_id;
     document.active_sun = sun;
+    // Exercise visibility of exactly the two authored lights, without a generated moon.
+    scene::apply_property_edit(document, {environment_id, "environment.clock.enabled", "false"});
     scene::apply_property_edit(document, {camera_id, "camera.far", "0"});
     scene::apply_property_edit(document, {camera_id, "camera.aspect", "1.25"});
     auto       world = scene::extract_render_world(document, assets);
@@ -90,7 +94,7 @@ void authored_components() {
 }
 
 void orthographic_occlusion(std::filesystem::path const& shaders) {
-    graphics::Device   device(true, graphics::ValidationMode::Api);
+    graphics::Device   device(test::use_warp(), graphics::ValidationMode::Api);
     renderer::Renderer view(device, shaders);
     view.resize(128, 96);
     auto world = test::world();
@@ -126,6 +130,64 @@ void orthographic_occlusion(std::filesystem::path const& shaders) {
     device.wait_idle();
 }
 } // namespace
+
+TEST(SceneCameraEnvironmentCpu, LocalSkyAndCameraOwnership) {
+    scene::LevelDocument  document;
+    assets::AssetDatabase assets;
+    auto const            first = scene::create_entity(document, assets, scene::EntityTemplate::Camera, {-2.F, 1.F, -4.F});
+    auto const            second = scene::create_entity(document, assets, scene::EntityTemplate::Camera, {3.F, 2.F, -5.F});
+    auto const            environment = scene::create_entity(document, assets, scene::EntityTemplate::Environment, {});
+    EXPECT_EQ(document.active_camera, 0U);
+    EXPECT_EQ(document.active_environment, environment);
+    EXPECT_TRUE(assets.records().empty());
+    EXPECT_THROW(scene::create_entity(document, assets, scene::EntityTemplate::Environment, {}), std::invalid_argument);
+
+    scene::apply_property_edit(document, {environment, "environment.sky.width", "16"});
+    scene::apply_property_edit(document, {environment, "environment.sky.height", "8"});
+    scene::apply_property_edit(document, {environment, "environment.clock.hours", "15"});
+    scene::apply_property_edit(document, {first, "camera.near", "0.2"});
+    scene::apply_property_edit(document, {first, "camera.far", "120"});
+    scene::apply_property_edit(document, {second, "camera.projection", "orthographic"});
+    scene::apply_property_edit(document, {second, "camera.aperture", "2.8"});
+    ASSERT_TRUE(document.get<scene::CameraComponent>(second).inherit_clipping);
+
+    scene::RenderSettings settings{.camera_near_m = .35F, .camera_far_m = 520.F};
+    settings = scene::decode_render_settings(scene::encode_render_settings(settings));
+    auto const encoded = scene::encode_native_level({assets::new_asset_id(), "Local environment", 1, document});
+    auto       restored = scene::decode_native_level(encoded).document;
+    auto const automatic = scene::extract_render_world(restored, assets);
+    EXPECT_EQ(automatic.camera_entity, first);
+    EXPECT_FLOAT_EQ(automatic.camera.near_distance_m, .2F);
+    EXPECT_FLOAT_EQ(automatic.camera.far_distance_m, 120.F);
+    ASSERT_TRUE(automatic.environment.celestial);
+    EXPECT_FLOAT_EQ(automatic.environment.celestial->hours, 15.F);
+    ASSERT_TRUE(automatic.environment.encoded);
+    EXPECT_TRUE(scene::graph_asset_references(restored).empty());
+    auto const explicit_camera = scene::extract_render_world(restored, assets, nullptr, nullptr, nullptr,
+                                                             {.entity = second, .clipping = settings.camera_clipping()});
+    EXPECT_EQ(explicit_camera.camera_entity, second);
+    EXPECT_EQ(explicit_camera.camera.projection_kind, scene::CameraProjection::Orthographic);
+    EXPECT_FLOAT_EQ(explicit_camera.camera.position.x, 3.F);
+    EXPECT_FLOAT_EQ(explicit_camera.camera.near_distance_m, .35F);
+    EXPECT_FLOAT_EQ(explicit_camera.camera.far_distance_m, 520.F);
+    EXPECT_FLOAT_EQ(explicit_camera.camera.aperture_f_number, 2.8F);
+    restored.active_camera = second;
+    EXPECT_EQ(scene::extract_render_world(restored, assets).camera_entity, second);
+
+    scene::apply_property_edit(restored, {environment, "environment.source", "solid_color"});
+    scene::apply_property_edit(restored, {environment, "environment.color.r", "0.5"});
+    auto const solid = scene::extract_render_world(restored, assets);
+    ASSERT_TRUE(solid.environment.encoded);
+    EXPECT_FALSE(solid.environment.celestial);
+    auto const rgb = platform::decode_radiance_hdr(*solid.environment.encoded);
+    EXPECT_NEAR(rgb.pixels[0], .5F, .01F);
+    scene::apply_property_edit(restored, {environment, "environment.source", "none"});
+    auto const none = scene::extract_render_world(restored, assets);
+    EXPECT_FALSE(none.environment.encoded);
+    EXPECT_FLOAT_EQ(none.environment.strength, 0.F);
+    scene::apply_property_edit(restored, {environment, "environment.source", "procedural_atmosphere"});
+    EXPECT_EQ(restored.get<scene::Environment>(environment).procedural_sky.width, 16U);
+}
 
 TEST(SceneCameraEnvironmentGpu, Contracts) {
     projections();

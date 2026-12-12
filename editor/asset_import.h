@@ -7,11 +7,28 @@
 #include <optional>
 
 namespace tajs::editor {
+struct ImportPlacement {
+    assets::AssetId   level;
+    DirectX::XMFLOAT3 position;
+};
+
+struct ImportRequest {
+    std::filesystem::path                   source{}, destination{};
+    assets::AssetId                         existing{};
+    std::optional<assets::AssetKind>        kind{};
+    std::optional<assets::ImportSourceMode> mode{};
+    std::optional<bool>                     allow_missing_textures{};
+    std::optional<ImportPlacement>          placement{};
+    bool                                    relink = false;
+    bool                                    place = false;
+};
+
 struct ImportDraft {
-    assets::AssetDatabase      catalog;
-    assets::NativeImportResult imported;
-    std::filesystem::path      source;
-    bool                       refreshing;
+    assets::AssetDatabase          catalog;
+    assets::NativeImportResult     imported;
+    std::filesystem::path          source;
+    bool                           refreshing;
+    std::optional<ImportPlacement> placement;
 
     void resolve_hierarchy(bool replace);
 };
@@ -21,8 +38,7 @@ struct ImportDraft {
 class AssetImport {
 public:
     std::optional<std::filesystem::path> begin(scene::ProjectAuthoringSession const& session, std::uint64_t generation,
-                                               std::filesystem::path const& source, assets::AssetKind kind, assets::AssetId existing,
-                                               bool managed, bool relink, std::filesystem::path const& destination = {});
+                                               ImportRequest const& request);
     [[nodiscard]] bool pending() const { return request_.has_value(); }
     [[nodiscard]] bool ready() const;
     [[nodiscard]] std::optional<ImportDraft> take(scene::ProjectAuthoringSession const& session, std::uint64_t generation);
@@ -33,10 +49,11 @@ public:
 
 private:
     struct Context {
-        std::filesystem::path       source;
-        assets::AssetKind           kind;
-        assets::NativeImportOptions options;
-        std::uint64_t               generation;
+        std::filesystem::path          source;
+        assets::AssetKind              kind;
+        assets::NativeImportOptions    options;
+        std::uint64_t                  generation;
+        std::optional<ImportPlacement> placement;
     };
     struct Request {
         Context                                 context;

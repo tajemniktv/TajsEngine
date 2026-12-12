@@ -1,6 +1,7 @@
 """Exercise terrain region and prop anchor authoring in the native editor."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,10 @@ def perform(widget, action="activate", value=None):
 
 def menu(action):
     return [perform("command.100"), perform(f"command.{action}.menu")]
+
+
+def brush_pointer(action, x, y):
+    return f"pointer\t{action}\tviewport.image\t{x}\t{y}"
 
 
 def main():
@@ -52,10 +57,29 @@ def main():
     def entities():
         return {entity["id"]: entity for entity in json.loads(level.read_text(encoding="utf-8"))["graph"]["entities"]}
 
-    execute("regions", [
+    execute("local-sculpt", [
         perform("command.600"), perform("create.entity.terrain"),
+        "assert\tdetails.terrain.local\tlabel\tTerrain data · Local",
         perform("details.field.1", "set-value", "2"), perform("details.field.2", "set-value", "0"),
         perform("details.field.3", "set-value", "3"),
+        perform("details.terrain.width_m", "set-value", "40"),
+        f"click\toutliner.entity.{terrain}\tright", perform("outliner.context.frame"),
+        perform("viewport.mode"), perform("mode.terrain"),
+        "wait-state\tscene_frames\tge\t1",
+        brush_pointer("down", .48, .5), brush_pointer("move", .52, .5),
+        "wait-state\tterrain_preview\teq\t1", brush_pointer("up", .54, .5),
+        *menu(101), "snapshot\tLocal terrain saved",
+    ])
+    original = entities()[terrain]["components"]["terrain"]
+    assert "mesh" not in original and "geometry" not in original["data"], original
+    assert original["data"]["terrain"]["width_m"] == 40
+    height = original["data"]["terrain"]["heights_f32le"]
+    samples = (project.parent / "Bulk" / (height["sha256"] + ".bin")).read_bytes()
+    assert len(samples) == height["bytes"] and hashlib.sha256(samples).hexdigest() == height["sha256"] and any(samples)
+    assert not list(project.parent.rglob("*.tasset"))
+
+    execute("regions", [
+        perform(f"outliner.entity.{terrain}"), "assert\tdetails.terrain.local\tlabel\tTerrain data · Local",
         perform("details.region.add"), perform("modal.asset_value", "set-value", "1, 0"), perform("modal.apply"),
         f"assert\toutliner.entity.{region}\tlabel\tRegion 1 0 ({region})",
         "assert\tdetails.region.move\tlabel\tMove region (1, 0)…",
@@ -68,8 +92,8 @@ def main():
     scene = entities()
     assert scene[terrain]["parent"] == group and scene[region]["parent"] == group, scene
     assert scene[group]["position"] == [2, 0, 3] and scene[region]["position"][2] > 0, scene
-    assert scene[terrain]["components"]["static_mesh"]["region"] == [0, 0]
-    assert scene[region]["components"]["static_mesh"]["region"] == [0, 1]
+    assert scene[terrain]["components"]["terrain"]["region"] == [0, 0]
+    assert scene[region]["components"]["terrain"]["region"] == [0, 1]
 
     execute("anchor", [
         perform("command.600"), perform("create.primitives"), perform("create.entity.box"),
@@ -95,6 +119,30 @@ def main():
                        "assert\tdetails.terrain.anchor\tlabel\tAnchor to terrain…",
                        perform(f"outliner.entity.{region}"),
                        "assert\tdetails.region.move\tlabel\tMove region (0, 1)…"])
+    execute("save-reusable", [
+        perform(f"outliner.entity.{terrain}"), perform("details.terrain.save_asset"),
+        perform("modal.asset_value", "set-value", "Reusable Terrain"), perform("modal.apply"), *menu(101),
+    ])
+    [asset_path] = list(project.parent.rglob("*.tasset"))
+    asset = json.loads(asset_path.read_text(encoding="utf-8"))
+    assert asset["kind"] == "terrain" and asset["payload"]["terrain"]["width_m"] == 40
+    assert asset["payload"]["terrain"]["heights_f32le"] == height
+    execute("place-reusable", [
+        perform("command.126"), perform("content.asset_search", "set-value", "Reusable Terrain"),
+        f"click\tcontent.asset.{asset['id']}\tright", perform("asset.place"), *menu(101),
+    ])
+    scene = entities()
+    assert set(scene[prop + 1]["components"]["terrain"]) == {"mesh"}
+    assert scene[prop + 1]["components"]["terrain"]["mesh"] == asset["id"]
+    assert "data" in scene[terrain]["components"]["terrain"]
+    before_placement = level.read_bytes()
+    execute("edit-shared-surface", [
+        perform(f"outliner.entity.{prop + 1}"),
+        perform("details.terrain.width_m", "set-value", "42"),
+        "assert\tdocument.tab.1\tlabel\tMain", *menu(101),
+    ])
+    assert json.loads(asset_path.read_bytes())["payload"]["terrain"]["width_m"] == 42
+    assert level.read_bytes() == before_placement, "Editing shared terrain rewrote its placement"
     # Exercise the native Scene container as well as a standalone Level.
     sample = Path(__file__).resolve().parents[2] / "projects" / "Hillside"
     project = run / "Hillside" / "Hillside.tproject"
@@ -115,7 +163,7 @@ def main():
     ])
     added = scene_payload()
     tile = next(entity for entity in added["graph"]["entities"] if entity["id"] == sparse)
-    assert tile["components"]["static_mesh"]["region"] == [3, -2]
+    assert tile["components"]["terrain"]["region"] == [3, -2]
     assert added["settings"]["foliage"] == initial["settings"]["foliage"]
     execute("hillside-remove", [
         perform(f"outliner.entity.{sparse}"),
@@ -127,7 +175,8 @@ def main():
     ])
     assert scene_payload()["graph"]["entities"] == initial["graph"]["entities"]
     assert scene_payload()["settings"]["foliage"] == initial["settings"]["foliage"]
-    execute("hillside-walk", [f"assert-missing\toutliner.entity.{sparse}", perform("command.663"),
+    execute("hillside-walk", [f"assert-missing\toutliner.entity.{sparse}", perform("viewport.mode"), perform("mode.navigation"),
+                              perform("command.663"),
                               "wait\t300", "snapshot\tWalk active", perform("command.663"), "snapshot\tWalk stopped"])
     trace = (run / "hillside-walk.jsonl").read_text(encoding="utf-8")
     assert "Walk: WASD" in trace and "Walking stopped." in trace

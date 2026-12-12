@@ -46,6 +46,8 @@ def workflow(exe, run, warp):
         "remember\tstartup_view\tactive_view",
         perform("command.126"),
         f"drop-file\tcontent.native_assets\t{source}",
+        "wait-for\tmodal.title\tlabel\tImport assets",
+        perform("modal.save"),
         "wait-for\tstatus.message\tlabel-prefix\tImported FirstSaveTriangle.obj",
         "assert\tcontent.actions\tenabled\ttrue",
         perform("content.actions"),

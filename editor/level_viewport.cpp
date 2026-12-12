@@ -36,20 +36,31 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
     publication_pending_ = false;
     frame.output = view.render_output();
-    auto staged = viewport_scene(document, view.hidden);
-    auto world = extract_base_world(staged.document(document), database);
+    auto staged = viewport_scene(document, view.hidden, view.preview_camera);
+    auto world = extract_base_world(staged.document(document), database, view);
     if (!view.framed) {
-        view.camera = view.bookmark = document.navigation && document.active_camera ? world.camera : frame_level_bounds(world.bounds);
+        view.camera = frame_level_bounds(world.bounds);
+        if (document.navigation && scene::authored_camera(document)) {
+            auto const start = scene::evaluate_scene_camera(document);
+            view.camera.position = start.position;
+            view.camera.yaw = start.yaw;
+            view.camera.pitch = start.pitch;
+        }
+        view.bookmark = view.camera;
         view.framed = true;
     }
-    world.camera = view.camera;
+    view.preview_camera = world.camera_entity;
+    if (!world.camera_entity) {
+        world.camera = view.camera;
+    }
+    bool const                          camera_cut = world.camera_entity != world_.camera_entity;
     std::unique_ptr<renderer::Renderer> replacement;
     if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding) {
         replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding);
     }
     publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame), std::move(replacement));
     frame_ = frame;
-    if (failed_) {
+    if (failed_ || camera_cut) {
         renderer_->reset_surface_history();
     }
     failed_ = false;
@@ -76,17 +87,17 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
 void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                           bool ray_queries) {
     TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
-    auto staged = viewport_scene(document, view.hidden);
-    auto world = extract_base_world(staged.document(document), database);
-    world.camera = view.camera;
+    auto staged = viewport_scene(document, view.hidden, view.preview_camera);
+    auto world = extract_base_world(staged.document(document), database, view);
+    if (!world.camera_entity) {
+        world.camera = view.camera;
+    }
     publish(std::move(staged), std::move(world), ray_queries);
 }
 
 void LevelViewport::sync_sky_clock(scene::LevelDocument const& document, assets::AssetDatabase const& database) {
     auto const* environment = scene::authored_environment(document);
-    auto const* record = environment ? database.find(environment->texture) : nullptr;
-    auto const* texture = record ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
-    auto const  clock = texture && texture->sky ? environment->sky_clock : std::nullopt;
+    auto const  clock = environment && scene::environment_sky(*environment, database) ? environment->sky_clock : std::nullopt;
     if (clock == authored_clock_ && document.active_environment == clock_entity_) {
         return;
     }
@@ -99,9 +110,12 @@ void LevelViewport::sync_sky_clock(scene::LevelDocument const& document, assets:
     playback_sample_elapsed_ = 0.F;
 }
 
-scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database) {
+scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                                                             LevelDocumentViewState const& view) {
     sync_sky_clock(document, database);
-    return scene::extract_render_world(document, database, &animation_, sky_bake_.get(), playback_clock_ ? &*playback_clock_ : nullptr);
+    auto const preview = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
+    return scene::extract_render_world(document, database, &animation_, sky_bake_.get(), playback_clock_ ? &*playback_clock_ : nullptr,
+                                       {.entity = preview, .clipping = view.camera_clipping});
 }
 
 scene::CelestialSky const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
@@ -145,7 +159,7 @@ void LevelViewport::set_edit_preview(scene::LevelDocument const& document, asset
     auto const  visibility = viewport_scene(document, hidden);
     auto const& visible = visibility.document(document);
     auto const  clock = edit_preview_clock(visible);
-    auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr);
+    auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr, {.entity = 0U});
     preview.camera = world_.camera;
     scene::stream_render_cells(preview, preview.camera.position);
     set_drag_world(&preview, revision);
@@ -159,9 +173,11 @@ void LevelViewport::clear_edit_preview(std::uint64_t revision) {
 
 void LevelViewport::set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database,
                                    LevelDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
-    auto staged = viewport_scene(document, hidden);
-    auto world = extract_base_world(staged.document(document), database);
-    world.camera = view.camera;
+    auto staged = viewport_scene(document, hidden, view.preview_camera);
+    auto world = extract_base_world(staged.document(document), database, view);
+    if (!world.camera_entity) {
+        world.camera = view.camera;
+    }
     publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame_));
     view.hidden = std::move(hidden);
     camera_moved();

@@ -589,11 +589,12 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             };
             bool const drag = command.operation == Operation::Drag;
             bool const right = !drag && fields.size() == 3ULL && fields[2ULL] == "right";
+            bool const double_click = !drag && fields.size() == 3ULL && fields[2ULL] == "double";
             if (drag && fields.size() != 3ULL && fields.size() != 5ULL) {
                 fail(command.line, "Drag accepts a source, destination, and optional pending field and text.");
             }
-            if (!drag && fields.size() == 3ULL && !right && fields[2ULL] != "left") {
-                fail(command.line, "Click accepts left or right.");
+            if (!drag && fields.size() == 3ULL && !right && !double_click && fields[2ULL] != "left") {
+                fail(command.line, "Click accepts left, right, or double.");
             }
             auto const start = center(fields[1ULL]);
             auto const finish = drag ? center(fields[2ULL]) : start;
@@ -611,7 +612,8 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
                     fail(command.line, "Could not type the pending field before dragging.");
                 }
             }
-            if (!tree.dispatch({.type = ui::InputType::PointerDown, .position = start, .button = button})) {
+            if (!tree.dispatch(
+                    {.type = ui::InputType::PointerDown, .position = start, .button = button, .clicks = double_click ? 2U : 1U})) {
                 fail(command.line, "The pointer target did not accept a press.");
             }
             if (drag && !tree.dispatch({.type = ui::InputType::PointerMove, .position = finish})) {

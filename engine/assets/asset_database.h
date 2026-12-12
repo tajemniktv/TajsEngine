@@ -27,7 +27,9 @@
 #include <variant>
 
 namespace tajs::assets {
-enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition, AnimationSet };
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition, AnimationSet, Terrain };
+
+constexpr bool has_mesh_geometry(AssetKind kind) { return kind == AssetKind::StaticMesh || kind == AssetKind::Terrain; }
 
 std::string_view asset_kind_name(AssetKind kind);
 
@@ -209,8 +211,10 @@ struct AssetRecord {
     [[nodiscard]] bool shares_payload(AssetRecord const& other) const;
 
     template <class T> [[nodiscard]] T const* get() const {
-        if (is_deferred() && deferred_payload->kind != kind_of<T>())
+        if (is_deferred() && deferred_payload->kind != kind_of<T>() &&
+            !(std::is_same_v<T, StaticMeshAsset> && deferred_payload->kind == AssetKind::Terrain)) {
             return nullptr;
+        }
         return std::get_if<T>(payload_data().get());
     }
 

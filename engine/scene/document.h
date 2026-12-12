@@ -9,7 +9,8 @@ struct MeshAsset;
 namespace tajs::scene {
 using LevelDocument = SceneDocument;
 
-LevelDocument create_default_level(Camera camera = {});
+LevelDocument create_default_level();
+LevelDocument create_default_level(Camera camera);
 void remove_entity(LevelDocument& document, EntityId entity);
 void validate_level_foliage(LevelDocument const& document);
 std::vector<assets::AssetId> graph_asset_references(LevelDocument const& document);
