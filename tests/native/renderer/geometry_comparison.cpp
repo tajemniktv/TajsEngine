@@ -102,6 +102,65 @@ double median(Series values) {
     return values[samples / 2];
 }
 
+TEST(RendererGeometryComparisonGpu, ScalarAndWaveFrustumMasks) {
+    if (test::use_warp()) {
+        GTEST_SKIP() << "Wave timing requires a hardware adapter.";
+    }
+    graphics::Device device(false, test::validation());
+    if (!device.capabilities().wave_operations || !device.timestamp_frequency() ||
+        !graphics::graphics_diagnostics_options().gpu_timestamps) {
+        GTEST_SKIP() << "Wave operations and direct queue timestamps are required.";
+    }
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto const world = textured_grid();
+    static_cast<void>(test::publish(viewer, world, false));
+    renderer::FrameOptions options;
+    options.technique = renderer::Technique::Off;
+    options.ambient_occlusion = false;
+    options.mesh_cluster_culling = true;
+    options.gpu_frustum_culling = true;
+    options.gpu_occlusion_culling = false;
+    std::array<Series, 2> timings{};
+    std::vector<unsigned> reference;
+    platform::LinearImage image;
+    constexpr unsigned    warmup = 5;
+    // Alternate submission order and keep the same resident cluster stream.
+    for (unsigned pair = 0; pair < warmup + samples; ++pair) {
+        for (unsigned order = 0; order < 2; ++order) {
+            unsigned const variant = (pair + order) % 2U;
+            options.wave_culling = variant != 0;
+            viewer.draw(world.camera, options);
+            auto const frame = viewer.latest_completed_frame();
+            ASSERT_TRUE(frame);
+            ASSERT_EQ(frame->frame_id, viewer.last_recorded_frame_id());
+            ASSERT_EQ(frame->status, diagnostics::Status::Valid);
+            ASSERT_EQ(frame->gpu.status, diagnostics::Status::Valid);
+            ASSERT_TRUE(frame->plan.effective.mesh_cluster_culling && frame->plan.effective.gpu_frustum_culling);
+            ASSERT_EQ(frame->plan.effective.wave_culling, options.wave_culling);
+            ASSERT_TRUE(frame->timings.measured(Stage::Culling));
+            if (pair >= warmup) {
+                timings[variant][pair - warmup] = frame->timings.stage(Stage::Culling);
+            }
+            if (pair != 0 && pair + 1U != warmup + samples)
+                continue;
+            auto const counts = viewer.capture_culling_counts();
+            if (reference.empty()) {
+                reference = counts;
+                image = viewer.capture_linear();
+                ASSERT_GT(std::ranges::count(reference, 1U), 0);
+                ASSERT_GT(std::ranges::count(reference, 0U), 0);
+            } else {
+                ASSERT_EQ(counts, reference);
+                EXPECT_EQ(relative_rgb_error(viewer.capture_linear(), image), 0.);
+            }
+        }
+    }
+    std::cout << std::format("Frustum masks {}/{} visible, {} measured pairs, scalar / wave median culling GPU ms {:.6f} / {:.6f}.\n",
+                             std::ranges::count(reference, 1U), reference.size(), samples, median(timings[0]), median(timings[1]));
+    device.wait_idle();
+}
+
 TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
     if (test::use_warp()) {
         GTEST_SKIP() << "Geometry cost requires a hardware adapter.";
