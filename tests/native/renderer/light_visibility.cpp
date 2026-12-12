@@ -1,6 +1,7 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/terrain.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/authoring.h"
 
@@ -745,9 +746,12 @@ TEST(RendererShadowPages, ConservativeProjection) {
 TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     using namespace renderer;
     graphics::Device device(false, test::validation());
-    auto             resources = std::make_shared<RenderResources>(device);
-    Renderer         full(device, test::shader_assets(), resources), paged(device, test::shader_assets(), resources);
-    auto             world = cascade_world();
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
+        GTEST_SKIP() << "Local shadow cost comparison requires direct queue GPU timestamps.";
+    }
+    auto     resources = std::make_shared<RenderResources>(device);
+    Renderer full(device, test::shader_assets(), resources), paged(device, test::shader_assets(), resources);
+    auto     world = cascade_world();
     world.lights.clear();
     scene::EvaluatedLight light;
     light.entity = 40;
@@ -764,46 +768,85 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     light.position = {2, 5, 1};
     world.lights.push_back(light);
     FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
-    auto const   draw = [&](Renderer& view) {
+    auto const   draw = [&](Renderer& view, bool isolate_local) {
         frame.paged_local_shadows = &view == &paged;
         test::publish(view, world, false);
+        if (isolate_local) {
+            // Caster edits also dirty directional depth. Populate it separately so
+            // the next Shadow interval measures only the local atlas update.
+            auto depth = frame;
+            depth.output = Output::ShadowMap;
+            view.draw(world.camera, depth);
+            require(!view.frame_plan().update_local_shadows, "Directional preparation consumed local invalidation.");
+        }
         view.draw(world.camera, frame);
-        return view.capture_linear();
     };
-    auto const compare = [&] {
-        auto const control = draw(full);
-        auto const cached = draw(paged);
+    auto const compare = [&](bool isolate_local = false, bool paged_first = false) {
+        draw(paged_first ? paged : full, isolate_local);
+        draw(paged_first ? full : paged, isolate_local);
+        auto const control = full.capture_linear();
+        auto const cached = paged.capture_linear();
         require_same_radiance(cached, control, "Local page update versus full shadow maps");
         return cached;
     };
     full.resize(width, height);
     paged.resize(width, height);
     compare();
-    auto const resident = paged.local_shadow_pages().resident_pages;
-    ASSERT_EQ(resident, 7U * LocalShadowMaps::pages_per_slice);
+    auto const         resident = paged.local_shadow_pages().resident_pages;
+    constexpr unsigned slices = 7; // Six point faces and one spot.
+    ASSERT_EQ(resident, slices * LocalShadowMaps::pages_per_slice);
+    ASSERT_EQ(full.local_shadow_pages().resident_pages, resident);
+    EXPECT_EQ(full.local_shadow_pages().mask_bytes, 0U);
+    EXPECT_GE(paged.local_shadow_pages().mask_bytes, slices * sizeof(std::uint64_t));
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
     compare();
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, 0U);
-    std::array<double, 5> full_ms{}, paged_ms{};
-    unsigned              updates = 0;
+    EXPECT_EQ(paged.local_shadow_pages().draw_regions, 0U);
+    EXPECT_FALSE(full.frame_plan().update_local_shadows);
+    EXPECT_FALSE(paged.frame_plan().update_local_shadows);
+
+    auto const local_ms = [&](Renderer const& view) {
+        auto const completed = view.latest_completed_frame();
+        require(completed && completed->frame_id == view.last_recorded_frame_id(), "Expected the current completed shadow frame.");
+        auto const& plan = completed->plan;
+        require(plan.effective.paged_local_shadows == (&view == &paged) && plan.visibility.effective == FrameProvider::FilteredShadows &&
+                    includes(plan.pass(Stage::Lighting).reads, FrameProduct::LocalShadows),
+                "Expected filtered lighting using the requested local maps.");
+        require(plan.pass(Stage::Shadow).writes == FrameProduct::LocalShadows && completed->timings.measured(Stage::Shadow),
+                "Expected a measured, local-only shadow pass.");
+        return completed->timings.stage(Stage::Shadow);
+    };
+    // Warm up the split pass sequence, then repeat the same sweep with
+    // reversed submission order for each position on its second visit.
+    constexpr std::array positions{-1.1F, -.5F, .1F, .7F, 1.3F};
+    test::set_translation(world.sections.back(), {positions.back(), .65F, 1});
+    compare(true);
+    std::array<double, 2 * positions.size()> full_ms{}, paged_ms{};
+    unsigned                                 updates = 0, full_regions = 0, paged_regions = 0;
     for (unsigned index = 0; index < full_ms.size(); ++index) {
         SCOPED_TRACE(index);
-        test::set_translation(world.sections.back(), {static_cast<float>(index) * .6F - 1.1F, .65F, 1});
-        compare();
-        EXPECT_GT(paged.local_shadow_pages().updated_pages, 0U);
-        EXPECT_LT(paged.local_shadow_pages().updated_pages, resident);
-        EXPECT_EQ(full.local_shadow_pages().updated_pages, resident);
-        EXPECT_TRUE(full.timings().measured(Stage::Shadow) && paged.timings().measured(Stage::Shadow));
-        full_ms[index] = full.timings().stage(Stage::Shadow);
-        paged_ms[index] = paged.timings().stage(Stage::Shadow);
+        test::set_translation(world.sections.back(), {positions[index % positions.size()], .65F, 1});
+        compare(true, index % 2 != 0);
+        ASSERT_GT(paged.local_shadow_pages().updated_pages, 0U);
+        ASSERT_LT(paged.local_shadow_pages().updated_pages, resident);
+        ASSERT_EQ(full.local_shadow_pages().updated_pages, resident);
+        ASSERT_EQ(full.local_shadow_pages().draw_regions, slices);
+        ASSERT_GT(paged.local_shadow_pages().draw_regions, 0U);
+        full_ms[index] = local_ms(full);
+        paged_ms[index] = local_ms(paged);
         updates += paged.local_shadow_pages().updated_pages;
+        full_regions += full.local_shadow_pages().draw_regions;
+        paged_regions += paged.local_shadow_pages().draw_regions;
     }
-    std::ranges::sort(full_ms);
-    std::ranges::sort(paged_ms);
-    std::cout << "Moving caster, median whole shadow stage (5 frames), full " << full_ms[2] << " ms, paged " << paged_ms[2]
-              << " ms, refreshed " << updates << "/" << resident * full_ms.size() << " pages, "
-              << resident * LocalShadowMaps::page_extent * LocalShadowMaps::page_extent * sizeof(float) << " depth bytes in each atlas, "
-              << paged.local_shadow_pages().mask_bytes << " CPU mask bytes.\n";
+    auto const median = [](auto samples) {
+        std::ranges::sort(samples);
+        return (samples[(samples.size() - 1) / 2] + samples[samples.size() / 2]) * .5;
+    };
+    std::cout << "Moving caster, " << full_ms.size() << " pairs, median local shadow GPU ms (full/paged) " << median(full_ms) << "/"
+              << median(paged_ms) << ", total refreshed pages " << resident * full_ms.size() << "/" << updates << ", draw regions "
+              << full_regions << "/" << paged_regions << ", logical D32 bytes per atlas "
+              << resident * LocalShadowMaps::page_extent * LocalShadowMaps::page_extent * sizeof(float) << ", CPU mask capacity bytes "
+              << full.local_shadow_pages().mask_bytes << "/" << paged.local_shadow_pages().mask_bytes << ".\n";
 
     // Multiple changes may accumulate before the next map consumer.
     test::set_translation(world.sections.back(), {-2, .65F, 1});

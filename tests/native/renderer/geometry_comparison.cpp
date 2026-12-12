@@ -1,0 +1,248 @@
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <numeric>
+#include <span>
+
+namespace {
+using namespace tajs;
+using test::require;
+using renderer::Stage;
+
+constexpr unsigned width = 384, height = 256;
+constexpr unsigned samples = 15;
+
+scene::RenderWorldSnapshot textured_grid() {
+    auto world = test::world();
+    // A single instance spans the entire viewport. Only cluster bounds can reject outer tiles.
+    world.camera.position = {0, 0, -7};
+    auto& row = world.sections.emplace_back(test::section(12));
+    auto  mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {-8, -8, -.125F};
+    mesh->max = {8, 8, .125F};
+    mesh->texcoord_mask = 1;
+    constexpr unsigned n = 128;
+    for (unsigned y = 0; y <= n; ++y) {
+        for (unsigned x = 0; x <= n; ++x) {
+            float const u = float(x) / n, v = float(y) / n;
+            float const z = .125F * std::sin(32 * u) * std::cos(32 * v);
+            mesh->vertices.push_back(
+                {.position = {16 * u - 8, 16 * v - 8, z}, .normal = {0, 0, -1}, .uv = {u, v}, .tangent = {1, 0, 0, -1}});
+            if (x != n && y != n) {
+                unsigned const i = y * (n + 1) + x;
+                mesh->indices.insert(mesh->indices.end(), {i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2});
+            }
+        }
+    }
+    row.mesh = mesh;
+    row.bounds = test::bounds(row);
+    row.material.double_sided = true;
+    row.material.base_color = {1, 1, 1};
+    // Uncompressed BGRA TGA. The only source of red/green variation is the sampled UV.
+    auto               image = std::make_shared<assets::ImageAsset>();
+    constexpr unsigned side = 32;
+    image->encoded.resize(18);
+    image->encoded[2] = 2;
+    image->encoded[12] = image->encoded[14] = side;
+    image->encoded[16] = 32;
+    image->encoded[17] = 0x28;
+    for (unsigned y = 0; y < side; ++y) {
+        for (unsigned x = 0; x < side; ++x) {
+            bool const red = (x + y) % 2 == 0;
+            image->encoded.insert(image->encoded.end(), {20, std::uint8_t(red ? 20 : 240), std::uint8_t(red ? 240 : 20), 255});
+        }
+    }
+    row.material.base_color_texture.image = image;
+    return world;
+}
+
+// Pre-cull index locality, independent of the adapter's actual cache policy. Compare
+// identical consecutive 64-triangle windows, including vertices shared across windows anew.
+double vertices_per_block(assets::MeshAsset const& mesh) {
+    constexpr unsigned       block = 64 * 3;
+    std::vector<std::size_t> seen(mesh.vertices.size());
+    std::size_t              unique = 0;
+    for (std::size_t i = 0; i < mesh.indices.size(); ++i) {
+        auto& stamp = seen.at(mesh.indices[i]);
+        if (stamp != 1 + i / block) {
+            stamp = 1 + i / block;
+            ++unique;
+        }
+    }
+    return double(unique) / double(mesh.indices.size() / block);
+}
+
+double relative_rgb_error(platform::LinearImage const& image, platform::LinearImage const& reference) {
+    require(image.pixels.size() == width * height * 4 && reference.pixels.size() == image.pixels.size(), "Unexpected radiance dimensions.");
+    double difference = 0, energy = 0;
+    bool   red = false, green = false;
+    for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+        red |= image.pixels[i] > 2 * image.pixels[i + 1];
+        green |= image.pixels[i + 1] > 2 * image.pixels[i];
+        for (unsigned c = 0; c < 3; ++c) {
+            double const ref = reference.pixels[i + c];
+            double const delta = image.pixels[i + c] - ref;
+            difference += delta * delta;
+            energy += ref * ref;
+        }
+    }
+    require(red && green && energy > 0 && std::isfinite(difference), "Missing checker texture or invalid linear radiance.");
+    return std::sqrt(difference / energy);
+}
+
+using Series = std::array<double, samples>;
+
+double median(Series values) {
+    std::ranges::sort(values);
+    return values[samples / 2];
+}
+
+TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
+    if (test::use_warp()) {
+        GTEST_SKIP() << "Geometry cost requires a hardware adapter.";
+    }
+    graphics::Device device(false, test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
+        GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";
+    }
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto const  world = textured_grid();
+    auto const& source = world.sections.front().mesh;
+    static_cast<void>(test::publish(viewer, world, false));
+    auto const& diagnostics_state = device.diagnostics_status();
+    std::cout << std::format(
+        "geometry {}x{} source_triangles={} source_bytes={} samples={} api_validation={} gpu_validation={} mesh_tier={}\n", width, height,
+        source->indices.size() / 3, assets::mesh_geometry_bytes(*source), samples, diagnostics_state.api_validation,
+        diagnostics_state.gpu_validation, static_cast<unsigned>(device.capabilities().mesh_shaders));
+
+    platform::LinearImage reference;
+    struct Variant {
+        char const* name;
+        float       error_pixels;
+        bool        clusters;
+        unsigned    budget_kib;
+    };
+    constexpr Variant variants[] = {{"indexed", 0, false, 0},
+                                    {"clusters", 0, true, 0},
+                                    {"lod", 4, false, 0},
+                                    {"pages_limited", .005F, false, 64},
+                                    {"pages_funded", .005F, false, 4096},
+                                    {"pages_relaxed", 128, false, 4096}};
+    std::size_t       limited_requests = 0;
+    for (auto const& variant : variants) {
+        SCOPED_TRACE(variant.name);
+        renderer::FrameOptions options;
+        options.technique = renderer::Technique::Off;
+        options.ambient_occlusion = false;
+        options.static_mesh_lod_error_pixels = variant.error_pixels;
+        options.mesh_cluster_culling = variant.clusters;
+        options.mesh_page_budget_kib = variant.budget_kib;
+        viewer.draw(world.camera, options);
+        auto const initial = viewer.mesh_lods();
+        for (unsigned i = 0; i < 4; ++i) {
+            viewer.draw(world.camera, options);
+        }
+        auto const warm = viewer.latest_completed_frame();
+        ASSERT_TRUE(warm);
+        Series culling{}, surface{}, lighting{}, total{};
+        for (unsigned i = 0; i < samples; ++i) {
+            viewer.draw(world.camera, options);
+            auto const frame = viewer.latest_completed_frame();
+            ASSERT_TRUE(frame);
+            ASSERT_EQ(frame->frame_id, viewer.last_recorded_frame_id());
+            ASSERT_EQ(frame->scene_revision, warm->scene_revision);
+            ASSERT_EQ(frame->status, diagnostics::Status::Valid);
+            ASSERT_EQ(frame->gpu.status, diagnostics::Status::Valid);
+            auto const& times = frame->timings;
+            ASSERT_TRUE(times.measured(Stage::Culling) && times.measured(Stage::Surface) && times.measured(Stage::Lighting));
+            culling[i] = times.stage(Stage::Culling);
+            surface[i] = times.stage(Stage::Surface);
+            lighting[i] = times.stage(Stage::Lighting);
+            total[i] = std::accumulate(times.milliseconds.begin(), times.milliseconds.end(), 0.);
+            ASSERT_EQ(viewer.mesh_lods().paging.loads, 0U);
+            ASSERT_EQ(viewer.mesh_lods().rendered_triangles, initial.rendered_triangles);
+        }
+        auto const& effective = viewer.frame_plan().effective;
+        ASSERT_TRUE(effective.gpu_frustum_culling && !effective.gpu_occlusion_culling && !effective.visibility_buffer);
+        ASSERT_EQ(effective.mesh_cluster_culling, variant.clusters);
+        ASSERT_EQ(effective.static_mesh_lod_error_pixels, variant.error_pixels);
+        ASSERT_EQ(effective.mesh_page_budget_kib, variant.budget_kib);
+        auto const memory = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Geometry);
+        auto const counts = viewer.capture_culling_counts();
+        auto const kept = std::ranges::count(counts, 1U);
+        auto const ids = viewer.capture_surface_ids();
+        ASSERT_EQ(ids.pixels.size(), width * height);
+        ASSERT_TRUE(std::ranges::all_of(ids.pixels, [](auto id) { return id == 12; }));
+        auto const image = viewer.capture_linear();
+        if (reference.pixels.empty()) {
+            reference = image;
+        }
+        double const error = relative_rgb_error(image, reference);
+        auto const&  status = viewer.mesh_lods();
+        auto const&  pages = status.paging;
+        auto const   triangles = status.eligible_sections ? status.rendered_triangles : source->indices.size() / 3;
+        if (variant.clusters) {
+            ASSERT_EQ(counts.size(), status.cluster_instances);
+            ASSERT_GT(kept, 0);
+            ASSERT_LT(static_cast<std::size_t>(kept), counts.size());
+            ASSERT_EQ(triangles, source->indices.size() / 3);
+            // Reordering preserves every oriented triangle and its material.
+            EXPECT_EQ(error, 0.);
+            auto const clustered = assets::build_mesh_clusters(source);
+            ASSERT_EQ(clustered.clusters.size(), counts.size());
+            std::size_t submitted = 0;
+            for (std::size_t i = 0; i < counts.size(); ++i) {
+                submitted += counts[i] * clustered.clusters[i].index_count / 3;
+            }
+            std::cout << std::format("geometry unique_vertices_per_64_triangles indexed={} clustered={} clustered_visible_triangles={}\n",
+                                     vertices_per_block(*source), vertices_per_block(*clustered.mesh), submitted);
+        } else {
+            ASSERT_EQ(counts, std::vector<unsigned>{1U});
+        }
+        if (variant.budget_kib) {
+            ASSERT_GT(pages.pages, 0U);
+            ASSERT_GT(pages.fallback_bytes, 0U);
+            ASSERT_EQ(pages.requested, pages.resident + pages.over_budget);
+            ASSERT_LE(pages.resident_bytes, variant.budget_kib * 1024U);
+            if (variant.budget_kib == 64) {
+                limited_requests = pages.requested;
+                ASSERT_GT(pages.over_budget, 0U);
+                ASSERT_GT(pages.resident, 0U);
+                ASSERT_GT(status.maximum_error_pixels, variant.error_pixels);
+                ASSERT_LT(triangles, source->indices.size() / 3);
+            } else {
+                ASSERT_EQ(pages.over_budget, 0U);
+                ASSERT_LE(status.maximum_error_pixels, variant.error_pixels);
+                if (variant.error_pixels < 1) {
+                    ASSERT_EQ(pages.requested, limited_requests);
+                    ASSERT_GT(initial.paging.loads, 0U);
+                } else {
+                    ASSERT_LT(pages.requested, limited_requests);
+                }
+            }
+        } else if (variant.error_pixels > 0) {
+            ASSERT_EQ(status.coarsened_sections, 1U);
+            ASSERT_LT(triangles, source->indices.size() / 3);
+            ASSERT_GT(status.maximum_error_pixels, 0.);
+            ASSERT_LE(status.maximum_error_pixels, variant.error_pixels);
+            ASSERT_GT(status.derived_bytes, 0U);
+        }
+        std::cout << std::format("geometry {} wave={} triangles={} draws_kept={}/{} derived_bytes={} geometry_committed_bytes={} "
+                                 "threshold_px={} max_error_px={} budget_kib={} pages={} requests={} initial_loads={} resident={} "
+                                 "denied={} resident_bytes={} fallback_index_bytes={} relative_linear_rgb_rmse={:.7f} "
+                                 "median_gpu_ms cull={:.6f} surface={:.6f} lighting={:.6f} executed_passes={:.6f} range=[{:.6f},{:.6f}]\n",
+                                 variant.name, effective.wave_culling, triangles, kept, counts.size(), status.derived_bytes,
+                                 memory.allocated_bytes, variant.error_pixels, status.maximum_error_pixels, variant.budget_kib, pages.pages,
+                                 pages.requested, initial.paging.loads, pages.resident, pages.over_budget, pages.resident_bytes,
+                                 pages.fallback_bytes, error, median(culling), median(surface), median(lighting), median(total),
+                                 std::ranges::min(total), std::ranges::max(total));
+    }
+    device.wait_idle();
+}
+} // namespace
