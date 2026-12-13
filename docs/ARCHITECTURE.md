@@ -804,9 +804,16 @@ budget falls back to whole-instance culling.
 Camera and light views share [indexed draw ranges](../engine/renderer/visibility/indirect_draws.cpp).
 The GPU merges consecutive survivors in source order. Each draw references
 the original instance buffer, preserving material, entity and motion data.
-Only the camera can use its current depth pyramid. **Wave operations for
-culling** selects wave reductions for both kinds of view. Disabling it or
-using a device without wave operations selects scalar masks.
+Only camera draws consume camera depth. **Wave operations for culling**
+selects wave reductions for both kinds of view. Disabling it or using a
+device without wave operations selects scalar masks.
+
+The opt-in camera prediction experiment projects current bounds into the
+previous completed view. It draws a provisional depth buffer, tests every
+candidate against that current depth and redraws survivors in original
+order. Only the recovered depth and primitive identities reach shading.
+A cut, resize or missing completed view uses the current-frame path.
+The extra draw can cost more than it saves on sparse scenes.
 
 ### Software ray geometry
 

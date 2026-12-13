@@ -127,6 +127,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.indirect_debug);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
+        mix(o.depth_prediction);
         mix(o.gpu_shadow_culling);
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
@@ -1123,6 +1124,15 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     bool const accumulate = plan.executes(Stage::Reference);
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.executes(Stage::Surface) && previous_surface_valid_;
+    if (options.depth_prediction != DepthPrediction::Off) {
+        auto const previous = latest_completed_frame();
+        if (!plan.previous_surface_available || !last_plan_.executes(Stage::DepthPyramid) || !previous ||
+            previous->frame_id != last_recorded_frame_id_ || previous->status != diagnostics::Status::Valid ||
+            previous->render_width != targets_.width_ || previous->render_height != targets_.height_ ||
+            previous->camera.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer) {
+            plan.effective.depth_prediction = DepthPrediction::Off;
+        }
+    }
     plan.temporal_history_used = temporal && history_.temporal_valid();
     frame.temporal_controls.x = plan.temporal_history_used ? 1.0F : 0.0F;
     frame.temporal_controls.y = plan.raster_path_primary ? 1.0F : 0.0F;
@@ -1205,8 +1215,13 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     write_constants(*slot.constants.Get(), std::as_bytes(std::span(&frame, 1U)));
     camera_culling_ = plan.executes(Stage::Culling);
     stamp_stage(Stage::Culling);
+    bool const  predict = options.depth_prediction != DepthPrediction::Off;
+    auto* const identity = options.visibility_buffer ? pipelines_.identity_draws_.Get() : nullptr;
     if (camera_culling_) {
-        scene_.cull(list, frame.view_projection, options, nullptr, options.visibility_buffer ? pipelines_.identity_draws_.Get() : nullptr);
+        // The current frustum owns eligibility. Project this publication's
+        // bounds through the matrix that produced the previous depth.
+        scene_.cull(list, frame.view_projection, options, predict ? &depth_pyramid_ : nullptr, identity,
+                    predict ? &previous_surface_view_ : nullptr);
     }
 
     stamp_stage(Stage::ShadowCulling);
@@ -1231,9 +1246,18 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::OcclusionCulling);
     if (plan.executes(Stage::OcclusionCulling)) {
-        scene_.cull(list, frame.view_projection, options, &depth_pyramid_);
+        // All rows, including rejected predictions, are retested against
+        // current depth. Rebuild the winners in original order so equal
+        // depths, alpha holes and primitive identity match unculled draws.
+        scene_.cull(list, frame.view_projection, options, &depth_pyramid_, predict ? identity : nullptr);
         camera_culling_ = true;
         bind_view(list, slot.constants->GetGPUVirtualAddress());
+        if (predict) {
+            Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            draw_camera_depth(list, plan);
+            // The provisional pyramid remains a conservative subset for the
+            // next prediction. Only the recovered depth reaches shading.
+        }
     }
     stamp_stage(Stage::Surface);
     if (plan.executes(Stage::Surface)) {
@@ -2002,6 +2026,21 @@ std::vector<unsigned> Renderer::capture_culling_counts() {
         throw std::logic_error("The current frame did not execute GPU camera culling.");
     }
     return scene_.capture_culling_counts();
+}
+
+DepthPredictionCounts Renderer::capture_depth_prediction() {
+    if (last_plan_.effective.depth_prediction != DepthPrediction::Measure) {
+        throw std::logic_error("The current frame did not measure previous-depth prediction.");
+    }
+    return scene_.capture_depth_prediction();
+}
+
+Renderer::VisibilityReadback Renderer::capture_visibility() {
+    if (!last_plan_.effective.visibility_buffer || !last_plan_.executes(Stage::DepthPrepass)) {
+        throw std::logic_error("The current frame has no visibility buffer.");
+    }
+    return {graphics_.read_texture_2d(*targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE),
+            graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
 }
 
 std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() { return scene_.capture_shadow_counts(); }

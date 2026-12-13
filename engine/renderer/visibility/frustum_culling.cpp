@@ -191,6 +191,7 @@ void FrustumCulling::publish(Publication publication) {
     blocks_ = std::move(publication.blocks);
     draw_arguments_ = std::move(publication.draw_arguments);
     layout_ = std::move(publication.layout);
+    prediction_.reset();
     shadow_count_ = 0;
     if (publication.resized) {
         recorded_ = false;
@@ -199,10 +200,29 @@ void FrustumCulling::publish(Publication publication) {
 }
 
 void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                            DepthPyramid const* depth, ID3D12CommandSignature* identity) {
+                            DepthPyramid const* depth, ID3D12CommandSignature* identity, XMFLOAT4X4 const* depth_projection) {
     recorded_identity_ = layout_.has_clusters() ? identity : nullptr;
-    if (!layout_.blocks.empty())
-        dispatch(list, view_projection, options, depth, nullptr);
+    if (depth_projection || options.depth_prediction != DepthPrediction::Measure) {
+        prediction_.reset();
+    }
+    if (layout_.blocks.empty()) {
+        return;
+    }
+    dispatch(list, view_projection, options, depth, nullptr, depth_projection);
+    if (depth_projection && options.depth_prediction == DepthPrediction::Measure) {
+        // Diagnostic copies are excluded from baseline timings. Save exact
+        // draw ranges before recovery overwrites the same indirect buffer.
+        auto const bytes = recorded_identity_ ? layout_.camera_bytes : layout_.view_bytes;
+        prediction_ =
+            std::make_shared<Buffer>(graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                                             L"Predicted depth arguments", graphics::MemorySubsystem::Diagnostics));
+        device_.retain_recording_owner(prediction_);
+        Device::transition(list, *prediction_->Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        Device::transition(list, *draw_arguments_.Get(), indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(prediction_->Get(), 0U, draw_arguments_.Get(), 0U, bytes);
+        Device::transition(list, *draw_arguments_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, indirect_state);
+        Device::transition(list, *prediction_->Get(), D3D12_RESOURCE_STATE_COPY_DEST, indirect_state);
+    }
 }
 
 unsigned FrustumCulling::prepare_shadows(unsigned requested) {
@@ -243,7 +263,7 @@ void FrustumCulling::record_shadows(ID3D12GraphicsCommandList& list, std::span<C
 }
 
 void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                              DepthPyramid const* depth, ID3D12Resource* volumes) {
+                              DepthPyramid const* depth, ID3D12Resource* volumes, XMFLOAT4X4 const* depth_projection) {
     bool const shadows = volumes != nullptr;
     auto&      output = shadows ? shadow_arguments_ : draw_arguments_;
     auto&      recorded = shadows ? shadow_recorded_ : recorded_;
@@ -254,7 +274,7 @@ void FrustumCulling::dispatch(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const&
                                 .frustum = shadows || options.gpu_frustum_culling ? 1U : 0U,
                                 .occlusion = depth ? 1U : 0U,
                                 .mip_count = depth ? depth->mip_count() : 0U,
-                                .view_projection = view_projection,
+                                .view_projection = depth_projection ? *depth_projection : view_projection,
                                 .viewport = {depth ? depth->width() : 0U, depth ? depth->height() : 0U},
                                 .pyramid = {depth ? depth->padded_width() : 0U, depth ? depth->padded_height() : 0U},
                                 .block_count = static_cast<unsigned>(layout_.blocks.size()),
@@ -294,7 +314,8 @@ void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& b
     }
 }
 
-std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& buffer, unsigned views, bool identity) {
+std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& buffer, unsigned views, bool identity,
+                                                               std::span<std::uint8_t> visible) {
     auto const stride = identity ? layout_.camera_bytes : layout_.view_bytes;
     auto const bytes = std::uint64_t{views} * stride;
     auto       readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -318,7 +339,7 @@ std::vector<std::vector<unsigned>> FrustumCulling::read_counts(ID3D12Resource& b
     std::vector<std::vector<unsigned>> result;
     result.reserve(views);
     for (unsigned view = 0; view < views; ++view)
-        result.push_back(layout_.counts(data.subspan(view * stride, stride), identity));
+        result.push_back(layout_.counts(data.subspan(view * stride, stride), identity, visible));
     return result;
 }
 
@@ -327,6 +348,24 @@ std::vector<unsigned> FrustumCulling::capture_counts() {
         return {};
     auto result = read_counts(*draw_arguments_.Get(), 1, recorded_identity_ != nullptr);
     return std::move(result.front());
+}
+
+DepthPredictionCounts FrustumCulling::capture_prediction() {
+    if (!prediction_ || !recorded_ || !draw_arguments_) {
+        throw std::logic_error("No predicted depth arguments for this publication.");
+    }
+    std::vector<std::uint8_t> first(layout_.row_count()), final(first.size());
+    bool const                identity = recorded_identity_ != nullptr;
+    static_cast<void>(read_counts(*prediction_->Get(), 1, identity, first));
+    static_cast<void>(read_counts(*draw_arguments_.Get(), 1, identity, final));
+    DepthPredictionCounts counts{.candidates = first.size()};
+    for (std::size_t row = 0; row < first.size(); ++row) {
+        counts.predicted += first[row];
+        counts.final_visible += final[row];
+        counts.recovered += !first[row] && final[row];
+        counts.repeated += first[row] && final[row];
+    }
+    return counts;
 }
 
 std::vector<std::vector<unsigned>> FrustumCulling::capture_shadow_counts() {

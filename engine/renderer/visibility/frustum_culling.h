@@ -10,6 +10,7 @@
 
 #include <array>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -19,6 +20,9 @@ class Device;
 
 namespace tajs::renderer {
 class DepthPyramid;
+struct DepthPredictionCounts {
+    std::size_t candidates = 0, predicted = 0, recovered = 0, repeated = 0, final_visible = 0;
+};
 class FrustumCulling {
     using Buffer = Microsoft::WRL::ComPtr<ID3D12Resource>;
 
@@ -42,7 +46,8 @@ public:
     void publish(Publication publication);
 
     void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr);
+                DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr,
+                DirectX::XMFLOAT4X4 const* depth_projection = nullptr);
     // The dirty views form a dense prefix independent of the physical atlas
     // slice. Views beyond the scratch budget retain the direct draw path.
     [[nodiscard]] unsigned prepare_shadows(unsigned requested);
@@ -52,6 +57,7 @@ public:
     void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();
+    [[nodiscard]] DepthPredictionCounts capture_prediction();
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts();
 
 private:
@@ -61,8 +67,9 @@ private:
         NativePipeline              pipeline;
     };
     void dispatch(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                  DepthPyramid const* depth, ID3D12Resource* volumes);
-    [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views, bool identity);
+                  DepthPyramid const* depth, ID3D12Resource* volumes, DirectX::XMFLOAT4X4 const* depth_projection = nullptr);
+    [[nodiscard]] std::vector<std::vector<unsigned>> read_counts(ID3D12Resource& buffer, unsigned views, bool identity,
+                                                                 std::span<std::uint8_t> visible = {});
 
     graphics::Device&                              device_;
     std::filesystem::path                          assets_;
@@ -76,5 +83,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> signature_, recorded_identity_;
     Buffer                                         bounds_, commands_, blocks_;
     Buffer                                         draw_arguments_, shadow_arguments_;
+    std::shared_ptr<Buffer>                        prediction_;
 };
 } // namespace tajs::renderer

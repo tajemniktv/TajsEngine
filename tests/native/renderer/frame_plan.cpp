@@ -1,9 +1,11 @@
 #include "tests/support/environment.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
+#include "engine/renderer/visibility/indirect_draws.h"
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -558,6 +560,27 @@ TEST(RendererFramePlan, ShadowCullingFollowsDirtyMaps) {
     plan = make_frame_plan(frame, world);
     EXPECT_FALSE(plan.effective.gpu_shadow_culling);
     EXPECT_FALSE(plan.pass(Stage::ShadowCulling).required);
+}
+
+TEST(RendererFramePlan, MergedIndirectDrawsReportVisibleBounds) {
+    std::array batches{CullingBatch{0, 4, 3}, CullingBatch{4, 2, 12, 1, 3}};
+    auto const layout = IndirectDrawLayout::prepare(batches, {{0, 4, 3, 0, 0}, {4, 2, 3, 4, 0}, {6, 2, 6, 4, 3}, {8, 2, 3, 4, 9}}, 10, 6);
+    ASSERT_EQ(layout.row_count(), 10U);
+    std::vector<std::byte> data(layout.camera_bytes);
+    auto const             emit = [&](unsigned block, IdentityDraw draw) {
+        unsigned const count = 1;
+        std::memcpy(data.data() + layout.count_offset(block), &count, sizeof(count));
+        std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
+    };
+    emit(0, {0, {3, 2, 0, 0, 1}}); // Instances 1 and 2.
+    emit(1, {1, {9, 1, 3, 0, 5}}); // Clusters 1 and 2 of instance 5.
+    std::vector<std::uint8_t> rows(layout.row_count(), 7U);
+    auto const                counts = layout.counts(data, true, rows);
+    EXPECT_EQ(counts, (std::vector<unsigned>{2, 0, 1, 1}));
+    EXPECT_EQ(counts, layout.counts(data, true));
+    EXPECT_EQ(rows, (std::vector<std::uint8_t>{0, 1, 1, 0, 0, 0, 0, 1, 0, 1}));
+    rows.pop_back();
+    EXPECT_THROW(static_cast<void>(layout.counts(data, true, rows)), std::invalid_argument);
 }
 
 TEST(RendererFramePlan, WaveCulling) {

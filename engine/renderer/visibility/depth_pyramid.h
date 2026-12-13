@@ -20,6 +20,7 @@ public:
     void retry_pipelines() { pipelines_.retry(); }
     // Release the previous view's scratch even if the new view disables occlusion.
     void reset();
+    // Publish the current command slot's views before prediction or reduction.
     [[nodiscard]] bool prepare(ID3D12Resource& depth, unsigned width, unsigned height);
     // Input enters/leaves DEPTH_READ | PIXEL_SHADER_RESOURCE. Rebuilt from this
     // frame's coverage; no previous-camera reprojection or temporal holes.

@@ -119,6 +119,9 @@ bool DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
         throw std::invalid_argument("A depth pyramid requires a supported nonempty viewport.");
     }
     if (depth_.Get() == &depth && width == width_ && height == height_) {
+        // Prediction samples the existing pyramid before the first depth draw.
+        // Bind descriptors from this submission, never the producer's slot.
+        views_.begin_frame(graphics_.command_slot());
         return true;
     }
     reset();
@@ -165,6 +168,7 @@ bool DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
     padded_width_ = padded_width;
     padded_height_ = padded_height;
     mip_count_ = mip_count;
+    views_.begin_frame(graphics_.command_slot());
     return true;
 }
 
@@ -172,7 +176,6 @@ void DepthPyramid::record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth
     if (!pyramid_ || depth_.Get() != &depth) {
         throw std::logic_error("Prepare the depth pyramid for this camera depth before recording.");
     }
-    views_.begin_frame(graphics_.command_slot());
     ID3D12DescriptorHeap* heaps[]{views_.native()};
     list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());

@@ -414,9 +414,9 @@ void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
 }
 
 void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-                       DepthPyramid const* depth, ID3D12CommandSignature* identity) {
+                       DepthPyramid const* depth, ID3D12CommandSignature* identity, XMFLOAT4X4 const* depth_projection) {
     if (instance_buffer_) {
-        culling_.record(list, view_projection, options, depth, identity);
+        culling_.record(list, view_projection, options, depth, identity, depth_projection);
     }
 }
 

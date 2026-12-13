@@ -556,6 +556,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         }
     }
     plan.effective.wave_culling = false;
+    plan.effective.depth_prediction = DepthPrediction::Off;
     plan.effective.gpu_shadow_culling = false;
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
@@ -576,6 +577,10 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
+    if (culling && !reference && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer &&
+        !availability.has_nontriangles && !availability.has_view_layers) {
+        plan.effective.depth_prediction = requested.depth_prediction;
+    }
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
     bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
     bool const directional_map = output == Output::ShadowMap || raster_visibility;

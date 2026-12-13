@@ -1,7 +1,11 @@
+#include "tests/support/frame_measurement.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
+#include "tests/support/lighting_route.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/renderer/visibility/visibility_geometry.h"
 #include "engine/assets/terrain.h"
+#include "engine/assets/mesh_detail.h"
 #include "engine/assets/procedural_sky.h"
 #include "engine/platform/png.h"
 
@@ -483,6 +487,271 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
             "Removing all geometry must clear visibility products without retaining stale identities.");
 }
 } // namespace
+
+TEST(RendererVisibilityPipelineGpu, PreviousDepthRecoversNewCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         direct(device, test::shader_assets(), resources);
+    Renderer         predicted(device, test::shader_assets(), resources);
+    direct.resize(width, height);
+    predicted.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto hidden = test::section(hidden_id);
+    test::set_scale(hidden, {.65F, .65F, .65F});
+    test::set_translation(hidden, {0, 0, 2});
+    auto door = test::section(foreground_id);
+    test::set_scale(door, {4, 4, .1F});
+    auto caster = test::section(7);
+    test::set_translation(caster, {-3.3F, 0, -2.75F});
+    test::set_scale(caster, {-.7F, 1.F, .35F});
+    world.camera.vertical_fov_degrees = 32.F;
+    scene::EvaluatedLight point;
+    point.entity = 40;
+    point.kind = scene::LightKind::Point;
+    point.position = {-6, 0, -5};
+    point.properties.intensity = 350;
+    point.properties.shadows = true;
+    world.lights = {point};
+    world.sections = {hidden, door, caster};
+    FrameOptions reference{.technique = Technique::Hard, .ambient_occlusion = false};
+    reference.visibility_buffer = true;
+    reference.gpu_frustum_culling = false;
+    reference.gpu_shadow_culling = false;
+    auto compare = [&](bool expect_prediction) {
+        auto frame = reference;
+        frame.gpu_frustum_culling = frame.gpu_occlusion_culling = frame.gpu_shadow_culling = true;
+        frame.depth_prediction = DepthPrediction::Measure;
+        test::publish(direct, world, false);
+        test::publish(predicted, world, false);
+        direct.draw(world.camera, reference);
+        predicted.draw(world.camera, frame);
+        auto const& plan = predicted.frame_plan();
+        EXPECT_EQ(plan.effective.depth_prediction, expect_prediction ? DepthPrediction::Measure : DepthPrediction::Off);
+        EXPECT_FALSE(direct.frame_plan().executes(Stage::ShadowCulling));
+        EXPECT_EQ(plan.gpu_shadow_views, plan.dirty_shadow_views);
+        EXPECT_EQ(predicted.capture_shadow_culling_counts().size(), plan.dirty_shadow_views);
+        auto const truth = direct.capture_visibility();
+        auto const actual = predicted.capture_visibility();
+        EXPECT_EQ(actual.depth, truth.depth);
+        EXPECT_EQ(actual.identities, truth.identities);
+        compare_ids(direct, predicted);
+        test::require_close_images(
+            predicted.capture_linear(Output::MotionVectors), direct.capture_linear(Output::MotionVectors), 4,
+            [](float, float) { return .00001F; }, "Predicted depth motion");
+        test::require_close_images(
+            predicted.capture_linear(), direct.capture_linear(), 3,
+            [](float a, float b) { return .0001F * std::max({1.F, std::abs(a), std::abs(b)}); }, "Predicted depth lighting");
+        if (plan.effective.depth_prediction == DepthPrediction::Measure) {
+            auto const counts = predicted.capture_depth_prediction();
+            EXPECT_EQ(counts.recovered + counts.repeated, counts.final_visible);
+            EXPECT_LE(counts.final_visible, counts.candidates);
+            std::cout << "Depth reuse candidates=" << counts.candidates << " rejected=" << counts.candidates - counts.predicted
+                      << " recovered=" << counts.recovered << " repeated=" << counts.repeated << '\n';
+            return counts;
+        }
+        return DepthPredictionCounts{};
+    };
+    compare(false);
+    ASSERT_GE(predicted.frame_plan().gpu_shadow_views, 6U);
+    EXPECT_EQ(std::ranges::count(predicted.capture_surface_ids().pixels, 7U), 0);
+    auto const shadowed = predicted.capture_linear();
+    world.sections[2].casts_shadows = false;
+    auto const closed = compare(true);
+    auto const clear = predicted.capture_linear();
+    double     gain = 0;
+    for (std::size_t i = 0; i < clear.pixels.size(); i += 4) {
+        gain += clear.pixels[i] - shadowed.pixels[i];
+    }
+    EXPECT_GT(gain, .1);
+    world.sections[2].casts_shadows = true;
+    EXPECT_LT(closed.predicted, closed.candidates);
+    test::set_translation(world.sections[1], {3.F, 0, 0});
+    auto const open = compare(true);
+    EXPECT_GT(open.recovered, 0U);
+    EXPECT_GT(std::ranges::count(predicted.capture_surface_ids().pixels, hidden_id), 0);
+    world.sections[1] = door;
+    compare(true);
+    auto masked = door;
+    masked.mesh = sloped_sheet();
+    DirectX::XMStoreFloat4x4(&masked.transform, DirectX::XMMatrixIdentity());
+    masked.authored_outward_normals = false;
+    masked.material.base_color_texture.image = texture(false, true);
+    masked.material.alpha_cutoff = .5F;
+    world.sections[1] = masked;
+    auto const cutout = compare(true);
+    EXPECT_GT(cutout.recovered, 0U);
+    EXPECT_GT(std::ranges::count(predicted.capture_surface_ids().pixels, hidden_id), 0);
+    world.camera.position.x = 2.8F;
+    world.camera.yaw = -.47F;
+    compare(true);
+    direct.reset_surface_history();
+    predicted.reset_surface_history();
+    compare(false);
+    direct.resize(width + 8, height + 6);
+    predicted.resize(width + 8, height + 6);
+    compare(false);
+    world.camera.position.x = 0;
+    world.camera.yaw = 0;
+    world.sections[0].mesh = test::route::panel();
+    test::set_scale(world.sections[0], {1, 1, 1});
+    world.sections[0].material.double_sided = true;
+    reference.static_mesh_lod_error_pixels = .00001F;
+    reference.mesh_page_budget_kib = 1U;
+    compare(true);
+    EXPECT_EQ(predicted.mesh_lods().paging.resident, 0U);
+    reference.mesh_page_budget_kib = 2048U;
+    compare(true);
+    EXPECT_GT(predicted.mesh_lods().paging.resident, 0U);
+    EXPECT_EQ(predicted.mesh_lods().paging.resident, direct.mesh_lods().paging.resident);
+    // Geometry crossing the eye cannot be projected conservatively.
+    test::set_translation(world.sections[1], {0, 0, -6});
+    compare(true);
+
+    // Reuse a producer slot after a resize while its consumer can still be
+    // pending. The old pyramid, view heap and arguments must survive it.
+    auto queued = reference;
+    queued.gpu_frustum_culling = queued.gpu_occlusion_culling = true;
+    queued.depth_prediction = DepthPrediction::Enabled;
+    for (unsigned i = 0; i < 3; ++i) {
+        predicted.draw(world.camera, queued);
+        predicted.draw(world.camera, queued, FrameExecution::Queued);
+        EXPECT_EQ(predicted.frame_plan().effective.depth_prediction, DepthPrediction::Enabled);
+        predicted.draw(world.camera, queued, FrameExecution::Queued);
+        predicted.resize(width + 16 + i, height + 12 + i);
+        predicted.draw(world.camera, queued);
+        EXPECT_EQ(predicted.frame_plan().effective.depth_prediction, DepthPrediction::Off);
+        direct.resize(width + 16 + i, height + 12 + i);
+        direct.draw(world.camera, reference);
+        EXPECT_EQ(predicted.capture_visibility().depth, direct.capture_visibility().depth);
+        compare_ids(direct, predicted);
+    }
+}
+
+TEST(RendererVisibilityPipelineGpu, PreviousDepthCompleteFrameCost) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {
+        GTEST_SKIP() << "Direct queue GPU timestamps unavailable.";
+    }
+    auto     resources = std::make_shared<RenderResources>(device);
+    Renderer control(device, test::shader_assets(), resources);
+    Renderer candidate(device, test::shader_assets(), resources);
+    control.resize(384, 256);
+    candidate.resize(384, 256);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 12.F;
+    world.camera.orthographic_height_m = 8.F;
+    auto wall = test::section(1);
+    test::set_scale(wall, {14.F, 10.F, .2F});
+    world.sections.push_back(wall);
+    auto panel = test::section(2);
+    panel.mesh = test::route::panel();
+    // The visibility atlas stores representation-local triangle numbers.
+    // Normalize only the explicitly reordered panels when checking source IDs.
+    std::vector<unsigned> source;
+    static_cast<void>(assets::build_mesh_clusters(panel.mesh, &source));
+    ASSERT_EQ(source.size(), panel.mesh->indices.size() / 3);
+    auto const source_ids = [&](std::vector<std::uint8_t> bytes) {
+        for (std::size_t offset = 0; offset < bytes.size(); offset += 8U) {
+            std::array<unsigned, 2> id{};
+            std::memcpy(id.data(), bytes.data() + offset, 8U);
+            if (id[0] > 1U) {
+                id[1] = (id[1] & 0x80000000U) | source.at(id[1] & 0x7fffffffU);
+                std::memcpy(bytes.data() + offset, id.data(), 8U);
+            }
+        }
+        return bytes;
+    };
+    panel.material.double_sided = true;
+    for (unsigned index = 0; index < 24; ++index) {
+        panel.id = index + 2U;
+        test::set_translation(panel, {0, 0, 1.F + float(index) * .3F});
+        world.sections.push_back(panel);
+    }
+    FrameOptions base{.technique = Technique::Off, .ambient_occlusion = false};
+    base.visibility_buffer = base.mesh_cluster_culling = base.gpu_frustum_culling = base.gpu_occlusion_culling = true;
+    auto experiment = base;
+    experiment.depth_prediction = DepthPrediction::Enabled;
+    struct Scene {
+        unsigned panels;
+        bool     covered;
+    };
+    for (auto [panels, covered] : {Scene{24, false}, Scene{24, true}, Scene{1, false}}) {
+        world.sections.resize(panels + 1U);
+        world.camera.position.x = 0;
+        test::set_translation(world.sections.front(), {covered ? 0.F : 30.F, 0, 0});
+        for (auto* view : {&control, &candidate}) {
+            test::publish(*view, world, false);
+            view->draw(world.camera, base);
+            ASSERT_GT(view->mesh_lods().cluster_instances, 0U);
+        }
+        // Track the current camera's own rejections separately. The wall in
+        // the open case is outside the frustum, not occluded by old depth.
+        auto frustum = base;
+        frustum.gpu_occlusion_culling = false;
+        control.draw(world.camera, frustum);
+        auto const visible = control.capture_culling_counts();
+        auto const frustum_count = std::accumulate(visible.begin(), visible.end(), std::size_t{});
+        control.draw(world.camera, base);
+        auto diagnostic = experiment;
+        diagnostic.depth_prediction = DepthPrediction::Measure;
+        candidate.draw(world.camera, diagnostic);
+        auto const counts = candidate.capture_depth_prediction();
+        auto const cold = control.capture_visibility();
+        auto const warm = candidate.capture_visibility();
+        ASSERT_EQ(cold.depth, warm.depth);
+        ASSERT_EQ(cold.identities, warm.identities);
+        EXPECT_LE(counts.predicted, frustum_count);
+        EXPECT_LE(frustum_count, counts.candidates);
+
+        // These comparisons run outside the timing loop. An unculled view
+        // draws the same source triangles at each distinct camera position.
+        auto unculled = base;
+        unculled.gpu_frustum_culling = unculled.gpu_occlusion_culling = unculled.mesh_cluster_culling = false;
+        for (unsigned pose = 0; pose < 5; ++pose) {
+            world.camera.position.x = .015F * float(pose);
+            control.draw(world.camera, unculled);
+            candidate.draw(world.camera, experiment);
+            auto const exact = control.capture_visibility();
+            auto const predicted = candidate.capture_visibility();
+            ASSERT_EQ(predicted.depth, exact.depth);
+            ASSERT_EQ(source_ids(predicted.identities), exact.identities);
+            compare_ids(control, candidate);
+        }
+        control.draw(world.camera, base);
+        constexpr unsigned          samples = 61;
+        std::array<double, samples> current{}, predicted{};
+        auto const                  measure = [&](Renderer& view, FrameOptions frame) {
+            view.draw(world.camera, frame);
+            auto const completed = view.latest_completed_frame();
+            require(completed && completed->frame_id == view.last_recorded_frame_id() &&
+                        completed->plan.effective.depth_prediction == frame.depth_prediction,
+                    "Depth prediction did not execute on this frame");
+            return test::frame_cost(*completed).total_ms;
+        };
+        for (unsigned i = 0; i < samples; ++i) {
+            world.camera.position.x = .015F * float(i % 5U);
+            if (i % 2U) {
+                current[i] = measure(control, base);
+                predicted[i] = measure(candidate, experiment);
+            } else {
+                predicted[i] = measure(candidate, experiment);
+                current[i] = measure(control, base);
+            }
+        }
+        compare_ids(control, candidate);
+        EXPECT_EQ(control.capture_visibility().identities, candidate.capture_visibility().identities);
+        std::cout << "Previous depth 384x256 panels=" << panels << " covered=" << covered << " candidates=" << counts.candidates
+                  << " frustum=" << frustum_count << " rejected=" << frustum_count - counts.predicted << " recovered=" << counts.recovered
+                  << " repeated=" << counts.repeated << " current_median_ms=" << test::percentile(current, .5)
+                  << " previous_median_ms=" << test::percentile(predicted, .5) << " current_p95_ms=" << test::percentile(current, .95)
+                  << " previous_p95_ms=" << test::percentile(predicted, .95) << '\n';
+    }
+}
 
 TEST(RendererVisibilityPipelineGpu, OriginalRowsAcrossIndirectBlocks) {
     graphics::Device   device(test::validation());

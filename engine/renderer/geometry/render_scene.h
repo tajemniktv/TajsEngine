@@ -72,7 +72,8 @@ public:
     PipelinePreparation poll_culling_pipeline(FramePlan const& plan, bool wait) { return culling_.poll_pipeline(resources_, plan, wait); }
     void retry_culling_pipeline() { culling_.retry_pipeline(); }
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options,
-              DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr);
+              DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr,
+              DirectX::XMFLOAT4X4 const* depth_projection = nullptr);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();
@@ -91,6 +92,7 @@ public:
     [[nodiscard]] unsigned shadow_culling_capacity() const { return culling_.shadow_capacity(); }
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts() { return culling_.capture_shadow_counts(); }
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
+    [[nodiscard]] DepthPredictionCounts capture_depth_prediction() { return culling_.capture_prediction(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] ParticleInstanceStatus particle_instances() const;
     [[nodiscard]] ParticleInstanceStatus const& particle_publication() const { return particle_status_; }

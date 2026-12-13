@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -80,6 +81,9 @@ struct IndirectDrawLayout {
     [[nodiscard]] unsigned argument_offset(unsigned block, bool identity) const;
     // Explicit diagnostics only. Decode merged draws back to the same per-
     // cluster counts for all visibility providers and verify source ranges.
-    [[nodiscard]] std::vector<unsigned> counts(std::span<std::byte const> data, bool identity) const;
+    [[nodiscard]] std::size_t row_count() const { return commands.empty() ? 0U : commands.back().first + commands.back().count; }
+    // When supplied, visible_rows receives one flag per bound in command-major order.
+    [[nodiscard]] std::vector<unsigned> counts(std::span<std::byte const> data, bool identity,
+                                               std::span<std::uint8_t> visible_rows = {}) const;
 };
 } // namespace tajs::renderer

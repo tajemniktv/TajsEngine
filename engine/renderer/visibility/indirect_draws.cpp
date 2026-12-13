@@ -105,9 +105,14 @@ unsigned IndirectDrawLayout::argument_offset(unsigned block, bool identity) cons
     return static_cast<unsigned>(blocks.size() * sizeof(unsigned) + blocks[block].first_argument * draw_stride(identity));
 }
 
-std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data, bool identity) const {
+std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data, bool identity,
+                                                 std::span<std::uint8_t> visible_rows) const {
     if (data.size() != (identity ? camera_bytes : view_bytes) || (identity && !has_clusters()))
         throw std::invalid_argument("Unexpected indirect draw readback size.");
+    if (!visible_rows.empty() && visible_rows.size() != row_count()) {
+        throw std::invalid_argument("Indirect visibility flags must cover every bound.");
+    }
+    std::ranges::fill(visible_rows, 0U);
     std::vector<unsigned> result(commands.size());
     for (unsigned index = 0; index < blocks.size(); ++index) {
         auto const& block = blocks[index];
@@ -137,6 +142,9 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
             while (remaining && last < block.command_count && ranges[last].index_count <= remaining) {
                 remaining -= ranges[last].index_count;
                 result[block.first_command + last] += draw.InstanceCount;
+                if (!visible_rows.empty()) {
+                    std::ranges::fill(visible_rows.subspan(ranges[last].first + instance, draw.InstanceCount), 1U);
+                }
                 ++last;
             }
             auto const row = instance * block.command_count + first;

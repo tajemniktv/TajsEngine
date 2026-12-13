@@ -101,6 +101,12 @@ public:
     SurfaceIdImage capture_surface_ids();
     // Optional aggregate diagnostic readback of the latest indirect camera draws.
     std::vector<unsigned> capture_culling_counts();
+    [[nodiscard]] DepthPredictionCounts capture_depth_prediction();
+    // Raw D32 camera depth and R32G32 instance/primitive words for exact comparison.
+    struct VisibilityReadback {
+        std::vector<std::uint8_t> depth, identities;
+    };
+    [[nodiscard]] VisibilityReadback capture_visibility();
     // In dirty view order: primary, invalidated cascades, then local atlas slices.
     std::vector<std::vector<unsigned>> capture_shadow_culling_counts();
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).

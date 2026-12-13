@@ -12,6 +12,8 @@
 
 namespace tajs::renderer {
 enum class FrameExecution { Wait, Queued };
+// Native experiment. Only the diagnostic variant snapshots the first command list.
+enum class DepthPrediction { Off, Enabled, Measure };
 
 enum class Technique { Hard, Filtered, Soft, RayTraced, Off, Hybrid };
 
@@ -121,6 +123,7 @@ struct FrameOptions {
     bool                                 paged_local_shadows = false;
     bool                                 gpu_frustum_culling = true;
     bool                                 gpu_occlusion_culling = false;
+    DepthPrediction                      depth_prediction = DepthPrediction::Off;
     bool                                 gpu_shadow_culling = true;
     bool                                 wave_culling = true;
     float                                static_mesh_lod_error_pixels = 0;
