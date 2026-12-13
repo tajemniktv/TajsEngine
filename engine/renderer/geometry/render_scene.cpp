@@ -319,6 +319,10 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
     result.paint_modifier_maps[0] = textures.binding(material.paint_modifiers, TextureColorSpace::Linear);
     return result;
 }
+bool coarse(SceneInstance const& section) {
+    return section.static_mesh_lod != 0 ||
+           (section.terrain_lods && (section.terrain_lods->levels.empty() || section.mesh != section.terrain_lods->levels.front().mesh));
+}
 } // namespace
 
 RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
@@ -416,6 +420,64 @@ void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_p
     }
 }
 
+std::optional<scene::EntityId> RenderScene::source_light(unsigned slot) const {
+    // Match the single rotation performed by publish(), including the
+    // placeholder at zero when a scene has no directional light.
+    auto const sun = std::ranges::find(source_lights_, scene::LightKind::Directional, &scene::EvaluatedLight::kind);
+    if (!slot) {
+        return sun == source_lights_.end() ? std::nullopt : std::optional{sun->entity};
+    }
+    auto const index = slot <= std::size_t(sun - source_lights_.begin()) ? slot - 1U : slot;
+    if (index >= source_lights_.size()) {
+        return std::nullopt;
+    }
+    return source_lights_[index].entity;
+}
+
+ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication, std::uint64_t frame_id,
+                                                   ShadowReceiverSample const& sample) const {
+    auto const participant = [&](unsigned index) {
+        auto const& row = instances_.at(index);
+        return ShadowParticipant{row.id, row.primitive, row.mesh_page, row.static_mesh_lod};
+    };
+    ShadowReceiverResult result{
+        .publication = publication, .frame_id = frame_id, .light_entity = source_light(sample.request.light).value(), .sample = sample};
+    result.complete_geometry =
+        complete_shadow_depth() && std::ranges::none_of(instances_, [](auto const& row) { return row.casts_shadows && coarse(row); });
+    if (sample.receiver_count == 0) {
+        return result;
+    }
+    if (sample.receiver_count > 1 || sample.path_count > 1) {
+        result.source = ReceiverSource::Ambiguous;
+        return result;
+    }
+    result.receiver = participant(sample.receiver_row);
+    if (sample.selection == ReceiverSelection::Suppressed) {
+        result.source = ReceiverSource::Suppressed;
+        return result;
+    }
+    if (sample.selection != ReceiverSelection::Evaluated) {
+        result.source = ReceiverSource::Inactive;
+        return result;
+    }
+    bool const map = (sample.flags & MapCovered) != 0;
+    bool const ray = (sample.flags & RayIssued) != 0;
+    result.source = ray ? (map ? ReceiverSource::Mixed : ReceiverSource::Ray) : (map ? ReceiverSource::Map : ReceiverSource::Uncovered);
+    if (ray) {
+        result.ray_result = result.complete_geometry ? ReceiverOcclusion::Clear : ReceiverOcclusion::Incomplete;
+        if ((sample.flags & RayBlocked) != 0) {
+            // A GPU any-hit identifies one contributing row, never the closest.
+            // A proxy hit cannot certify a blocker in the authored source.
+            result.ray_result = ReceiverOcclusion::Incomplete;
+            if (!coarse(instances_.at(sample.caster_row))) {
+                result.caster = participant(sample.caster_row);
+                result.ray_result = ReceiverOcclusion::Blocked;
+            }
+        }
+    }
+    return result;
+}
+
 ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitter_m, std::optional<ShadowPublication> expected) const {
     using Status = ShadowSegmentStatus;
     // Keep t in [0,1] so the endpoint remains finite under nonuniform instance scale.
@@ -437,10 +499,6 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     }
     auto const participates = [](SceneInstance const& section) {
         return section.casts_shadows && (!section.material.null_interface || (section.mesh && fiber_surface(section)));
-    };
-    auto const coarse = [](SceneInstance const& section) {
-        return section.static_mesh_lod != 0 || (section.terrain_lods && (section.terrain_lods->levels.empty() ||
-                                                                         section.mesh != section.terrain_lods->levels.front().mesh));
     };
     ShadowSegmentResult result{.status = Status::Clear, .publication = publication};
     // Only accepted source triangles establish binary occlusion. Rejecting a

@@ -10,6 +10,7 @@ import emitters.lights;
 import emitters.environment;
 import shadows.local_shadow_maps;
 import transport.ray_query;
+import diagnostics.shadow_receiver;
 import indirect.probe_grid;
 
 // Only export active material responses. A specular-only request needs
@@ -34,12 +35,14 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
 {
     LightingTargets output = {};
     output.lighting.a = 1.0;
+    const bool selected = select_shadow_receiver(input.position.xy, input.source_row, input.world);
     const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
     material.pbr.scatter_volume = false;
     if (material.pbr.unlit)
     {
+        record_receiver_visibility(selected, 0xffffffffu, 2u, 0.0);
         if (show_probe_diffuse != 0u)
         {
             return output;
@@ -84,6 +87,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             any(pbr_scatter_albedo(material.pbr, true) > 0.0);
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
+    record_receiver_visibility(selected, 0u, !primary_visible ? 3u : primary_shadows ? 1u : 5u, directional_visibility);
     const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
     material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
     float3 primary_diffuse;
@@ -106,6 +110,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
             if (side < 0.0 && !can_transmit)
             {
+                record_receiver_visibility(selected, index, 3u, 0.0);
                 continue;
             }
             float3 diffuse;
@@ -117,27 +122,39 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             float local_visibility = 1.0;
             if (light.shadows != 0u)
             {
+                ShadowEvidence evidence = {};
                 bool covered = false;
                 bool missing = false;
+                bool deferred = false;
                 if (raster_local_shadows != 0u && ray_weight < 1.0)
                 {
                     local_visibility = raster_local_visibility(light, input.world, side * geometric_normal,
-                            filter_local_shadows, covered, missing);
+                            filter_local_shadows, covered, missing, evidence.region, deferred);
+                    evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u) | (missing ? 32u : 0u);
                 }
                 // A denied replacement cannot reuse stale depth or leak direct
                 // light. Existing near-field rays need no extra fallback work.
+                evidence.map_value = local_visibility;
                 if (missing && ray_weight == 0.0)
                 {
+                    record_shadow_evidence(input.position.xy, index, evidence);
+                    record_receiver_visibility(selected, index, 4u, 0.0);
                     continue;
                 }
                 // A light without atlas space still needs full visibility coverage.
                 if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
                 {
-                    const bool occluded = ray_shadowed(input.world + (side * geometric_normal + direction) * bias,
-                            direction, 0.0, max(0.0, distance - 2.0 * bias));
-                    local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, covered ? ray_weight : 1.0);
+                    evidence.origin = input.world + (side * geometric_normal + direction) * bias;
+                    evidence.direction = direction;
+                    evidence.maximum = max(0.0, distance - 2.0 * bias);
+                    evidence.ray_weight = covered ? ray_weight : 1.0;
+                    const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
+                    evidence.flags |= 4u | (occluded ? 8u : 0u);
+                    local_visibility = lerp(local_visibility, occluded ? 0.0 : 1.0, evidence.ray_weight);
                 }
+                record_shadow_evidence(input.position.xy, index, evidence);
             }
+            record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
             if (local_visibility > 0.0)
             {
                 const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr,

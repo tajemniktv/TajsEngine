@@ -132,6 +132,19 @@ private:
         PipelineJob<Pipeline> job;
         Variants              variants;
     };
+    [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
+        bool const receiver = frame.shadow_receiver.has_value();
+        if (uses_primary_visibility_pass(frame)) {
+            return receiver ? self.receiver_primary_visibility_pipeline_ : self.primary_visibility_pipeline_;
+        }
+        auto& pipelines = receiver ? self.receiver_visibility_pipelines_ : self.visibility_pipelines_;
+        return pipelines[static_cast<unsigned>(frame.technique)];
+    }
+    [[nodiscard]] auto& lighting_pipeline(this auto& self, FrameOptions const& frame, bool visibility, unsigned mask) {
+        auto& set = frame.shadow_receiver ? (visibility ? self.receiver_visibility_lighting_ : self.receiver_raster_lighting_)
+                                          : (visibility ? self.visibility_lighting_ : self.raster_lighting_);
+        return set[mask];
+    }
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     Pipeline hybrid_reflection_counters_, ray_reflection_counters_;
     [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);
@@ -165,6 +178,8 @@ private:
         software_primary_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_,
         blended_refraction_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_pipeline_,
         visibility_resolve_shared_pipeline_, surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
-    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
+    std::array<Pipeline, techniques.size()> visibility_pipelines_, receiver_visibility_pipelines_;
+    Pipeline                                receiver_primary_visibility_pipeline_;
+    LightingSet                             receiver_raster_lighting_, receiver_visibility_lighting_;
 };
 } // namespace tajs::renderer

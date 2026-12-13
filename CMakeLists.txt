@@ -206,6 +206,13 @@ function(tajs_shader source entry stage)
     elseif(entry MATCHES "^TraceReference")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} COMPRESSED8)
     endif()
+    if("RECEIVER" IN_LIST ARGN)
+        string(PREPEND variant "-receiver")
+        list(APPEND shader_defines "-DTAJS_SHADOW_RECEIVER=1")
+    elseif(NOT "DIFFUSE_ONLY" IN_LIST ARGN AND NOT "SPECULAR_ONLY" IN_LIST ARGN AND
+           entry MATCHES "^(HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|PrimaryVisibility|Shade(Visibility)?(ScreenDiffuse)?)$")
+        tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} RECEIVER)
+    endif()
     # Give each admitted set a compact shader output signature. Diffuse
     # exports two targets and specular exports one. The base variant has both.
     if("DIFFUSE_ONLY" IN_LIST ARGN)

@@ -114,8 +114,10 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
 }
 
 public float directional_visibility(float3 world, float3 normal, uint filter_mode, float filter_scale, float bend,
-        out bool covered)
+        out bool covered, out uint region, out float next_weight)
 {
+    region = 0xffffffffu;
+    next_weight = 0.0;
     const float depth = dot(world - camera_position.xyz, cascade_metadata[0].view.xyz);
     uint index = 0u;
     [unroll] for (uint candidate = 0u; candidate < 3u; ++candidate)
@@ -132,6 +134,7 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
                 const float fine = cascade_visibility(page, world, normal, filter_mode, filter_scale, bend, covered);
                 if (covered)
                 {
+                    region = page;
                     return fine;
                 }
             }
@@ -142,6 +145,7 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
     {
         value = cascade_visibility(++index, world, normal, filter_mode, filter_scale, bend, covered);
     }
+    region = index;
     if (index < 3u)
     {
         const float2 split = cascade_metadata[index].distances.xy;
@@ -152,6 +156,8 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
             const float next = cascade_visibility(index + 1u, world, normal, filter_mode, filter_scale, bend, inside);
             if (inside)
             {
+                next_weight = covered ? blend : 0.0;
+                region = covered ? index : index + 1u;
                 value = covered ? lerp(value, next, blend) : next;
                 covered = true;
             }

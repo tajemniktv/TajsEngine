@@ -1,4 +1,5 @@
 #include "tests/support/environment.h"
+#include "application/options.h"
 #include "tests/support/graphics.h"
 #include "engine/core/document_json.h"
 #include "tools/capture/capture.h"
@@ -8,6 +9,7 @@
 
 #include <objbase.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -15,8 +17,24 @@
 #include <sstream>
 #include <stdexcept>
 #include <utility>
+#include <string>
+#include <vector>
 
 namespace {
+tajs::capture::CaptureOptions parse_capture(std::vector<std::wstring> arguments) {
+    std::vector<wchar_t*> argv;
+    for (auto& argument : arguments) {
+        argv.push_back(argument.data());
+    }
+    return tajs::application::parse_options(static_cast<int>(argv.size()), argv.data()).capture;
+}
+
+std::vector<std::wstring> receiver_arguments(std::wstring const& receiver) {
+    return {L"TajsEngine", L"--capture-dir", L"out",    L"--shadow-receiver", receiver,       L"--output",
+            L"lighting",   L"--technique",   L"hybrid", L"--capture-report",  L"report.json", L"--size",
+            L"8x6"};
+}
+
 void verify_png_in_mta(const std::filesystem::path& target) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
         throw std::runtime_error("Could not initialize the capture test's multithreaded COM apartment.");
@@ -39,6 +57,58 @@ void verify_png_in_mta(const std::filesystem::path& target) {
         throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
     }
 }
+}
+
+TEST(RendererCaptureReport, ShadowReceiverUsesZeroBasedPixelsAndEvaluatedLightSlots) {
+    auto const origin = parse_capture(receiver_arguments(L"0,0,0"));
+    ASSERT_TRUE(origin.shadow_receiver);
+    EXPECT_EQ(origin.shadow_receiver->x, 0u);
+    EXPECT_EQ(origin.shadow_receiver->y, 0u);
+    EXPECT_EQ(origin.shadow_receiver->light, 0u);
+
+    auto const corner = parse_capture(receiver_arguments(L"7,5,3"));
+    ASSERT_TRUE(corner.shadow_receiver);
+    EXPECT_EQ(corner.shadow_receiver->x, 7u);
+    EXPECT_EQ(corner.shadow_receiver->y, 5u);
+    EXPECT_EQ(corner.shadow_receiver->light, 3u);
+}
+
+TEST(RendererCaptureReport, ShadowReceiverRejectsInvalidCoordinatesAndSlots) {
+    for (auto const* value : {L"", L"0", L"0,1", L"0,,1", L"0,0,", L"0,1,2,3", L"-1,0,0", L"0,-1,0", L"0,0,-1", L"1.0,0,0",
+                              L"0,0,4294967296", L"8,0,0", L"0,6,0"}) {
+        SCOPED_TRACE(::testing::Message() << value);
+        EXPECT_THROW(parse_capture(receiver_arguments(value)), std::runtime_error);
+    }
+}
+
+TEST(RendererCaptureReport, ShadowReceiverRequiresOneLightingCaptureWithShadowsAndReport) {
+    for (auto const* flag : {L"--output", L"--technique", L"--capture-report"}) {
+        SCOPED_TRACE(::testing::Message() << flag);
+        auto       args = receiver_arguments(L"0,0,0");
+        auto const it = std::ranges::find(args, flag);
+        ASSERT_NE(it, args.end());
+        args.erase(it, it + 2);
+        EXPECT_THROW(parse_capture(args), std::runtime_error);
+    }
+    EXPECT_THROW(parse_capture({L"TajsEngine", L"--capture-dir", L"out", L"--shadow-receiver", L"0,0,0", L"--output", L"lighting",
+                                L"--technique", L"off", L"--capture-report", L"report.json"}),
+                 std::runtime_error);
+    EXPECT_THROW(parse_capture({L"TajsEngine", L"--capture-dir", L"out", L"--shadow-receiver", L"0,0,0", L"--output", L"depth",
+                                L"--technique", L"hard", L"--capture-report", L"report.json"}),
+                 std::runtime_error);
+    for (auto const& extra : std::vector<std::vector<std::wstring>>{{L"--shadow-receiver", L"1,1,1"},
+                                                                    {L"--technique", L"hard"},
+                                                                    {L"--output", L"lighting"},
+                                                                    {L"--capture-report", L"other.json"},
+                                                                    {L"--all-scenes"},
+                                                                    {L"--camera-route", L"route.json"},
+                                                                    {L"--path-samples", L"1"},
+                                                                    {L"--indirect-view", L"diffuse-weights"}}) {
+        SCOPED_TRACE(::testing::Message() << extra.front());
+        auto args = receiver_arguments(L"0,0,0");
+        args.insert(args.end(), extra.begin(), extra.end());
+        EXPECT_THROW(parse_capture(args), std::runtime_error);
+    }
 }
 
 TEST(RendererCaptureReport, FailedPngReplacementPreservesExistingFile) {
@@ -67,6 +137,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
             .capture_directory = output,
             .gpu_frustum_culling = false,
             .linear_capture = true,
+            .shadow_receiver = ShadowReceiverRequest{16, 12, 0},
             .publish_ray_scene = false,
             .width = 32,
             .height = 24,
@@ -188,6 +259,15 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);
     EXPECT_EQ(captured.at("frame_generation_inputs").at("effective"), false);
     EXPECT_TRUE(captured.at("frame_generation_inputs").at("fallback").is_null());
+    ASSERT_TRUE(frame.shadow_receiver);
+    auto const& sample = captured.at("shadow_receiver");
+    EXPECT_EQ(sample.at("pixel").at(0), 16);
+    EXPECT_EQ(sample.at("pixel").at(1), 12);
+    EXPECT_EQ(sample.at("light_slot"), 0);
+    EXPECT_EQ(sample.at("light_entity"), frame.shadow_receiver->light_entity);
+    EXPECT_TRUE(sample.at("caster").is_null());
+    EXPECT_TRUE(sample.at("ray").is_null());
+    EXPECT_EQ(sample.at("ray_result"), "unknown");
     EXPECT_EQ(visibility.at("requested"), "ray_traced_shadows");
     EXPECT_EQ(visibility.at("effective"), "hard_shadows");
     EXPECT_EQ(visibility.at("fallback"), "ray_scene_unavailable");

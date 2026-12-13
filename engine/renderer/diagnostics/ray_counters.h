@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace tajs::graphics {
 class Device;
@@ -46,15 +47,22 @@ struct RayCounterResult {
 
 // Opt-in atomics deliberately change the shader's cost. These are diagnostic
 // variants, never interchangeable with baseline timing or vendor HW counters.
-class RayCounters {
+class DiagnosticBuffer {
 public:
-    explicit RayCounters(graphics::Device& device);
+    DiagnosticBuffer(graphics::Device& device, std::span<std::byte const> initial);
     void begin(ID3D12GraphicsCommandList& list) const;
     void resolve(ID3D12GraphicsCommandList& list) const;
     [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS address() const { return counters_->GetGPUVirtualAddress(); }
-    [[nodiscard]] RayCounterResult read() const;
+    void read_into(std::span<std::byte> destination) const;
 
 private:
-    Microsoft::WRL::ComPtr<ID3D12Resource> counters_, zero_, readback_;
+    std::size_t                            bytes_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> counters_, initial_, readback_;
+};
+
+class RayCounters : public DiagnosticBuffer {
+public:
+    explicit RayCounters(graphics::Device& device);
+    [[nodiscard]] RayCounterResult read() const;
 };
 } // namespace tajs::renderer

@@ -58,8 +58,10 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
 }
 
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
-        uint filtered, out bool covered, out bool missing)
+        uint filtered, out bool covered, out bool missing, out uint region, out bool deferred)
 {
+    region = 0xffffffffu;
+    deferred = false;
     covered = false;
     missing = false;
     if (light.shadow_slice == 0xffffffffu || light.kind > 2u)
@@ -81,6 +83,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     {
         return 1.0;
     }
+    region = slice;
     // Test validity before touching any depth texel. Treat a whole dirty
     // projection as unavailable, including filter taps across a page seam.
     if ((composable_controls & 4u) != 0u)
@@ -90,6 +93,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         const uint bit = 1u << (slice & 31u);
         if ((local_shadow_deferred[group][word] & bit) != 0u)
         {
+            deferred = true;
             missing = (local_shadow_missing[group][word] & bit) != 0u;
             return 0.0;
         }

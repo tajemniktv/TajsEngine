@@ -140,6 +140,15 @@ RGB identifies screen, world (probes or rays) and remaining environment.
 Check `indirect_work` in the report for the query limit, probe age, reflection
 slots and retention. Actual reflection requests and queries require counters.
 
+To inspect one shadow, use `--shadow-receiver X,Y,LIGHT` with
+`--output lighting`, one explicit shadow technique and `--capture-report`.
+Pixels start at the top left of the internal render grid. Slot zero is the
+first directional light. The other lights follow in scene order from one.
+The report includes the authored light ID. Use a single composable raster
+or visibility-buffer view with opaque or masked triangles. Read the
+`shadow_receiver` source and ray result separately. A null caster alone
+does not establish visibility. Keep these instrumented captures out of timings.
+
 Use `--open FILE.tproject --list-render-settings` to see authored values,
 defaults, changes and project-level reasons a setting is inactive. Use
 `--list-setting-schema` for valid keys, units and choices. The capture report

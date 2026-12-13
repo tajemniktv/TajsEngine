@@ -804,8 +804,10 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
 }
 
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
-bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed)
+bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed,
+        out uint witness)
 {
+    witness = 0xffffffffu;
     ray_counter_add(1u);
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
@@ -893,6 +895,9 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
                         instance_coverage_seed(world, instance_slot));
+                // The current BLAS drains before another instance is selected.
+                // This is an accepted blocker on success, without a nearest-hit claim.
+                witness = instance_slot;
                 material = ray_materials[instance_slot];
                 geometry_layout = instance.geometry_layout;
                 blas_stack[blas_pending++] = instance.blas_root;
@@ -904,12 +909,19 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
 
 public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {
-    return ray_any_hit(origin, direction, minimum, maximum, false, coverage_seed);
+    uint ignored;
+    return ray_any_hit(origin, direction, minimum, maximum, false, coverage_seed, ignored);
 }
 
 public bool ray_shadowed(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {
-    return ray_any_hit(origin, direction, minimum, maximum, true, coverage_seed);
+    uint ignored;
+    return ray_any_hit(origin, direction, minimum, maximum, true, coverage_seed, ignored);
+}
+
+public bool ray_shadow_witness(float3 origin, float3 direction, float maximum, out uint witness)
+{
+    return ray_any_hit(origin, direction, 0.0, maximum, true, 0u, witness);
 }
 
 public float3 ray_unpack_normal(uint code, float3 fallback)

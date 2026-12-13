@@ -21,17 +21,18 @@ inline constexpr std::array<std::string_view, 5> indirect_view_names{"none", "di
                                                                      "specular-radiance"};
 
 struct CaptureOptions {
-    std::filesystem::path   input;
-    std::filesystem::path   capture_directory;
-    std::filesystem::path   report_path{};
-    bool                    validation = false;
-    bool                    ambient_occlusion = true;
-    bool                    screen_reflections = false;
-    bool                    gpu_frustum_culling = true;
-    bool                    timings = false;
-    bool                    linear_capture = false;
-    renderer::IndirectDebug indirect_debug = renderer::IndirectDebug::None;
-    bool                    all_scenes = false;
+    std::filesystem::path                          input;
+    std::filesystem::path                          capture_directory;
+    std::filesystem::path                          report_path{};
+    bool                                           validation = false;
+    bool                                           ambient_occlusion = true;
+    bool                                           screen_reflections = false;
+    bool                                           gpu_frustum_culling = true;
+    bool                                           timings = false;
+    bool                                           linear_capture = false;
+    renderer::IndirectDebug                        indirect_debug = renderer::IndirectDebug::None;
+    std::optional<renderer::ShadowReceiverRequest> shadow_receiver{};
+    bool                                           all_scenes = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
     unsigned                           path_samples = 0;
@@ -59,24 +60,25 @@ struct RouteSample {
 };
 
 struct FrameReport {
-    renderer::FramePlan                        plan;
-    renderer::PassTimings                      timings;
-    std::optional<unsigned>                    samples_per_pixel;
-    std::optional<unsigned>                    path_sample_begin{};
-    std::optional<float>                       requested_path_samples_per_frame{};
-    std::optional<float>                       requested_phase_target_ms{};
-    std::filesystem::path                      display;
-    std::filesystem::path                      linear{};
-    scene::Camera                              camera;
-    renderer::UpscalingStatus                  upscaling;
-    scene::EntityId                            camera_entity = 0;
-    std::optional<RouteSample>                 route_sample{};
-    std::vector<renderer::LocalShadowRequest>  shadow_requests{};
-    std::vector<renderer::RayMeshLayout>       ray_meshes{};
-    renderer::MeshPageStatus                   pages{};
-    std::vector<renderer::MeshPageUploadRange> page_uploads{};
-    renderer::MaterialMipStats                 material_mips{};
-    renderer::RayAtlasUpdateStats              ray_atlas_update{};
+    renderer::FramePlan                           plan;
+    renderer::PassTimings                         timings;
+    std::optional<unsigned>                       samples_per_pixel;
+    std::optional<unsigned>                       path_sample_begin{};
+    std::optional<float>                          requested_path_samples_per_frame{};
+    std::optional<float>                          requested_phase_target_ms{};
+    std::filesystem::path                         display;
+    std::filesystem::path                         linear{};
+    scene::Camera                                 camera;
+    renderer::UpscalingStatus                     upscaling;
+    scene::EntityId                               camera_entity = 0;
+    std::optional<RouteSample>                    route_sample{};
+    std::optional<renderer::ShadowReceiverResult> shadow_receiver{};
+    std::vector<renderer::LocalShadowRequest>     shadow_requests{};
+    std::vector<renderer::RayMeshLayout>          ray_meshes{};
+    renderer::MeshPageStatus                      pages{};
+    std::vector<renderer::MeshPageUploadRange>    page_uploads{};
+    renderer::MaterialMipStats                    material_mips{};
+    renderer::RayAtlasUpdateStats                 ray_atlas_update{};
 };
 
 struct SceneReport {

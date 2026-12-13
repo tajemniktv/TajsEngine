@@ -179,6 +179,9 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
     mix(plan.thin_path_transport);
     mix(plan.raster_path_primary);
     mix(instrumented);
+    if (instrumented && plan.effective.shadow_receiver) {
+        mix(0x53524447U);
+    }
     return hash == 0 ? 1 : hash;
 }
 
@@ -297,8 +300,8 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
 }
 
 void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<graphics::GpuTimestamps> const& timestamps,
-                           std::shared_ptr<RayCounters> const& ray_counters, std::shared_ptr<RendererDiagnosticState> const& destination,
-                           graphics::SubmissionSnapshot const& submission) {
+                           std::shared_ptr<RayCounters> const& ray_counters, std::shared_ptr<DiagnosticBuffer> const& receiver,
+                           std::shared_ptr<RendererDiagnosticState> const& destination, graphics::SubmissionSnapshot const& submission) {
     frame->submission = submission;
     frame->recording_id = submission.recording_id;
     frame->submission_id = submission.submission_id;
@@ -315,6 +318,15 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         }
     } else {
         frame->gpu.status = frame->status;
+    }
+    if (receiver && frame->status == diagnostics::Status::Valid) {
+        try {
+            ShadowReceiverSample sample{};
+            receiver->read_into(std::as_writable_bytes(std::span(&sample, 1)));
+            frame->shadow_receiver = sample;
+        } catch (...) {
+            frame->shadow_receiver.reset();
+        }
     }
     if (ray_counters) {
         if (submission.complete()) {
@@ -415,7 +427,8 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
     summary.sample_end = frame->path_samples_total;
-    auto const label = std::string("Scene.") + frame->integrator + (frame->ray_counters.instrumented ? ".instrumented" : "");
+    auto const label = std::string("Scene.") + frame->integrator +
+                       ((frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
     record_publication_retired(*frame);
     static_cast<void>(diagnostics::record(summary));
@@ -778,7 +791,31 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .interactive_materials = interactive_world_ && !lod_ray_queries_};
 }
 
+std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {
+    auto const frame = latest_completed_frame();
+    if (!frame || !frame->shadow_receiver || frame->frame_id != last_recorded_frame_id() || frame->render_width != targets_.width_ ||
+        frame->render_height != targets_.height_ || frame->renderer_id != diagnostics_id_ || frame->scene_revision != scene_revision_ ||
+        frame->shadow_receiver->request != request || frame->plan.effective.shadow_receiver != request) {
+        return std::nullopt;
+    }
+    return scene_.explain_receiver(shadow_publication(), frame->frame_id, *frame->shadow_receiver);
+}
+
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
+    if (auto const& query = plan.requested.shadow_receiver) {
+        if (query->x >= targets_.width_ || query->y >= targets_.height_) {
+            return {PipelinePreparation::State::Failed, "Shadow receiver lies outside the internal render grid."};
+        }
+        if (!scene_.source_light(query->light)) {
+            return {PipelinePreparation::State::Failed, "Shadow receiver light slot is absent from the scene."};
+        }
+        if (!plan.available() || plan.path_transport || plan.effective.software_primary || plan.effective.technique == Technique::Off ||
+            plan.effective.output != Output::Lighting || plan.effective.indirect_debug != IndirectDebug::None || scene_.has_view_layers() ||
+            scene_.has_gpu_particles() || !plan.pass(Stage::Lighting).required) {
+            return {PipelinePreparation::State::Failed,
+                    "Shadow receiver diagnostics require raster lighting with opaque or masked triangles."};
+        }
+    }
     auto const graphics =
         pipelines_.prepare(plan, scene_.nontriangle_topologies(), scene_.has_refractive_layers(), scene_.has_blended_refractive_layers(),
                            graphics::graphics_diagnostics_options().ray_counters, wait);
@@ -1132,18 +1169,23 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && (accumulate || reflection_pass);
     recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
-    recorded->render_settings_identity = settings_identity(plan, instrument_rays);
+    recorded->render_settings_identity = settings_identity(plan, instrument_rays || options.shadow_receiver.has_value());
     std::shared_ptr<RayCounters> counters;
     if (instrument_rays) {
         if (!slot.ray_counters)
             slot.ray_counters = std::make_shared<RayCounters>(graphics_);
         counters = slot.ray_counters;
     }
+    std::shared_ptr<DiagnosticBuffer> receiver;
+    if (options.shadow_receiver) {
+        ShadowReceiverSample const seed{.request = *options.shadow_receiver};
+        receiver = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
+    }
     if (plan.path_transport)
         recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
     graphics_.observe_recording(
-        [recorded, timestamps = slot.timestamps, counters, destination = diagnostic_state_](auto const& submission) {
-            complete_render_frame(recorded, timestamps, counters, destination, submission);
+        [recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_](auto const& submission) {
+            complete_render_frame(recorded, timestamps, counters, receiver, destination, submission);
         });
     record_publication_pending(*recorded);
     graphics::GpuStageEvents stage_events(list);
@@ -1198,8 +1240,18 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         draw_surfaces(list, plan, centered_inverse_projection);
     }
     stamp_stage(Stage::Visibility);
+    if (receiver) {
+        receiver->begin(list);
+    }
     if (plan.executes(Stage::Visibility)) {
+        if (receiver) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+            list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, receiver->address());
+        }
         draw_visibility(list, options);
+        if (receiver) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress());
+        }
     }
     stamp_stage(Stage::Occlusion);
     if (plan.executes(Stage::Occlusion)) {
@@ -1212,7 +1264,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     stamp_stage(Stage::Lighting);
     if (plan.executes(Stage::Lighting)) {
-        draw_lighting(list, options, centered_inverse_projection);
+        draw_lighting(list, options, centered_inverse_projection, slot.constants->GetGPUVirtualAddress(), receiver.get());
+    }
+    if (receiver) {
+        receiver->resolve(list);
+        bind_view(list, slot.constants->GetGPUVirtualAddress());
     }
     stamp_stage(Stage::Reflections);
     if (plan.executes(Stage::Reflections)) {
@@ -1597,9 +1653,8 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     bool const ray_traced = traces_shadows(technique);
     bool const primary = uses_primary_visibility_pass(options);
     list.OMSetRenderTargets(1U, &target, FALSE, ray_traced || primary ? nullptr : &depth);
-    if (!primary) {
-        list.SetPipelineState(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get());
-    }
+    auto* const pipeline = pipelines_.visibility_pipeline(options).Get();
+    list.SetPipelineState(pipeline);
     if (primary) {
         std::array<std::uint32_t, pass_constant_count> const parameters{ray_traced ? 1U : 0U, shadow_filter_mode(technique),
                                                                         std::bit_cast<std::uint32_t>(options.shadow_filter_scale)};
@@ -1607,7 +1662,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-        list.SetPipelineState(pipelines_.primary_visibility_pipeline_.Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else if (ray_traced) {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
@@ -1620,7 +1674,7 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
             std::array<float, pass_constant_count> const parameters{options.shadow_filter_scale};
             list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
         }
-        scene_.draw(list, camera_culling_, pipelines_.geometry(pipelines_.visibility_pipelines_[static_cast<unsigned>(technique)].Get()));
+        scene_.draw(list, camera_culling_, pipelines_.geometry(pipeline));
     }
     Device::transition(list, *targets_.visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -1648,7 +1702,8 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& centered_inverse_projection) {
+void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& centered_inverse_projection,
+                             D3D12_GPU_VIRTUAL_ADDRESS constants, DiagnosticBuffer const* receiver) {
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
     bool const     fullscreen = frame.software_primary || frame.visibility_buffer;
     bool const     diffuse = diffuse_inputs(frame);
@@ -1682,6 +1737,11 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
         colors[count - 1U] = rtvs_.cpu(specular_response_rtv);
         list.ClearRenderTargetView(colors[count - 1U], empty_background.data(), 0U, nullptr);
     }
+    if (receiver) {
+        // Sky uses the regular root. Switch only for the selected lighting pass.
+        bind_view(list, constants, true);
+        list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, receiver->address());
+    }
     list.OMSetRenderTargets(count, colors.data(), FALSE, fullscreen ? nullptr : &depth);
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Visibility)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Occlusion)));
@@ -1692,13 +1752,13 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
         frame.technique == Technique::Hard ? 0U : 1U, maps_shadows(frame.technique) && shadows_.has_local_views() ? 1U : 0U,
         frame.output == Output::ProbeDiffuse ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
-    auto* const raster = pipelines_.raster_lighting_[outputs].Get();
+    auto* const raster = pipelines_.lighting_pipeline(frame, false, outputs).Get();
     if (frame.software_primary) {
         list.SetPipelineState(pipelines_.primary_lighting_[outputs].Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
     } else if (frame.visibility_buffer) {
-        list.SetPipelineState(pipelines_.visibility_lighting_[outputs].Get());
+        list.SetPipelineState(pipelines_.lighting_pipeline(frame, true, outputs).Get());
         list.DrawInstanced(3U, 1U, 0U, 0U);
         ++lighting_draws_.fullscreen_resolves;
         if (scene_.has_nontriangles()) {

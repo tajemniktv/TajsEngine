@@ -241,6 +241,20 @@ for role, provider, label in (("primary", "camera_surfaces", "Camera surfaces"),
                               ("diffuse", "diffuse_probes", "Diffuse probes")):
     assert hybrid["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, hybrid)
 assert hybrid["ray_traversal"]["effective"] == "compressed8", hybrid
+assert "shadow_receiver" not in hybrid, hybrid
+diagnostic = capture_settings("shadow-receiver", "--output", "lighting", "--technique", "hybrid",
+                              "--shadow-receiver", "48,32,0")
+explanation = diagnostic["shadow_receiver"]
+assert explanation["pixel"] == [48, 32] and explanation["light_slot"] == 0, explanation
+assert explanation["light_entity"] != 0 and explanation["frame"] > 0, explanation
+assert explanation["caster"] is None or explanation["ray_result"] == "blocked", explanation
+try:
+    capture_settings("missing-light", "--output", "lighting", "--technique", "hard",
+                     "--shadow-receiver", "48,32,999")
+except RuntimeError as error:
+    assert "light slot is absent" in str(error), str(error)
+else:
+    raise AssertionError("A nonexistent light produced a shadow diagnostic")
 weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "hybrid",
                            "--indirect-view", "diffuse-weights", "--linear")
 assert weights["linear_product"] == weights["indirect_work"]["view"] == "diffuse-weights", weights

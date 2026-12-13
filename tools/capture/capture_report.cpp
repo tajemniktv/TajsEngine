@@ -163,6 +163,96 @@ std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
     return "unknown";
 }
 
+std::string shadow_reason(ShadowReceiverResult const& result, FramePlan const& plan) {
+    auto const& sample = result.sample;
+    if (result.source == ReceiverSource::Background) {
+        return "\"no_receiver\"";
+    }
+    if (result.source == ReceiverSource::Ambiguous) {
+        return "\"multiple_fragments\"";
+    }
+    switch (sample.selection) {
+        case ReceiverSelection::Unlit:
+            return "\"unlit\"";
+        case ReceiverSelection::NoContribution:
+            return "\"no_light_response\"";
+        case ReceiverSelection::Disabled:
+            return "\"shadows_disabled\"";
+        case ReceiverSelection::BackFacing:
+            return "\"back_facing\"";
+        case ReceiverSelection::Suppressed:
+            return "\"replacement_denied\"";
+        case ReceiverSelection::Evaluated:
+            break;
+    }
+    if ((sample.flags & DeferredMap) != 0) {
+        return "\"deferred_map\"";
+    }
+    if (result.ray_result == ReceiverOcclusion::Incomplete) {
+        return "\"incomplete_geometry\"";
+    }
+    if (plan.visibility.fallback != FrameFallback::None) {
+        return json_string(fallback_id(plan.visibility.fallback));
+    }
+    if (result.source == ReceiverSource::Uncovered || ((sample.flags & MapAttempted) && !(sample.flags & MapCovered))) {
+        return "\"outside_map_coverage\"";
+    }
+    return "null";
+}
+
+void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
+    if (!report.shadow_receiver) {
+        return;
+    }
+    auto const&          result = *report.shadow_receiver;
+    auto const&          sample = result.sample;
+    constexpr std::array sources{"background", "ambiguous", "inactive", "suppressed", "uncovered", "map", "ray", "mixed"};
+    constexpr std::array occlusion{"unknown", "blocked", "clear", "incomplete"};
+    auto const           participant = [](std::optional<ShadowParticipant> const& row) -> std::string {
+        if (!row) {
+            return "null";
+        }
+        return std::format("{{\"entity\": {}, \"primitive\": {}, \"page\": {}, \"lod\": {}}}", row->entity, row->primitive, row->page,
+                           row->lod);
+    };
+    auto const vector = [](DirectX::XMFLOAT3 v) { return std::format("[{}, {}, {}]", v.x, v.y, v.z); };
+    bool const map = result.source == ReceiverSource::Map || result.source == ReceiverSource::Mixed;
+    bool const ray = result.source == ReceiverSource::Ray || result.source == ReceiverSource::Mixed;
+    bool const tested = sample.selection == ReceiverSelection::Evaluated || sample.selection == ReceiverSelection::Suppressed;
+    out << std::format("         \"shadow_receiver\": {{\"pixel\": [{}, {}], \"light_slot\": {}, \"light_entity\": {}, "
+                       "\"frame\": {}, \"scene_revision\": {}, \"receiver\": {}, \"position_m\": {}, \"source\": \"{}\", "
+                       "\"visibility\": {}, \"map_weight\": {}, \"ray_weight\": {}, \"fallback\": {}, "
+                       "\"complete_geometry\": {}, \"caster\": {}, \"ray_result\": \"{}\", ",
+                       sample.request.x, sample.request.y, sample.request.light, result.light_entity, result.frame_id,
+                       result.publication.scene_revision, participant(result.receiver),
+                       result.receiver ? vector(sample.position_m) : "null", sources.at(static_cast<unsigned>(result.source)),
+                       result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F - sample.ray_weight : 0.F,
+                       ray ? sample.ray_weight : 0.F, shadow_reason(result, report.plan), result.complete_geometry,
+                       participant(result.caster), occlusion.at(static_cast<unsigned>(result.ray_result)));
+    out << "\"map\": ";
+    if (tested && result.receiver && (sample.flags & MapAttempted)) {
+        bool const local = sample.request.light != 0;
+        out << std::format("{{\"kind\": \"{}\", \"region\": {}, \"next_weight\": {}, \"covered\": {}, \"visibility\": {}, "
+                           "\"deferred\": {}, \"replacement_denied\": {}}}",
+                           local                ? "local_slice"
+                           : sample.region >= 4 ? "detail_page"
+                                                : "cascade",
+                           (map || (sample.flags & DeferredMap)) ? std::to_string(sample.region) : "null", sample.next_cascade_weight, map,
+                           map ? std::format("{}", sample.map_visibility) : "null", (sample.flags & DeferredMap) != 0,
+                           (sample.flags & DeniedRay) != 0);
+    } else {
+        out << "null";
+    }
+    out << ", \"ray\": ";
+    if (ray) {
+        out << std::format("{{\"origin_m\": {}, \"direction\": {}, \"minimum_m\": 0, \"maximum_m\": {}, \"visibility\": {}}}",
+                           vector(sample.origin_m), vector(sample.direction), sample.maximum_m, (sample.flags & RayBlocked) ? 0 : 1);
+    } else {
+        out << "null";
+    }
+    out << "},\n";
+}
+
 void write_residency(std::ostream& out, FrameReport const& report) {
     auto const& pages = report.pages;
     out << std::format("         \"mesh_residency\": {{\"error_px\": {}, \"levels\": [{}, {}, {}], "
@@ -213,6 +303,7 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
                        effective.static_mesh_lod_error_pixels, effective.mesh_page_budget_kib, effective.shadow_update_budget,
                        effective.probe_updates_per_frame, reason(plan.ray_layout_fallback), reason(plan.ray_builder_fallback));
     write_residency(out, report);
+    write_shadow_receiver(out, report);
     out << std::format("         \"history\": {{\"previous_surface_available\": {}, \"taa_history_used\": {}, "
                        "\"lighting_invalidated\": {}, \"path_sample_begin\": {}}},\n",
                        plan.previous_surface_available, plan.temporal_history_used, plan.lighting_history_invalidated,

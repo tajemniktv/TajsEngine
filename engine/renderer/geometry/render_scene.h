@@ -9,7 +9,7 @@
 #include "engine/renderer/geometry/particle_instances.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/ray_scene.h"
-#include "engine/renderer/transport/shadow_segment.h"
+#include "engine/renderer/shadows/shadow_receiver.h"
 #include "engine/renderer/visibility/frustum_culling.h"
 
 namespace tajs::renderer {
@@ -99,6 +99,9 @@ public:
     // Used only when enabling mesh LODs on an already published world.
     [[nodiscard]] scene::RenderWorldSnapshot snapshot_for_lods(scene::Camera const& camera) const;
     [[nodiscard]] std::size_t light_count() const { return lights_.size(); }
+    [[nodiscard]] std::optional<scene::EntityId> source_light(unsigned slot) const;
+    [[nodiscard]] ShadowReceiverResult explain_receiver(ShadowPublication publication, std::uint64_t frame_id,
+                                                        ShadowReceiverSample const& sample) const;
     [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
     [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }

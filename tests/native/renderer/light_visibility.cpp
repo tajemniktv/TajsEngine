@@ -1153,11 +1153,18 @@ TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMis
     FrameOptions frame{.technique = Technique::Hybrid, .ambient_occlusion = false};
     frame.hybrid_shadow_distance_m = .1F; // Everything in view normally uses maps.
     frame.shadow_update_budget = 1;
+    frame.shadow_receiver = ShadowReceiverRequest{width / 2, height / 2, 2};
     test::publish(viewer, world, false);
     viewer.draw(world.camera, frame);
     ASSERT_EQ(viewer.local_shadow_pages().missing_views, 1U);
     ASSERT_EQ(viewer.local_shadow_schedule().size(), 2U);
     EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Missing);
+    auto const denied = viewer.shadow_receiver(*frame.shadow_receiver);
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->source, ReceiverSource::Suppressed);
+    EXPECT_EQ(denied->light_entity, 41U);
+    EXPECT_TRUE(denied->sample.flags & DeniedRay);
+    EXPECT_FALSE(denied->caster);
     EXPECT_EQ(radiance_sum(viewer.capture_linear()), 0.) << "An invalid projection cannot leak untested direct lighting";
     viewer.draw(world.camera, frame);
     auto const completed = viewer.capture_linear();
@@ -1166,8 +1173,17 @@ TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMis
     // Repack the lights with the same projections. The newly deferred light
     // must use the off-screen blocker from the current ray scene.
     std::ranges::reverse(world.lights);
+    frame.shadow_receiver->light = 1U;
     test::publish(viewer, world, true);
     viewer.draw(world.camera, frame);
+    auto const replaced = viewer.shadow_receiver(*frame.shadow_receiver);
+    ASSERT_TRUE(replaced);
+    EXPECT_EQ(replaced->source, ReceiverSource::Ray);
+    EXPECT_EQ(replaced->light_entity, 41U);
+    EXPECT_TRUE(replaced->sample.flags & DeferredMap);
+    ASSERT_TRUE(replaced->caster);
+    EXPECT_EQ(replaced->caster->entity, 2U);
+    frame.shadow_receiver.reset();
     ASSERT_EQ(viewer.local_shadow_pages().ray_views, 1U);
     ASSERT_EQ(viewer.local_shadow_schedule().size(), 2U);
     EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Ray);
@@ -1322,6 +1338,117 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     EXPECT_EQ(paged.local_shadow_pages().updated_pages, resident);
     world.sections.pop_back();
     compare();
+}
+
+TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -4.5F};
+    world.camera.far_distance_m = 15.F;
+    auto receiver = test::section(1, assets::PrimitiveKind::Plane);
+    DirectX::XMStoreFloat4x4(&receiver.transform, DirectX::XMMatrixScaling(6, 1, 6) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
+    receiver.primitive = 11;
+    receiver.casts_shadows = false;
+    auto blocker = test::section(2, assets::PrimitiveKind::Plane);
+    DirectX::XMStoreFloat4x4(&blocker.transform, DirectX::XMMatrixScaling(1.5F, 1, 1.5F) * DirectX::XMMatrixRotationX(-DirectX::XM_PIDIV2));
+    test::set_translation(blocker, {1.5F, 0, -1});
+    blocker.primitive = 22;
+    blocker.material.double_sided = true;
+    world.sections = {receiver, blocker};
+
+    for (bool local : {false, true}) {
+        SCOPED_TRACE(local);
+        auto& light = world.lights.front();
+        light.entity = local ? 31 : 30;
+        light.kind = local ? scene::LightKind::Point : scene::LightKind::Directional;
+        light.position = {3, 0, -2};
+        DirectX::XMStoreFloat3(&light.properties.direction, DirectX::XMVector3Normalize(DirectX::XMVectorSet(3, 0, -2, 0)));
+        light.properties.intensity = local ? 150.F : 12.F;
+        light.properties.shadows = true;
+        light.properties.range = 15.F;
+        world.sections[1] = blocker;
+        world.excluded_cells.clear();
+        test::publish(viewer, world, true);
+        ShadowReceiverRequest const request{width / 2, height / 2, local ? 1U : 0U};
+        FrameOptions                frame{.ambient_occlusion = false};
+        frame.visibility_buffer = local;
+        frame.hybrid_shadow_distance_m = 5.F;
+        auto const draw = [&](Technique technique) {
+            frame.technique = technique;
+            frame.shadow_receiver.reset();
+            viewer.draw(world.camera, frame);
+            auto const normal = viewer.capture_linear();
+            EXPECT_FALSE(viewer.latest_completed_frame()->shadow_receiver);
+            EXPECT_FALSE(viewer.shadow_receiver(request));
+            frame.shadow_receiver = request;
+            viewer.draw(world.camera, frame);
+            require_same_radiance(viewer.capture_linear(), normal, "Receiver instrumentation must preserve shading");
+            auto const result = viewer.shadow_receiver(request);
+            require(result && result->receiver, "Expected exactly one completed matching receiver.");
+            EXPECT_EQ(result->receiver->entity, 1U);
+            EXPECT_EQ(result->receiver->primitive, 11U);
+            EXPECT_EQ(result->light_entity, light.entity);
+            EXPECT_EQ(result->sample.selection, ReceiverSelection::Evaluated);
+            EXPECT_FALSE(viewer.shadow_receiver({0, 0, request.light}));
+            return *result;
+        };
+        auto const hit = draw(Technique::RayTraced);
+        ASSERT_EQ(hit.source, ReceiverSource::Ray);
+        ASSERT_TRUE(hit.caster);
+        EXPECT_EQ(hit.caster->entity, 2U);
+        EXPECT_EQ(hit.caster->primitive, 22U);
+        EXPECT_EQ(hit.ray_result, ReceiverOcclusion::Blocked);
+        EXPECT_FLOAT_EQ(hit.sample.visibility, 0.F);
+        EXPECT_FLOAT_EQ(hit.sample.ray_weight, 1.F);
+        if (local) {
+            EXPECT_NEAR(hit.sample.maximum_m, std::sqrt(13.F), .02F);
+        } else {
+            EXPECT_GT(hit.sample.maximum_m, 1e30F);
+        }
+        auto const map = draw(Technique::Hard);
+        EXPECT_EQ(map.source, ReceiverSource::Map);
+        EXPECT_FALSE(map.caster);
+        EXPECT_EQ(map.ray_result, ReceiverOcclusion::Unknown);
+        EXPECT_LT(map.sample.region, local ? 6U : 4U);
+        EXPECT_NEAR(map.sample.visibility, 0.F, .001F);
+        auto const mixed = draw(Technique::Hybrid);
+        ASSERT_EQ(mixed.source, ReceiverSource::Mixed);
+        EXPECT_NEAR(mixed.sample.ray_weight, .5F, .001F);
+        ASSERT_TRUE(mixed.caster);
+        EXPECT_EQ(mixed.caster->entity, 2U);
+        EXPECT_NEAR(mixed.sample.visibility, mixed.sample.map_visibility * .5F, .004F);
+
+        world.sections[1].material.alpha_cutoff = .5F;
+        world.sections[1].material.opacity = .25F;
+        test::publish(viewer, world, true);
+        EXPECT_FALSE(viewer.shadow_receiver(request)) << "The edited publication has no matching GPU sample";
+        auto const clear = draw(Technique::RayTraced);
+        EXPECT_EQ(clear.ray_result, ReceiverOcclusion::Clear);
+        EXPECT_FLOAT_EQ(clear.sample.visibility, 1.F);
+        EXPECT_FALSE(clear.caster);
+        EXPECT_NEAR(draw(Technique::Filtered).sample.visibility, 1.F, .001F);
+        world.excluded_cells.push_back(90);
+        test::publish(viewer, world, true);
+        auto const unknown = draw(Technique::RayTraced);
+        EXPECT_FALSE(unknown.complete_geometry);
+        EXPECT_EQ(unknown.ray_result, ReceiverOcclusion::Incomplete);
+        EXPECT_FALSE(unknown.caster);
+        world.sections[1].material.opacity = .75F;
+        test::publish(viewer, world, true);
+        auto const witness = draw(Technique::RayTraced);
+        EXPECT_FALSE(witness.complete_geometry);
+        EXPECT_EQ(witness.ray_result, ReceiverOcclusion::Blocked);
+        EXPECT_TRUE(witness.caster);
+
+        frame.shadow_receiver = {width, 0, request.light};
+        EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
+        frame.shadow_receiver = {0, 0, local ? 0U : 1U};
+        EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
+    }
 }
 
 TEST(RendererLightVisibilityHardware, HybridShadowTransition) {

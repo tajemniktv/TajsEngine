@@ -78,6 +78,12 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
         (base.path_transport || options.path_samples || options.output != Output::Lighting)) {
         throw std::invalid_argument("Indirect diagnostics require raster lighting.");
     }
+    if (options.shadow_receiver && (base.path_transport || options.path_samples || options.output != Output::Lighting ||
+                                    !options.technique || *options.technique == Technique::Off ||
+                                    options.indirect_debug != IndirectDebug::None || !options.camera_route.empty() || options.all_scenes)) {
+        throw std::invalid_argument("Shadow receiver diagnostics require one raster lighting capture.");
+    }
+    base.shadow_receiver = options.shadow_receiver;
     base.indirect_debug = options.indirect_debug;
     base.ambient_occlusion &= options.ambient_occlusion;
     base.screen_reflections |= options.screen_reflections;
@@ -301,6 +307,12 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
     }
     if (frame_needs_ray_scene(frame)) {
         report.ray_meshes = renderer.ray_mesh_layouts();
+    }
+    if (frame.shadow_receiver) {
+        report.shadow_receiver = renderer.shadow_receiver(*frame.shadow_receiver);
+        if (!report.shadow_receiver) {
+            throw std::runtime_error("No matching completed shadow receiver diagnostic.");
+        }
     }
     auto const uploads = renderer.mesh_page_uploads();
     report.page_uploads.assign(uploads.begin(), uploads.end());

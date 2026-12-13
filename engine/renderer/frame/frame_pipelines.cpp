@@ -491,6 +491,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         }
         return assets / file;
     };
+    auto const create_receiver = [&](Description desc, Pipeline& destination, std::filesystem::path file, bool geometry) {
+        static_cast<void>(file.replace_filename(file.stem().wstring() + L"-receiver.dxil"));
+        desc.pixel = material_shader(file);
+        describe(desc, destination, "Create shadow receiver pipeline", geometry);
+        entries_.at(std::addressof(destination)).recipe.instrumented = true;
+    };
     auto const shadow_vs = assets / "ShadowVertex.dxil";
     auto const shadow_ps = material_shader("ShadowCoverage.dxil");
     auto const local_shadow_vs = assets / "LocalShadowVertex.dxil";
@@ -624,11 +630,14 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         } else {
             create_geometry(visibility_desc, visibility_pipelines_[index], "Create visibility pipelines");
         }
+        create_receiver(visibility_desc, receiver_visibility_pipelines_[index], techniques[index].shader_file,
+                        static_cast<Technique>(index) != Technique::RayTraced);
     }
 
     desc.pixel = lighting_ps;
     desc.RTVFormats[0] = lighting_format;
-    auto const lighting_set = [&](Description lighting, LightingSet& set, char const* extended, bool raster) {
+    auto const lighting_set = [&](Description lighting, LightingSet& set, char const* extended, bool raster,
+                                  LightingSet* diagnostics = nullptr, char const* normal = nullptr) {
         for (unsigned outputs = 0; outputs < set.size(); ++outputs) {
             std::filesystem::path file = extended;
             if (outputs) {
@@ -646,9 +655,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             } else {
                 create_pipeline(lighting, set[outputs], "Create surface lighting resolve");
             }
+            if (diagnostics) {
+                create_receiver(lighting, (*diagnostics)[outputs], outputs ? file : std::filesystem::path(normal), raster);
+            }
         }
     };
-    lighting_set(desc, raster_lighting_, "ShadeScreenDiffuse.dxil", true);
+    lighting_set(desc, raster_lighting_, "ShadeScreenDiffuse.dxil", true, &receiver_raster_lighting_, "Shade.dxil");
 
     auto layer_desc = desc;
     layer_desc.vertex = surface_vs;
@@ -692,12 +704,14 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false);
     primary.pixel = visibility_lighting_ps;
-    lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false);
+    lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false, &receiver_visibility_lighting_,
+                 "ShadeVisibility.dxil");
     primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
     primary.pixel = primary_visibility_ps;
     primary.RTVFormats[0] = visibility_format;
     create_pipeline(primary, primary_visibility_pipeline_, "Create primary visibility pipeline");
+    create_receiver(primary, receiver_primary_visibility_pipeline_, "PrimaryVisibility.dxil", false);
 
     desc.pixel = material_ps;
     create_geometry(desc, material_pipeline_, "Create material preview pipelines");
@@ -840,7 +854,10 @@ FramePipelines::Pipeline FramePipelines::compile(Recipe const& recipe, ID3D12Dev
 
 PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTopologies nontriangles, bool refractive, bool blended,
                                             bool ray_counters, bool wait) {
-    auto const&                   frame = plan.effective;
+    auto const& frame = plan.effective;
+    if (frame.shadow_receiver && nontriangles.any()) {
+        return {PipelinePreparation::State::Failed, "Shadow receiver diagnostics require triangle geometry."};
+    }
     std::array<Pipeline*, 32 * 3> needed{};
     std::size_t                   count = 0;
     auto const                    add = [&](Pipeline& pipeline) {
@@ -875,8 +892,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
-        add(uses_primary_visibility_pass(frame) ? primary_visibility_pipeline_
-                                                : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
+        add(visibility_pipeline(frame));
     if (plan.pass(Stage::Occlusion).required) {
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
     } else if ((plan.uses_probes || frame.screen_space_diffuse) && plan.requested.ambient_occlusion &&
@@ -901,10 +917,10 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                 add(primary_lighting_[mask]);
             } else {
                 if (frame.visibility_buffer) {
-                    add(visibility_lighting_[mask]);
+                    add(lighting_pipeline(frame, true, mask));
                 }
                 if (!frame.visibility_buffer || nontriangles.any()) {
-                    add(raster_lighting_[mask]);
+                    add(lighting_pipeline(frame, false, mask));
                 }
             }
         }
@@ -948,19 +964,20 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(overlay_pipeline_);
     }
 
+    bool const diagnostic_root = instrument || frame.shadow_receiver.has_value();
     auto const requested = std::span(needed).first(count);
     if (worker_) {
         for (auto& [destination, entry] : entries_) {
             if (std::ranges::find(requested, destination) == requested.end())
                 entry.job.cancel();
         }
-        if (!instrument)
+        if (!diagnostic_root)
             ray_job_.cancel();
     }
 
-    // Counter variants use the ordinary per-view jobs and shared device cache.
+    // Diagnostic variants use the ordinary per-view jobs and shared device cache.
     // Only the extra UAV root signature is specific to instrumentation.
-    auto result = instrument ? prepare_ray_diagnostics(wait) : PipelinePreparation{};
+    auto result = diagnostic_root ? prepare_ray_diagnostics(wait) : PipelinePreparation{};
     for (auto* destination : requested) {
         if (*destination)
             continue;

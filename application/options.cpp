@@ -47,6 +47,18 @@ unsigned positive_number(std::wstring_view const value, unsigned maximum, char c
     return static_cast<unsigned>(result);
 }
 
+ShadowReceiverRequest parse_shadow_receiver(std::wstring_view const value) {
+    constexpr auto error = "Expected three zero-based unsigned integers X,Y,LIGHT after --shadow-receiver.";
+    auto const     first = value.find(L',');
+    auto const     last = value.rfind(L',');
+    if (first == last || value.find_first_not_of(L"0123456789,") != std::wstring_view::npos) {
+        throw std::runtime_error(error);
+    }
+    return {.x = parse_ascii_number<unsigned>(value.substr(0, first), error),
+            .y = parse_ascii_number<unsigned>(value.substr(first + 1, last - first - 1), error),
+            .light = parse_ascii_number<unsigned>(value.substr(last + 1), error)};
+}
+
 tajs::scene::EntityId entity_id(std::wstring_view const value) {
     auto const id = parse_ascii_number<tajs::scene::EntityId>(value, "Entity ID must be a nonzero decimal integer.");
     if (id == 0) {
@@ -101,6 +113,7 @@ bool parse_diagnostics_option(std::wstring_view flag, int& index, int argc, wcha
 Options parse_options(int argc, wchar_t** argv) {
     Options options;
     auto&   capture = options.capture;
+    bool    repeated_selector = false;
     for (int index = 1; index < argc; ++index) {
         std::wstring_view const option(argv[index]);
         auto                    flag = option;
@@ -125,6 +138,7 @@ Options parse_options(int argc, wchar_t** argv) {
             } else if (flag == L"--capture-dir") {
                 capture.capture_directory = argv[index];
             } else if (flag == L"--capture-report") {
+                repeated_selector = repeated_selector || !capture.report_path.empty();
                 capture.report_path = argv[index];
             } else if (flag == L"--camera-route") {
                 capture.camera_route = argv[index];
@@ -276,7 +290,7 @@ Options parse_options(int argc, wchar_t** argv) {
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
         } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
-                   flag == L"--technique" || flag == L"--indirect-view") {
+                   flag == L"--technique" || flag == L"--indirect-view" || flag == L"--shadow-receiver") {
             if (++index == argc) {
                 throw std::runtime_error("Expected a value after a capture option.");
             }
@@ -293,6 +307,11 @@ Options parse_options(int argc, wchar_t** argv) {
                 constexpr unsigned limit{D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION};
                 capture.width = positive_number(value.substr(0, separator), limit, "Width");
                 capture.height = positive_number(value.substr(separator + 1), limit, "Height");
+            } else if (flag == L"--shadow-receiver") {
+                if (capture.shadow_receiver) {
+                    throw std::runtime_error("Specify --shadow-receiver only once.");
+                }
+                capture.shadow_receiver = parse_shadow_receiver(value);
             } else if (flag == L"--indirect-view") {
                 auto const& names = tajs::capture::indirect_view_names;
                 auto const  it = std::ranges::find(names, editor::utf8(value));
@@ -306,12 +325,14 @@ Options parse_options(int argc, wchar_t** argv) {
                 if (output == outputs.end() || output->stage == Stage::Reference) {
                     throw std::runtime_error("Unknown raster output. Use --path-samples for the path reference.");
                 }
+                repeated_selector = repeated_selector || capture.output.has_value();
                 capture.output = static_cast<Output>(output - outputs.begin());
             } else {
                 auto const technique = std::ranges::find_if(techniques, [&](auto const& item) { return value == item.file_stem; });
                 if (technique == techniques.end()) {
                     throw std::runtime_error("Expected hard, filtered, soft, ray, off or hybrid after --technique.");
                 }
+                repeated_selector = repeated_selector || capture.technique.has_value();
                 capture.technique = static_cast<Technique>(technique - techniques.begin());
             }
         } else if (flag == L"--timings") {
@@ -324,6 +345,20 @@ Options parse_options(int argc, wchar_t** argv) {
             options.validate_project = true;
         } else {
             throw std::runtime_error("Unknown argument. Run TajsEngine --help.");
+        }
+    }
+    if (auto const& receiver = capture.shadow_receiver) {
+        if (repeated_selector || capture.output != Output::Lighting || !capture.technique || capture.technique == Technique::Off ||
+            capture.report_path.empty()) {
+            throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray|hybrid "
+                                     "and --capture-report FILE exactly once each.");
+        }
+        if (capture.path_samples || capture.indirect_debug != IndirectDebug::None || capture.all_scenes || !capture.camera_route.empty()) {
+            throw std::runtime_error(
+                "--shadow-receiver cannot be combined with --path-samples, --indirect-view, --all-scenes or --camera-route.");
+        }
+        if (receiver->x >= capture.width || receiver->y >= capture.height) {
+            throw std::runtime_error("--shadow-receiver pixel lies outside the capture size.");
         }
     }
     // With no explicit project, resolve CLI paths before discovering the owning project.
@@ -339,7 +374,7 @@ Options parse_options(int argc, wchar_t** argv) {
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.all_scenes || !capture.report_path.empty() || !capture.camera_route.empty() || capture.linear_capture ||
            capture.path_samples != 0 || capture.path_bounces || capture.technique || capture.output || capture.camera_entity ||
-           capture.indirect_debug != IndirectDebug::None || capture.width != 1280 || capture.height != 720;
+           capture.indirect_debug != IndirectDebug::None || capture.shadow_receiver || capture.width != 1280 || capture.height != 720;
 }
 
 void write_usage() {
@@ -359,6 +394,8 @@ void write_usage() {
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
+    std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray|hybrid "
+                 "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
     std::cout
         << "Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
     std::cout << "Camera motion: --camera-route FILE.json --capture-report FILE --output lighting --technique NAME "

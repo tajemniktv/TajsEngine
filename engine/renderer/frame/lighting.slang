@@ -19,6 +19,9 @@ Surface ViewVertex(Vertex input)
     return instance_surface(input);
 }
 
+#ifdef TAJS_SHADOW_RECEIVER
+[earlydepthstencil]
+#endif
 LightingTargets ShadeScreenDiffuse(Surface input, bool front_face : SV_IsFrontFace)
 {
     require_coverage(input, front_face);
@@ -31,6 +34,9 @@ LightingTargets ShadeScreenDiffuse(Surface input, bool front_face : SV_IsFrontFa
             trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);
 }
 
+#ifdef TAJS_SHADOW_RECEIVER
+[earlydepthstencil]
+#endif
 float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
 {
     return ShadeScreenDiffuse(input, front_face).lighting;

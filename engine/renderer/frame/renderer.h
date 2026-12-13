@@ -59,6 +59,8 @@ public:
     // Synchronous CPU diagnostic for a closed receiver-to-emitter segment in
     // meters. A terrain LOD publication also advances the scene revision.
     [[nodiscard]] ShadowPublication shadow_publication() const { return {diagnostics_id_, scene_revision_}; }
+    // Returns only a matching, completed GPU diagnostic from the live publication.
+    [[nodiscard]] std::optional<ShadowReceiverResult> shadow_receiver(ShadowReceiverRequest request) const;
     [[nodiscard]] ShadowSegmentResult trace_shadow_segment(DirectX::XMFLOAT3 receiver_m, DirectX::XMFLOAT3 emitter_m,
                                                            std::optional<ShadowPublication> expected = {}) const {
         return scene_.shadow_segment_view(shadow_publication()).trace(receiver_m, emitter_m, expected);
@@ -143,7 +145,8 @@ private:
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
-    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& centered_inverse_projection);
+    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& centered_inverse_projection,
+                       D3D12_GPU_VIRTUAL_ADDRESS constants, DiagnosticBuffer const* receiver);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
                           bool instrument, bool preserve) const;

@@ -958,6 +958,14 @@ projection, caster coverage and backing. Each update can refine at most two
 pages after required work. Cascades supply visibility where detail is missing,
 invalid or outside the page's guarded filter footprint.
 
+A [receiver diagnostic](../engine/renderer/shadows/shadow_receiver.h) samples
+one pixel and light inside the producing visibility and lighting passes.
+It records the actual cascade or local slice, blend and finite or directional
+ray interval. A map supplies no caster identity. The GPU any-hit path can
+name one accepted blocker. A proxy or missing coverage can leave the result
+incomplete. Ambiguous fragments and stale publications cannot name a caster.
+Only an explicitly instrumented frame allocates this readback.
+
 For CPU diagnostics, [finite shadow queries](../engine/renderer/transport/shadow_segment.h)
 check one published ray scene. A known opaque blocker is conclusive. A miss
 is incomplete if the segment could cross missing or coarse geometry or an
