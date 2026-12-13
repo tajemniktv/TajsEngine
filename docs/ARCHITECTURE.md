@@ -548,6 +548,56 @@ and favor fewer crossings. The follower is kinematic and independent of Jolt.
 
 ## From a Scene to an image
 
+### Rendering technology boundaries
+
+TajsRenderer builds a [frame plan](../engine/renderer/frame/frame_plan.h) per
+view from an evaluated Scene and shared device resources. The names below
+describe responsibilities within that renderer. They do not imply separate
+libraries or selectable providers.
+The sections that follow describe current behavior. The [integration roadmap](https://github.com/tajemniktv/TajsEngine/issues/249)
+tracks the work needed to meet these contracts.
+
+| Owner | Responsibility | Current limit |
+| --- | --- | --- |
+| **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | The two-level page prototype rebuilds indexed meshes when residency changes. |
+| **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | Hybrid distance and local page invalidation exist. There is no shared update budget across lights. |
+| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probes and screen diffuse are alternatives. Reflections have their own fallback path. |
+| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | GPU construction covers binary nodes. Compressed8 packing runs on the CPU. |
+| **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
+| **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
+
+Geometry, GI and shadows are the three flagship systems. **TajsAO** names
+the supporting ambient visibility work within indirect lighting. Materials,
+lights, media and environment definitions are shared across interactive and
+reference transport. Terrain supplies geometry through the same Scene
+boundary. Integration follows these rules.
+
+- **Publish consistent geometry.** Preserve source identity, material coverage,
+  deformation and placement across representations. Consumers may request
+  different detail. Each needs a known revision and a defined fallback when
+  detail is missing. Camera visibility cannot exclude off-screen shadow casters
+  or indirect contributors. TajsRT keeps CPU queries available independently
+  of the GPU layout.
+- **Account for each light path once.** Shared materials define scattering and
+  emission. TajsShadows supplies visibility for direct light. TajsGI chooses
+  or blends estimates of the same indirect contribution with explicit coverage
+  and a miss policy. Ambient occlusion is a local visibility estimate. Apply
+  it only to an eligible approximation that lacks that visibility. Preserve
+  direct lighting, emission and independently traced transport.
+- **Share guides, isolate histories.** Consumers agree on depth, normal space,
+  motion direction, jitter and exposure. Each view and estimator owns its
+  history and decides whether a camera, resolution, provider or scene change
+  invalidates it. Path Reference uses independent camera rays and retains raw
+  scene-linear radiance before reconstruction and display transforms. A shared
+  material or intersection bug can affect both paths, so reference agreement
+  alone cannot establish correctness.
+- **Resolve policy once.** Standard controls express quality and work budgets.
+  Advanced controls may pin an implementation for experiments. Resolve both
+  through the same plan and report requested and effective choices, inactive
+  controls and fallback reasons to the editor and captures. Budget pressure
+  may reduce interactive work. It must never silently change the reference
+  workload or represent missing geometry as a confirmed miss.
+
 ### Evaluation and planning
 
 [Scene evaluation](../engine/scene/render_world.h) extracts transforms, geometry,
