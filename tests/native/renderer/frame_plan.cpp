@@ -938,6 +938,114 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(custom.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
 }
 
+TEST(RendererFramePlan, AdaptiveAllocationNeedsBoundedWorldReflectionsAndTemporalGuides) {
+    FrameOptions frame;
+    frame.screen_reflections = true;
+    frame.ray_reflections = true;
+    frame.temporal_antialiasing = true;
+    frame.indirect_ray_budget = 47;
+    frame.adaptive_reflections = true;
+    frame.reflection_allocation_mask = true;
+    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    EXPECT_FALSE(make_frame_plan(frame, ready).effective.reflection_allocation_mask);
+    ready.ray_counters = true;
+    auto const plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.effective.adaptive_reflections);
+    EXPECT_TRUE(plan.effective.reflection_allocation_mask);
+    EXPECT_TRUE(includes(plan.pass(Stage::Reflections).reads, Product::MotionVectors | Product::SurfaceId));
+
+    auto capture = frame;
+    capture.diffuse_probes = true;
+    capture.indirect_ray_budget = 4096;
+    auto recorded = make_frame_plan(capture, ready);
+    verify_dependencies(recorded);
+    EXPECT_TRUE(includes(recorded.pass(Stage::Lighting).writes, Product::ProbeDiffuse));
+    auto denied = ready;
+    denied.screen_diffuse_supported = false;
+    EXPECT_FALSE(make_frame_plan(capture, denied).effective.reflection_allocation_mask);
+    capture.screen_space_diffuse = true;
+    recorded = make_frame_plan(capture, ready);
+    EXPECT_FALSE(includes(recorded.pass(Stage::Lighting).writes, Product::ProbeDiffuse));
+    EXPECT_TRUE(includes(recorded.pass(Stage::Lighting).writes, Product::ScreenDiffuseInputs));
+
+    auto uniform = frame;
+    uniform.adaptive_reflections = false;
+    auto const baseline = make_frame_plan(uniform, ready);
+    EXPECT_FALSE(baseline.effective.adaptive_reflections);
+    EXPECT_TRUE(baseline.effective.reflection_allocation_mask);
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, baseline.effective));
+    uniform.reflection_allocation_mask = false;
+    EXPECT_TRUE(same_temporal_lighting_inputs(baseline.effective, make_frame_plan(uniform, ready).effective));
+
+    auto const disabled = [&](FrameOptions options) {
+        auto const fallback = make_frame_plan(options, ready);
+        verify_dependencies(fallback);
+        EXPECT_FALSE(fallback.effective.adaptive_reflections);
+        EXPECT_FALSE(fallback.effective.reflection_allocation_mask);
+    };
+    auto other = frame;
+    other.output = Output::PathReference;
+    disabled(other);
+    other.output = Output::Reflections;
+    disabled(other);
+    other = frame;
+    other.ray_reflections = false;
+    other.hybrid_reflections = true;
+    disabled(other);
+    other = frame;
+    other.temporal_antialiasing = false;
+    disabled(other);
+    other = frame;
+    other.indirect_ray_budget = 0;
+    disabled(other);
+    other = frame;
+    other.fsr_quality = 1;
+    ready.perspective_camera = true;
+    ready.fsr_available = true;
+    disabled(other);
+    ready.ray_scene = RaySceneStatus::Empty;
+    disabled(frame);
+    ready.ray_scene = RaySceneStatus::Unavailable;
+    disabled(frame);
+}
+
+TEST(RendererFramePlan, AdaptiveProtectionFollowsSweepsIncludingPartialWrapsAndProbePressure) {
+    for (unsigned const pixels : {100U, 101U}) {
+        IndirectWork          previous;
+        unsigned              total = 0;
+        std::vector<unsigned> protected_visits(pixels);
+        for (unsigned frame = 0; total < pixels * 2U; ++frame) {
+            IndirectWork work;
+            work.probe_queries = frame % 2U == 0 ? 48U : 0U;
+            allocate_reflection_slots(work, 60U, pixels, next_reflection_slot(previous), true, next_reflection_parity(previous));
+            ASSERT_TRUE(work.redistributes_reflections);
+            ASSERT_EQ(work.reflection_first, total % pixels);
+            ASSERT_EQ(work.protected_parity, (total / pixels) % 2U);
+            ASSERT_EQ(work.reflection_slots + work.probe_queries, 60U);
+            for (auto offset = 0U; offset < work.reflection_slots && total + offset < pixels * 2U; ++offset) {
+                unsigned const rank = (work.reflection_first + offset) % pixels;
+                unsigned const parity = work.protected_parity ^ unsigned(rank < work.reflection_first);
+                if (rank % 2U == parity)
+                    ++protected_visits[rank];
+            }
+            total += work.reflection_slots;
+            previous = work;
+        }
+        for (auto count : protected_visits)
+            EXPECT_EQ(count, 1U);
+
+        IndirectWork work;
+        work.probe_queries = 48U;
+        allocate_reflection_slots(work, 48U, pixels, 13U, true, 1U);
+        EXPECT_FALSE(work.redistributes_reflections);
+        EXPECT_EQ(next_reflection_parity(work), 1U);
+        allocate_reflection_slots(work, 0U, pixels, 13U, true, 1U);
+        EXPECT_FALSE(work.redistributes_reflections);
+        EXPECT_EQ(next_reflection_parity(work), 0U);
+    }
+}
+
 TEST(RendererFramePlan, IndirectBudgetDoesNotConsumeUnavailableOrReferenceWork) {
     FrameOptions frame;
     frame.diffuse_probes = true;

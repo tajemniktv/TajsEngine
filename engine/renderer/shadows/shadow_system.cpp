@@ -252,7 +252,14 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
 
 void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect, RenderScene const& scene, bool detail, unsigned budget,
                                 bool local) {
-    unsigned const reserved = (directional_ready_ ? 0U : 1U) + (local ? 1U : 0U);
+    // A detail page can always fall back to its cascade. A deferred local
+    // slice instead forces shadow rays at every receiver or loses coverage.
+    // Charge all dirty local projections before optional directional detail.
+    unsigned reserved = directional_ready_ ? 0U : 1U;
+    if (local && detail && budget) {
+        reserved += dirty_pages_.empty() ? static_cast<unsigned>(local_owners_.size())
+                                         : static_cast<unsigned>(std::ranges::count_if(dirty_pages_, [](auto mask) { return mask != 0; }));
+    }
     cascades_.prepare(camera, aspect, bounds_, {direction_to_light_.x, direction_to_light_.y, direction_to_light_.z}, scene,
                       detail && sun_enabled_, budget, reserved);
 }

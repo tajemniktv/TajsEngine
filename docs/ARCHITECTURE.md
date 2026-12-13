@@ -922,6 +922,13 @@ pixels as the rotation advances. A changed camera, Scene, settings, shadow
 coverage or probe refresh invalidates that reuse. Temporal reconstruction
 never supplies lighting samples.
 
+The optional reflection allocation trial is limited to budgeted software
+reflections with native temporal reconstruction. Vertical pixel pairs can
+trade one eligible sample based on surface history, motion and roughness.
+Alternating protected ranks keep at least one of every two scheduled turns
+for a continuously eligible pixel. The diagnostic mask uses separate storage
+only when requested with ray counters. It cannot change Path Reference.
+
 The secondary lighting trials are view-local and disabled by default. Both
 still trace every requested hit. The reuse trial can substitute direct
 radiance from the previous frame only when the Scene publication, surface,
@@ -960,7 +967,8 @@ number of scene draws. All pages stay resident.
 
 The shadow limit counts dirty projection views per rendered frame. Zero
 refreshes all. Charge the sun and its cascades first, then refresh at least
-one waiting local slice. Report any overrun. A budget enables page tracking
+one waiting local slice. Reserve all dirty local projections before spending
+any remaining slots on optional sun detail. Report any overrun. A budget enables page tracking
 and prioritizes the oldest assigned light faces with deterministic ties.
 With N stable dirty slices and k slots per frame, a face waits at most
 ceil(N/k) − 1 eligible frames. Deferred slices cannot sample stale depths.

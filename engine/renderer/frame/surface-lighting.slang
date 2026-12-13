@@ -57,6 +57,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     LightingTargets output = {};
     output.lighting.a = 1.0;
     const bool selected = select_shadow_receiver(input.position.xy, input.source_row, input.world);
+#ifndef TAJS_SPECULAR_ONLY
+    const bool capture_diffuse = (composable_controls & 128u) != 0u;
+#endif
     const float3 view = surface_view_direction(input.world);
     // The interactive raster lighting uses the draft's thin-surface volume
     // approximation. Path transport retains the authored volume boundary.
@@ -71,7 +74,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
         output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
 #ifndef TAJS_SPECULAR_ONLY
-        output.diffuse_source.rgb = radiance;
+        output.diffuse_source.rgb = capture_diffuse ? float3(0.0) : radiance;
 #endif
         return output;
     }
@@ -92,6 +95,12 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             output.lighting.rgb = probe_diffuse;
             return output;
         }
+#ifndef TAJS_SPECULAR_ONLY
+        if (capture_diffuse)
+        {
+            output.diffuse_source.rgb = probe_diffuse;
+        }
+#endif
         if (probes.coverage > 0.0)
         {
             ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
@@ -200,7 +209,10 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
 #ifndef TAJS_SPECULAR_ONLY
     // Exclude view-dependent highlights, the environment, haze and previous
     // bounces. The receiver's response also excludes specular and transmission.
-    output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
+    if (!capture_diffuse)
+    {
+        output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
+    }
     output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
     output.diffuse_response.a = openness * (environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0);
 #endif

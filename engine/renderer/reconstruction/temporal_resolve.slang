@@ -13,21 +13,6 @@ struct TemporalTargets
     uint4 surface : SV_Target1;
 };
 
-float device_depth_tolerance(float4x4 camera, float depth)
-{
-    // For d = A + B / view_z, (A - d) converts a relative view-depth tolerance to device depth.
-    // Jitter changes x/y projection without changing the z/w relationship.
-    const float3 clip_z = float3(camera[0] [2], camera[1] [2], camera[2] [2]);
-    const float3 clip_w = float3(camera[0] [3], camera[1] [3], camera[2] [3]);
-    const float scale = dot(clip_w, clip_w);
-    if (scale <= 1e-6)
-    {
-        return 0.002; // Orthographic depth is linear.
-    }
-    const float projection_a = dot(clip_z, clip_w) / scale;
-    return max(5e-7, 0.02 *(projection_a - depth));
-}
-
 TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCOORD0)
 {
     const int2 pixel = int2(position.xy);
@@ -78,9 +63,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
                 continue;
             }
             const uint4 surface = previous_surface.Load(int3(tap, 0));
-            const float tap_depth = asfloat(surface.x);
-            if (any(surface.yz != entity) || asfloat(surface.w) > 0.0 || !guide_geometry_depth(tap_depth) || abs(
-                            tap_depth - motion.z) > tolerance)
+            if (!guide_accept_surface(surface, entity, motion.z, tolerance))
             {
                 continue;
             }

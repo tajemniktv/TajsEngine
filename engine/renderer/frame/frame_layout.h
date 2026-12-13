@@ -111,7 +111,8 @@ constexpr bool diffuse_inputs(FrameOptions const& frame) {
 constexpr unsigned diffuse_output = 1U;
 constexpr unsigned specular_output = 2U;
 constexpr unsigned receiver_outputs(FrameOptions const& frame) {
-    return (diffuse_inputs(frame) ? diffuse_output : 0U) | (frame.coordinated_specular ? specular_output : 0U);
+    return (diffuse_inputs(frame) || captures_probe_diffuse(frame) ? diffuse_output : 0U) |
+           (frame.coordinated_specular ? specular_output : 0U);
 }
 constexpr unsigned lighting_target_count(unsigned outputs) {
     return 1U + ((outputs & diffuse_output) ? 2U : 0U) + ((outputs & specular_output) ? 1U : 0U);

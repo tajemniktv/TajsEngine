@@ -186,6 +186,28 @@ reported source digests and binary-oracle agreement for every ray set before
 using timings. This isolates layout and topology effects. The separate
 full-scene comparison includes material evaluation and frame costs.
 
+### Hybrid lighting
+
+The [hybrid route](../tests/native/renderer/hybrid_frame.cpp) pairs an
+interior with an exterior that streams mesh detail. Each uses 12 fixed
+poses at 1920×1080 output. The first lap collects image differences and
+warms the view. Set `TAJS_HYBRID_EVIDENCE` to `1` for nine timed laps.
+To isolate one variant, set `TAJS_HYBRID_MODE` to a name from `trials`,
+such as `combined`, `pressure` or `no-rays`. Leave it unset for all variants.
+
+```powershell
+$env:TAJS_HYBRID_EVIDENCE = '1'
+& $exe --test '--gtest_filter=RendererHybridFrameHardware.*'
+Remove-Item Env:TAJS_HYBRID_EVIDENCE
+& $exe --test '--gtest_filter=RendererAdaptiveReflectionsGpu.*' --test-artifacts .codex/temp/reflections
+```
+
+Whole-frame GPU timestamps exclude presentation. The separate instrumented
+replay counts reflection queries. Compare motion against the high-budget
+hybrid control. Use the independent 128×72 path captures for static radiance.
+The reflection test saves matching linear images and per-event comparisons
+at equal queries and at the last completed frame within a shared GPU budget.
+
 ### Moving cameras
 
 Run the terrain trail in Hillside and a camera move toward the Cornell room

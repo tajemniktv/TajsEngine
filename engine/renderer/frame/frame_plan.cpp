@@ -359,6 +359,7 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
                          plan.effective.indirect_debug == IndirectDebug::DiffuseRadiance;
     schedule(plan, Stage::Lighting, inputs,
              Product::Lighting | (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
+                 (captures_probe_diffuse(plan.effective) ? Product::ProbeDiffuse : Product::None) |
                  (plan.effective.coordinated_specular ? Product::SpecularResponse : Product::None));
 }
 } // namespace
@@ -580,6 +581,16 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
             plan.effective.indirect_debug = IndirectDebug::None;
         }
     }
+    // Reprojection uses native temporal surfaces. Hybrid screen confidence changes
+    // eligibility and unjittered retention assumes an unmodified uniform interval.
+    bool const bounded_world = plan.available() && plan.composite_reflections && plan.effective.ray_reflections &&
+                               plan.effective.temporal_antialiasing && plan.effective.indirect_ray_budget != 0U &&
+                               availability.ray_scene == RaySceneStatus::Populated;
+    plan.effective.adaptive_reflections = bounded_world && requested.adaptive_reflections;
+    plan.effective.reflection_allocation_mask = bounded_world && requested.reflection_allocation_mask && availability.ray_counters;
+    if (captures_probe_diffuse(plan.effective) && !availability.screen_diffuse_supported) {
+        plan.effective.reflection_allocation_mask = false;
+    }
     plan.effective.wave_culling = false;
     plan.effective.depth_prediction = DepthPrediction::Off;
     plan.effective.gpu_shadow_culling = false;
@@ -661,9 +672,13 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         if (plan.effective.hybrid_reflections || plan.effective.ray_reflections) {
             inputs = inputs | Product::RayScene;
         }
+        if (plan.effective.adaptive_reflections || plan.effective.reflection_allocation_mask) {
+            inputs = inputs | Product::MotionVectors | Product::SurfaceId;
+        }
         schedule(plan, Stage::Reflections, inputs, Product::Reflections);
     }
-    if (!reference && availability.secondary_supported && !requested.shadow_receiver && requested.secondary.active() &&
+    if (!reference && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
+        requested.secondary.active() &&
         (plan.uses_probes ||
          (plan.pass(Stage::Reflections).required && (plan.effective.hybrid_reflections || plan.effective.ray_reflections)))) {
         auto& study = plan.effective.secondary;
@@ -759,7 +774,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            left.screen_reflections == right.screen_reflections &&
            (!left.screen_reflections ||
             (left.hybrid_reflections == right.hybrid_reflections && left.ray_reflections == right.ray_reflections &&
-             left.reflection_range == right.reflection_range && left.reflection_strength == right.reflection_strength)) &&
+             left.adaptive_reflections == right.adaptive_reflections && left.reflection_range == right.reflection_range &&
+             left.reflection_strength == right.reflection_strength)) &&
            left.diffuse_indirect_off == right.diffuse_indirect_off && left.diffuse_probes == right.diffuse_probes &&
            left.screen_space_diffuse == right.screen_space_diffuse &&
            (!left.screen_space_diffuse || (left.ssil_radius == right.ssil_radius && left.ssil_strength == right.ssil_strength)) &&

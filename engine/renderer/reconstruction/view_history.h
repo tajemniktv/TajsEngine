@@ -34,6 +34,7 @@ public:
     void record_path(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
                      PathPhase const& phase) const;
     void resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
+    [[nodiscard]] unsigned previous_temporal_surface_srv() const;
     void record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     void prepare_denoise();
     void record_denoise(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline, bool accumulated) const;

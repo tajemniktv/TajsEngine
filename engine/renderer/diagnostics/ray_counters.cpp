@@ -6,10 +6,9 @@
 #include <stdexcept>
 
 namespace tajs::renderer {
-namespace {
-constexpr std::array<std::uint32_t, ray_counter_count> reset{};
-}
-RayCounters::RayCounters(graphics::Device& device) : DiagnosticBuffer(device, std::as_bytes(std::span(reset))) {}
+RayCounters::RayCounters(graphics::Device& device, unsigned mask_pixels)
+    : DiagnosticBuffer(device, std::vector<std::byte>((ray_counter_count + mask_pixels) * sizeof(std::uint32_t))),
+      mask_pixels_(mask_pixels) {}
 
 DiagnosticBuffer::DiagnosticBuffer(graphics::Device& device, std::span<std::byte const> initial) : bytes_(initial.size()) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Diagnostics.Create", diagnostics::Category::Memory);
@@ -37,14 +36,17 @@ void DiagnosticBuffer::resolve(ID3D12GraphicsCommandList& list) const {
     list.CopyBufferRegion(readback_.Get(), 0, counters_.Get(), 0, bytes_);
     graphics::Device::transition(list, *counters_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
-void DiagnosticBuffer::read_into(std::span<std::byte> destination) const {
-    if (destination.size() != bytes_) {
+void DiagnosticBuffer::read_into(std::span<std::byte> destination, std::span<std::byte> tail) const {
+    if (destination.size() + tail.size() != bytes_) {
         throw std::invalid_argument("Diagnostic readback does not match the recorded layout.");
     }
     void*             data = nullptr;
     D3D12_RANGE const range{0, bytes_};
     graphics::check(readback_->Map(0, &range, &data), "Map completed diagnostic data");
-    std::memcpy(destination.data(), data, bytes_);
+    std::memcpy(destination.data(), data, destination.size());
+    if (!tail.empty()) {
+        std::memcpy(tail.data(), static_cast<std::byte*>(data) + destination.size(), tail.size());
+    }
     constexpr D3D12_RANGE no_write{0, 0};
     readback_->Unmap(0, &no_write);
 }
@@ -53,7 +55,8 @@ RayCounterResult RayCounters::read() const {
     RayCounterResult result;
     result.requested = true;
     result.instrumented = true;
-    read_into(std::as_writable_bytes(std::span(result.values)));
+    result.reflection_allocation.resize(mask_pixels_);
+    read_into(std::as_writable_bytes(std::span(result.values)), std::as_writable_bytes(std::span(result.reflection_allocation)));
     result.overflow = result.values.back() != 0;
     result.status = result.overflow ? diagnostics::Status::Error : diagnostics::Status::Valid;
     return result;

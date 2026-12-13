@@ -2,7 +2,7 @@ module screen_reflection_trace;
 
 import frame.frame_data;
 
-Texture2D<float4> reflection_normal_roughness : register(t1);
+public Texture2D<float4> reflection_normal_roughness : register(t143);
 Texture2D<float4> reflection_geometric_normal : register(t123);
 
 cbuffer ReflectionCamera : register(b1)

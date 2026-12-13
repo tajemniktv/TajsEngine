@@ -65,6 +65,8 @@ add_library(tajs_native_tests OBJECT
     native/renderer/deferred_pipelines.cpp
     native/renderer/deformation_motion.cpp
     native/renderer/direct_light_comparison.cpp
+    native/renderer/adaptive_reflections.cpp
+    native/renderer/hybrid_frame.cpp
     native/renderer/receiver_lights.cpp
     native/renderer/secondary_lighting.cpp
     native/renderer/material_coverage.cpp

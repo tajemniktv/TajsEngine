@@ -11,7 +11,7 @@ public cbuffer Frame : register(b0)
     public uint material_sampler_base;
     // Bits 0..4 control shadows off, diffuse off, deferred local shadows,
     // fine directional pages and specular weights. Bits 5 and 6 select the
-    // receiver light lists and world-space proposals in the comparison.
+    // receiver light lists and world-space proposals. Bit 7 records raw probe diffuse.
     public uint composable_controls;
     public float4 environment_controls;
     public uint4 path_options;
@@ -40,7 +40,7 @@ public cbuffer Frame : register(b0)
     public float4 hybrid_shadow_controls; // world camera forward, full map depth in meters (zero outside hybrid)
     public uint4 local_shadow_deferred[16]; // 2048 local atlas slices, one bit each
     public uint4 local_shadow_missing[16]; // no admitted map or ray replacement
-    public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w reserved
+    public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w flags (retain, redistribute, mask, protected parity)
 };
 
 public float shadow_ray_weight(float3 world, uint trace_shadows)

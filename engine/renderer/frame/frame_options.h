@@ -114,13 +114,16 @@ struct SecondaryTrial {
 };
 
 struct FrameOptions {
-    Technique                            technique = Technique::Hard;
-    Output                               output = Output::Lighting;
-    bool                                 ambient_occlusion = true;
-    bool                                 ray_ambient_occlusion = false;
-    bool                                 screen_reflections = false;
-    bool                                 hybrid_reflections = false;
-    bool                                 ray_reflections = false;
+    Technique technique = Technique::Hard;
+    Output    output = Output::Lighting;
+    bool      ambient_occlusion = true;
+    bool      ray_ambient_occlusion = false;
+    bool      screen_reflections = false;
+    bool      hybrid_reflections = false;
+    bool      ray_reflections = false;
+    // Internal fixed-budget world reflection experiment. The mask requires ray counters.
+    bool                                 adaptive_reflections = false;
+    bool                                 reflection_allocation_mask = false;
     bool                                 temporal_antialiasing = false;
     float                                exposure_ev = 0;
     bool                                 eye_adaptation = false;
@@ -184,6 +187,13 @@ struct FrameOptions {
     AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
     SecondaryTrial                       secondary{};
 };
+
+// The allocation diagnostic borrows the otherwise unused diffuse-source
+// target. Screen-space diffuse owns the target when that provider is active.
+[[nodiscard]] constexpr bool captures_probe_diffuse(FrameOptions const& options) {
+    return options.reflection_allocation_mask && options.diffuse_probes && !options.screen_space_diffuse &&
+           options.indirect_debug == IndirectDebug::None;
+}
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
     return options.mesh_cluster_culling && options.output != Output::PathReference && options.output != Output::ShadowMap &&

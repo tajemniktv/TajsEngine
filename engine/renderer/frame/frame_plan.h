@@ -39,6 +39,7 @@ struct FrameAvailability {
     bool                    specular_response_supported = true;
     bool                    interactive_materials = false;
     bool                    receiver_lists_supported = false;
+    bool                    ray_counters = false;
     bool                    secondary_supported = true;
 };
 

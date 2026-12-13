@@ -309,6 +309,11 @@ void ViewHistory::record_denoise(ID3D12GraphicsCommandList& list, ID3D12Pipeline
     }
 }
 
+unsigned ViewHistory::previous_temporal_surface_srv() const {
+    // Bind a valid unsigned texture even when the pass has no readable history.
+    return temporal_valid() ? temporal_depth_srv + 1U - temporal_frames_ % 2U : surface_id_srv;
+}
+
 void ViewHistory::record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const {
     unsigned const next = temporal_frames_ % 2U;
     auto const&    target = temporal_history_[next];
