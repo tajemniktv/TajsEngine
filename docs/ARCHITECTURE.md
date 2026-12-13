@@ -68,11 +68,18 @@ the fixed request record, excluding referenced assets, detached Scene data
 and worker scratch. Wait, execution and age at collection are separate
 intervals. None of these intervals advances simulation time.
 
-World placement is a shared numerical contract across transforms, physics,
-navigation, rendering and finite queries. A view-relative representation
-must preserve world identity and previous motion for other views. The
-supported distance and precision need measured bounds before changing
-storage formats or adopting a world-wide origin policy.
+World placement uses metre-based float transforms. Local authoring precision
+can disappear when composing an absolute hierarchy, before camera subtraction
+or GPU upload. At 100 km an absolute float has 7.8125 mm spacing. The
+[precision fixture](../tests/native/scene/world_precision.cpp) compares
+root anchoring and double composition with absolute and relative handoffs.
+Both experiments leave native storage unchanged. A wider intermediate alone
+cannot preserve a sub-spacing offset through an absolute float handoff.
+
+Any change of origin must transform ray endpoints, collision queries and
+geometry into the same frame. Keep each view's previous pose paired with
+its previous camera and origin. Reset history when that mapping is lost.
+A view must never move another view's World to make its own numbers smaller.
 
 ### Capability parity
 

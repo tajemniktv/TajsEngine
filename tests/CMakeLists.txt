@@ -128,6 +128,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/outdoor.cpp
     native/scene/world_changes.cpp
     native/scene/world_layers.cpp
+    native/scene/world_precision.cpp
     native/scene/particles.cpp
     native/scene/cloth.cpp
     native/scene/cloth_solver_gpu.cpp
