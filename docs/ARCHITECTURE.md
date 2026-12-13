@@ -31,6 +31,52 @@ The diagram shows callers above the services they use.
 The editor and renderer use those boundaries when interacting with Windows
 and Direct3D 12.
 
+### Shared engine contracts
+
+Core supplies values and mechanisms that have the same meaning for multiple
+owners. Domain decisions stay with the owner. For example, a worker can
+report cancellation, but only the World that requested a navigation result
+can decide whether that result still applies. Sharing a contract does not
+require one global worker pool, allocator or mutable Scene.
+
+The [foundation work](https://github.com/tajemniktv/TajsEngine/issues/272)
+applies these rules across existing services. The table describes the target
+contract wherever a service currently makes the decision locally.
+
+| Boundary | Producer owns | Consumer must check |
+| --- | --- | --- |
+| Assets → World | Stable asset identity, dependency revisions and complete immutable products. Derived data can be regenerated. | The requested revision still matches. Retain the previous usable product during replacement or report unavailability. |
+| World → views and queries | Ordered evaluation, identity within a World, current and previous influence of changes. | A skipped change, reused slot or lost history cannot leave stale coverage. Refresh fully when the affected region is unknown. |
+| Owner → background work | Input lifetime, work limits, cancellation and the point at which a result becomes visible. | Accept completions on the owning thread only for the current request and live owner. Completion order cannot choose simulation order. |
+| Renderer → graphics | Quality policy, required coverage and acceptable reductions. | Graphics accounts for physical backing, peak replacement cost and outstanding submissions. A logical eviction cannot release memory still in use. |
+
+Keep authored identity, world revision, simulation tick, render sample and
+GPU fence distinct. A Play copy can advance while the same authored asset is
+open for editing. A view can skip revisions or redraw without a tick. A GPU
+submission can outlive its view. Diagnostics should correlate these events
+without treating any one counter as the clock for all of them.
+
+World placement is a shared numerical contract across transforms, physics,
+navigation, rendering and finite queries. A view-relative representation
+must preserve world identity and previous motion for other views. The
+supported distance and precision need measured bounds before changing
+storage formats or adopting a world-wide origin policy.
+
+### Capability parity
+
+The [TajsGodot comparison](https://github.com/tajemniktv/TajsEngine/issues/273)
+uses observable behavior as the unit of parity. Distinguish the dedicated
+Tajs renderer, optional pilots, inherited Forward+ paths and archived
+experiments. An algorithm present in a checkout may have no active consumer.
+Identify the producer, effective provider, scene, hardware and fallback
+before comparing results. Native projects keep their own data model.
+
+For example, the native local shadow cache updates dirty rectangles in
+resident slices. The fork's directional pilot reused light-space pages as
+the camera moved. One validates local invalidation, the other tests directional
+coverage under scrolling. Similarly, a matching eight-child traversal width
+does not establish the same hierarchy, storage cost or query performance.
+
 ### Editor automation
 
 The [linked chair workflow](../tests/workflows/model_import_workflow.py)
@@ -597,6 +643,36 @@ boundary. Integration follows these rules.
   controls and fallback reasons to the editor and captures. Budget pressure
   may reduce interactive work. It must never silently change the reference
   workload or represent missing geometry as a confirmed miss.
+
+### Interactive frame design
+
+The [combined frame experiment](https://github.com/tajemniktv/TajsEngine/issues/274)
+tests how the systems above work together. Its initial control is a raster or
+visibility-buffer first hit with composable lighting. Keep these decisions
+independent so the cost and error of one change remain visible.
+
+1. **Find surfaces.** Geometry selects resident detail. Camera depth can
+   prioritize primary draws. If a previous view predicts occlusion, a current
+   view check must recover newly visible surfaces before the frame completes.
+2. **Choose light samples.** A screen cluster can narrow the candidates for
+   a visible receiver. Secondary hits need world-space coverage. A proposed
+   light still needs a visibility test and the correct sampling weight.
+3. **Choose what to reuse.** A screen hit, a world-space intersection and a
+   cached radiance estimate answer different questions. Check surface identity,
+   direction, age and known changes before reuse. A cache miss is not proof of
+   darkness. Preserve opacity and emission when reducing material work.
+4. **Allocate remaining work.** New coverage and unstable reflections can
+   receive extra samples within a fixed budget. Bound how long other regions
+   wait. A view that requests only specular work should incur no diffuse
+   refresh unless another active consumer requires it.
+5. **Reconstruct and measure.** Compare raw contributions, guides and final
+   output from the same frame. Account for geometry updates, transfers,
+   lighting, reconstruction, CPU waits and presentation. Measure elapsed
+   frame time directly because overlapping passes cannot be added together.
+
+These are decision points in the existing plan. A candidate earns a default
+only when it improves a complete workload at comparable quality and has a
+defined fallback. Interactive approximations must stay out of Path Reference.
 
 ### Evaluation and planning
 
