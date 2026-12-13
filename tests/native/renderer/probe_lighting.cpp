@@ -1,5 +1,9 @@
 #include "tests/support/graphics.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/renderer/frame/capture_refinement.h"
 #include "tests/support/render_fixture.h"
+
+#include <array>
 
 #include <algorithm>
 #include <cmath>
@@ -223,6 +227,197 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     viewer.draw(distant, frame);
     require(viewer.probes_pending() == 0U, "An inactive provider must not keep the host's refinement loop alive.");
     std::cout << "Incremental GPU probes and warm/fresh radiance equivalence passed.\n";
+}
+TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto const       assets = test::shader_assets();
+    auto             world = fixture();
+    world.sections[0].material.roughness = .2F;
+    world.sections[0].material.metallic = .9F;
+    auto frame = options();
+    frame.diffuse_probes = false;
+    frame.temporal_antialiasing = false;
+    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = true;
+    frame.indirect_debug = IndirectDebug::SpecularRadiance;
+    auto const expected = fresh_image(device, assets, world, world.camera, frame);
+    ASSERT_GT(energy(expected), 1.0);
+    Renderer viewer(device, assets);
+    viewer.resize(width, height);
+    static_cast<void>(test::publish(viewer, world, true));
+    frame.indirect_ray_budget = width * height / 4U;
+    auto draw = [&]() {
+        viewer.draw(world.camera, frame, FrameExecution::Wait);
+        return viewer.frame_plan().indirect;
+    };
+    CaptureRefinement frozen(frame);
+    for (unsigned index = 0; index < 8; ++index) {
+        auto const work = draw();
+        ASSERT_TRUE(work.accumulates_reflections);
+        EXPECT_EQ(frozen.complete(viewer), index >= 3U);
+        ASSERT_EQ(work.reflection_slots, frame.indirect_ray_budget);
+        EXPECT_EQ(work.reflection_retained, std::min(index, 3U) * frame.indirect_ray_budget);
+        EXPECT_EQ(work.oldest_reflection_frames, std::min(index, 3U));
+        if (index >= 3U) {
+            same_image(viewer.capture_linear(), expected, "A stationary unjittered mirror must stay settled after one budget cycle.");
+        }
+    }
+    world.camera.position.x += .25F;
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
+    world.sections[1].material.emission = {};
+    static_cast<void>(test::publish(viewer, world, true));
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
+    frame.reflection_range *= .5F;
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
+    viewer.reset_surface_history();
+    EXPECT_EQ(draw().reflection_retained, 0U);
+    frame.indirect_debug = IndirectDebug::None;
+    frame.temporal_antialiasing = true;
+    EXPECT_FALSE(draw().accumulates_reflections);
+    EXPECT_EQ(draw().reflection_retained, 0U);
+}
+
+TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
+    using namespace renderer;
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    graphics::Device device(test::validation());
+    auto const       assets = test::shader_assets();
+    if (!device.timestamp_frequency() || !restore.saved.gpu_timestamps) {
+        GTEST_SKIP() << "Shared budget comparison needs direct queue timestamps";
+    }
+    auto const base = [] {
+        auto world = fixture();
+        world.sections[0].material.roughness = .38F;
+        world.sections[0].material.metallic = .25F;
+        world.sections[0].casts_shadows = true;
+        world.lights = test::world().lights;
+        auto& light = world.lights.front();
+        light.properties.intensity = .4F;
+        light.properties.direction = {0, 0, -1};
+        return world;
+    }();
+    auto const sequence = [&](unsigned pose) {
+        auto world = base;
+        if (pose >= 1U) {
+            world.lights.front().properties.direction = {.6F, 0, -.8F};
+        }
+        if (pose >= 2U) {
+            world.sections[1].material.emission = {1.F, .3F, .1F};
+        }
+        if (pose == 3U) {
+            world.camera.position = {0.F, 0.F, 8.F};
+            world.camera.yaw = 3.14159265F;
+        }
+        return world;
+    };
+    auto frame = options();
+    frame.probe_updates_per_frame = 512;
+    frame.screen_space_diffuse = true;
+    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = true;
+    constexpr unsigned                   half = width * height;
+    constexpr unsigned                   full = 2U * 512U * probe_ray_count;
+    std::array<platform::LinearImage, 4> expected;
+    for (auto budget : {full, half}) {
+        frame.indirect_ray_budget = budget;
+        SCOPED_TRACE(budget);
+        for (auto instrument : {false, true}) {
+            auto diagnostics_options = restore.saved;
+            diagnostics_options.ray_counters = instrument;
+            graphics::configure_graphics_diagnostics(diagnostics_options);
+            Renderer viewer(device, assets);
+            viewer.resize(width, height);
+            double   sum_ms = 0, residual = 0;
+            unsigned frames = 0, generated = 0, requests = 0, issued = 0;
+            for (unsigned pose = 0; pose < expected.size(); ++pose) {
+                SCOPED_TRACE(pose);
+                auto world = sequence(pose);
+                test::publish(viewer, world, true);
+                auto const draw = [&]() {
+                    viewer.draw(world.camera, frame, FrameExecution::Wait);
+                    auto completed = viewer.latest_completed_frame();
+                    require(completed && completed->frame_id == viewer.last_recorded_frame_id() && completed->plan.available(),
+                            "Expected the completed indirect pass for this draw");
+                    auto const& plan = completed->plan;
+                    EXPECT_EQ(plan.diffuse.effective, FrameProvider::CoordinatedDiffuse);
+                    EXPECT_TRUE(plan.effective.coordinated_specular);
+                    auto const& work = plan.indirect;
+                    EXPECT_LE(work.probe_queries + work.reflection_slots, budget);
+                    EXPECT_EQ(work.probe_queries, work.probe_updates * probe_ray_count);
+                    generated += work.probe_queries;
+                    ++frames;
+                    if (instrument) {
+                        require(work.reflection_queries && work.reflection_requests, "Missing instrumented reflection query counts");
+                        EXPECT_LE(*work.reflection_queries, work.reflection_slots);
+                        EXPECT_LE(*work.reflection_queries, *work.reflection_requests);
+                        EXPECT_EQ(*work.reflection_queries, completed->ray_counters.values[0]);
+                        EXPECT_FALSE(completed->ray_counters.overflow);
+                        issued += *work.reflection_queries;
+                        requests += *work.reflection_requests;
+                    } else {
+                        EXPECT_FALSE(work.reflection_queries.has_value());
+                        auto const& gpu = completed->gpu;
+                        require(gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U,
+                                "Missing whole-frame GPU measurement");
+                        sum_ms += 1000. * static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) / static_cast<double>(gpu.frequency);
+                    }
+                    return work;
+                };
+                auto first = draw();
+                EXPECT_EQ(first.probe_requests, 512U);
+                EXPECT_EQ(first.probe_updates, budget == full ? 512U : 64U);
+                EXPECT_EQ(first.retained_cells, 0U);
+                auto const initial = viewer.capture_linear();
+                unsigned   recovery = 0;
+                while (viewer.probes_pending()) {
+                    auto const pending = viewer.probes_pending();
+                    auto       step = draw();
+                    EXPECT_EQ(step.probe_requests, pending);
+                    EXPECT_GT(step.retained_cells, 0U);
+                    EXPECT_LT(viewer.probes_pending(), pending);
+                    ASSERT_LT(++recovery, 8U);
+                }
+                CaptureRefinement frozen(frame);
+                EXPECT_EQ(frozen.complete(viewer), budget == full);
+                auto warm = draw();
+                EXPECT_TRUE(frozen.complete(viewer));
+                EXPECT_EQ(warm.retained_cells, 512U);
+                EXPECT_EQ(warm.probe_queries, 0U);
+                EXPECT_GT(warm.oldest_retained_frames, 0U);
+                EXPECT_EQ(warm.reflection_slots, width * height);
+                auto final_image = viewer.capture_linear();
+                if (budget == full && !instrument) {
+                    expected[pose] = final_image;
+                }
+                same_image(final_image, expected[pose], "Settled low and high budgets and instrumented draws must agree");
+                for (std::size_t channel = 0; channel < initial.pixels.size(); ++channel) {
+                    if (channel % 4U != 3U) {
+                        residual += std::abs(initial.pixels[channel] - expected[pose].pixels[channel]);
+                    }
+                }
+            }
+            if (instrument) {
+                EXPECT_GT(issued, 0U);
+                if (budget == half) {
+                    EXPECT_GT(requests, issued);
+                } else {
+                    EXPECT_EQ(requests, issued);
+                }
+                std::cout << "Indirect limit=" << budget << " frames=" << frames << " probe_rays=" << generated
+                          << " reflection_requested=" << requests << " issued=" << issued << '\n';
+            } else {
+                EXPECT_TRUE(std::isfinite(residual));
+                std::cout << "Indirect limit=" << budget << " frames=" << frames << " mean_gpu_ms=" << sum_ms / frames
+                          << " settle_total_ms=" << sum_ms << " first_vs_settled_MAE=" << residual / (3. * width * height * expected.size())
+                          << '\n';
+            }
+        }
+    }
 }
 } // namespace
 

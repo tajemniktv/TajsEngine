@@ -310,6 +310,47 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
                         choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));
     }
+    auto const& detail = frame->workload.detail_pages;
+    if (detail.pages) {
+        row(rows, L"Mesh pages",
+            std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
+                        detail.retained));
+        row(rows, L"Page memory",
+            std::format(L"{} committed · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
+                        wide(renderer::mesh_page_fallback_name(detail.fallback))));
+    }
+    auto const& mips = frame->workload.material_mips;
+    if (mips.streamed || frame->plan.requested.material_mip_upload_kib) {
+        row(rows, L"Material mips",
+            std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
+        row(rows, L"Mip storage",
+            std::format(L"{} resident · {} pending · {} uploaded since view opened", bytes(mips.resident_bytes), bytes(mips.pending_bytes),
+                        bytes(mips.uploaded_bytes)));
+    }
+    auto const& atlas = frame->workload.uploads.ray_atlas_update;
+    if (atlas.action != renderer::RayAtlasAction::None) {
+        row(rows, L"Rigid ray atlas",
+            std::format(L"{} · {} · {} uploaded · {} copied", wide(renderer::ray_atlas_action_name(atlas.action)),
+                        wide(renderer::ray_atlas_reason_name(atlas.reason)), bytes(atlas.upload_bytes), bytes(atlas.gpu_copy_bytes)));
+    }
+    auto const& particles = frame->workload.particles;
+    if (particles.count) {
+        row(rows, L"Particle placements",
+            std::format(L"{} · {} · {} uploaded", particles.count, wide(renderer::particle_route_name(particles.route)),
+                        bytes(particles.uploaded_bytes)));
+    }
+    auto const& gi = frame->plan.indirect;
+    if (frame->plan.uses_probes) {
+        row(rows, L"Probe work",
+            std::format(L"{} / {} refreshed · {} retained · oldest {} frames", gi.probe_updates, gi.probe_requests, gi.retained_cells,
+                        gi.oldest_retained_frames));
+    }
+    if (gi.reflection_pixels) {
+        row(rows, L"Reflection rays",
+            gi.reflection_queries && gi.reflection_requests
+                ? std::format(L"{} / {} issued · {} slots", *gi.reflection_queries, *gi.reflection_requests, gi.reflection_slots)
+                : std::format(L"{} slots · counts disabled", gi.reflection_slots));
+    }
     auto const& work = frame->plan.shadow_work;
     if (frame->plan.pass(renderer::Stage::Shadow).required) {
         row(rows, L"Shadow views",

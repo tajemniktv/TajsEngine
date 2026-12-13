@@ -12,13 +12,20 @@ import shadows.local_shadow_maps;
 import transport.ray_query;
 import indirect.probe_grid;
 
-// Only screen-space diffuse variants export the two extra targets. The
-// ordinary entry points consume lighting alone, including ordered layers.
+// Only export active material responses. A specular-only request needs
+// two contiguous attachments, including the base lighting target.
 public struct LightingTargets
 {
     public float4 lighting : SV_Target0;
+#ifdef TAJS_SPECULAR_ONLY
+    public float4 specular_response : SV_Target1;
+#else
     public float4 diffuse_source : SV_Target1;
     public float4 diffuse_response : SV_Target2;
+#ifndef TAJS_DIFFUSE_ONLY
+    public float4 specular_response : SV_Target3;
+#endif
+#endif
 };
 
 public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, float3 geometric_normal,
@@ -39,7 +46,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         }
         const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
         output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+#ifndef TAJS_SPECULAR_ONLY
         output.diffuse_source.rgb = radiance;
+#endif
         return output;
     }
     const bool diffuse_indirect = composable_diffuse_indirect_enabled();
@@ -142,10 +151,15 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
                     material.pbr.coat_normal, view));
     const float3 radiance = ambient * material.ao + direct + material.emission * emission_weight;
     output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
+#ifndef TAJS_SPECULAR_ONLY
     // Exclude view-dependent highlights, the environment, haze and previous
     // bounces. The receiver's response also excludes specular and transmission.
     output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
     output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
     output.diffuse_response.a = openness * (environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0);
+#endif
+#ifndef TAJS_DIFFUSE_ONLY
+    output.specular_response.rgb = material_reflection_response(material.pbr, view) * material.ao;
+#endif
     return output;
 }

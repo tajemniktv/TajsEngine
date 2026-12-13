@@ -2458,7 +2458,11 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             auto const probes = (quality_preview ? preview.uses_probes : request.diffuse_probes && !request.path_transport)
                                     ? std::format(L"{} probes/frame", limits.probe_updates_per_frame)
                                     : L"Probes off";
-            detail_row("limits", std::format(L"{} · {} · {} · {}", mesh, pages, shadows, probes));
+            auto       summary = std::format(L"{} · {} · {} · {}", mesh, pages, shadows, probes);
+            if (limits.indirect_ray_budget) {
+                summary += std::format(L" · {} indirect rays/frame", limits.indirect_ray_budget);
+            }
+            detail_row("limits", summary);
             if (quality_preview) {
                 std::wstring line = L"Final on last view";
                 for (auto const& choice : {preview.output_producer, preview.primary, preview.visibility, preview.diffuse, preview.occlusion,

@@ -1,6 +1,7 @@
 #include "engine/renderer/frame/frame_targets.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 
@@ -80,6 +81,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      blended_refraction_depth_.Get(),
                                      visibility_buffer_.Get(),
                                      screen_diffuse_response_.Get(),
+                                     specular_response_.Get(),
                                      hudless_preview_.Get(),
                                      overlay_preview_.Get()};
         graphics_.defer_release(retired);
@@ -99,6 +101,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     composited_radiance_.Reset();
     visibility_buffer_.Reset();
     screen_diffuse_response_.Reset();
+    specular_response_.Reset();
     hudless_preview_.Reset();
     overlay_preview_.Reset();
     primary_material_.Reset();
@@ -120,6 +123,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_coat_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_vertex_modulation_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(screen_diffuse_response_srv));
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(specular_response_srv));
     null_primary.Format = lighting_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
@@ -194,18 +198,29 @@ void FrameTargets::prepare_visibility() {
     visibility_buffer_ = std::move(buffer);
 }
 
-void FrameTargets::prepare_screen_diffuse() {
-    if (screen_diffuse_response_) {
-        return;
+bool FrameTargets::prepare_screen_diffuse() {
+    return prepare_response(screen_diffuse_response_, screen_diffuse_response_rtv, screen_diffuse_response_srv,
+                            L"Screen-space diffuse receiver response");
+}
+
+bool FrameTargets::prepare_specular_response() {
+    return prepare_response(specular_response_, specular_response_rtv, specular_response_srv, L"Specular receiver response");
+}
+
+bool FrameTargets::prepare_response(Microsoft::WRL::ComPtr<ID3D12Resource>& response, unsigned rtv, unsigned srv, wchar_t const* name) {
+    if (response) {
+        return true;
     }
     constexpr auto clear = color_clear(scene_color_format, empty_background);
     auto&          device = graphics_.native();
-    auto response = create_texture_2d(device, width_, height_, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Screen-space diffuse receiver response",
-                                      graphics::MemorySubsystem::FrameTargets);
-    device.CreateRenderTargetView(response.Get(), nullptr, rtvs_.cpu(screen_diffuse_response_rtv));
-    shader_view(device, *response.Get(), scene_color_format, srvs_.cpu(screen_diffuse_response_srv));
-    screen_diffuse_response_ = std::move(response);
+    response = graphics::create_optional_resource(graphics_, normals_->GetDesc(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, name,
+                                                  graphics::MemorySubsystem::FrameTargets, nullptr, &clear);
+    if (!response) {
+        return false;
+    }
+    device.CreateRenderTargetView(response.Get(), nullptr, rtvs_.cpu(rtv));
+    shader_view(device, *response.Get(), scene_color_format, srvs_.cpu(srv));
+    return true;
 }
 
 void FrameTargets::prepare_primary() {

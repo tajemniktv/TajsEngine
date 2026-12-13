@@ -356,6 +356,7 @@ std::vector<std::uint8_t> LevelViewport::capture(SIZE extent, scene::Camera cons
     resize(extent);
     auto capture = frame_;
     capture.ray_build.asynchronous = false;
+    capture.material_mip_upload_kib = 0U;
     renderer_->draw(camera, capture);
     invalidate_overlay();
     return renderer_->capture();

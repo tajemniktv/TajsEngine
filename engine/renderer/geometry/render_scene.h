@@ -6,6 +6,7 @@
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/renderer/geometry/primitive_pipeline.h"
+#include "engine/renderer/geometry/particle_instances.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/ray_scene.h"
 #include "engine/renderer/transport/shadow_segment.h"
@@ -57,7 +58,12 @@ public:
         return ray_geometry_mode_ == scene::RayGeometryMode::SplitDeformations && !split_ray_geometry_ ? scene::RayGeometryMode::Refit
                                                                                                        : ray_geometry_mode_;
     }
-    ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false);
+    ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false,
+                             bool stream_materials = false);
+    [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
+    bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib) {
+        return material_textures_.update_mips(instances_, camera, width, height, budget_kib);
+    }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
@@ -86,6 +92,9 @@ public:
     [[nodiscard]] std::vector<std::vector<unsigned>> capture_shadow_counts() { return culling_.capture_shadow_counts(); }
     [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
+    [[nodiscard]] ParticleInstanceStatus particle_instances() const;
+    [[nodiscard]] ParticleInstanceStatus const& particle_publication() const { return particle_status_; }
+    [[nodiscard]] bool has_gpu_particles() const { return bool(particles_); }
     [[nodiscard]] std::size_t instance_count() const { return instances_.size(); }
     // Used only when enabling mesh LODs on an already published world.
     [[nodiscard]] scene::RenderWorldSnapshot snapshot_for_lods(scene::Camera const& camera) const;
@@ -149,21 +158,25 @@ private:
     MeshMap meshes_;
     bool prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
-    Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
-    NonTriangleTopologies                  nontriangles_;
-    scene::WorldChangeHistory              changes_;
-    std::vector<SceneInstance>             instances_;
-    std::vector<InstanceData>              instance_data_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> advanced_material_buffer_;
-    std::vector<GpuAdvancedMaterial>       advanced_materials_;
-    std::vector<CullingBatch>              batches_;
-    std::vector<CullingBatch>              shadow_batches_;
-    std::vector<unsigned>                  view_layers_;
-    bool                                   refractive_layers_ = false;
-    bool                                   blended_refractive_layers_ = false;
-    bool                                   medium_interfaces_ = false;
-    bool                                   complex_path_transport_ = false;
-    bool                                   thin_path_transport_ = false;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
+    NonTriangleTopologies                                                                  nontriangles_;
+    scene::WorldChangeHistory                                                              changes_;
+    std::vector<SceneInstance>                                                             instances_;
+    std::vector<InstanceData>                                                              instance_data_;
+    std::filesystem::path                                                                  particle_shaders_;
+    ParticleInstanceStatus                                                                 particle_status_;
+    std::shared_ptr<ParticleInstances const>                                               particles_, previous_particles_;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, graphics::CommandQueue::slot_count> particle_surfaces_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                                 advanced_material_buffer_;
+    std::vector<GpuAdvancedMaterial>                                                       advanced_materials_;
+    std::vector<CullingBatch>                                                              batches_;
+    std::vector<CullingBatch>                                                              shadow_batches_;
+    std::vector<unsigned>                                                                  view_layers_;
+    bool                                                                                   refractive_layers_ = false;
+    bool                                                                                   blended_refractive_layers_ = false;
+    bool                                                                                   medium_interfaces_ = false;
+    bool                                                                                   complex_path_transport_ = false;
+    bool                                                                                   thin_path_transport_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;
@@ -173,12 +186,13 @@ private:
     struct SurfaceKey {
         scene::EntityId entity;
         unsigned        primitive;
+        unsigned        page;
         bool operator==(SurfaceKey const&) const = default;
     };
 
     struct SurfaceKeyHash {
         std::size_t operator()(SurfaceKey const key) const noexcept {
-            return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32));
+            return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32) ^ key.page);
         }
     };
 

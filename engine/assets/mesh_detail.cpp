@@ -48,7 +48,7 @@ std::vector<unsigned char> lock_seams(MeshAsset const& welded) {
     return locks;
 }
 
-std::shared_ptr<MeshAsset const> compact(MeshAsset const& source, std::span<unsigned const> indices) {
+std::shared_ptr<MeshAsset> derived_mesh(MeshAsset const& source) {
     auto mesh = std::make_shared<MeshAsset>();
     mesh->min = source.min;
     mesh->max = source.max;
@@ -58,6 +58,11 @@ std::shared_ptr<MeshAsset const> compact(MeshAsset const& source, std::span<unsi
     mesh->texcoord_mask = source.texcoord_mask;
     mesh->tangent_texcoord = source.tangent_texcoord;
     mesh->shading = source.shading;
+    return mesh;
+}
+
+std::shared_ptr<MeshAsset const> compact(MeshAsset const& source, std::span<unsigned const> indices) {
+    auto                  mesh = derived_mesh(source);
     constexpr unsigned    missing = std::numeric_limits<unsigned>::max();
     std::vector<unsigned> remap(source.vertices.size(), missing);
     mesh->indices.reserve(indices.size());
@@ -156,7 +161,8 @@ std::size_t spatial_split(std::span<Triangle> triangles) {
     return triangles.size() / 2;
 }
 
-std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices, unsigned max_triangles, std::vector<unsigned>& indices) {
+std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices, unsigned max_triangles, std::vector<unsigned>& indices,
+                                   std::vector<unsigned>* source_triangles = nullptr) {
     std::vector<Triangle> triangles;
     triangles.reserve(mesh.indices.size() / 3);
     for (unsigned i = 0; i < mesh.indices.size(); i += 3) {
@@ -194,6 +200,9 @@ std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices,
         for (auto const& triangle : group) {
             auto const corners = std::span(mesh.indices).subspan(triangle.first, 3);
             indices.insert(indices.end(), corners.begin(), corners.end());
+            if (source_triangles) {
+                source_triangles->push_back(triangle.first / 3);
+            }
         }
         result.push_back(cluster);
         return true;
@@ -211,13 +220,16 @@ std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices,
 }
 } // namespace
 
-ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source) {
+ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source, std::vector<unsigned>* source_triangles) {
     check_source(source);
+    if (source_triangles) {
+        source_triangles->clear();
+    }
     if (!static_mesh_candidate(*source)) {
         return {.mesh = std::move(source), .clusters = {}};
     }
     std::vector<unsigned> indices;
-    auto                  clusters = partition(*source, 64U, 124U, indices);
+    auto                  clusters = partition(*source, 64U, 124U, indices, source_triangles);
     return {compact(*source, indices), std::move(clusters)};
 }
 
@@ -233,7 +245,9 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
         hierarchy.source = std::move(welded);
     }
     auto const&        mesh = *hierarchy.source;
-    auto const         groups = partition(mesh, 256U, 512U, hierarchy.fine_indices);
+    constexpr unsigned page_vertex_limit = 256;
+    hierarchy.source_triangles.reserve(mesh.indices.size() / 3);
+    auto const         groups = partition(mesh, page_vertex_limit, 512U, hierarchy.fine_indices, &hierarchy.source_triangles);
     auto               locks = lock_seams(mesh);
     constexpr unsigned none = std::numeric_limits<unsigned>::max();
     // A vertex that belongs to multiple pages must never be contracted,
@@ -265,14 +279,28 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
             }
             local.indices.push_back(owners[index]);
         }
-        MeshPage              page{.bounds = group, .fallback_indices = {}};
+        MeshPage              page{.bounds = group, .reductions = {}};
         std::vector<unsigned> coarse(group.index_count);
-        auto const            count = simplify(local, local_locks, (group.index_count / 12U) * 3U, coarse, page.error_m);
-        if (count >= 3 && count <= group.index_count * 9U / 10U && std::isfinite(page.error_m)) {
-            page.fallback_indices.reserve(count);
-            for (auto index : std::span(coarse).first(count)) {
-                page.fallback_indices.push_back(global[index]);
+        std::size_t           previous = group.index_count;
+        for (auto divisor : {2U, 4U}) {
+            float      error = 0;
+            auto const count = simplify(local, local_locks, (group.index_count / (divisor * 3U)) * 3U, coarse, error);
+            if (count < 3 || count > previous * 9U / 10U || !std::isfinite(error) || error < 0.F) {
+                continue;
             }
+            MeshPageReduction reduced;
+            reduced.error_m = std::max(page.error(page.fallback_level()), error);
+            reduced.indices.reserve(count);
+            std::array<bool, page_vertex_limit> seen{};
+            for (auto index : std::span(coarse).first(count)) {
+                reduced.indices.push_back(global[index]);
+                reduced.vertex_count += !std::exchange(seen[index], true);
+            }
+            if (!page.reductions.empty() && page.reductions.back().vertex_count < reduced.vertex_count) {
+                continue;
+            }
+            previous = count;
+            page.reductions.push_back(std::move(reduced));
         }
         hierarchy.pages.push_back(std::move(page));
         for (auto index : global) {
@@ -282,15 +310,38 @@ MeshPageHierarchy build_mesh_pages(std::shared_ptr<MeshAsset const> source) {
     return hierarchy;
 }
 
-std::shared_ptr<MeshAsset const> assemble_mesh_pages(MeshPageHierarchy const& hierarchy, std::span<std::uint8_t const> fine) {
-    if (!hierarchy.source || hierarchy.pages.size() != fine.size()) {
+std::shared_ptr<MeshAsset const> compact_mesh_page(MeshPageHierarchy const& hierarchy, std::size_t group, std::uint8_t level) {
+    auto const& page = hierarchy.pages.at(group);
+    auto const  indices = level ? std::span(page.reductions.at(level - 1).indices)
+                                : std::span(hierarchy.fine_indices).subspan(page.bounds.first_index, page.bounds.index_count);
+    auto        mesh = derived_mesh(*hierarchy.source);
+    mesh->min = page.bounds.min;
+    mesh->max = page.bounds.max;
+    auto const count = level ? page.reductions.at(level - 1).vertex_count : page.bounds.vertex_count;
+    mesh->indices.reserve(indices.size());
+    mesh->vertices.reserve(count);
+    // A dense remap here would scan the entire source for every streamed page.
+    std::unordered_map<unsigned, unsigned> remap;
+    remap.reserve(count);
+    for (auto index : indices) {
+        auto const [entry, added] = remap.try_emplace(index, static_cast<unsigned>(mesh->vertices.size()));
+        if (added) {
+            mesh->vertices.push_back(hierarchy.source->vertices.at(index));
+        }
+        mesh->indices.push_back(entry->second);
+    }
+    return mesh;
+}
+
+std::shared_ptr<MeshAsset const> assemble_mesh_pages(MeshPageHierarchy const& hierarchy, std::span<std::uint8_t const> levels) {
+    if (!hierarchy.source || hierarchy.pages.size() != levels.size()) {
         throw std::invalid_argument("Mesh page selections must match the source hierarchy.");
     }
     std::vector<unsigned> indices;
     for (std::size_t i = 0; i < hierarchy.pages.size(); ++i) {
         auto const& page = hierarchy.pages[i];
         auto const  range = std::span(hierarchy.fine_indices).subspan(page.bounds.first_index, page.bounds.index_count);
-        auto const  chosen = fine[i] || page.fallback_indices.empty() ? range : std::span(page.fallback_indices);
+        auto const  chosen = levels[i] ? std::span(page.reductions.at(levels[i] - 1).indices) : range;
         indices.insert(indices.end(), chosen.begin(), chosen.end());
     }
     return indices.size() == hierarchy.fine_indices.size() ? hierarchy.source : compact(*hierarchy.source, indices);

@@ -24,7 +24,13 @@ struct CompressedTopology {
 
 struct GpuBvhWork {
     unsigned    dispatches = 0;
+    unsigned    jobs = 0;
     std::size_t topology_bytes = 0, scratch_bytes = 0, node_upload_bytes = 0;
+};
+
+struct CompressedPatch {
+    ID3D12Resource* predecessor;
+    unsigned        slot;
 };
 
 struct GpuBvhResult {
@@ -42,15 +48,16 @@ public:
     GpuBvhBuilder(graphics::Device& device, std::filesystem::path const& shaders);
 
     // Enqueue on the direct queue between submissions. All input and output buffers
-    // use PIXEL_SHADER_RESOURCE at the boundary. Only pass nodes produced here for
-    // the preceding generation of this atlas when gpu_bvh_can_refit accepts it.
+    // use PIXEL_SHADER_RESOURCE at the boundary. Only pass nodes produced here
+    // for a compatible pose refit or a bounded edit of that immutable atlas.
     [[nodiscard]] GpuBvhResult build(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
                                      ID3D12Resource* previous_nodes = nullptr, RayPartitions const* partitions = nullptr) const;
     // The owner supplies a topology matched to this generation. Exact refits
     // share immutable job words while writing a distinct, fully owned atlas.
     [[nodiscard]] GpuBvhResult build_compressed(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
                                                 std::shared_ptr<CompressedPartitions const> partitions,
-                                                std::shared_ptr<CompressedTopology const> previous = {}, bool measure = false) const;
+                                                std::shared_ptr<CompressedTopology const> previous = {}, bool measure = false,
+                                                std::optional<CompressedPatch> patch = {}) const;
 
 private:
     graphics::Device&                           device_;

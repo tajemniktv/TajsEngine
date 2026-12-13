@@ -31,5 +31,5 @@ std::size_t mesh_geometry_bytes(MeshAsset const& mesh);
 // The original mesh remains level zero even if no safe collapse exists.
 StaticMeshLods build_static_mesh_lods(std::shared_ptr<MeshAsset const> source);
 // One ordinary indexed mesh with contiguous, independently cullable ranges.
-ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source);
+ClusteredMesh build_mesh_clusters(std::shared_ptr<MeshAsset const> source, std::vector<unsigned>* source_triangles = nullptr);
 } // namespace tajs::assets

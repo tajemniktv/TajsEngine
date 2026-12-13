@@ -583,6 +583,37 @@ std::shared_ptr<RayBlas const> RayBlas::try_refit(assets::MeshAsset const& pose)
     return result;
 }
 
+unsigned PackedRayGeometry::first_triangle(unsigned slot) const {
+    auto index = root(*meshes_.at(slot));
+    while (!leaf(nodes_[index]))
+        index = nodes_[index].left_or_first;
+    return nodes_[index].left_or_first;
+}
+
+PackedRayGeometry::PackedRayGeometry(PackedRayGeometry const& source, unsigned slot, std::shared_ptr<RayBlas const> replacement)
+    : PackedRayGeometry(source) {
+    auto& old = meshes_.at(slot);
+    if (!replacement || contains(*replacement) || old->nodes().size() != replacement->nodes().size() ||
+        old->triangles().size() != replacement->triangles().size())
+        throw std::invalid_argument("A rigid atlas edit requires a unique, same-capacity replacement.");
+    auto const node_base = root(*old);
+    auto const triangle_base = first_triangle(slot);
+    roots_.erase(old.get());
+    roots_.emplace(replacement.get(), node_base);
+    old = std::move(replacement);
+    std::ranges::copy(old->triangles(), triangles_.begin() + triangle_base);
+    auto index = node_base;
+    for (auto node : old->nodes()) {
+        if (leaf(node))
+            node.left_or_first += triangle_base;
+        else {
+            node.left_or_first += node_base;
+            node.right_or_count += node_base;
+        }
+        nodes_[index++] = node;
+    }
+}
+
 PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> const> meshes) {
     for (auto const& mesh : meshes) {
         if (!mesh || mesh->nodes().empty()) {

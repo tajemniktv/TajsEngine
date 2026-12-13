@@ -2,6 +2,7 @@
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -14,6 +15,175 @@ using tajs::test::require;
 
 constexpr unsigned width = 99;
 constexpr unsigned height = 67;
+
+void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSnapshot world, float reference_red) {
+    using namespace renderer;
+    constexpr auto center = ((height / 2) * width + width / 2) * 4U;
+    FrameOptions   frame;
+    frame.ambient_occlusion = false;
+    frame.screen_reflections = true;
+    frame.coordinated_specular = true;
+    frame.hybrid_reflections = true;
+    frame.reflection_strength = 1.F;
+    auto const capture = [&](FrameOptions request, IndirectDebug debug) {
+        request.indirect_debug = debug;
+        viewer.draw(world.camera, request);
+        EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, debug);
+        auto const linear = viewer.capture_linear();
+        return std::array{linear.pixels[center], linear.pixels[center + 1U], linear.pixels[center + 2U]};
+    };
+    auto const reflected = capture(frame, IndirectDebug::SpecularRadiance);
+    EXPECT_NEAR(reflected[0], reference_red, .06F) << "The substrate response must modulate the off-screen emitter";
+    EXPECT_GT(reflected[0], .3F);
+    EXPECT_LT(reflected[0], .5F);
+    // Independent green direct specular and blue emission make any change
+    // outside the replaced lobe measurable. Keep nonzero red IBL on misses.
+    world.environment.strength = 1.F;
+    world.lights.front().properties.direction = {0, 0, -1};
+    world.lights.front().properties.color = {0, 1, 0};
+    world.lights.front().properties.intensity = .1F;
+    world.sections.front().material.emission = {0, 0, .35F};
+    for (float roughness : {.06F, .45F, .625F, .8F, 1.F}) {
+        SCOPED_TRACE(roughness);
+        world.sections.front().material.roughness = roughness;
+        test::publish(viewer, world, true);
+        auto const weights = capture(frame, IndirectDebug::SpecularWeights);
+        EXPECT_NEAR(weights[0], 0.F, .001F);
+        EXPECT_NEAR(weights[1], roughness <= .45F ? 1.F : (roughness >= .8F ? 0.F : .5F), .002F);
+        EXPECT_NEAR(weights[0] + weights[1] + weights[2], 1.F, .00001F);
+        auto const hybrid = capture(frame, IndirectDebug::None);
+        auto const specular = capture(frame, IndirectDebug::SpecularRadiance);
+        auto       control = frame;
+        control.hybrid_reflections = false;
+        control.ray_reflections = true;
+        auto const ray = capture(control, IndirectDebug::None);
+        control.ray_reflections = false;
+        auto const screen = capture(control, IndirectDebug::None);
+        auto const environment = capture(control, IndirectDebug::SpecularRadiance);
+        EXPECT_GT(environment[0], 0.F);
+        EXPECT_NEAR(hybrid[2] - specular[2], .35F, .001F);
+        EXPECT_GT(hybrid[1] - specular[1], 0.F);
+        for (auto channel : {0U, 1U, 2U}) {
+            EXPECT_NEAR(hybrid[channel], ray[channel], .001F);
+            EXPECT_NEAR(hybrid[channel] - specular[channel], screen[channel] - environment[channel], .002F)
+                << "The direct and emitted terms must stay independent of the chosen source";
+        }
+        control = frame;
+        control.reflection_strength = .5F;
+        auto const half = capture(control, IndirectDebug::None);
+        EXPECT_NEAR(half[0], (hybrid[0] + screen[0]) * .5F, .001F);
+        if (roughness >= .8F) {
+            EXPECT_NEAR(hybrid[0], screen[0], .001F);
+        }
+    }
+    // A black world hit still owns the lobe. A skipped sample has to
+    // let the environment through, even at the exact same receiver.
+    world.sections.front().material.roughness = .06F;
+    world.sections.back().material.emission = {};
+    world.sections.back().material.unlit = true;
+    test::publish(viewer, world, true);
+    auto const black = capture(frame, IndirectDebug::SpecularWeights);
+    EXPECT_NEAR(black[1], 1.F, .00001F);
+    EXPECT_NEAR(capture(frame, IndirectDebug::SpecularRadiance)[0], 0.F, .0001F);
+    auto sparse = frame;
+    sparse.indirect_ray_budget = 1U;
+    viewer.reset_surface_history();
+    EXPECT_NEAR(capture(sparse, IndirectDebug::SpecularWeights)[2], 1.F, .00001F);
+    EXPECT_GT(capture(sparse, IndirectDebug::SpecularRadiance)[0], 0.F);
+    world.sections.pop_back();
+    test::publish(viewer, world, true);
+    auto const miss = capture(frame, IndirectDebug::SpecularWeights);
+    EXPECT_NEAR(miss[2], 1.F, .00001F);
+    EXPECT_GT(capture(frame, IndirectDebug::SpecularRadiance)[0], 0.F);
+    test::set_translation(world.sections.front(), {0, 0, 1});
+    test::publish(viewer, world, false);
+    auto const missing = capture(frame, IndirectDebug::SpecularWeights);
+    EXPECT_EQ(viewer.frame_plan().reflections.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_NEAR(missing[2], 1.F, .00001F);
+}
+
+void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnapshot world) {
+    using namespace renderer;
+    // Keep a measurable diffuse term on the tilted receiver. The source remains
+    // black metal emitting red. No direct lighting or camera fog in this fixture.
+    world.sections.front().material.metallic = .5F;
+    world.environment.strength = 1.F;
+    FrameOptions hybrid{.ambient_occlusion = false, .screen_reflections = true, .hybrid_reflections = true};
+    hybrid.coordinated_specular = true;
+    hybrid.reflection_strength = 1.F;
+    auto screen = hybrid;
+    screen.hybrid_reflections = false;
+    auto ray = screen;
+    ray.ray_reflections = true;
+    auto ibl = screen;
+    ibl.reflection_strength = 0.F;
+    auto const capture = [&](FrameOptions frame, IndirectDebug debug) {
+        frame.indirect_debug = debug;
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, debug);
+        EXPECT_TRUE(viewer.frame_plan().effective.coordinated_specular);
+        return viewer.capture_linear().pixels;
+    };
+    for (auto fov : {world.camera.vertical_fov_degrees, 34.F}) {
+        world.camera.vertical_fov_degrees = fov;
+        SCOPED_TRACE(fov);
+        for (auto roughness : {.06F, .625F, .9F}) {
+            SCOPED_TRACE(roughness);
+            world.sections.front().material.roughness = roughness;
+            test::publish(viewer, world, true);
+            auto const weights = capture(hybrid, IndirectDebug::SpecularWeights);
+            auto const sw = capture(screen, IndirectDebug::SpecularWeights);
+            auto const rw = capture(ray, IndirectDebug::SpecularWeights);
+            auto const env = capture(ibl, IndirectDebug::SpecularRadiance);
+            auto const ssr = capture(screen, IndirectDebug::SpecularRadiance);
+            auto const rt = capture(ray, IndirectDebug::SpecularRadiance);
+            auto const mixed = capture(hybrid, IndirectDebug::SpecularRadiance);
+            auto const diffuse = capture(hybrid, IndirectDebug::DiffuseRadiance);
+            auto const base = capture(ibl, IndirectDebug::None);
+            auto const lit = capture(hybrid, IndirectDebug::None);
+            unsigned   reliable = 0, repaired = 0, receivers = 0;
+            float      peak = 0.F, error = 0.F;
+            for (std::size_t i = 0; i < weights.size(); i += 4U) {
+                if (!(diffuse[i] > 0.F)) {
+                    continue;
+                }
+                ++receivers;
+                auto const s = weights[i];
+                auto const w = weights[i + 1U];
+                auto const r = rw[i + 1U];
+                ASSERT_NEAR(s, sw[i], .001F);
+                ASSERT_NEAR(s + w + weights[i + 2U], 1.F, .001F);
+                ASSERT_LE(w, r + .001F);
+                if (roughness > .8F) {
+                    ASSERT_NEAR(s + w, 0.F, .001F);
+                }
+                // A single-source image already includes its own confidence
+                // and environment residual. Replace only the newly covered share.
+                for (auto j : {i, i + 1U, i + 2U}) {
+                    float const expected = ssr[j] + (r > 0.F ? (rt[j] - env[j]) * w / r : 0.F);
+                    ASSERT_NEAR(mixed[j], expected, .002F) << "pixel " << i / 4U;
+                    ASSERT_NEAR(lit[j] - mixed[j], diffuse[j], .002F);
+                    ASSERT_NEAR(base[j] - env[j], diffuse[j], .002F);
+                    error = std::max(error, std::abs(mixed[j] - expected));
+                }
+                peak = std::max(peak, mixed[i] - env[i]);
+                reliable += s > .85F && w < .001F && ssr[i] > env[i] + .02F;
+                repaired += s > .01F && w > .01F && mixed[i] > ssr[i] + .001F;
+            }
+            std::cout << "Specular fov=" << fov << " roughness=" << roughness << " reliable=" << reliable << " repaired=" << repaired
+                      << " peak_delta=" << peak << " max_error=" << error << '\n';
+            EXPECT_GT(receivers, 0U);
+            if (roughness < .8F) {
+                EXPECT_GT(peak, .01F);
+                if (fov == 34.F) {
+                    EXPECT_GT(repaired, 0U);
+                } else if (roughness < .45F) {
+                    EXPECT_GT(reliable, 0U);
+                }
+            }
+        }
+    }
+}
 
 void verify_reflections(renderer::Renderer& renderer) {
     auto document = test::world();
@@ -65,6 +235,7 @@ void verify_reflections(renderer::Renderer& renderer) {
     auto const transported = renderer.capture_linear(renderer::Output::PathReference);
     require(transported.pixels[center] > .3F && transported.pixels[center + 1U] < .01F && transported.pixels[center + 2U] < .01F,
             "Independent path transport must see the same off-screen red emitter through the glossy lobe.");
+    verify_specular_ownership(renderer, document, transported.pixels[center]);
 
     document.environment.atmosphere.fog_base_height_m = 2;
     document.environment.atmosphere.fog_range_m = 1;
@@ -104,7 +275,8 @@ void verify_reflections(renderer::Renderer& renderer) {
     check_atmosphere(false);
 
     auto const original = reflection_signal(false, 0.0F);
-    auto       tilted_normals = std::make_shared<assets::MeshAsset>(*document.sections[1].mesh);
+    verify_visible_specular(renderer, document);
+    auto tilted_normals = std::make_shared<assets::MeshAsset>(*document.sections[1].mesh);
     for (auto& vertex : tilted_normals->vertices) {
         if (vertex.normal.x < -.9F) {
             vertex.normal = {-.05F, 0.0F, -.99875F};

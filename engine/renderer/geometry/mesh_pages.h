@@ -4,38 +4,97 @@
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/render_world.h"
 
+#include <array>
+#include <string_view>
 #include <unordered_map>
 
 namespace tajs::renderer {
 struct MeshLodSelection;
+class RenderResources;
+struct RenderMesh;
+
+enum class MeshPageFallback { None, DetailBudget, RowLimit, BackingLimit, Admission };
+constexpr std::string_view mesh_page_fallback_name(MeshPageFallback fallback) {
+    switch (fallback) {
+        case MeshPageFallback::None:
+            return "none";
+        case MeshPageFallback::DetailBudget:
+            return "detail_budget";
+        case MeshPageFallback::RowLimit:
+            return "page_row_limit";
+        case MeshPageFallback::BackingLimit:
+            return "committed_byte_limit";
+        case MeshPageFallback::Admission:
+            return "gpu_admission";
+    }
+    return "unknown";
+}
+
+struct MeshPageDraw {
+    std::shared_ptr<assets::MeshAsset const>     mesh;
+    std::shared_ptr<assets::ClusteredMesh const> clusters;
+    std::shared_ptr<std::vector<unsigned> const> source_triangles;
+    std::shared_ptr<RenderMesh>                  resource;
+    std::size_t                                  committed_bytes = 0;
+    std::uint8_t                                 level = 0;
+};
+using MeshPageSet = std::vector<std::shared_ptr<MeshPageDraw const>>;
+struct MeshPageUploadRange {
+    std::size_t source;
+    std::size_t group;
+    unsigned    level;
+    std::size_t staging_offset;
+    std::size_t bytes;
+};
 
 struct MeshPageStatus {
-    std::size_t pages = 0;
-    std::size_t requested = 0;
-    std::size_t resident = 0;
-    std::size_t over_budget = 0;
-    std::size_t resident_bytes = 0;
-    std::size_t fallback_bytes = 0;
-    std::size_t loads = 0;
+    std::size_t                pages = 0;
+    std::size_t                requested = 0;
+    std::size_t                resident = 0;
+    std::size_t                over_budget = 0;
+    std::size_t                resident_bytes = 0;
+    std::size_t                fallback_bytes = 0;
+    std::size_t                loads = 0;
+    std::size_t                degraded = 0; // Partially funded, still above requested detail level.
+    std::size_t                retained = 0; // Detail kept in the hysteresis band.
+    std::array<std::size_t, 3> level_counts{};
+    double                     target_error_pixels = 0;
+    MeshPageFallback           fallback = MeshPageFallback::None;
+    std::size_t                requested_bytes = 0;
+    std::size_t                committed_bytes = 0;
+    std::size_t                staging_bytes = 0;
+    std::size_t                peak_bytes = 0;
+    std::size_t                uploads = 0;
+    std::size_t                page_rows = 0;
+    std::size_t                device_denied = 0;
+    std::size_t                row_denied = 0;
+    std::size_t                backing_denied = 0;
 };
 
 class MeshPageCache {
 public:
     void select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
-                FrameOptions const& options, MeshLodSelection& result);
+                FrameOptions const& options, MeshLodSelection& result, RenderResources* resources);
 
 private:
     struct Entry {
         std::shared_ptr<assets::MeshAsset const>     original;
         assets::MeshPageHierarchy                    hierarchy;
-        std::vector<double>                          errors;
+        std::vector<double>                          projected_scale;
         std::vector<std::uint8_t>                    resident;
-        std::vector<std::uint8_t>                    requested;
+        std::vector<std::uint8_t>                    selected;
         std::shared_ptr<assets::MeshAsset const>     assembled;
         std::shared_ptr<assets::ClusteredMesh const> clustered;
         unsigned                                     level = 0;
         bool                                         seen = false;
+        std::size_t                                  source_order = 0;
+        std::size_t                                  instances = 0;
+        bool                                         clusters = false;
+        MeshPageSet                                  pinned;
+        std::shared_ptr<MeshPageSet const>           published;
     };
+    void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive,
+                 std::size_t& growth);
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
 };
 } // namespace tajs::renderer

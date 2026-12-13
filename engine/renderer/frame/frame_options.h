@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/scene/render_settings.h"
+#include "engine/renderer/transport/ray_atlas_update.h"
 
 #include <algorithm>
 #include <array>
@@ -94,6 +95,8 @@ inline constexpr std::array stages{
 };
 static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
+enum class IndirectDebug { None, DiffuseWeights, DiffuseRadiance, SpecularWeights, SpecularRadiance };
+
 struct FrameOptions {
     Technique                  technique = Technique::Hard;
     Output                     output = Output::Lighting;
@@ -123,6 +126,7 @@ struct FrameOptions {
     bool                       terrain_cell_proxies = false;
     bool                       mesh_cluster_culling = false;
     unsigned                   mesh_page_budget_kib = 0;
+    unsigned                   material_mip_upload_kib = 0;
     bool                       visibility_buffer = false;
     unsigned                   reference_samples = scene::RenderSettings::default_path_samples;
     bool                       continuous_reference = false;
@@ -156,6 +160,9 @@ struct FrameOptions {
     unsigned                   shadow_update_budget = 0;
     bool                       directional_shadow_pages = false;
     bool                       reproject_light_proposals = false;
+    bool                       coordinated_specular = false;
+    unsigned                   indirect_ray_budget = 0;
+    IndirectDebug              indirect_debug = IndirectDebug::None;
 };
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
@@ -211,14 +218,15 @@ struct SceneUploadStats {
     std::size_t ray_gpu_scratch_bytes = 0;
     std::size_t ray_node_upload_bytes = 0;
     // Bound atlases may also contain meshes shared with another view.
-    unsigned    ray_atlas_meshes = 0;
-    unsigned    ray_atlas_single_leaves = 0;
-    unsigned    ray_atlas_binary_fallbacks = 0;
-    std::size_t ray_atlas_node_bytes = 0;
-    std::size_t ray_atlas_triangle_bytes = 0;
-    bool        ray_static_atlas_uploaded = false;
-    bool        ray_deformed_atlas_uploaded = false;
-    std::size_t ray_deformed_triangles = 0;
+    unsigned            ray_atlas_meshes = 0;
+    unsigned            ray_atlas_single_leaves = 0;
+    unsigned            ray_atlas_binary_fallbacks = 0;
+    std::size_t         ray_atlas_node_bytes = 0;
+    std::size_t         ray_atlas_triangle_bytes = 0;
+    bool                ray_static_atlas_uploaded = false;
+    bool                ray_deformed_atlas_uploaded = false;
+    std::size_t         ray_deformed_triangles = 0;
+    RayAtlasUpdateStats ray_atlas_update{};
 };
 
 struct PassTimings {

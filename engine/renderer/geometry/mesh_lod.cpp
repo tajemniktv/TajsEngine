@@ -1,6 +1,7 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 
 #include "engine/renderer/geometry/terrain_lod.h"
+#include "engine/scene/document.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
     }
     auto& status = result.status;
     result.choices.resize(world.sections.size());
-    pages_.select(world, camera, width, height, options, result);
+    pages_.select(world, camera, width, height, options, result, resources_);
     for (std::size_t index = 0; index < world.sections.size(); ++index) {
         auto const& section = world.sections[index];
         if (result.choices[index].mesh || !mesh_lod_candidate(section)) {
@@ -75,7 +76,14 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             entry.clusters.resize(levels.size());
             auto& clustered = entry.clusters[choice.level];
             if (!clustered) {
-                clustered = std::make_shared<assets::ClusteredMesh const>(assets::build_mesh_clusters(choice.mesh));
+                auto order = choice.level == 0 ? std::make_shared<std::vector<unsigned>>() : nullptr;
+                clustered = std::make_shared<assets::ClusteredMesh const>(assets::build_mesh_clusters(choice.mesh, order.get()));
+                if (order) {
+                    entry.source_triangles = std::move(order);
+                }
+            }
+            if (choice.level == 0) {
+                choice.source_triangles = entry.source_triangles;
             }
             choice.clusters = clustered;
             choice.mesh = clustered->mesh;
@@ -91,6 +99,10 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         }
         if (!uses_mesh_clusters(options)) {
             entry.clusters.clear();
+            entry.source_triangles.reset();
+        }
+        if (entry.source_triangles) {
+            status.derived_bytes += entry.source_triangles->size() * sizeof(unsigned);
         }
         for (auto const& clustered : entry.clusters) {
             if (clustered) {
@@ -109,18 +121,49 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
     if (choices.size() != world.sections.size()) {
         throw std::invalid_argument("Mesh LOD selections must match their publication.");
     }
+    std::size_t rows = choices.size();
+    for (auto const& choice : choices) {
+        if (choice.pages) {
+            rows += choice.pages->size() - 1;
+        }
+    }
+    std::vector<scene::EvaluatedStaticMeshSection> expanded;
+    bool const paging = std::ranges::any_of(choices, [](auto const& choice) { return choice.pages != nullptr; });
+    if (paging) {
+        expanded.reserve(rows);
+    }
     for (std::size_t index = 0; index < choices.size(); ++index) {
         auto const& choice = choices[index];
+        auto&       section = world.sections[index];
         if (!choice.mesh) {
+            if (paging)
+                expanded.push_back(std::move(section));
             continue;
         }
-        auto& section = world.sections[index];
         if (choice.source != section.mesh.get() || choice.id != section.id || choice.primitive != section.primitive) {
             throw std::invalid_argument("Mesh LOD selection belongs to a different section.");
+        }
+        if (choice.pages) {
+            unsigned index_in_mesh = 0;
+            for (auto const& page : *choice.pages) {
+                auto& row = expanded.emplace_back(section);
+                row.mesh = page->mesh;
+                row.static_mesh_lod = page->level;
+                row.mesh_clusters = page->clusters;
+                row.mesh_page = ++index_in_mesh;
+                row.source_triangles = page->source_triangles;
+                row.bounds = scene::mesh_bounds(*row.mesh, DirectX::XMLoadFloat4x4(&row.transform));
+            }
+            continue;
         }
         section.mesh = choice.mesh;
         section.static_mesh_lod = choice.level;
         section.mesh_clusters = choice.clusters;
+        section.source_triangles = choice.source_triangles;
+        if (paging)
+            expanded.push_back(std::move(section));
     }
+    if (paging)
+        world.sections = std::move(expanded);
 }
 } // namespace tajs::renderer

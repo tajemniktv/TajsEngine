@@ -37,7 +37,10 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                            simulation_changed_ = true;
                        }
                    }}}),
-      world_(scene::extract_render_world(level(), database_, &animation_, &sky_bake_, nullptr, {.clipping = settings_.camera_clipping()})),
+      world_(scene::extract_render_world(
+          level(), database_, &animation_, &sky_bake_, nullptr, {.clipping = settings_.camera_clipping()}, {}, {},
+          settings_.gpu_particle_instances && !settings_.final_uses_rays() ? scene::ParticleExtraction::Compact
+                                                                           : scene::ParticleExtraction::Sections)),
       requested_clock_(scene::scene_environment(level()).sky_clock) {
     if (settings_.terrain_cell_proxies && settings_.lighting_transport == scene::LightingTransport::Composable) {
         world_.terrain_cell_proxies = true;
@@ -126,8 +129,10 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
                 }
             }
         }
-        auto next = scene::extract_render_world(level(), database_, &animation_, &sky_bake_, nullptr,
-                                                {.clipping = settings_.camera_clipping()}, particle_time_, cloth);
+        auto next = scene::extract_render_world(
+            level(), database_, &animation_, &sky_bake_, nullptr, {.clipping = settings_.camera_clipping()}, particle_time_, cloth,
+            settings_.gpu_particle_instances && !settings_.final_uses_rays() ? scene::ParticleExtraction::Compact
+                                                                             : scene::ParticleExtraction::Sections);
         requested_clock_ = clock;
         if (simulation_changed_ || next.environment != world_.environment) {
             next.camera = world_.camera;

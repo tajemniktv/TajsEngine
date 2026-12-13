@@ -2,6 +2,7 @@
 
 #include "engine/renderer/transport/ray_acceleration.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
@@ -15,21 +16,64 @@ void RayAtlasInput::include(std::shared_ptr<RayBlas const> const& blas) {
     }
 }
 
+namespace {
+RayAtlasReason replace_rigid_mesh(RayAtlasInput const& input, PreparedRayAtlas& result) {
+    if (input.repack != RayAtlasReason::None)
+        return input.repack;
+    if (!input.previous || !input.partitioned)
+        return RayAtlasReason::Builder;
+    auto const& previous = *input.previous;
+    if (previous.meshes().size() != input.meshes.size())
+        return RayAtlasReason::Membership;
+    std::optional<unsigned> slot;
+    for (unsigned index = 0; index < previous.meshes().size(); ++index) {
+        if (input.included.contains(previous.meshes()[index].get()))
+            continue;
+        if (slot)
+            return RayAtlasReason::Membership;
+        slot = index;
+    }
+    if (!slot)
+        return RayAtlasReason::Membership;
+    auto const incoming = std::ranges::find_if(input.meshes, [&](auto const& mesh) { return !previous.contains(*mesh); });
+    if (incoming == input.meshes.end())
+        return RayAtlasReason::Membership;
+    auto const& old_mesh = *previous.meshes()[*slot];
+    auto const& replacement = **incoming;
+    if (old_mesh.refit_count() || replacement.refit_count())
+        return RayAtlasReason::Animated;
+    if (old_mesh.nodes().size() != replacement.nodes().size() || old_mesh.triangles().size() != replacement.triangles().size())
+        return RayAtlasReason::Capacity;
+    // At most one mesh and at most half of the source payload. A full upload
+    // is simpler when fewer bytes would be reused than replaced.
+    if (old_mesh.triangles().size() > previous.triangles().size() / 2U)
+        return RayAtlasReason::Payload;
+    if (input.traversal == scene::RayTraversalMethod::Compressed8 &&
+        (!input.previous_compressed || !input.previous_compressed->accepts_replacement(*slot, old_mesh, replacement)))
+        return RayAtlasReason::Topology;
+    result.atlas = std::make_shared<PackedRayGeometry const>(previous, *slot, *incoming);
+    result.changed = slot;
+    return RayAtlasReason::None;
+}
+} // namespace
+
 PreparedRayAtlas RayAtlasInput::pack() const {
     PreparedRayAtlas result;
     auto&            atlas = result.atlas;
-    atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    result.reason = replace_rigid_mesh(*this, result);
+    if (!atlas)
+        atlas = std::make_shared<PackedRayGeometry const>(meshes);
     auto& alternate = result.alternate;
     auto  nodes = atlas->nodes();
     if (partitioned && traversal == scene::RayTraversalMethod::Compressed8 && gpu_bvh_supported(*atlas)) {
         bool const refit =
             previous_compressed && previous && gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
-        result.compressed = refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas);
+        result.compressed = result.changed || refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas);
     } else if (traversal != scene::RayTraversalMethod::Binary) {
         alternate = gpu_ray_nodes(*atlas, traversal);
         nodes = alternate.nodes;
     } else if (partitioned && gpu_bvh_supported(*atlas)) {
-        result.partitions = ray_partitions(*atlas);
+        result.partitions = ray_partitions(*atlas, result.changed);
     }
     // Determine actual layouts once per uploaded generation. Single-leaf
     // meshes need no traversal, even when a wide layout was requested.
@@ -46,13 +90,14 @@ PreparedRayAtlas RayAtlasInput::pack() const {
         }
     }
 
-    auto const triangles = std::as_bytes(atlas->triangles());
+    auto const upload = result.upload_triangles();
+    auto const triangles = std::as_bytes(upload);
     auto&      positions = result.positions;
     auto&      attributes = result.attributes;
     if (separate) {
-        positions.resize(atlas->triangles().size() * ray_vertex_stride);
-        attributes.resize(atlas->triangles().size() * ray_attribute_stride);
-        for (std::size_t index = 0; index < atlas->triangles().size(); ++index) {
+        positions.resize(upload.size() * ray_vertex_stride);
+        attributes.resize(upload.size() * ray_attribute_stride);
+        for (std::size_t index = 0; index < upload.size(); ++index) {
             auto const* record = triangles.data() + index * sizeof(RayGeometryTriangle);
             std::memcpy(positions.data() + index * ray_vertex_stride, record, ray_vertex_stride);
             std::memcpy(attributes.data() + index * ray_attribute_stride, record + ray_vertex_stride, ray_attribute_stride);

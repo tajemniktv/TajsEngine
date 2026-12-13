@@ -69,7 +69,9 @@ add_library(tajs_native_tests OBJECT
     native/renderer/frame_plan.cpp
     native/renderer/fsr_upscaling.cpp
     native/renderer/geometry_comparison.cpp
+    native/renderer/particle_instances.cpp
     native/renderer/gpu_bvh.cpp
+    native/renderer/hybrid_route.cpp
     native/renderer/hdr_assets.cpp
     native/renderer/image_based_environment.cpp
     native/renderer/light_tree.cpp

@@ -1,0 +1,18 @@
+#pragma once
+
+#include <cstdint>
+
+namespace tajs::renderer {
+// Bytes are tight payloads, excluding D3D12 alignment. Source and product
+// account for whole encoded inputs and prepared chains, even on a DDC hit.
+// Transfer counters and stale completions accumulate for this view's lifetime.
+// Other fields describe its latest prepare. Shared payloads can appear in
+// several views and must not be summed to estimate device allocation.
+struct MaterialMipStats {
+    unsigned      streamed = 0, pinned = 0, requests = 0, shared = 0, pending = 0, deferred = 0;
+    unsigned      stale = 0;
+    unsigned      requested_mip = 0, merged_mip = 0, resident_mip = 0;
+    std::uint64_t source_bytes = 0, product_bytes = 0, uploaded_bytes = 0, copied_bytes = 0;
+    std::uint64_t resident_bytes = 0, pending_bytes = 0;
+};
+} // namespace tajs::renderer

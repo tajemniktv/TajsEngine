@@ -276,7 +276,7 @@ Options parse_options(int argc, wchar_t** argv) {
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
         } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
-                   flag == L"--technique") {
+                   flag == L"--technique" || flag == L"--indirect-view") {
             if (++index == argc) {
                 throw std::runtime_error("Expected a value after a capture option.");
             }
@@ -293,6 +293,14 @@ Options parse_options(int argc, wchar_t** argv) {
                 constexpr unsigned limit{D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION};
                 capture.width = positive_number(value.substr(0, separator), limit, "Width");
                 capture.height = positive_number(value.substr(separator + 1), limit, "Height");
+            } else if (flag == L"--indirect-view") {
+                auto const& names = tajs::capture::indirect_view_names;
+                auto const  it = std::ranges::find(names, editor::utf8(value));
+                if (it == names.end() || it == names.begin() || capture.indirect_debug != IndirectDebug::None) {
+                    throw std::invalid_argument(
+                        "Expected one diffuse-weights, diffuse-radiance, specular-weights or specular-radiance after --indirect-view.");
+                }
+                capture.indirect_debug = static_cast<IndirectDebug>(it - names.begin());
             } else if (flag == L"--output") {
                 auto const output = std::ranges::find_if(outputs, [&](auto const& item) { return value == item.file_stem; });
                 if (output == outputs.end() || output->stage == Stage::Reference) {
@@ -331,7 +339,7 @@ Options parse_options(int argc, wchar_t** argv) {
 bool has_capture_options(capture::CaptureOptions const& capture) {
     return capture.all_scenes || !capture.report_path.empty() || !capture.camera_route.empty() || capture.linear_capture ||
            capture.path_samples != 0 || capture.path_bounces || capture.technique || capture.output || capture.camera_entity ||
-           capture.width != 1280 || capture.height != 720;
+           capture.indirect_debug != IndirectDebug::None || capture.width != 1280 || capture.height != 720;
 }
 
 void write_usage() {
@@ -351,6 +359,8 @@ void write_usage() {
     std::cout
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
     std::cout << "Capture camera: --capture-camera ENTITY (default: Scene runtime camera, then lowest camera entity ID)\n";
+    std::cout
+        << "Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
     std::cout << "Camera motion: --camera-route FILE.json --capture-report FILE --output lighting --technique NAME "
                  "(one draw per [x_m,y_m,z_m,yaw_rad,pitch_rad] pose, final image only)\n";
     std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";

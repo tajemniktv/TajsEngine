@@ -554,6 +554,14 @@ surfaces. They use a shared opaque octahedron in raster and ray views and
 do not cast shadow-map or direct shadow-ray occlusion. An emitter keeps its
 newest 256 particles. Visible emitters share 2,048 slots in document order.
 
+With **GPU particles in Play**, raster Play can publish one isolated
+opaque emitter as a compact immutable batch. A compute pass generates
+transforms and bounds once for compatible views. Each camera matches its
+own previous spawn ordinals. Light culling reads the same bounds when the
+prototype casts shadows. No placement readback is needed. Mixed content,
+ordered transparency, insufficient memory and exact ray consumers use
+CPU placements. Scene authoring keeps CPU geometry for picking.
+
 A **Cloth Panel** hangs from a pinned top seam. The editor shows its rest
 pose. Play simulates the first eight eligible panels in document order as
 9 × 9 Jolt soft bodies with gravity, signed wind acceleration normal to
@@ -638,9 +646,9 @@ tracks the work needed to meet these contracts.
 
 | Owner | Responsibility | Current limit |
 | --- | --- | --- |
-| **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | The two-level page prototype rebuilds indexed meshes when residency changes. |
+| **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | Indexed mesh pages can change independently. Visibility and ray atlases still publish aggregate generations. |
 | **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | The update limit covers assigned map projections. Critical sun coverage can exceed it. |
-| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probes and screen diffuse are alternatives. Reflections have their own fallback path. |
+| **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Coordinated diffuse and substrate specular share a query limit. Secondary visibility remains separate. |
 | **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | Binary and Compressed8 can build nodes on the GPU. The CPU supplies spatial partitions for Compressed8. |
 | **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
 | **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
@@ -758,18 +766,32 @@ metric, not a guaranteed distance bound. Coarsening uses hysteresis.
 Whole-mesh selection retains full detail at near-plane crossings.
 Rasterization, shadows and software rays share the selected mesh.
 
-An optional **Detail page budget** replaces whole-mesh selection for
-eligible sections of at least 1,024 triangles. Each page has a simplified
-fallback with locked shared edges. Instances share fine pages, prioritized
-by their largest visible projected error. The threshold is the configured
-LOD error or one pixel. A budget miss can exceed that target. Independent
-reference views bypass both forms of detail selection.
+An optional **Detail page budget** selects [indexed pages](../engine/renderer/geometry/mesh_pages.cpp)
+for eligible sections of at least 1,024 triangles. Each group has a pinned
+coarse level and can refine through intermediate levels with locked seams.
+Instances share the most demanding visible request. Refinement is immediate.
+Coarsening requires 15% headroom. The threshold is the configured LOD error
+or one pixel. A budget miss can exceed that target. If a full set of coarse
+pages cannot be admitted, draw the original mesh.
 
-This two-level prototype keeps the CPU source and fallback indices in
-memory. The budget counts fine-page vertices and indices, including shared
-vertices once per page. It excludes CPU source data, the fallback and GPU
-upload buffers. A residency change rebuilds the affected indexed mesh.
-Camera route reports expose requests, resident bytes and budget misses.
+The budget counts refined vertex and index payloads once per page.
+Report CPU storage, staging ranges and committed GPU bytes separately.
+An indexed page replacement leaves unchanged buffers intact and keeps
+earlier draws alive through their fences. Entity, primitive and page
+identify each placement. Changed geometry rejects previous motion.
+Exact page and cluster permutations map hits back to source faces.
+Simplified pages can leave exact queries incomplete. Path Reference uses
+the original geometry.
+
+Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
+Views merge projected footprint requests for opaque, uncompressed sRGB
+base color. The pinned chain keeps the levels with a longest edge of 64
+texels or less available under pressure. A promotion uploads complete
+missing levels within the KiB limit, copies the previous suffix and
+publishes the new backing after completion. The full encoded image and
+CPU mip chain still enter preparation. Coverage maps, normals, mixed
+interpretations, ray views, independent captures and a zero limit use
+full textures.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. Visibility-buffer draws prepend
@@ -833,6 +855,13 @@ Compatible pose refits can retain the uploaded topology. A topology, eligibility
 or root mapping change requires a fresh layout. The capture report identifies
 the actual layout and build path of each bound mesh, including binary fallbacks.
 
+For one compatible, same-capacity rigid mesh replacement, the GPU can
+copy unchanged ranges from an immutable predecessor. The new triangle
+payload must occupy at most half the atlas. CPU query arrays still need
+a new generation. Growth, changed membership or incompatible topology
+can require a full pack. A retained subset reports its unused bytes.
+Page-backed ray publications require exactly the selected mesh set.
+
 Background builds are opt-in. Two workers per render resource pool build
 immutable rigid meshes and pack static atlases. Their shared queue admits
 up to 256 outstanding jobs and 16 MiB of input data. One oversize job can
@@ -868,6 +897,23 @@ specular remain active in all three modes. A miss leaves the base estimate in
 place. If pure software reflection rays are unavailable, the lighting view
 keeps its base estimate and the standalone reflection view reports the missing
 provider.
+
+**Coordinated diffuse** starts with probe lobes and fills missing coverage
+from the environment. Screen-space hits replace the covered directional
+share. A dark probe with valid coverage stays dark. **Replace environment specular**
+replaces the eligible substrate environment response according to screen
+and ray confidence. Roughness, distance and edge confidence limit replacement.
+Direct lighting, emission, other lobes and the unresolved environment remain
+in the base estimate. Independent providers remain available as controls.
+
+The indirect limit counts closest-hit queries. One probe cell needs 48.
+While both sources compete, probes get half the whole cells, with a minimum
+of one if it fits. Reflection candidates share all remaining slots using a
+rotating pixel order. The limit excludes secondary shadow queries. Zero
+removes this shared limit. Unchanged unjittered views retain reflection
+pixels as the rotation advances. A changed camera, Scene, settings, shadow
+coverage or probe refresh invalidates that reuse. Temporal reconstruction
+never supplies lighting samples.
 
 Screen and ray ambient occlusion estimate visibility for reflected environment
 diffuse only. The frame plan chooses the diffuse provider first. Probe or

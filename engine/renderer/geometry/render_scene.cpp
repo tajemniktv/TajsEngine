@@ -4,6 +4,7 @@
 #include "engine/core/log.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -143,7 +144,8 @@ bool same_instance_data(InstanceData const& left, InstanceData const& right) {
 }
 
 bool same_surface(SceneInstance const& left, SceneInstance const& right) {
-    return left.id == right.id && left.primitive == right.primitive && continuous_pose(left.mesh, right.mesh);
+    return left.id == right.id && left.primitive == right.primitive && left.mesh_page == right.mesh_page &&
+           continuous_pose(left.mesh, right.mesh);
 }
 
 bool same_gpu_material(InstanceData const& left, InstanceData const& right) {
@@ -151,16 +153,51 @@ bool same_gpu_material(InstanceData const& left, InstanceData const& right) {
     return std::ranges::equal(std::as_bytes(std::span(&left, 1U)).subspan(start), std::as_bytes(std::span(&right, 1U)).subspan(start));
 }
 
-struct GpuSurfaceInstance {
-    XMFLOAT4X4                    previous_transform;
-    std::array<std::uint32_t, 2U> entity_id;
-    std::uint32_t                 has_previous;
-    std::uint32_t                 geometry_offset = 0U;
-};
+ParticleInstanceStatus stage_particles(Device& device, scene::RenderWorldSnapshot& world, bool exact) {
+    if (!world.particle_batch || !world.particle_batch->count) {
+        world.particle_batch.reset();
+        return {};
+    }
+    auto const& batch = *world.particle_batch;
+    auto const& source = batch.prototype;
+    scene::validate_particle_emitter(batch.emitter);
+    if (!source.mesh || !batch.emitter.rate || batch.count > scene::particle_emitter_limit || batch.newest < batch.count ||
+        !(batch.fraction >= 0.0 && batch.fraction < 1.0))
+        throw std::invalid_argument("Invalid immutable particle publication.");
+    auto const cpu = [&](ParticleRoute reason) {
+        auto const count = batch.count;
+        scene::materialize_particles(world);
+        return ParticleInstanceStatus{.route = reason, .count = count};
+    };
+    if (exact)
+        return cpu(ParticleRoute::CpuExact);
+    if (!world.sections.empty() || world.cell_source)
+        return cpu(ParticleRoute::CpuMixed);
+    if (view_layer(source))
+        return cpu(ParticleRoute::CpuLayer);
+    if (source.mesh->deformation_active || source.mesh->topology != assets::MeshTopology::Triangles || source.mesh_clusters ||
+        source.terrain_lods)
+        return cpu(ParticleRoute::CpuMesh);
 
-static_assert(sizeof(GpuSurfaceInstance) == 80U);
-static_assert(offsetof(GpuSurfaceInstance, geometry_offset) == 76U);
-static_assert(offsetof(InstanceData, color_opacity) == 88U);
+    // Account for committed buffer alignment, all in-flight surface slots and
+    // both immutable streams before selecting the optional placement route.
+    constexpr auto align = std::uint64_t{D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
+    auto           allocation = [&](std::size_t stride) { return ((batch.count * stride + align - 1U) / align) * align; };
+    auto const     bytes = allocation(sizeof(InstanceData)) + allocation(sizeof(CullingBounds)) +
+                           graphics::CommandQueue::slot_count * allocation(sizeof(GpuSurfaceInstance));
+    if (!graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {bytes}).growth)
+        return cpu(ParticleRoute::CpuBudget);
+
+    // CPU consumers see conservative metadata only. Real transforms, normals
+    // and tight per-particle bounds are generated together in one dispatch.
+    world.bounds = scene::particle_bounds(batch);
+    world.sections.assign(batch.count, source);
+    for (unsigned index = 0; index < batch.count; ++index) {
+        world.sections[index].primitive = batch.primitive(index);
+        world.sections[index].bounds = world.bounds;
+    }
+    return {.route = ParticleRoute::Gpu, .count = batch.count};
+}
 
 InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publication const& textures, unsigned row) {
     using assets::TextureColorSpace;
@@ -290,7 +327,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
       material_textures_(resources, srvs, material_texture_srv, material_capacity), culling_(graphics_, assets),
       rays_(resources_, srvs, assets), ray_geometry_mode_(ray_geometry_mode), ray_build_(ray_build),
       extended_bindings_(material_capacity > MaterialTextures::tier1_capacity),
-      split_ray_geometry_(extended_bindings_ && ray_geometry_mode == scene::RayGeometryMode::SplitDeformations) {
+      split_ray_geometry_(extended_bindings_ && ray_geometry_mode == scene::RayGeometryMode::SplitDeformations), particle_shaders_(assets) {
     auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,
@@ -416,6 +453,8 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
             return false;
         }
         auto const& triangle = acceleration->triangle(hit);
+        auto const  source_triangle =
+            section.source_triangles ? section.source_triangles->at(triangle.source_triangle) : triangle.source_triangle;
         auto const& m = section.material;
         if (m.alpha_blend || m.alpha_cutoff > 0) {
             // GPU texture sampling and stochastic coverage have no exact CPU
@@ -433,7 +472,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
                           .omission = ShadowOmission::AlphaCoverage,
                           .entity = section.id,
                           .primitive = section.primitive,
-                          .source_triangle = triangle.source_triangle};
+                          .source_triangle = source_triangle};
                 return false;
             }
         }
@@ -441,7 +480,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
                   .publication = publication,
                   .entity = section.id,
                   .primitive = section.primitive,
-                  .source_triangle = triangle.source_triangle};
+                  .source_triangle = source_triangle};
         return true;
     });
     if (blocked || result.status == Status::Incomplete) {
@@ -483,13 +522,14 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
 }
 
 scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& camera) const {
-    return {.sections = instances_,
+    return {.sections = particles_ ? std::vector<SceneInstance>{} : instances_,
             .lights = source_lights_,
             .camera = camera,
             .environment = environment_,
             .bounds = world_bounds_,
             .cell_source = cell_source_,
-            .excluded_cells = excluded_cells_};
+            .excluded_cells = excluded_cells_,
+            .particle_batch = particles_ ? particles_->source : nullptr};
 }
 
 bool RenderScene::prepare_ray_meshes(MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
@@ -525,7 +565,9 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
     std::vector<RayInstanceInput> placements;
     placements.reserve(sections.size());
     for (auto const& instance : sections) {
-        auto&       build = meshes.at(instance.mesh.get())->ray_build(ray_build_.build);
+        auto& mesh = *meshes.at(instance.mesh.get());
+        mesh.detail_page |= instance.mesh_page != 0;
+        auto&       build = mesh.ray_build(ray_build_.build);
         auto const& source = *instance.mesh;
         bool const  refit = ray_geometry_mode_ != scene::RayGeometryMode::Rebuild && source.deformation_active;
         auto&       blas = refit ? build.refitted : build.blas;
@@ -555,7 +597,9 @@ std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstanc
                               .local_to_world = instance.transform,
                               .key = instance.id,
                               .casts_shadows = instance.casts_shadows,
-                              .deformed = split_ray_geometry_ && source.deformation_active});
+                              .deformed = split_ray_geometry_ && source.deformation_active,
+                              .animated = source.deformation_active,
+                              .detail_page = instance.mesh_page != 0});
     }
     return placements;
 }
@@ -588,9 +632,12 @@ bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
     return true;
 }
 
-ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays) {
+ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
+                                      bool stream_materials) {
     resources_.prune();
-    auto& sections = world.sections;
+    auto       particle_status = stage_particles(graphics_, world, ray_queries);
+    bool const particle_change = world.particle_batch != (particles_ ? particles_->source : nullptr);
+    auto&      sections = world.sections;
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
     }
@@ -681,7 +728,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                                  std::ranges::any_of(meshes_, [&](auto const& item) { return !new_meshes.contains(item.first); }));
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
-    auto       changes = scene::compare_world_sections(instances_, sections);
+    auto changes = scene::compare_world_sections(instances_, sections);
+    if (particle_change) {
+        changes.geometry = changes.mesh_or_pose = changes.unknown_bounds = true;
+        changes.casters |= (particles_ && particles_->source->prototype.casts_shadows) ||
+                           (world.particle_batch && world.particle_batch->prototype.casts_shadows);
+    }
     bool const geometry_changed = changes.geometry;
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
     bool const caster_flags_changed =
@@ -725,15 +777,23 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             blended_refractive_layers |= sections[row].material.alpha_blend && refractive(sections[row]);
         }
     }
-    auto textures = material_textures_.prepare(sections);
+    auto textures = material_textures_.prepare(sections, stream_materials && !ray_queries);
     stats.texture_uploads = textures.uploads;
     std::vector<InstanceData>        new_data;
     std::vector<GpuAdvancedMaterial> new_advanced;
     new_data.reserve(sections.size());
     new_advanced.reserve(sections.size());
-    for (unsigned i = 0U; i < sections.size(); ++i) {
-        new_data.push_back(gpu_instance(sections[i], textures, i));
-        new_advanced.push_back(gpu_advanced_material(sections[i], textures));
+    std::shared_ptr<ParticleInstances const> generated;
+    if (world.particle_batch) {
+        auto const prototype = gpu_instance(sections.front(), textures, 0U);
+        generated = resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status);
+        new_data.assign(sections.size(), prototype);
+        new_advanced.assign(sections.size(), gpu_advanced_material(sections.front(), textures));
+    } else {
+        for (unsigned i = 0U; i < sections.size(); ++i) {
+            new_data.push_back(gpu_instance(sections[i], textures, i));
+            new_advanced.push_back(gpu_advanced_material(sections[i], textures));
+        }
     }
     auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
     bool const advanced_changed = !std::ranges::equal(advanced_bytes, std::as_bytes(std::span(advanced_materials_)));
@@ -758,7 +818,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
 
-    bool const                    instance_count_changed = instances_.size() != sections.size();
+    bool const                    replace_instances = instances_.size() != sections.size() || generated != particles_;
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
     bool                          pending = ray_queries && !prepare_ray_meshes(new_meshes, background, stats);
@@ -772,7 +832,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     };
     std::vector<InstanceUpdate> updates;
     std::vector<InstanceData>   dirty_data;
-    if (!instance_count_changed) {
+    if (!replace_instances && !generated) {
         std::size_t first = 0U;
         while (first < instance_data_.size()) {
             if (same_instance_data(instance_data_[first], new_data[first])) {
@@ -787,9 +847,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             first = end;
         }
     }
-    auto const instance_bytes = instance_count_changed ? std::as_bytes(std::span(new_data)) : std::as_bytes(std::span(dirty_data));
+    auto const instance_bytes = replace_instances && !generated ? std::as_bytes(std::span(new_data)) : std::as_bytes(std::span(dirty_data));
     std::vector<graphics::StaticBufferUpload> uploads;
-    if (instance_count_changed && !instance_bytes.empty()) {
+    if (replace_instances && !instance_bytes.empty()) {
         uploads.push_back({.bytes = instance_bytes,
                            .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            .name = L"Scene instances",
@@ -838,7 +898,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     std::optional<FrustumCulling::Publication> culling_publication;
     if (batches_changed) {
-        culling_publication = culling_.prepare(culling_bounds, batches, std::move(commands), sections.size());
+        culling_publication =
+            culling_.prepare(culling_bounds, batches, std::move(commands), sections.size(), generated ? generated->bounds.Get() : nullptr);
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
@@ -846,7 +907,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         // or a skipped pose breaks correspondence even if the durable ID stays.
         static_cast<void>(still_present.emplace());
         for (auto const& instance : sections) {
-            SurfaceKey const key{.entity = instance.id, .primitive = instance.primitive};
+            SurfaceKey const key{.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page};
             if (auto const found = previous_surfaces_.find(key);
                 found != previous_surfaces_.end() && continuous_pose(found->second.mesh, instance.mesh)) {
                 static_cast<void>(still_present->emplace(key, found->second));
@@ -861,7 +922,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (visibility_sources_changed) {
         retiring.push_back(visibility_geometry_->buffer.Get());
     }
-    if (instance_count_changed && instance_buffer_ != nullptr) {
+    if (replace_instances && instance_buffer_ != nullptr) {
         retiring.push_back(instance_buffer_.Get());
     }
     if (advanced_changed && advanced_material_buffer_ != nullptr) {
@@ -873,7 +934,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     for (auto const& [source, mesh] : meshes_) {
         if (!new_meshes.contains(source)) {
             retiring.push_back(mesh->vertices.Get());
-            retiring.push_back(mesh->indices.Get());
+            if (mesh->indices.Get() != mesh->vertices.Get()) {
+                retiring.push_back(mesh->indices.Get());
+            }
             if (mesh->previous_vertices) {
                 retiring.push_back(mesh->previous_vertices.Get());
             }
@@ -934,10 +997,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         Device::transition(list, *instance_buffer_.Get(), copy_state, vertex_state);
         graphics_.submit(false);
     }
-    if (instance_count_changed) {
-        instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
-    }
-    if (instance_count_changed) {
+    if (replace_instances) {
+        instance_buffer_ = generated                ? generated->instances
+                           : instance_bytes.empty() ? ComPtr<ID3D12Resource>{}
+                                                    : std::move(buffers.front());
         structured_view(graphics_.native(), instance_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
                         graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
     }
@@ -949,7 +1012,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (culling_publication) {
         culling_.publish(std::move(*culling_publication));
     }
-    stats.instance_bytes = instance_bytes.size();
+    stats.instance_bytes = instance_bytes.size() + particle_status.uploaded_bytes;
     if (environment_source_changed) {
         environment_texture_ = std::move(next_environment);
         if (environment_texture_ != nullptr) {
@@ -1036,6 +1099,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     has_absorption_spectra_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_spectrum || row.material.medium_outside_spectrum; });
     instances_ = std::move(sections);
+    if (bool(particles_) != bool(generated))
+        reset_surface_history();
+    particles_ = std::move(generated);
+    particle_status_ = particle_status;
     instance_data_ = std::move(new_data);
     advanced_materials_ = std::move(new_advanced);
     if (ray_publication) {
@@ -1056,7 +1123,34 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }
 
+ParticleInstanceStatus RenderScene::particle_instances() const {
+    auto status = particle_status_;
+    if (particles_)
+        status.generation_ms = particles_->elapsed(graphics_);
+    return status;
+}
+
 D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot) {
+    if (particles_) {
+        auto&      surface = particle_surfaces_.at(frame_slot);
+        auto const count = particles_->source->count;
+        auto const bytes = count * sizeof(GpuSurfaceInstance);
+        if (!surface || surface->GetDesc().Width < bytes) {
+            surface = graphics::create_buffer(graphics_.native(), std::bit_ceil(count) * sizeof(GpuSurfaceInstance),
+                                              D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Particle surface history",
+                                              graphics::MemorySubsystem::Scene, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        }
+        auto&          list = graphics_.recording_list();
+        auto const     offset = visibility_geometry_ ? visibility_geometry_->atlas->offset(*particles_->source->prototype.mesh) : 0U;
+        constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        Device::transition(list, *surface.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+        resources_.particle_builder(particle_shaders_).history(particles_, previous_particles_, *surface.Get(), offset);
+        Device::transition(list, *surface.Get(), write,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        structured_view(graphics_.native(), surface.Get(), count, graphics::d3d_uint<sizeof(GpuSurfaceInstance)>(),
+                        srvs_.cpu(primary_instances_srv));
+        return surface->GetGPUVirtualAddress();
+    }
     auto&      slot = surface_slots_.at(frame_slot);
     auto const record_count = std::max<std::uint64_t>(1U, instances_.size());
     auto const publish = [&] {
@@ -1086,9 +1180,9 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     }
     for (std::size_t i = 0U; i < instances_.size(); ++i) {
         auto const& instance = instances_[i];
-        auto const  previous = previous_surfaces_.find({.entity = instance.id, .primitive = instance.primitive});
-        bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
-        bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
+        auto const previous = previous_surfaces_.find({.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page});
+        bool const has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
+        bool const previous_pose = has_previous && previous->second.mesh != instance.mesh;
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
                       .has_previous = has_previous ? (previous_pose ? 3U : 1U) : 0U,
@@ -1104,6 +1198,10 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
 }
 
 void RenderScene::finish_surface_frame() {
+    if (particles_) {
+        previous_particles_ = particles_;
+        return;
+    }
     if (previous_surface_revision_ == surface_revision_) {
         return;
     }
@@ -1111,7 +1209,7 @@ void RenderScene::finish_surface_frame() {
     next.reserve(instances_.size());
     for (auto const& instance : instances_) {
         if (instance.id != 0U) {
-            static_cast<void>(next.emplace(SurfaceKey{.entity = instance.id, .primitive = instance.primitive},
+            static_cast<void>(next.emplace(SurfaceKey{.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page},
                                            PreviousSurface{.mesh = instance.mesh, .transform = instance.transform}));
         }
     }
@@ -1120,6 +1218,7 @@ void RenderScene::finish_surface_frame() {
 }
 
 void RenderScene::reset_surface_history() {
+    previous_particles_.reset();
     previous_surfaces_.clear();
     previous_surface_revision_ = 0U;
 }

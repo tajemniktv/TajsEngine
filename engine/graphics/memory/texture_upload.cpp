@@ -1,6 +1,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
@@ -65,7 +66,9 @@ void SampledTexture::write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE
     device.CreateShaderResourceView(resource.Get(), &view, destination);
 }
 
-std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> const requests) {
+namespace {
+std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTextureUpload const> const requests,
+                                            SampledTexture const* tail) {
     if (requests.empty()) {
         return {};
     }
@@ -81,13 +84,34 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
     static_assert(std::has_single_bit(placement_alignment));
     for (auto const& request : requests) {
         validate_upload(request);
-        auto const  format = request.format;
-        auto const& base = request.mips.front();
-        auto const  levels = static_cast<unsigned>(request.mips.size());
-        auto        resource = create_texture_2d(device.native(), base.width, base.height, format, D3D12_RESOURCE_FLAG_NONE,
-                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, request.subsystem, levels);
-        auto&       layout = staged.emplace_back();
-        auto const  desc = resource->GetDesc();
+        auto const                             format = request.format;
+        auto const&                            base = request.mips.front();
+        auto const                             levels = static_cast<unsigned>(request.mips.size());
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        if (tail) {
+            if (!tail->resource || !tail->mip_levels || tail->srv_format != format ||
+                tail->mip_levels > static_cast<unsigned>(std::bit_width(std::max(base.width, base.height))) - levels) {
+                throw std::invalid_argument("Invalid resident mip suffix.");
+            }
+            auto next = tail->resource->GetDesc();
+            if (next.Format != format || next.MipLevels != tail->mip_levels || next.Width != std::max(1U, base.width >> levels) ||
+                next.Height != std::max(1U, base.height >> levels)) {
+                throw std::invalid_argument("Resident mip suffix does not follow the supplied prefix.");
+            }
+            next.Width = base.width;
+            next.Height = base.height;
+            next.MipLevels = static_cast<UINT16>(levels + tail->mip_levels);
+            resource = create_optional_resource(device, next, D3D12_RESOURCE_STATE_COPY_DEST, request.name, request.subsystem);
+            if (!resource) {
+                return {};
+            }
+            keep_alive.push_back(tail->resource.Get());
+        } else {
+            resource = create_texture_2d(device.native(), base.width, base.height, format, D3D12_RESOURCE_FLAG_NONE,
+                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, request.subsystem, levels);
+        }
+        auto&                                      layout = staged.emplace_back();
+        auto const                                 desc = resource->GetDesc();
         std::array<UINT, max_texture_mip_levels>   rows{};
         std::array<UINT64, max_texture_mip_levels> row_bytes{};
         UINT64                                     bytes = 0U;
@@ -107,7 +131,7 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
         }
         total_bytes = offset + bytes;
         keep_alive.push_back(resource.Get());
-        textures.push_back({.resource = std::move(resource), .srv_format = format, .mip_levels = levels});
+        textures.push_back({.resource = std::move(resource), .srv_format = format, .mip_levels = desc.MipLevels});
     }
 
     auto const            upload = device.stage_upload(total_bytes);
@@ -125,17 +149,43 @@ std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<Sa
     auto& list = device.begin();
     for (std::size_t i = 0U; i < textures.size(); ++i) {
         auto const& texture = textures[i];
-        for (unsigned mip = 0U; mip < texture.mip_levels; ++mip) {
+        auto const  prefix = static_cast<unsigned>(requests[i].mips.size());
+        for (unsigned mip = 0U; mip < prefix; ++mip) {
             D3D12_TEXTURE_COPY_LOCATION const source{
                 .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = staged[i].layouts[mip]};
             D3D12_TEXTURE_COPY_LOCATION const destination{
                 .pResource = texture.resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
             list.CopyTextureRegion(&destination, 0U, 0U, 0U, &source, nullptr);
         }
+        if (tail) {
+            Device::transition(list, *tail->resource.Get(), SampledTexture::read_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            for (unsigned mip = 0; mip < tail->mip_levels; ++mip) {
+                D3D12_TEXTURE_COPY_LOCATION const source{
+                    .pResource = tail->resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
+                D3D12_TEXTURE_COPY_LOCATION const destination{.pResource = texture.resource.Get(),
+                                                              .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                                              .SubresourceIndex = prefix + mip};
+                list.CopyTextureRegion(&destination, 0U, 0U, 0U, &source, nullptr);
+            }
+            Device::transition(list, *tail->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, SampledTexture::read_state);
+        }
         Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
     }
     device.submit(false);
     return textures;
+}
+} // namespace
+
+std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> requests) {
+    return upload_textures(device, requests, nullptr);
+}
+
+SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident) {
+    auto result = upload_textures(device, std::span(&prefix, 1U), &resident);
+    if (result.empty()) {
+        return {};
+    }
+    return std::move(result.front());
 }
 
 } // namespace tajs::graphics

@@ -26,13 +26,16 @@ struct MeshChoice {
     unsigned                                     level = 0;
     std::shared_ptr<assets::MeshAsset const>     mesh;
     std::shared_ptr<assets::ClusteredMesh const> clusters;
+    std::shared_ptr<MeshPageSet const>           pages{};
+    std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 
     bool operator==(MeshChoice const&) const = default;
 };
 
 struct MeshLodSelection {
-    std::vector<MeshChoice> choices;
-    MeshLodStatus           status;
+    std::vector<MeshChoice>          choices;
+    MeshLodStatus                    status;
+    std::vector<MeshPageUploadRange> uploads;
 };
 
 bool needs_mesh_lods(FrameOptions const& options);
@@ -41,6 +44,8 @@ void apply_mesh_lods(scene::RenderWorldSnapshot& world, std::span<MeshChoice con
 
 class MeshLodCache {
 public:
+    MeshLodCache() = default;
+    explicit MeshLodCache(RenderResources* resources) : resources_(resources) {}
     MeshLodSelection select(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, unsigned width, unsigned height,
                             FrameOptions const& options, std::span<MeshChoice const> previous = {});
 
@@ -48,10 +53,12 @@ private:
     struct Entry {
         assets::StaticMeshLods                                    lods;
         std::vector<std::shared_ptr<assets::ClusteredMesh const>> clusters;
+        std::shared_ptr<std::vector<unsigned> const>              source_triangles;
         bool                                                      generated = false;
         bool                                                      seen = false;
     };
     std::unordered_map<assets::MeshAsset const*, Entry> entries_;
     MeshPageCache                                       pages_;
+    RenderResources*                                    resources_ = nullptr;
 };
 } // namespace tajs::renderer

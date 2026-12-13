@@ -241,6 +241,19 @@ for role, provider, label in (("primary", "camera_surfaces", "Camera surfaces"),
                               ("diffuse", "diffuse_probes", "Diffuse probes")):
     assert hybrid["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, hybrid)
 assert hybrid["ray_traversal"]["effective"] == "compressed8", hybrid
+weights = capture_settings("diffuse-weights", "--output", "lighting", "--technique", "hybrid",
+                           "--indirect-view", "diffuse-weights", "--linear")
+assert weights["linear_product"] == weights["indirect_work"]["view"] == "diffuse-weights", weights
+assert weights["providers"]["output"]["effective"] == "indirect_diagnostic", weights
+assert weights["providers"]["diffuse"]["effective"] == "diffuse_probes", weights
+assert weights["artifacts"]["linear"] and not weights["history"]["taa_history_used"], weights
+assert weights["indirect_work"]["retained_cells"] + weights["indirect_work"]["probe_updates"] > 0, weights
+try:
+    capture_settings("unavailable-specular", "--output", "lighting", "--indirect-view", "specular-weights", "--linear")
+except RuntimeError as error:
+    assert "Requested indirect contribution unavailable" in str(error), str(error)
+else:
+    raise AssertionError("A disabled specular contribution produced an image")
 raw = capture_settings("quality-raw", "--path-samples", "3")
 assert raw["samples_per_pixel"] == 3 and raw["reference_bounces"] == 2, raw
 assert raw["path_phase_target_ms"] == {"requested": 4, "effective": 0}, raw

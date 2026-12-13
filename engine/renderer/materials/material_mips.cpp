@@ -1,0 +1,211 @@
+#include "engine/renderer/materials/material_mips.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/renderer/materials/material_textures.h"
+#include "engine/renderer/materials/texture_product_upload.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace tajs::renderer {
+namespace {
+// Conservative raster estimate, not pixel feedback. Keep the *unclipped*
+// projected span for intersecting receivers so a crop at the edge does not
+// select a blurrier level. The shared texture key stores just the finest
+// request across all visible instances and views.
+double projected_span(scene::Bounds const& bounds, DirectX::XMMATRIX const& transform, unsigned width, unsigned height) {
+    using namespace DirectX;
+    double   left = std::numeric_limits<double>::infinity(), bottom = left, right = -left, top = -left;
+    unsigned outside = 63U;
+    bool     crosses_near = false;
+    for (unsigned corner = 0; corner < 8; ++corner) {
+        auto const point = XMVectorSet((corner & 1U) ? bounds.max.x : bounds.min.x, (corner & 2U) ? bounds.max.y : bounds.min.y,
+                                       (corner & 4U) ? bounds.max.z : bounds.min.z, 1.F);
+        XMFLOAT4   clip{};
+        XMStoreFloat4(&clip, XMVector4Transform(point, transform));
+        outside &= (clip.x < -clip.w ? 1U : 0U) | (clip.x > clip.w ? 2U : 0U) | (clip.y < -clip.w ? 4U : 0U) | (clip.y > clip.w ? 8U : 0U) |
+                   (clip.z < 0.F ? 16U : 0U) | (clip.z > clip.w ? 32U : 0U);
+        if (!(clip.w > 0.F && clip.z >= 0.F)) {
+            crosses_near = true;
+            continue;
+        }
+        double const x = static_cast<double>(clip.x) / clip.w, y = static_cast<double>(clip.y) / clip.w;
+        left = std::min(left, x);
+        right = std::max(right, x);
+        bottom = std::min(bottom, y);
+        top = std::max(top, y);
+    }
+    if (outside)
+        return 0.;
+    if (crosses_near)
+        return std::numeric_limits<double>::infinity();
+    return .5 * std::max((right - left) * width, (top - bottom) * height);
+}
+
+unsigned requested_mip(MaterialMipStream const& stream, double pixels, assets::TextureTransform const& uv) {
+    auto const coarse = stream.mip(*stream.coarse);
+    for (unsigned mip = coarse; mip > 0; --mip) {
+        auto const& level = stream.product.mips[mip];
+        if (std::min(level.width * std::abs(static_cast<double>(uv.scale[0])), level.height * std::abs(static_cast<double>(uv.scale[1]))) >=
+            pixels) {
+            return mip;
+        }
+    }
+    return 0;
+}
+
+unsigned merge_demand(MaterialMipStream& stream, MaterialMipStats& stats) {
+    auto merged = stream.mip(*stream.coarse);
+    std::erase_if(stream.demands, [&](auto const& link) {
+        auto request = link.lock();
+        if (request)
+            merged = std::min(merged, *request);
+        return !request;
+    });
+    stats.shared += stream.demands.size() > 1U;
+    return merged;
+}
+
+// One bounded promotion per view update. A 2D resource is immutable after
+// upload. No shader can observe an uninitialized finer level.
+bool promote(graphics::Device& device, MaterialMipStream& stream, unsigned merged, std::uint64_t budget, MaterialMipStats& stats) {
+    auto const& product = stream.product;
+    auto const  first = stream.mip(*stream.resident);
+    auto const  end = product.mips[first].offset;
+    unsigned    target = first;
+    while (target > merged && end - product.mips[target - 1U].offset <= budget)
+        --target;
+    if (target == first)
+        return false;
+    auto const                    offset = product.mips[target].offset;
+    std::vector<core::TextureMip> levels(product.mips.begin() + target, product.mips.begin() + first);
+    for (auto& level : levels)
+        level.offset -= offset;
+    auto prefix = texture_product_upload(product, L"Promoted material mip range");
+    prefix.mips = levels;
+    prefix.bytes = prefix.bytes.subspan(offset, end - offset);
+    auto texture = graphics::promote_sampled_texture(device, prefix, stream.resident->texture);
+    if (!texture.resource)
+        return false;
+    stream.submission = device.last_submission();
+    stream.pending = std::make_shared<RenderTexture const>(RenderTexture{.source = stream.coarse->source,
+                                                                         .key = stream.coarse->key,
+                                                                         .texture = std::move(texture),
+                                                                         .payload_bytes = product.bytes.size() - offset});
+    stats.uploaded_bytes += prefix.bytes.size();
+    stats.copied_bytes += stream.resident->payload_bytes;
+    return true;
+}
+} // namespace
+
+unsigned coarse_material_mip(assets::TextureProduct const& product) {
+    unsigned level = 0;
+    while (level + 1U < product.mips.size() && std::max(product.mips[level].width, product.mips[level].height) > 64U)
+        ++level;
+    return level;
+}
+
+std::shared_ptr<unsigned> MaterialMipStream::attach() {
+    auto request = std::make_shared<unsigned>(mip(*coarse));
+    std::erase_if(demands, [](auto const& link) { return link.expired(); });
+    demands.push_back(request);
+    return request;
+}
+
+bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
+                                   unsigned budget_kib) {
+    bool changed = false;
+    if (current_.streaming != (budget_kib > 0U)) {
+        // Changing policy cannot change shader indices. Pin full products
+        // synchronously before an independent, ray or diagnostic view.
+        auto next = prepare(instances, budget_kib > 0U);
+        if (current_.binding_buffer != next.binding_buffer && !current_.entries.empty())
+            throw std::logic_error("Changing material residency altered a binding index.");
+        std::vector<ID3D12Resource*> retired;
+        retiring_resources(next, retired);
+        device_.defer_release(retired);
+        publish(std::move(next));
+        changed = true;
+    }
+    if (current_.streams.empty())
+        return changed;
+
+    auto& stats = mip_stats_;
+    stats.requests = stats.shared = stats.pending = stats.deferred = 0;
+    stats.pending_bytes = 0;
+    stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
+    auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
+    for (auto const& [slot, view] : current_.streams)
+        *view.demand = view.stream->mip(*view.stream->coarse);
+    for (auto const& footprint : current_.footprints) {
+        auto const& instance = instances[footprint.instance];
+        auto const& view = current_.streams.at(footprint.slot);
+        auto const  span = projected_span(instance.bounds, projection, width, height);
+        if (span > 0.) {
+            ++stats.requests;
+            auto const mip = requested_mip(*view.stream, span, instance.material.base_color_texture.transform);
+            *view.demand = std::min(*view.demand, mip);
+        }
+    }
+
+    auto     candidate = current_.streams.end();
+    auto&    streams = current_.streams;
+    unsigned desired = 0;
+    for (auto it = streams.begin(); it != streams.end(); ++it) {
+        auto const& [slot, view] = *it;
+        auto&      stream = *view.stream;
+        auto const merged = merge_demand(stream, stats);
+        stats.requested_mip = std::min(stats.requested_mip, *view.demand);
+        stats.merged_mip = std::min(stats.merged_mip, merged);
+        if (stream.pending && device_.submission_complete(stream.submission)) {
+            if (stream.mip(*stream.pending) < merged) {
+                ++stats.stale;
+                stream.pending.reset();
+            } else {
+                stream.resident = std::move(stream.pending);
+            }
+        }
+        if (merged == stream.mip(*stream.coarse))
+            stream.resident = stream.coarse;
+        auto& current = current_.entries[slot];
+        if (current != stream.resident) {
+            ID3D12Resource* retired[] = {current->texture.resource.Get()};
+            device_.defer_release(retired);
+            write_descriptor(slot, stream.resident.get());
+            if (current != stream.coarse)
+                stats.resident_bytes -= current->payload_bytes;
+            if (stream.resident != stream.coarse)
+                stats.resident_bytes += stream.resident->payload_bytes;
+            current = stream.resident;
+            changed = true;
+        }
+        auto const resident = stream.mip(*current);
+        stats.resident_mip = std::min(stats.resident_mip, resident);
+        if (stream.pending) {
+            ++stats.pending;
+            stats.pending_bytes += stream.pending->payload_bytes;
+        } else if (merged < resident && *view.demand == merged) {
+            // Round robin among eligible textures. A low-budget or hidden
+            // view cannot consume transfer budget for a different view.
+            ++stats.deferred;
+            if (candidate == streams.end() || (candidate->first < next_slot_ && slot >= next_slot_)) {
+                candidate = it;
+                desired = merged;
+            }
+        }
+    }
+    if (candidate != streams.end()) {
+        auto& stream = *candidate->second.stream;
+        next_slot_ = candidate->first + 1U;
+        if (promote(device_, stream, desired, static_cast<std::uint64_t>(budget_kib) * 1024U, stats)) {
+            ++stats.pending;
+            --stats.deferred;
+            stats.pending_bytes += stream.pending->payload_bytes;
+        }
+    }
+    return changed;
+}
+} // namespace tajs::renderer

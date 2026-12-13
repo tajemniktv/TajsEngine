@@ -27,6 +27,10 @@ struct EvaluatedStaticMeshSection {
     EntityId                                            foliage_owner = 0;
     unsigned                                            static_mesh_lod = 0;
     std::shared_ptr<assets::ClusteredMesh const>        mesh_clusters{};
+    // Derived renderer rows retain their authored primitive. Page zero
+    // denotes an ordinary section. Only exact rows have a source face map.
+    unsigned                                     mesh_page = 0;
+    std::shared_ptr<std::vector<unsigned> const> source_triangles{};
 };
 
 struct EvaluatedLightProperties : LightProperties {
@@ -86,6 +90,7 @@ struct EvaluatedEnvironment {
 };
 
 struct RenderCellSource;
+struct ParticleBatch;
 // Includes nonresident sections. The immutable source owns the returned rows.
 std::span<EvaluatedStaticMeshSection const> render_cell_sections(RenderCellSource const& source);
 
@@ -106,6 +111,9 @@ struct RenderWorldSnapshot {
     std::size_t           resident_cell_bytes = 0;
     std::size_t           resident_cell_count = 0;
     EntityId              camera_entity = 0;
+    // Explicit raster-only publication. Call materialize_particles() before
+    // CPU picking or other consumers that need exact section transforms.
+    std::shared_ptr<ParticleBatch const> particle_batch{};
 };
 
 struct CameraViewSelection {
@@ -117,10 +125,12 @@ struct CameraViewSelection {
 // Republish only when moving to a different resident set. The viewport and picking share this snapshot.
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, std::size_t budget_bytes);
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
+enum class ParticleExtraction { Sections, Compact };
 RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
                                          AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
                                          SkyClock const* playback_clock = nullptr, CameraViewSelection view = {},
-                                         std::chrono::nanoseconds particle_time = {}, std::span<ClothPose const> cloth = {});
+                                         std::chrono::nanoseconds particle_time = {}, std::span<ClothPose const> cloth = {},
+                                         ParticleExtraction particles = ParticleExtraction::Sections);
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

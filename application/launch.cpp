@@ -94,6 +94,10 @@ int run_application(int const argc, wchar_t** argv) {
         if (capture.capture_directory.empty() && capture.screen_reflections) {
             throw std::runtime_error("--reflections is for offscreen captures. Use Project settings in the editor.");
         }
+        if (capture.indirect_debug != renderer::IndirectDebug::None &&
+            (capture.path_samples || capture.output != renderer::Output::Lighting)) {
+            throw std::runtime_error("--indirect-view requires --output lighting and a raster primary view.");
+        }
         if (capture.path_samples != 0 && (capture.technique || capture.output)) {
             throw std::runtime_error("--path-samples selects its own reference technique and output.");
         }

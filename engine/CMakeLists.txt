@@ -123,6 +123,7 @@ add_library(tajs_engine STATIC
         renderer/indirect/diffuse_probes.cpp
         renderer/indirect/probe_updates.cpp
         renderer/geometry/indexed_mesh.cpp
+        renderer/geometry/particle_instances.cpp
         renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp
         renderer/geometry/terrain_lod.cpp
@@ -130,6 +131,7 @@ add_library(tajs_engine STATIC
         renderer/geometry/mesh_pages.cpp
         renderer/geometry/mesh_displacement.cpp
         renderer/materials/material_textures.cpp
+        renderer/materials/material_mips.cpp
         renderer/postprocess/eye_adaptation.cpp
         renderer/reconstruction/view_history.cpp
         renderer/reconstruction/fsr_upscaler.cpp

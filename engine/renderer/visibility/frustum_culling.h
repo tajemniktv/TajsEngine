@@ -37,7 +37,7 @@ public:
     }
 
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches, std::vector<CullingCommand> commands,
-                        std::size_t source_count);
+                        std::size_t source_count, ID3D12Resource* generated_bounds = nullptr);
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;
     void publish(Publication publication);
 

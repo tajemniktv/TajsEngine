@@ -2,6 +2,7 @@
 
 #include "engine/project/project_authoring_session.h"
 #include "engine/runtime/play_preview.h"
+#include "engine/scene/particles.h"
 #include "engine/scene/scene_instances.h"
 #include "tests/support/environment.h"
 #include "tests/support/lab_fixture.h"
@@ -266,6 +267,48 @@ TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop
     }
     EXPECT_GT(flight.world().camera.position.z, 3.F);
     EXPECT_GT(flight.world().camera.position.y, 3.F);
+}
+
+TEST(RuntimePlaySession, PublishesCompactParticlesOnlyForOptedInRasterPlay) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            owner = level.insert(
+        {.name = "Embers", .components = {.particle_emitter = scene::ParticleEmitterComponent{.rate = 20U, .prewarm = false}}});
+    scene::RenderSettings settings;
+    ASSERT_FALSE(settings.gpu_particle_instances);
+    ASSERT_FALSE(settings.final_uses_rays());
+    PlaySession control(level, database);
+    settings.gpu_particle_instances = true;
+    PlaySession compact(level, database, settings);
+    settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    ASSERT_TRUE(settings.final_uses_rays());
+    PlaySession ray_view(level, database, settings);
+
+    auto const check = [&](unsigned count) {
+        auto const& batch = compact.world().particle_batch;
+        ASSERT_TRUE(batch);
+        EXPECT_TRUE(compact.world().sections.empty());
+        EXPECT_EQ(batch->prototype.id, owner);
+        ASSERT_EQ(batch->count, count);
+        for (auto const* play : {&control, &ray_view}) {
+            EXPECT_FALSE(play->world().particle_batch);
+            auto const& rows = play->world().sections;
+            ASSERT_EQ(rows.size(), count);
+            for (unsigned i = 0; i < count; ++i) {
+                auto const row = std::ranges::find(rows, batch->primitive(i), &scene::EvaluatedStaticMeshSection::primitive);
+                ASSERT_NE(row, rows.end());
+                EXPECT_EQ(row->id, owner);
+            }
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(check(1U));
+    auto const initial = compact.world().particle_batch;
+    for (auto* play : {&control, &compact, &ray_view}) {
+        play->advance(100ms);
+    }
+    ASSERT_NO_FATAL_FAILURE(check(3U));
+    EXPECT_EQ(initial->count, 1U);
+    EXPECT_EQ(compact.world().particle_batch->primitive(2), initial->primitive(0));
 }
 
 TEST(RuntimePlaySession, CheckpointRejectsMissingLightsAndRestoresParticlePhase) {

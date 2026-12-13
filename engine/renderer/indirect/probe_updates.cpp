@@ -109,10 +109,12 @@ bool ProbeUpdates::prepare(std::array<float, 3> const camera, float const spacin
     if (use_serial_ == std::numeric_limits<std::uint64_t>::max()) {
         for (auto& cached : volumes_) {
             cached.last_used = cached.initialized ? 1U : 0U;
+            cached.refreshed.fill(cached.last_used);
         }
         use_serial_ = 1U;
     }
     volume.last_used = ++use_serial_;
+    oldest_retained_frames_ = 0;
 
     struct Candidate {
         ProbeCoordinate coordinate;
@@ -124,6 +126,7 @@ bool ProbeUpdates::prepare(std::array<float, 3> const camera, float const spacin
         auto const  coordinate = offset(volume.origin, index);
         auto const& stamp = volume.cells[cell_slot(coordinate)];
         if (stamp.valid != 0U && stamp.coordinate == coordinate) {
+            oldest_retained_frames_ = std::max(oldest_retained_frames_, use_serial_ - volume.refreshed[cell_slot(coordinate)]);
             continue;
         }
         double const dx = coordinate.x + 0.5 - grid_camera[0];
@@ -144,10 +147,21 @@ bool ProbeUpdates::prepare(std::array<float, 3> const camera, float const spacin
     return true;
 }
 
+IndirectWork ProbeUpdates::work(bool geometry) const {
+    IndirectWork result;
+    result.probe_requests = pending_count_;
+    result.probe_updates = request_count_;
+    result.probe_queries = geometry ? request_count_ * probe_ray_count : 0U;
+    result.retained_cells = active_volume_ < probe_volume_count ? probe_cells_per_volume - pending_count_ : 0;
+    result.oldest_retained_frames = result.retained_cells ? oldest_retained_frames_ : 0;
+    return result;
+}
+
 void ProbeUpdates::finish_update() {
     for (auto const& request : requests()) {
         auto& volume = volumes_[request.slot / probe_cells_per_volume];
         volume.cells[request.slot % probe_cells_per_volume] = {request.coordinate, 1U};
+        volume.refreshed[request.slot % probe_cells_per_volume] = use_serial_;
     }
     request_count_ = 0U;
     recount_pending();

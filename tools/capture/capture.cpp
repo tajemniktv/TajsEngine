@@ -74,6 +74,11 @@ struct CaptureScene {
 
 std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const scene::RenderSettings& settings) {
     auto base = frame_options(settings);
+    if (options.indirect_debug != IndirectDebug::None &&
+        (base.path_transport || options.path_samples || options.output != Output::Lighting)) {
+        throw std::invalid_argument("Indirect diagnostics require raster lighting.");
+    }
+    base.indirect_debug = options.indirect_debug;
     base.ambient_occlusion &= options.ambient_occlusion;
     base.screen_reflections |= options.screen_reflections;
     if (!options.gpu_frustum_culling) {
@@ -231,10 +236,10 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
     renderer.draw(camera, frame, FrameExecution::Wait);
     auto const elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin);
     auto const completed = renderer.latest_completed_frame();
-    if (!completed || completed->frame_id != renderer.last_recorded_frame_id() || completed->status != diagnostics::Status::Valid ||
-        !completed->plan.available()) {
+    if (!completed || completed->frame_id != renderer.last_recorded_frame_id() || completed->status != diagnostics::Status::Valid) {
         throw std::runtime_error("Camera route draw did not produce a completed lighting frame.");
     }
+    CaptureRefinement::require_available(completed->plan);
     auto const&           gpu = completed->gpu;
     std::optional<double> gpu_ms;
     // Measure the entire renderer interval, including gaps between executed passes.
@@ -283,10 +288,22 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         .upscaling = renderer.upscaling_status(),
         .camera_entity = camera_entity,
         .route_sample = sample,
+        .pages = renderer.mesh_lods().paging,
+        .material_mips = renderer.material_mips(),
     };
+    if (auto const completed = renderer.latest_completed_frame();
+        completed && completed->frame_id == renderer.last_recorded_frame_id() && completed->status == diagnostics::Status::Valid) {
+        report.plan.indirect = completed->plan.indirect;
+        if (completed->plan.path_transport) {
+            report.path_sample_begin = completed->path_sample_begin;
+        }
+        report.ray_atlas_update = completed->workload.uploads.ray_atlas_update;
+    }
     if (frame_needs_ray_scene(frame)) {
         report.ray_meshes = renderer.ray_mesh_layouts();
     }
+    auto const uploads = renderer.mesh_page_uploads();
+    report.page_uploads.assign(uploads.begin(), uploads.end());
     auto const shadow_schedule = renderer.local_shadow_schedule();
     report.shadow_requests.assign(shadow_schedule.begin(), shadow_schedule.end());
     if (stem.empty()) {

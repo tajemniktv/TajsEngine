@@ -132,6 +132,14 @@ For a path-traced reference specify `--path-samples` and optionally `--path-boun
 That mode selects its own technique and output. Use `--linear` for comparisons before
 display exposure. Keep the report with the output so the workload can be identified.
 
+To inspect an indirect term, add `--output lighting --linear` and
+`--indirect-view diffuse-weights`, `diffuse-radiance`, `specular-weights`
+or `specular-radiance`. Use composable lighting. Specular views require
+coordinated specular with an active reflection provider. In a weight image,
+RGB identifies screen, world (probes or rays) and remaining environment.
+Check `indirect_work` in the report for the query limit, probe age, reflection
+slots and retention. Actual reflection requests and queries require counters.
+
 Use `--open FILE.tproject --list-render-settings` to see authored values,
 defaults, changes and project-level reasons a setting is inactive. Use
 `--list-setting-schema` for valid keys, units and choices. The capture report

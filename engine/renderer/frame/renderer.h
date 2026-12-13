@@ -111,16 +111,19 @@ public:
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
+    [[nodiscard]] MaterialMipStats const& material_mips() const { return scene_.material_mips(); }
     PassTimings const& timings() const { return timings_; }
     FramePlan const& frame_plan() const { return last_plan_; }
     LightingDrawCounts const& lighting_draws() const { return lighting_draws_; }
     TerrainLodStatus const& terrain_lods() const { return terrain_lod_status_; }
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
+    [[nodiscard]] std::span<MeshPageUploadRange const> mesh_page_uploads() const { return mesh_selection_.uploads; }
     MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
     LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }
     [[nodiscard]] std::span<LocalShadowRequest const> local_shadow_schedule() const { return shadows_.local_schedule(); }
     [[nodiscard]] unsigned shadows_pending() const { return last_plan_.shadow_work.deferred_views + last_plan_.directional_pages.pending; }
     [[nodiscard]] std::vector<RayMeshLayout> ray_mesh_layouts() const { return scene_.ray_mesh_layouts(); }
+    [[nodiscard]] ParticleInstanceStatus particle_instances() const { return scene_.particle_instances(); }
     void set_diagnostic_context(RenderDiagnosticContext value) noexcept { diagnostic_context_ = value; }
     void collect_diagnostics();
     [[nodiscard]] std::shared_ptr<CompletedRenderFrame const> latest_completed_frame() const;
@@ -131,8 +134,9 @@ public:
 private:
     [[nodiscard]] FrameAvailability availability(scene::Camera const& camera) const;
     PipelinePreparation prepare_pipelines(FramePlan const& plan, bool wait);
-    SceneUploadStats stage_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays);
-    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays);
+    SceneUploadStats stage_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays,
+                                 FrameOptions const* interactive = nullptr);
+    SceneUploadStats publish_world(scene::RenderWorldSnapshot world, bool ray_queries, bool defer_rays, bool stream_materials);
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
@@ -141,7 +145,8 @@ private:
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
     void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& centered_inverse_projection);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
-    void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider) const;
+    void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
+                          bool instrument, bool preserve) const;
     void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
     void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view) const;
@@ -157,11 +162,19 @@ private:
     void draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& plan, PreviewInputs const& inputs, scene::Bounds const* selection,
                       std::span<OverlayTriangle const> overlay, PreviewLayer layer = PreviewLayer::Complete) const;
 
-    graphics::Device&                        graphics_;
-    std::uint64_t                            diagnostics_id_ = diagnostics::next_id();
-    std::uint64_t                            last_recorded_frame_id_ = 0;
-    std::uint64_t                            scene_revision_ = 0;
-    std::uint64_t                            proposal_scene_revision_ = 0;
+    graphics::Device& graphics_;
+    std::uint64_t     diagnostics_id_ = diagnostics::next_id();
+    std::uint64_t     last_recorded_frame_id_ = 0;
+    std::uint64_t     scene_revision_ = 0;
+    std::uint64_t     proposal_scene_revision_ = 0;
+    struct ReflectionHistoryKey {
+        std::uint64_t scene;
+        std::uint64_t camera;
+        std::uint64_t settings;
+        bool operator==(ReflectionHistoryKey const&) const = default;
+    };
+    std::optional<ReflectionHistoryKey>      reflection_history_;
+    unsigned                                 reflection_cursor_ = 0;
     scene::WorldRevision                     probe_cursor_;
     diagnostics::PublicationKey              published_world_;
     RenderDiagnosticContext                  diagnostic_context_;
@@ -179,12 +192,14 @@ private:
     std::optional<scene::RenderWorldSnapshot> lod_source_;
     std::vector<unsigned>                     terrain_levels_;
     TerrainLodStatus                          terrain_lod_status_{};
-    MeshLodCache                              mesh_cache_;
+    MeshLodCache                              mesh_cache_{resources_.get()};
     MeshLodSelection                          mesh_selection_;
+    bool                                      mesh_transfers_pending_ = false;
     MeshDisplacementCache                     displacement_cache_;
     MeshDisplacementStatus                    displacement_status_;
     bool                                      lod_ray_queries_ = false;
     bool                                      defer_rays_ = false;
+    bool                                      interactive_world_ = false;
 
     struct FrameSlot {
         std::shared_ptr<graphics::GpuTimestamps> timestamps;

@@ -33,4 +33,7 @@ struct SampledTexture {
 
 // Enqueues copies of resident textures in request order on the direct queue.
 std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> requests);
+// Upload just the finer prefix. The direct queue copies the immutable resident
+// suffix into the new backing. A denied allocation leaves the old SRV usable.
+[[nodiscard]] SampledTexture promote_sampled_texture(Device& device, SampledTextureUpload const& prefix, SampledTexture const& resident);
 } // namespace tajs::graphics

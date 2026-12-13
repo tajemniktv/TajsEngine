@@ -236,6 +236,13 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
             ++frames;
         }
         EXPECT_EQ(viewer.probes_pending(), 0U);
+        auto combined = probes;
+        combined.screen_space_diffuse = true;
+        combined.ssil_radius = screen.ssil_radius;
+        auto const coordinated = receiver_energy(viewer, world, combined);
+        EXPECT_TRUE(viewer.frame_plan().uses_probes && viewer.frame_plan().effective.screen_space_diffuse);
+        EXPECT_NEAR(coordinated[0], settled[0], 0.0001 * settled[0] + 0.00001)
+            << "An off-screen light or blocker must remain owned by probes";
         FrameOptions reference;
         reference.output = Output::PathReference;
         reference.reference_bounces = 2;
@@ -271,6 +278,124 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
     auto const [blocked, blocked_path] = measure("blocked");
     EXPECT_EQ(blocked_path, 0.);
     EXPECT_LT(blocked, moved * .1);
+}
+
+TEST(RendererScreenDiffuseGpu, CoordinatedCoverage) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(80, 60);
+    auto world = corner();
+    world.camera.position = {};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 4.F;
+    world.camera.orthographic_height_m = 3.F;
+    world.camera.far_distance_m = 30.F;
+    // Every first hit, including the receiver, emits unit radiance. With no
+    // sky or direct light, a Lambert receiver can return at most its albedo
+    // in the indirect term, irrespective of how much the screen resolves.
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        for (auto sign : {-1.F, 1.F}) {
+            auto wall = test::section(world.sections.size() + 1U);
+            test::set_scale(wall, {axis == 0 ? .1F : 17.F, axis == 1 ? .1F : 17.F, axis == 2 ? .1F : 17.F});
+            test::set_translation(wall, {axis == 0 ? sign * 8.F : 0.F, axis == 1 ? sign * 8.F : 0.F, axis == 2 ? sign * 8.F : 0.F});
+            world.sections.push_back(wall);
+        }
+    }
+    for (auto& section : world.sections) {
+        section.material.emission = {1, 1, 1};
+        section.material.specular_factor = 0;
+    }
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_probes = true, .screen_space_diffuse = true};
+    frame.probe_spacing = 1.F;
+    frame.probe_radius = 30.F;
+    frame.probe_updates_per_frame = 64;
+    frame.indirect_debug = IndirectDebug::DiffuseWeights;
+    test::publish(viewer, world, false);
+    auto const fallback = receiver_energy(viewer, world, frame);
+    EXPECT_EQ(viewer.frame_plan().diffuse.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_GT(fallback[0], 1.);
+    EXPECT_EQ(fallback[1], 0.);
+    EXPECT_GT(fallback[2], 1.);
+
+    test::publish(viewer, world, true);
+    auto const partial = receiver_energy(viewer, world, frame);
+    EXPECT_GT(partial[2], 1.) << "Unwritten probe cells must retain environment coverage";
+    for (unsigned i = 0; viewer.probes_pending() && i < 12; ++i) {
+        viewer.draw(world.camera, frame);
+    }
+    ASSERT_EQ(viewer.probes_pending(), 0U);
+    auto const capture = [&](FrameOptions request, IndirectDebug debug) {
+        request.indirect_debug = debug;
+        viewer.draw(world.camera, request);
+        EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, debug);
+        return viewer.capture_linear();
+    };
+    auto const weights = capture(frame, IndirectDebug::DiffuseWeights);
+    auto const diffuse = capture(frame, IndirectDebug::DiffuseRadiance);
+    auto const final = capture(frame, IndirectDebug::None);
+    auto       control = frame;
+    control.screen_space_diffuse = false;
+    auto const probes = capture(control, IndirectDebug::DiffuseRadiance);
+    control.diffuse_probes = false;
+    auto const environment = capture(control, IndirectDebug::DiffuseRadiance);
+    control.screen_space_diffuse = true;
+    auto const screen = capture(control, IndirectDebug::DiffuseRadiance);
+    auto const ids = viewer.capture_surface_ids().pixels;
+    unsigned   overlap = 0;
+    double     measured = 0;
+    double     prediction = 0;
+    for (std::size_t pixel = 0; pixel < ids.size(); ++pixel) {
+        if (ids[pixel] != scene::EntityId{1}) {
+            continue;
+        }
+        auto const  i = 4U * pixel;
+        float const s = weights.pixels[i];
+        EXPECT_NEAR(s + weights.pixels[i + 1] + weights.pixels[i + 2], 1.F, .00001F);
+        EXPECT_NEAR(environment.pixels[i], 0.F, .00001F);
+        EXPECT_NEAR(screen.pixels[i], .8F * s, .001F);
+        EXPECT_LE(diffuse.pixels[i], .801F);
+        EXPECT_NEAR(final.pixels[i] - diffuse.pixels[i], 1.F, .002F) << "Receiver emission must be invariant";
+        if (s > .01F && weights.pixels[i + 1] > .1F) {
+            // A constant field reduces the directional replacement to the
+            // covered solid angle, even with spatially varying probe visibility.
+            ++overlap;
+            measured += diffuse.pixels[i];
+            prediction += screen.pixels[i] + (1.F - s) * probes.pixels[i];
+        }
+    }
+    ASSERT_GT(overlap, 20U);
+    EXPECT_NEAR(measured / overlap, prediction / overlap, .002);
+    world.camera.position.x = -1.85F;
+    viewer.camera_moved();
+    auto const moved = receiver_energy(viewer, world, frame);
+    EXPECT_NEAR(moved[0], 0., .001) << "The emitter has left the screen";
+    EXPECT_GT(moved[1], 1.);
+    auto const settle = [&] {
+        for (unsigned i = 0; i < 12 && viewer.probes_pending(); ++i) {
+            viewer.draw(world.camera, frame);
+        }
+        ASSERT_EQ(viewer.probes_pending(), 0U);
+    };
+    settle();
+    auto const offscreen = capture(frame, IndirectDebug::DiffuseRadiance);
+    auto       probe_only = frame;
+    probe_only.screen_space_diffuse = false;
+    auto const offscreen_control = capture(probe_only, IndirectDebug::DiffuseRadiance);
+    auto const moved_ids = viewer.capture_surface_ids().pixels;
+    for (std::size_t pixel = 0; pixel < moved_ids.size(); ++pixel) {
+        if (moved_ids[pixel] == scene::EntityId{1}) {
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                auto const offset = 4U * pixel + channel;
+                ASSERT_NEAR(offscreen.pixels[offset], offscreen_control.pixels[offset], .001F);
+            }
+        }
+    }
+    world.camera.position.x = 0;
+    viewer.camera_moved();
+    EXPECT_GT(receiver_energy(viewer, world, frame)[0], 1.);
+    settle();
+    test::require_close_images(
+        capture(frame, IndirectDebug::DiffuseRadiance), diffuse, 3, [](float, float) { return .002F; }, "Settled emitter re-entry");
 }
 
 TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {

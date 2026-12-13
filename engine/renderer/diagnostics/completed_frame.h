@@ -4,6 +4,9 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/diagnostics/ray_counters.h"
+#include "engine/renderer/geometry/mesh_pages.h"
+#include "engine/renderer/geometry/particle_stats.h"
+#include "engine/renderer/materials/material_mip_stats.h"
 #include "engine/scene/document.h"
 
 #include <cstdint>
@@ -23,9 +26,12 @@ struct RenderDiagnosticContext {
 };
 
 struct RenderWorkload {
-    std::uint64_t    instances = 0;
-    std::uint64_t    lights = 0;
-    SceneUploadStats uploads;
+    std::uint64_t          instances = 0;
+    std::uint64_t          lights = 0;
+    SceneUploadStats       uploads;
+    MeshPageStatus         detail_pages{};
+    MaterialMipStats       material_mips{};
+    ParticleInstanceStatus particles{};
     // Recorded commands include indirect draws that may produce zero instances.
     std::uint64_t lighting_triangle_draws = 0;
     std::uint64_t lighting_line_draws = 0;

@@ -113,6 +113,14 @@ TEST(AssetsMeshDetail, InterleavedGridsStaySpatiallySeparateInClustersAndPages) 
     }
     ASSERT_EQ(next, source->indices.size());
     ASSERT_EQ(next, pages.fine_indices.size());
+    ASSERT_EQ(pages.source_triangles.size(), next / 3);
+    std::set<unsigned> authored;
+    for (unsigned i = 0; i < next; ++i) {
+        auto const face = pages.source_triangles[i / 3];
+        EXPECT_EQ(pages.fine_indices[i], source->indices.at(face * 3 + i % 3));
+        authored.insert(face);
+    }
+    EXPECT_EQ(authored.size(), pages.source_triangles.size());
     EXPECT_EQ(faces(*source, source->indices), faces(*pages.source, pages.fine_indices));
 }
 } // namespace

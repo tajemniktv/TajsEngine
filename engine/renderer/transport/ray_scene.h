@@ -20,6 +20,12 @@ struct RenderRayGeometry;
 enum class RayMeshFallback { None, SingleLeaf, CompressionSize, CompressionRange, CompressionEncoding, GpuAddressRange };
 [[nodiscard]] std::string_view ray_mesh_fallback_name(RayMeshFallback reason);
 
+struct RayMeshOwner {
+    scene::EntityId entity;
+    unsigned        primitive;
+    unsigned        page = 0;
+};
+
 // One row per bound mesh. The first placement provides authored identity.
 // Zero placements denotes a mesh retained by a shared atlas from another view.
 struct RayMeshLayout {
@@ -28,6 +34,7 @@ struct RayMeshLayout {
     bool                      pose_atlas = false, gpu_built = false, gpu_refitted = false;
     scene::RayTraversalMethod traversal = scene::RayTraversalMethod::Binary;
     RayMeshFallback           fallback = RayMeshFallback::None;
+    std::vector<RayMeshOwner> owners;
 };
 
 class RayScene {

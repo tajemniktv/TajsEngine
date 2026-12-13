@@ -36,6 +36,29 @@ public float3 material_diffuse_tint(PbrSurface material, float3 view)
     return tint;
 }
 
+// The reflection tracers follow the isotropic substrate's mirror direction.
+// Coat, sheen, transmission and specialized directional lobes retain their
+// own environment terms. The two coat crossings and sheen attenuate the
+// replacement exactly as they attenuate the substrate in material_environment.
+public float3 material_reflection_response(PbrSurface material, float3 view)
+{
+    const float nv = saturate(dot(material.normal, view));
+    if (material.hair || material.anisotropy > 0.0 || material.retroreflection > 0.0 || nv <= 0.0)
+    {
+        return 0.0;
+    }
+    const float3 response = environment_controls.w != 0.0 ?
+            pbr_surface_fresnel(material, nv) : pbr_environment_specular(material, nv);
+    return response * (coat_environment_weight(material, view) * sheen_substrate_weight(material, nv));
+}
+
+public float3 reflection_environment(float3 direction, float roughness)
+{
+    return environment_controls.w != 0.0 ? filtered_environment(direction, roughness) :
+            hemispherical_reflection(direction, roughness, float3(0.14, 0.13, 0.12),
+                    float3(0.23, 0.28, 0.36)) * environment_controls.z;
+}
+
 public float3 material_environment_diffuse(PbrSurface material, float3 view)
 {
     if (material.hair)

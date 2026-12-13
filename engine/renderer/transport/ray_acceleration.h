@@ -93,10 +93,12 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
 struct RayInstanceInput {
     // Empty BLAS reserves a source/material row for zero-area point/line geometry.
     std::shared_ptr<RayBlas const> blas;
-    DirectX::XMFLOAT4X4            local_to_world;
+    DirectX::XMFLOAT4X4            local_to_world{};
     std::uint64_t                  key = 0; // Optional stable entity identity for detecting order changes.
     bool                           casts_shadows = true;
     bool                           deformed = false; // Use the separate pose atlas.
+    bool                           animated = false; // Also true for animated meshes in a unified atlas.
+    bool                           detail_page = false;
 };
 
 // An immutable layout of mesh data. Absolute offsets in the packed buffers are
@@ -104,6 +106,8 @@ struct RayInstanceInput {
 class PackedRayGeometry {
 public:
     explicit PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> const> meshes);
+    PackedRayGeometry(PackedRayGeometry const& source, unsigned slot, std::shared_ptr<RayBlas const> replacement);
+    [[nodiscard]] unsigned first_triangle(unsigned slot) const;
 
     [[nodiscard]] bool contains(RayBlas const& mesh) const { return roots_.contains(&mesh); }
     [[nodiscard]] std::uint32_t root(RayBlas const& mesh) const { return roots_.at(&mesh); }

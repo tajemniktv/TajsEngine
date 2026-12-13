@@ -193,6 +193,14 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(visibility.at("fallback"), "ray_scene_unavailable");
     EXPECT_EQ(captured.at("providers").at("primary").at("effective"), "camera_surfaces");
     EXPECT_EQ(captured.at("linear_product"), "composited_scene_radiance");
+    EXPECT_EQ(captured.at("indirect_work").at("view"), "none");
+    EXPECT_EQ(captured.at("history").at("previous_surface_available"), frame.plan.previous_surface_available);
+    EXPECT_EQ(captured.at("history").at("taa_history_used"), frame.plan.temporal_history_used);
+    EXPECT_TRUE(captured.at("history").at("path_sample_begin").is_null());
+    EXPECT_TRUE(captured.at("indirect_work").at("reflection_queries").is_null());
+    EXPECT_TRUE(captured.at("mesh_residency").at("ranges").is_array());
+    EXPECT_EQ(captured.at("material_mips").at("effective_kib"), 0U);
+    EXPECT_TRUE(captured.at("ray_atlas_update").contains("gpu_copy_bytes"));
     EXPECT_EQ(captured.at("path_denoising"), false);
     EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
     EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);

@@ -1,0 +1,205 @@
+#include "engine/renderer/geometry/particle_instances.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/resources/resource.h"
+#include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/geometry/render_resources.h"
+#include "engine/renderer/visibility/indirect_draws.h"
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+
+namespace tajs::renderer {
+namespace {
+using graphics::Device;
+using graphics::check;
+using Microsoft::WRL::ComPtr;
+
+struct Parameters {
+    unsigned          count, stride, low, high;
+    unsigned          seed, shadows;
+    float             fraction, rate;
+    float             radius, width, wind_x, wind_z;
+    float             scatter, rise, gravity;
+    unsigned          geometry;
+    DirectX::XMFLOAT3 minimum;
+    int               shift;
+    DirectX::XMFLOAT3 maximum;
+    unsigned          previous;
+};
+static_assert(sizeof(Parameters) == 96 && offsetof(Parameters, minimum) == 64 && offsetof(Parameters, previous) == 92);
+static_assert(sizeof(CullingBounds) == 28 && offsetof(CullingBounds, casts_shadows) == 24);
+static_assert(offsetof(InstanceData, normal_axes) == 36 && offsetof(InstanceData, origin) == 72 &&
+              offsetof(InstanceData, color_opacity) == 88 && sizeof(InstanceData) % 4 == 0);
+static_assert(sizeof(GpuSurfaceInstance) == 80 && offsetof(GpuSurfaceInstance, geometry_offset) == 76);
+constexpr unsigned words = sizeof(Parameters) / sizeof(unsigned);
+constexpr auto     write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr auto     read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+struct Submission {
+    ComPtr<ID3D12RootSignature>              root;
+    ComPtr<ID3D12PipelineState>              pipeline;
+    ComPtr<ID3D12Resource>                   prototype;
+    std::shared_ptr<ParticleInstances const> generation;
+    std::shared_ptr<ParticleInstances const> previous{};
+};
+} // namespace
+
+std::optional<double> ParticleInstances::elapsed(Device& device) const {
+    // Diagnostic only. Never wait for this value or map a placement buffer.
+    if (!timer || !device.submission_complete(submission))
+        return {};
+    std::array<double, 1> ms{};
+    std::array<bool, 1>   ready{};
+    timer->read(ms, ready);
+    if (!ready[0])
+        return {};
+    return ms[0];
+}
+
+ParticleInstanceBuilder& RenderResources::particle_builder(std::filesystem::path const& shaders) {
+    auto& builder = particle_builders_[shaders];
+    if (!builder)
+        builder = std::make_shared<ParticleInstanceBuilder>(device_, shaders);
+    return *builder;
+}
+
+ParticleInstanceBuilder::ParticleInstanceBuilder(Device& device, std::filesystem::path const& shaders) : device_(device) {
+    D3D12_ROOT_PARAMETER bindings[5]{};
+    for (unsigned index = 0; index < 4U; ++index) {
+        bindings[index].ParameterType = index < 2U ? D3D12_ROOT_PARAMETER_TYPE_SRV : D3D12_ROOT_PARAMETER_TYPE_UAV;
+        bindings[index].Descriptor.ShaderRegister = index % 2U;
+    }
+    bindings[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    bindings[4].Constants.Num32BitValues = words;
+    D3D12_ROOT_SIGNATURE_DESC desc{};
+    desc.NumParameters = 5U;
+    desc.pParameters = bindings;
+    ComPtr<ID3DBlob> serialized, errors;
+    check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors), "Serialize particle signature");
+    check(device.native().CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
+          "Create particle signature");
+    auto pipeline = [&](char const* filename, ComPtr<ID3D12PipelineState>& destination) {
+        auto const                        shader = graphics::load_shader(shaders / filename);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
+        description.pRootSignature = root_.Get();
+        description.CS = {shader.data(), shader.size()};
+        check(device.native().CreateComputePipelineState(&description, IID_PPV_ARGS(&destination)), "Create particle pipeline");
+    };
+    pipeline("GenerateParticleInstances.dxil", generate_);
+    pipeline("ParticleSurfaceHistory.dxil", history_);
+}
+
+std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::shared_ptr<scene::ParticleBatch const> batch,
+                                                                           InstanceData const& prototype, ParticleInstanceStatus& status) {
+    if (!batch || !batch->count || batch->count > scene::particle_emitter_limit || !batch->prototype.mesh || !batch->emitter.rate)
+        throw std::invalid_argument("Invalid GPU particle batch.");
+    std::erase_if(active_, [](auto const& weak) { return weak.expired(); });
+    status = {
+        .route = ParticleRoute::Gpu, .count = batch->count, .storage_bytes = batch->count * (sizeof(InstanceData) + sizeof(CullingBounds))};
+    for (auto const& weak : active_) {
+        // Texture slot mappings can differ between views. Reuse only the
+        // exact same packed material template.
+        if (auto live = weak.lock(); live && live->source == batch && std::memcmp(&live->prototype, &prototype, sizeof(prototype)) == 0)
+            return live;
+    }
+    auto generation = std::make_shared<ParticleInstances>();
+    generation->source = batch;
+    generation->prototype = prototype;
+    auto buffer = [&](std::size_t stride, wchar_t const* name) {
+        return graphics::create_buffer(device_.native(), batch->count * stride, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, name,
+                                       graphics::MemorySubsystem::Scene, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    };
+    generation->instances = buffer(sizeof(InstanceData), L"Particle placements");
+    generation->bounds = buffer(sizeof(CullingBounds), L"Particle culling bounds");
+    auto const staging = device_.upload(std::as_bytes(std::span(&prototype, 1U)));
+    auto       owner = std::make_shared<Submission>(Submission{root_, generate_, staging, generation});
+    if (device_.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps)
+        generation->timer = std::make_shared<graphics::GpuTimestamps>(device_, 1U);
+    auto const&      e = batch->emitter;
+    auto const&      mesh = *batch->prototype.mesh;
+    Parameters const parameters{batch->count,
+                                sizeof(InstanceData),
+                                static_cast<unsigned>(batch->newest),
+                                static_cast<unsigned>(batch->newest >> 32U),
+                                e.seed,
+                                batch->prototype.casts_shadows ? 1U : 0U,
+                                static_cast<float>(batch->fraction),
+                                static_cast<float>(e.rate),
+                                e.radius_m,
+                                e.width_m,
+                                e.wind_x_mps,
+                                e.wind_z_mps,
+                                e.scatter_mps,
+                                e.rise_mps,
+                                e.gravity_mps2,
+                                0U,
+                                mesh.min,
+                                0,
+                                mesh.max,
+                                0U};
+    auto&            list = device_.begin();
+    device_.retain_recording_owner(owner);
+    if (generation->timer)
+        generation->timer->stamp(list, 0);
+    Device::transition(list, *generation->instances.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+    Device::transition(list, *generation->bounds.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+    list.SetComputeRootSignature(root_.Get());
+    list.SetPipelineState(generate_.Get());
+    list.SetComputeRootShaderResourceView(0, staging->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(2, generation->instances->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(3, generation->bounds->GetGPUVirtualAddress());
+    list.SetComputeRoot32BitConstants(4, words, &parameters, 0);
+    list.Dispatch((batch->count + 63U) / 64U, 1U, 1U);
+    Device::transition(list, *generation->instances.Get(), write,
+                       read | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    Device::transition(list, *generation->bounds.Get(), write, read);
+    if (generation->timer) {
+        generation->timer->stamp(list, 1);
+        generation->timer->resolve(list);
+    }
+    device_.submit(false);
+    generation->submission = device_.last_submission();
+    active_.push_back(generation);
+    status.generated = true;
+    status.uploaded_bytes = sizeof(prototype) + sizeof(parameters);
+    return generation;
+}
+
+void ParticleInstanceBuilder::history(std::shared_ptr<ParticleInstances const> current, std::shared_ptr<ParticleInstances const> previous,
+                                      ID3D12Resource& output, unsigned geometry_offset) const {
+    if (!current || output.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+        output.GetDesc().Width < current->source->count * sizeof(GpuSurfaceInstance))
+        throw std::invalid_argument("Particle history needs a destination for every current placement.");
+    auto const& batch = *current->source;
+    Parameters  parameters{};
+    parameters.count = batch.count;
+    parameters.stride = sizeof(InstanceData);
+    parameters.low = static_cast<unsigned>(batch.prototype.id);
+    parameters.high = static_cast<unsigned>(batch.prototype.id >> 32U);
+    parameters.geometry = geometry_offset;
+    if (previous && batch.prototype.id && previous->source->prototype.id == batch.prototype.id &&
+        previous->source->prototype.mesh == batch.prototype.mesh && previous->source->emitter.seed == batch.emitter.seed) {
+        auto const head = previous->source->newest;
+        if (std::max(head, batch.newest) - std::min(head, batch.newest) < scene::particle_emitter_limit) {
+            parameters.shift = head >= batch.newest ? static_cast<int>(head - batch.newest) : -static_cast<int>(batch.newest - head);
+            parameters.previous = previous->source->count;
+        }
+    }
+    if (!parameters.previous)
+        previous = current;
+    auto& list = device_.recording_list();
+    // Both generations and the history pipeline must survive the same fence.
+    device_.retain_recording_owner(std::make_shared<Submission>(Submission{root_, history_, {}, current, previous}));
+    list.SetComputeRootSignature(root_.Get());
+    list.SetPipelineState(history_.Get());
+    list.SetComputeRootShaderResourceView(0, current->instances->GetGPUVirtualAddress());
+    list.SetComputeRootShaderResourceView(1, previous->instances->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(2, output.GetGPUVirtualAddress());
+    list.SetComputeRoot32BitConstants(4, words, &parameters, 0);
+    list.Dispatch((batch.count + 63U) / 64U, 1U, 1U);
+}
+} // namespace tajs::renderer

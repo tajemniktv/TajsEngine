@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/transport/ray_layout.h"
+#include "engine/renderer/transport/ray_atlas_update.h"
 
 #include <array>
 #include <condition_variable>
@@ -21,12 +22,19 @@ struct PreparedRayAtlas {
     std::shared_ptr<CompressedPartitions const> compressed;
     std::vector<std::byte>                      positions, attributes;
     unsigned                                    single_leaves = 0, binary_fallbacks = 0;
+    std::optional<unsigned>                     changed;
+    RayAtlasReason                              reason = RayAtlasReason::Initial;
+
+    [[nodiscard]] std::span<RayGeometryTriangle const> upload_triangles() const {
+        return changed ? atlas->triangles().subspan(atlas->first_triangle(*changed), atlas->meshes()[*changed]->triangles().size())
+                       : atlas->triangles();
+    }
 
     [[nodiscard]] std::span<RayBvhNode const> nodes() const {
         return alternate.nodes.empty() ? atlas->nodes() : std::span<RayBvhNode const>(alternate.nodes);
     }
     [[nodiscard]] std::span<std::byte const> triangle_bytes() const {
-        return positions.empty() ? std::as_bytes(atlas->triangles()) : std::span<std::byte const>(positions);
+        return positions.empty() ? std::as_bytes(upload_triangles()) : std::span<std::byte const>(positions);
     }
 };
 
@@ -38,8 +46,9 @@ struct RayAtlasInput {
     bool                                        partitioned = false;
     // Immutable CPU data only. The publication owner resolves GPU storage
     // after accepting the completed ticket for its current generation.
-    std::shared_ptr<PackedRayGeometry const>    previous;
-    std::shared_ptr<CompressedPartitions const> previous_compressed;
+    std::shared_ptr<PackedRayGeometry const>    previous{};
+    std::shared_ptr<CompressedPartitions const> previous_compressed{};
+    RayAtlasReason                              repack = RayAtlasReason::Initial;
 
     void include(std::shared_ptr<RayBlas const> const& blas);
     [[nodiscard]] PreparedRayAtlas pack() const;

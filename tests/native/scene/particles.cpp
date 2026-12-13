@@ -123,4 +123,44 @@ TEST(SceneParticles, NativeRoundTripAndFixedPlayClock) {
     EXPECT_EQ(get(fixed.world()), get(variable.world()));
     EXPECT_EQ(get(extract_render_world(restored.document, restored.assets)).size(), 1U);
 }
+TEST(SceneParticles, CompactLayerPublicationMatchesExactSections) {
+    SceneDocument         level;
+    assets::AssetDatabase database;
+    auto const            layer = create_entity(level, database, EntityTemplate::DataLayer, {});
+    auto const            owner = create_entity(level, database, EntityTemplate::ParticleEmitter, {2, 1, -3});
+    level.set(owner, ParticleEmitterComponent{.seed = 713U, .rate = 16U, .prewarm = false, .lifetime_s = 1.F});
+    ASSERT_TRUE(assign_data_layer(level, owner, layer));
+    auto compact = [&](auto time) {
+        return extract_render_world(level, database, nullptr, nullptr, nullptr, {}, time, {}, ParticleExtraction::Compact);
+    };
+    auto initial = compact(0ns);
+    ASSERT_TRUE(initial.particle_batch);
+    EXPECT_EQ(initial.particle_batch->count, 1U);
+    EXPECT_TRUE(initial.sections.empty());
+    auto next = compact(1250ms);
+    ASSERT_TRUE(next.particle_batch);
+    EXPECT_EQ(next.particle_batch->count, 16U);
+    auto const control = extract_render_world(level, database, nullptr, nullptr, nullptr, {}, 1250ms);
+    auto const bounds = next.bounds;
+    materialize_particles(next);
+    ASSERT_FALSE(next.particle_batch);
+    ASSERT_EQ(next.sections.size(), control.sections.size());
+    for (unsigned index = 0; index < next.sections.size(); ++index) {
+        auto const& row = next.sections[index];
+        EXPECT_EQ(row.id, owner);
+        EXPECT_EQ(row.primitive, control.sections[index].primitive);
+        EXPECT_NE(row.primitive, initial.particle_batch->primitive(0));
+        EXPECT_EQ(row.transform._41, control.sections[index].transform._41);
+        EXPECT_EQ(row.transform._42, control.sections[index].transform._42);
+        EXPECT_EQ(row.transform._43, control.sections[index].transform._43);
+        EXPECT_TRUE(row.bounds.min.x >= bounds.min.x && row.bounds.min.y >= bounds.min.y && row.bounds.min.z >= bounds.min.z);
+        EXPECT_TRUE(row.bounds.max.x <= bounds.max.x && row.bounds.max.y <= bounds.max.y && row.bounds.max.z <= bounds.max.z);
+    }
+    ASSERT_TRUE(set_layer_active(level, layer, false));
+    auto hidden = compact(1250ms);
+    EXPECT_FALSE(hidden.particle_batch);
+    EXPECT_TRUE(hidden.sections.empty());
+    ASSERT_TRUE(set_layer_active(level, layer, true));
+    EXPECT_TRUE(compact(1250ms).particle_batch);
+}
 } // namespace

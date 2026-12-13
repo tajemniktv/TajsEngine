@@ -22,6 +22,7 @@ public:
     void invalidate() { updates_.invalidate(); }
     void invalidate(std::span<scene::Bounds const> bounds, float shadow_range);
     void finish_update() { updates_.finish_update(); }
+    [[nodiscard]] IndirectWork work(bool geometry) const { return updates_.work(geometry); }
     [[nodiscard]] bool needs_update() const { return updates_.needs_update(); }
     [[nodiscard]] unsigned pending_count() const { return updates_.pending_count(); }
     [[nodiscard]] DirectX::XMFLOAT4 const& origin_spacing() const { return probe_origin_spacing_; }

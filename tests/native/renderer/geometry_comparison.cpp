@@ -282,7 +282,8 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
         ASSERT_EQ(effective.mesh_cluster_culling, variant.clusters);
         ASSERT_EQ(effective.static_mesh_lod_error_pixels, variant.error_pixels);
         ASSERT_EQ(effective.mesh_page_budget_kib, variant.budget_kib);
-        auto const memory = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Geometry);
+        auto const memory = device.gpu_memory_snapshot().subsystem(variant.budget_kib ? graphics::MemorySubsystem::MeshPages
+                                                                                      : graphics::MemorySubsystem::Geometry);
         auto const counts = viewer.capture_culling_counts();
         auto const kept = std::ranges::count(counts, 1U);
         auto const ids = viewer.capture_surface_ids();
@@ -311,6 +312,10 @@ TEST(RendererGeometryComparisonGpu, IndexedLodClustersAndPages) {
             }
             std::cout << std::format("geometry unique_vertices_per_64_triangles indexed={} clustered={} clustered_visible_triangles={}\n",
                                      vertices_per_block(*source), vertices_per_block(*clustered.mesh), submitted);
+        } else if (variant.budget_kib) {
+            ASSERT_EQ(counts.size(), pages.page_rows);
+            ASSERT_GT(kept, 0);
+            ASSERT_GT(pages.committed_bytes, 0U);
         } else {
             ASSERT_EQ(counts, std::vector<unsigned>{1U});
         }

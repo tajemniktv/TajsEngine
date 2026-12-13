@@ -385,7 +385,7 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                    assets::AssetDatabase const& database, AnimationSystem* animation, std::chrono::nanoseconds particle_time = {},
-                   std::span<ClothPose const> cloth = {}) {
+                   std::span<ClothPose const> cloth = {}, ParticleExtraction particles = ParticleExtraction::Sections) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
     world.lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
@@ -438,6 +438,15 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
             auto const* emitter = document.try_get<ParticleEmitterComponent>(entity);
             if (emitter && emitter->rate && entity_visible(document, entity)) {
                 auto const placement = transforms.world(transforms.index(entity).value());
+                if (particles == ParticleExtraction::Compact && world.sections.empty() &&
+                    document.registry().count<ParticleEmitterComponent>() == 1U) {
+                    auto batch = particle_batch(entity, *emitter, placement, particle_time, remaining);
+                    if (batch.count) {
+                        world.bounds = particle_bounds(batch);
+                        world.particle_batch = std::make_shared<ParticleBatch const>(std::move(batch));
+                    }
+                    break;
+                }
                 for (auto& particle : evaluate_particles(entity, *emitter, placement, particle_time, remaining)) {
                     add_section(world, std::move(particle));
                     --remaining;
@@ -592,7 +601,8 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
 
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
                                          SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view,
-                                         std::chrono::nanoseconds particle_time, std::span<ClothPose const> cloth) {
+                                         std::chrono::nanoseconds particle_time, std::span<ClothPose const> cloth,
+                                         ParticleExtraction particles) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
     if (needs_scene_resolution(authored)) {
@@ -624,8 +634,10 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     if (world.camera_entity) {
         world.camera = evaluate_entity_camera(document, world.camera_entity, transforms, view.clipping);
     }
-    extract_graph(world, document, transforms, database, animation, particle_time, cloth);
+    extract_graph(world, document, transforms, database, animation, particle_time, cloth, particles);
     extract_foliage(world, document, transforms, database);
+    if (!world.sections.empty() && world.particle_batch)
+        materialize_particles(world);
     auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
     auto const& environment = scene_environment(document);
     auto const* clock = environment.sky_clock ? (playback_clock ? playback_clock : &*environment.sky_clock) : nullptr;
@@ -635,6 +647,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
         apply_celestial_lights(world, document.active_sun);
     }
     if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
+        materialize_particles(world);
         auto proxies = index_terrain_proxies(cells, world.sections);
         world.cell_source =
             std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections, world.lights, std::move(proxies)});

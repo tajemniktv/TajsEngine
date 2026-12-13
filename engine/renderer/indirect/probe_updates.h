@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/indirect/indirect_work.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +57,7 @@ public:
 
     [[nodiscard]] std::span<ProbeUpdate const> requests() const { return std::span(requests_).first(request_count_); }
     [[nodiscard]] unsigned pending_count() const { return pending_count_; }
+    [[nodiscard]] IndirectWork work(bool geometry) const;
     [[nodiscard]] bool needs_update() const { return request_count_ != 0U; }
     [[nodiscard]] unsigned active_volume() const { return active_volume_; }
     [[nodiscard]] ProbeCoordinate origin() const;
@@ -69,12 +71,13 @@ public:
 
 private:
     struct Volume {
-        std::array<ProbeStamp, probe_cells_per_volume> cells{};
-        ProbeCoordinate                                origin;
-        float                                          spacing = 0;
-        float                                          radius = 0;
-        std::uint64_t                                  last_used = 0;
-        bool                                           initialized = false;
+        std::array<ProbeStamp, probe_cells_per_volume>    cells{};
+        std::array<std::uint64_t, probe_cells_per_volume> refreshed{};
+        ProbeCoordinate                                   origin;
+        float                                             spacing = 0;
+        float                                             radius = 0;
+        std::uint64_t                                     last_used = 0;
+        bool                                              initialized = false;
     };
 
     void recount_pending();
@@ -85,5 +88,6 @@ private:
     unsigned                                        request_count_ = 0;
     unsigned                                        pending_count_ = 0;
     std::uint64_t                                   use_serial_ = 0;
+    std::uint64_t                                   oldest_retained_frames_ = 0;
 };
 } // namespace tajs::renderer

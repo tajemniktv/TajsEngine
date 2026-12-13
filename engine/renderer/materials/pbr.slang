@@ -676,7 +676,7 @@ float3 hemispherical_irradiance(float3 direction, float3 ground, float3 sky)
     return lerp(ground, sky, saturate(0.5 + 0.5 * direction.y));
 }
 
-float3 hemispherical_reflection(float3 direction, float roughness, float3 ground, float3 sky)
+public float3 hemispherical_reflection(float3 direction, float roughness, float3 ground, float3 sky)
 {
     const float fraction = lerp(saturate(0.5 + 0.5 * direction.y), 0.5, pbr_roughness_alpha(
                     roughness));

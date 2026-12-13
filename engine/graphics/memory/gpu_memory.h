@@ -23,13 +23,14 @@ enum class MemorySubsystem : std::size_t {
     IndirectLighting,
     Reconstruction,
     Diagnostics,
+    MeshPages,
     Count,
 };
 
 inline constexpr std::array<std::string_view, static_cast<std::size_t>(MemorySubsystem::Count)> memory_subsystem_names{
     "General",           "Upload staging", "Readback",    "Presentation",  "UI",         "Geometry",
     "Materials",         "Scene",          "Ray tracing", "Frame targets", "Visibility", "Shadows",
-    "Indirect lighting", "Reconstruction", "Diagnostics",
+    "Indirect lighting", "Reconstruction", "Diagnostics", "Mesh pages",
 };
 
 struct ResourceMemoryStats {

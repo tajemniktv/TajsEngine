@@ -2,8 +2,10 @@
 
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/geometry/scene.h"
+#include "engine/renderer/materials/material_mip_stats.h"
 #include "engine/scene/render_settings.h"
 
+#include <map>
 #include <unordered_map>
 
 namespace tajs::graphics {
@@ -47,6 +49,18 @@ public:
     static unsigned capacity_for(graphics::Device& device, scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic);
 
     struct Publication {
+        struct StreamView {
+            std::shared_ptr<MaterialMipStream> stream;
+            std::shared_ptr<unsigned>          demand;
+        };
+        struct Footprint {
+            unsigned instance;
+            unsigned slot;
+        };
+        bool                           streaming = false;
+        std::map<unsigned, StreamView> streams;
+        std::vector<Footprint>         footprints;
+        MaterialMipStats               traffic;
         using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;
         std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
         Slots                                                                                     slots;
@@ -60,7 +74,10 @@ public:
 
     MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);
     static void validate_bindings(std::span<SceneInstance const> instances);
-    Publication prepare(std::span<SceneInstance const> instances);
+    Publication prepare(std::span<SceneInstance const> instances, bool streaming = false);
+    bool update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
+                     unsigned budget_kib);
+    [[nodiscard]] MaterialMipStats const& mip_stats() const { return mip_stats_; }
     // Another view may already own the new texture at the same slot index.
     [[nodiscard]] bool changed(Publication const& next) const {
         return current_.binding_buffer != next.binding_buffer || current_.entries != next.entries;
@@ -77,5 +94,7 @@ private:
     unsigned const                  first_slot_;
     unsigned const                  capacity_;
     Publication                     current_;
+    MaterialMipStats                mip_stats_;
+    unsigned                        next_slot_ = 1U;
 };
 } // namespace tajs::renderer

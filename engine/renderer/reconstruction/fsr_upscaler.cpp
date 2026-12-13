@@ -89,6 +89,10 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
         }
         return false;
     };
+    if (requested.indirect_debug != IndirectDebug::None) {
+        status_.unavailable_reason = "Indirect diagnostics use native resolution.";
+        return false;
+    }
     if (requested.fsr_quality == 0U) {
         failed_configuration_ = false; // An explicit off/on cycle can retry a failed provider.
         return native_inputs();

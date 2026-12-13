@@ -83,6 +83,10 @@ std::string_view provider_id(FrameProvider provider) {
             return "diffuse_indirect_off";
         case FrameProvider::ScreenSpaceDiffuse:
             return "screen_space_diffuse";
+        case FrameProvider::CoordinatedDiffuse:
+            return "coordinated_diffuse";
+        case FrameProvider::IndirectDiagnostic:
+            return "indirect_diagnostic";
         case FrameProvider::DiffuseProbes:
             return "diffuse_probes";
         case FrameProvider::SoftwarePath:
@@ -127,6 +131,14 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "unsupported_gpu_layout";
         case FrameFallback::CpuNodeBuild:
             return "cpu_node_build";
+        case FrameFallback::InsufficientProbeBudget:
+            return "insufficient_probe_budget";
+        case FrameFallback::ScreenDiffuseUnavailable:
+            return "screen_diffuse_unavailable";
+        case FrameFallback::SpecularResponseUnavailable:
+            return "specular_response_unavailable";
+        case FrameFallback::IndirectViewUnavailable:
+            return "indirect_view_unavailable";
         case FrameFallback::InvalidProbeGrid:
             return "invalid_probe_grid";
     }
@@ -151,6 +163,41 @@ std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
     return "unknown";
 }
 
+void write_residency(std::ostream& out, FrameReport const& report) {
+    auto const& pages = report.pages;
+    out << std::format("         \"mesh_residency\": {{\"error_px\": {}, \"levels\": [{}, {}, {}], "
+                       "\"requested\": {}, \"resident\": {}, \"retained\": {}, \"degraded\": {}, \"over_budget\": {}, "
+                       "\"requested_bytes\": {}, \"resident_bytes\": {}, \"fallback_bytes\": {}, \"committed_bytes\": {}, "
+                       "\"staging_bytes\": {}, \"device_peak_bytes\": {}, \"page_rows\": {}, \"uploads\": {}, "
+                       "\"device_denied\": {}, \"row_denied\": {}, \"backing_denied\": {}, \"fallback\": {}, \"ranges\": [",
+                       pages.target_error_pixels, pages.level_counts[0], pages.level_counts[1], pages.level_counts[2], pages.requested,
+                       pages.resident, pages.retained, pages.degraded, pages.over_budget, pages.requested_bytes, pages.resident_bytes,
+                       pages.fallback_bytes, pages.committed_bytes, pages.staging_bytes, pages.peak_bytes, pages.page_rows, pages.uploads,
+                       pages.device_denied, pages.row_denied, pages.backing_denied, json_string(mesh_page_fallback_name(pages.fallback)));
+    bool first = true;
+    for (auto const& range : report.page_uploads) {
+        out << std::format("{}{{\"source\": {}, \"group\": {}, \"level\": {}, \"staging_offset\": {}, \"bytes\": {}}}", first ? "" : ", ",
+                           range.source, range.group, range.level, range.staging_offset, range.bytes);
+        first = false;
+    }
+    out << "]},\n";
+    auto const& mips = report.material_mips;
+    out << std::format("         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
+                       "\"pinned\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
+                       "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
+                       "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
+                       report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed,
+                       mips.pinned, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.requested_mip,
+                       mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes,
+                       mips.resident_bytes, mips.pending_bytes);
+    auto const& atlas = report.ray_atlas_update;
+    out << std::format("         \"ray_atlas_update\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
+                       "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"jobs\": {}}},\n",
+                       json_string(ray_atlas_action_name(atlas.action)), json_string(ray_atlas_reason_name(atlas.reason)),
+                       atlas.upload_bytes, atlas.gpu_copy_bytes, atlas.capacity_bytes, atlas.overlap_bytes, atlas.retained_bytes,
+                       atlas.jobs);
+}
+
 void write_work_limits(std::ostream& out, FrameReport const& report) {
     auto const& plan = report.plan;
     auto const& requested = plan.requested;
@@ -165,6 +212,25 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
                        name(requested.geometry_detail), name(requested.shadow_updates), name(requested.indirect_work),
                        effective.static_mesh_lod_error_pixels, effective.mesh_page_budget_kib, effective.shadow_update_budget,
                        effective.probe_updates_per_frame, reason(plan.ray_layout_fallback), reason(plan.ray_builder_fallback));
+    write_residency(out, report);
+    out << std::format("         \"history\": {{\"previous_surface_available\": {}, \"taa_history_used\": {}, "
+                       "\"lighting_invalidated\": {}, \"path_sample_begin\": {}}},\n",
+                       plan.previous_surface_available, plan.temporal_history_used, plan.lighting_history_invalidated,
+                       report.path_sample_begin ? std::to_string(*report.path_sample_begin) : "null");
+    auto const& gi = plan.indirect;
+    auto const  numeric = [](std::optional<unsigned> value) { return value ? std::to_string(*value) : "null"; };
+    auto const  retention = gi.retained_cells ? "\"valid_cell\"" : "null";
+    auto const  deferred = gi.probe_requests > gi.probe_updates ? "\"update_budget\"" : "null";
+    auto const  selection = gi.reflection_pixels > gi.reflection_slots ? "\"rotating_budget\"" : "null";
+    out << std::format(
+        "         \"indirect_work\": {{\"view\": {}, \"ray_limit\": {}, \"probe_requests\": {}, "
+        "\"probe_updates\": {}, \"probe_queries\": {}, \"retained_cells\": {}, \"oldest_retained_frames\": {}, "
+        "\"retention_reason\": {}, \"probe_deferral\": {}, \"reflection_pixels\": {}, \"reflection_slots\": {}, "
+        "\"reflection_first\": {}, \"accumulates_reflections\": {}, \"retained_slots\": {}, \"oldest_reflection_frames\": {}, \"reflection_requests\": {}, \"reflection_queries\": {}, \"reflection_deferral\": {}}},\n",
+        json_string(indirect_view_names.at(static_cast<unsigned>(effective.indirect_debug))), effective.indirect_ray_budget,
+        gi.probe_requests, gi.probe_updates, gi.probe_queries, gi.retained_cells, gi.oldest_retained_frames, retention, deferred,
+        gi.reflection_pixels, gi.reflection_slots, gi.reflection_first, gi.accumulates_reflections, gi.reflection_retained,
+        gi.oldest_reflection_frames, numeric(gi.reflection_requests), numeric(gi.reflection_queries), selection);
     auto const& pages = plan.directional_pages;
     out << std::format("         \"directional_pages\": {{\"requested\": {}, \"enabled\": {}, \"complete_depth\": {}, \"admitted\": {}, "
                        "\"receivers\": {}, \"rejected\": {}, \"requests\": {}, \"ready\": {}, \"invalid\": {}, \"redrawn\": {}, "
@@ -177,10 +243,17 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
     for (auto const& mesh : report.ray_meshes) {
         out << std::format(
             "{}{{\"entity\": {}, \"primitive\": {}, \"placements\": {}, \"triangles\": {}, \"pose_atlas\": {}, "
-            "\"cpu_root\": {}, \"gpu_root\": {}, \"gpu_built\": {}, \"gpu_refitted\": {}, \"traversal\": \"{}\", \"fallback\": \"{}\"}}",
+            "\"cpu_root\": {}, \"gpu_root\": {}, \"gpu_built\": {}, \"gpu_refitted\": {}, \"traversal\": \"{}\", \"fallback\": \"{}\", \"owners\": [",
             first_mesh ? "" : ", ", mesh.entity, mesh.primitive, mesh.placements, mesh.triangles, mesh.pose_atlas, mesh.cpu_root,
             mesh.gpu_root, mesh.gpu_built, mesh.gpu_refitted, scene::ray_traversal_names.at(static_cast<unsigned>(mesh.traversal)),
             ray_mesh_fallback_name(mesh.fallback));
+        bool first_owner = true;
+        for (auto const& owner : mesh.owners) {
+            out << std::format("{}{{\"entity\": {}, \"primitive\": {}, \"page\": {}}}", first_owner ? "" : ", ", owner.entity,
+                               owner.primitive, owner.page);
+            first_owner = false;
+        }
+        out << "]}";
         first_mesh = false;
     }
     out << "],\n";
@@ -289,7 +362,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m, camera.reflected_y,
-        report.linear.empty() ? "null" : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
+        report.linear.empty() ? "null"
+        : plan.effective.indirect_debug != IndirectDebug::None
+            ? json_string(indirect_view_names.at(static_cast<unsigned>(plan.effective.indirect_debug)))
+            : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
         samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
         plan.requested.frame_generation, plan.effective.frame_generation,
         plan.generation_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.generation_fallback)),

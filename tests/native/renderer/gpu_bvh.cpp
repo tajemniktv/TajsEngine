@@ -579,4 +579,258 @@ TEST(RendererGpuBvhGpu, CompressedLayoutReportsEachBoundMesh) {
                                                    : RayMeshFallback::None);
     }
 }
+
+// Compare staged bytes with the immutable CPU oracle even when attributes
+// live in a second buffer and the changed mesh is between two retained spans.
+void check_atlas_payload(graphics::Device& device, RenderRayGeometry const& bound) {
+    constexpr auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    auto const     positions = read_buffer<std::byte>(device, *bound.triangles.Get(), state);
+    auto const     triangles = bound.atlas->triangles();
+    if (bound.attributes) {
+        auto const attributes = read_buffer<std::byte>(device, *bound.attributes.Get(), state);
+        ASSERT_EQ(positions.size(), triangles.size() * ray_vertex_stride);
+        ASSERT_EQ(attributes.size(), triangles.size() * ray_attribute_stride);
+        for (std::size_t index = 0; index < triangles.size(); ++index) {
+            auto const record = std::as_bytes(triangles.subspan(index, 1));
+            ASSERT_TRUE(std::ranges::equal(record.first(ray_vertex_stride),
+                                           std::span(positions).subspan(index * ray_vertex_stride, ray_vertex_stride)));
+            ASSERT_TRUE(std::ranges::equal(record.subspan(ray_vertex_stride),
+                                           std::span(attributes).subspan(index * ray_attribute_stride, ray_attribute_stride)));
+        }
+    } else {
+        ASSERT_TRUE(std::ranges::equal(positions, std::as_bytes(triangles)));
+    }
+    GpuBvhResult tree{.nodes = bound.nodes, .node_count = bound.node_count, .roots = bound.gpu_roots};
+    if (bound.compressed) {
+        ASSERT_NO_FATAL_FAILURE(check_compressed_tree(device, *bound.atlas, tree));
+        ASSERT_NO_FATAL_FAILURE(check_hits(device, *bound.atlas, tree));
+    } else {
+        ASSERT_NO_FATAL_FAILURE(check_partition_tree(device, *bound.atlas, tree));
+    }
+}
+
+TEST(RendererGpuBvhGpu, RigidAtlasRangeTransfers) {
+    auto const shaders = test::shader_assets();
+    for (auto method : {scene::RayTraversalMethod::Binary, scene::RayTraversalMethod::Compressed8}) {
+        for (bool split : {false, true}) {
+            SCOPED_TRACE(split);
+            graphics::Device              device(test::validation());
+            RenderResources               resources(device);
+            RayAtlasRequest               request{.kind = RayAtlasKind::Unified,
+                                                  .settings = {.traversal = method, .split_triangles = split, .gpu_binary = true},
+                                                  .shaders = shaders};
+            auto                          edit = make_mesh(257);
+            std::vector<RayInstanceInput> placements{
+                {.blas = build_mesh(*make_mesh(1031))}, {.blas = build_mesh(*edit)}, {.blas = build_mesh(*make_mesh(173))}};
+            std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+            auto                                        log = [&](std::string_view step, RayAtlasUpdateStats const& update) {
+                std::cout << "Rigid atlas " << scene::ray_traversal_names[static_cast<unsigned>(method)] << " split=" << split
+                          << " edit=" << step << " action=" << ray_atlas_action_name(update.action)
+                          << " reason=" << ray_atlas_reason_name(update.reason) << " CPU_upload_B=" << update.upload_bytes
+                          << " GPU_copy_B=" << update.gpu_copy_bytes << " overlap_payload_B=" << update.overlap_bytes
+                          << " capacity_B=" << update.capacity_bytes << " retained_triangle_B=" << update.retained_bytes
+                          << " jobs=" << update.jobs << '\n';
+            };
+            auto const initial = resources.ray_geometry(placements, ticket, request);
+            ASSERT_TRUE(initial.buffers);
+            log("initial", initial.update);
+            request.previous = initial.buffers.get();
+            auto const warm = resources.ray_geometry(placements, ticket, request);
+            log("warm", warm.update);
+            EXPECT_EQ(warm.update.action, RayAtlasAction::Reuse);
+            EXPECT_EQ(warm.update.upload_bytes + warm.update.gpu_copy_bytes, 0U);
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *initial.buffers));
+
+            // Keep triangle IDs and capacities stable while changing both a few
+            // positions and their attributes. This is a new rigid BLAS, not a pose.
+            for (unsigned index = 0; index < edit->vertices.size(); ++index) {
+                if ((index / 3U) % 17U == 0U) {
+                    edit->vertices[index].position.z += 4.F;
+                    edit->vertices[index].color.x = .25F;
+                }
+            }
+            placements[1].blas = build_mesh(*edit);
+            request.defer = true;
+            using Clock = std::chrono::steady_clock;
+            auto const start = Clock::now();
+            ASSERT_TRUE(resources.ray_geometry(placements, ticket, request).pending);
+            request.defer = false;
+            auto const range = resources.ray_geometry(placements, ticket, request);
+            device.wait_idle();
+            auto const elapsed = std::chrono::duration<double, std::micro>(Clock::now() - start);
+            log("replace", range.update);
+            auto const memory = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::RayTracing);
+            std::cout << "Rigid atlas overlap_ray_allocated_B=" << memory.allocated_bytes
+                      << " peak_ray_allocated_B=" << memory.peak_allocated_bytes << '\n';
+            ASSERT_TRUE(range.uploaded && range.background);
+            ASSERT_EQ(range.update.action, RayAtlasAction::Range);
+            EXPECT_EQ(range.update.reason, RayAtlasReason::None);
+            EXPECT_LT(range.update.jobs, initial.update.jobs);
+            EXPECT_GT(range.update.jobs, 0U);
+            EXPECT_LT(range.update.upload_bytes, initial.update.upload_bytes);
+            EXPECT_EQ(range.update.gpu_copy_bytes, initial.update.capacity_bytes - 257U * sizeof(RayGeometryTriangle));
+            EXPECT_EQ(range.update.overlap_bytes, initial.update.capacity_bytes * 2U);
+            EXPECT_EQ(range.buffers->gpu_roots, initial.buffers->gpu_roots);
+            EXPECT_NE(range.buffers->nodes.Get(), initial.buffers->nodes.Get());
+            EXPECT_FALSE(range.buffers->gpu_refitted);
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *range.buffers));
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *initial.buffers));
+
+            auto full_request = request;
+            full_request.range_updates = false;
+            auto const start_full = Clock::now();
+            auto const full = resources.ray_geometry(placements, ticket, full_request);
+            device.wait_idle();
+            auto const elapsed_full = std::chrono::duration<double, std::micro>(Clock::now() - start_full);
+            std::cout << "Rigid atlas warm submit through completion async_range_us=" << elapsed.count()
+                      << " direct_repack_us=" << elapsed_full.count() << '\n';
+            log("control", full.update);
+            EXPECT_EQ(full.update.action, RayAtlasAction::Repack);
+            EXPECT_EQ(full.update.reason, RayAtlasReason::Forced);
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *full.buffers));
+            auto const node_bytes = [&](auto const& binding) {
+                return read_buffer<std::byte>(device, *binding.buffers->nodes.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            };
+            EXPECT_TRUE(node_bytes(range) == node_bytes(full));
+
+            request.previous = range.buffers.get();
+            auto majority = placements;
+            majority[0].blas = build_mesh(*make_mesh(1031));
+            auto const costly = resources.ray_geometry(majority, ticket, request);
+            log("majority", costly.update);
+            EXPECT_EQ(costly.update.reason, RayAtlasReason::Payload);
+
+            placements.push_back({.blas = build_mesh(*make_mesh(27))});
+            auto const add = resources.ray_geometry(placements, ticket, request);
+            log("add", add.update);
+            EXPECT_EQ(add.update.reason, RayAtlasReason::Membership);
+            request.previous = add.buffers.get();
+            placements[1].blas = build_mesh(*make_mesh(302));
+            auto const grow = resources.ray_geometry(placements, ticket, request);
+            log("grow", grow.update);
+            EXPECT_EQ(grow.update.reason, RayAtlasReason::Capacity);
+            request.previous = grow.buffers.get();
+            placements.pop_back();
+            auto const remove = resources.ray_geometry(placements, ticket, request);
+            log("remove", remove.update);
+            EXPECT_EQ(remove.update.action, RayAtlasAction::Reuse);
+            EXPECT_EQ(remove.update.retained_bytes, 27U * sizeof(RayGeometryTriangle));
+            placements.erase(placements.begin());
+            auto const compact = resources.ray_geometry(placements, ticket, request);
+            log("compact", compact.update);
+            EXPECT_EQ(compact.update.reason, RayAtlasReason::Fragmentation);
+            EXPECT_EQ(compact.update.retained_bytes, 0U);
+            ASSERT_NO_FATAL_FAILURE(check_atlas_payload(device, *compact.buffers));
+        }
+    }
+}
+
+TEST(RendererGpuBvhGpu, RigidAtlasPreservesQueuedViewsAndMaterials) {
+    graphics::Device device(test::validation());
+    auto const       shaders = test::shader_assets();
+    for (auto method : {scene::RayTraversalMethod::Binary, scene::RayTraversalMethod::Compressed8}) {
+        auto         resources = std::make_shared<RenderResources>(device);
+        FrameOptions options;
+        options.output = Output::PathReference;
+        options.reference_bounces = 1U;
+        options.reference_samples = 1U;
+        options.ray_build.traversal = method;
+        options.ray_build.gpu_binary = true;
+        auto make_view = [&](std::shared_ptr<RenderResources> shared) {
+            auto view = std::make_unique<Renderer>(device, shaders, std::move(shared), options.descriptor_binding,
+                                                   RendererLifetime::WaitForIdle, options.ray_geometry_mode, options.ray_build);
+            view->resize(96U, 64U);
+            return view;
+        };
+        auto old = make_view(resources);
+        auto current = make_view(resources);
+        auto world = test::world();
+        world.camera.position = {0, 0, -5};
+        auto edited = test::section(22);
+        edited.primitive = 5;
+        edited.material.unlit = true;
+        edited.material.double_sided = true;
+        edited.material.base_color = {1, 0, 0};
+        edited.material.emission = {1, 0, 0};
+        auto duplicate = edited;
+        duplicate.id = 23;
+        duplicate.primitive = 7;
+        duplicate.material.base_color = {0, 0, 1};
+        duplicate.material.emission = {0, 0, 1};
+        test::set_translation(duplicate, {1.5F, 0, 0});
+        auto anchor = test::section(24, assets::PrimitiveKind::Sphere);
+        test::set_translation(anchor, {-1.5F, 0, 0});
+        world.sections = {edited, duplicate, anchor};
+        auto const initial = test::publish(*old, world, true);
+        ASSERT_GT(initial.ray_atlas_update.jobs, 1U);
+        auto const shared = test::publish(*current, world, true);
+        EXPECT_EQ(shared.ray_atlas_update.action, RayAtlasAction::Reuse);
+        auto capture = [&](Renderer& view) {
+            view.draw(world.camera, options);
+            return view.capture_linear(options.output).pixels;
+        };
+        auto const     before = capture(*old);
+        constexpr auto center = 4U * (32U * 96U + 48U);
+        EXPECT_GT(before[center], before[center + 1U]);
+        auto segment = [](Renderer& view) { return view.trace_shadow_segment({0, 0, -2}, {0, 0, -.4F}); };
+        ASSERT_EQ(segment(*old).status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(segment(*old).entity, edited.id);
+        EXPECT_EQ(segment(*old).primitive, edited.primitive);
+        world.sections[0].material.base_color = {0, 1, 0};
+        world.sections[0].material.emission = {0, 1, 0};
+        auto const material = test::publish(*current, world, true);
+        EXPECT_EQ(material.ray_atlas_update.action, RayAtlasAction::Reuse);
+        EXPECT_EQ(material.ray_atlas_update.upload_bytes + material.ray_atlas_update.gpu_copy_bytes, 0U);
+        auto const green = capture(*current);
+        EXPECT_GT(green[center + 1U], green[center]);
+
+        auto replacement = std::make_shared<assets::MeshAsset>(*edited.mesh);
+        for (auto& vertex : replacement->vertices) {
+            vertex.position.x += .15F;
+            if (vertex.position.z < 0.F)
+                vertex.position.z += .25F;
+        }
+        replacement->min.x += .15F;
+        replacement->max.x += .15F;
+        replacement->min.z += .25F;
+        world.sections[0].mesh = world.sections[1].mesh = replacement;
+        std::swap(world.sections[0], world.sections[2]);
+        old->reset_surface_history();
+        old->draw(world.camera, options, FrameExecution::Queued);
+        auto const changed = test::publish(*current, world, true);
+        ASSERT_EQ(changed.ray_atlas_update.action, RayAtlasAction::Range);
+        ASSERT_LT(changed.ray_atlas_update.jobs, initial.ray_atlas_update.jobs);
+        auto const changed_color = capture(*current);
+        EXPECT_TRUE(before == old->capture_linear(options.output).pixels);
+        EXPECT_FALSE(green == changed_color);
+        EXPECT_EQ(segment(*old).status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(segment(*current).status, ShadowSegmentStatus::Clear);
+        auto const rows = current->ray_mesh_layouts();
+        auto const row = std::ranges::find(rows, 2U, &RayMeshLayout::placements);
+        ASSERT_NE(row, rows.end());
+        ASSERT_EQ(row->owners.size(), 2U);
+        EXPECT_TRUE(
+            std::ranges::any_of(row->owners, [&](auto owner) { return owner.entity == edited.id && owner.primitive == edited.primitive; }));
+        EXPECT_TRUE(std::ranges::any_of(
+            row->owners, [&](auto owner) { return owner.entity == duplicate.id && owner.primitive == duplicate.primitive; }));
+
+        auto       control = make_view({});
+        auto const full = test::publish(*control, world, true);
+        ASSERT_EQ(full.ray_atlas_update.action, RayAtlasAction::Repack);
+        EXPECT_TRUE(changed_color == capture(*control));
+        options.output = Output::Normals;
+        options.software_primary = true;
+        current->draw(world.camera, options);
+        control->draw(world.camera, options);
+        EXPECT_TRUE(current->capture_surface_ids().pixels == control->capture_surface_ids().pixels);
+        auto const blocked = current->trace_shadow_segment({0, 0, -2}, {0, 0, 1});
+        auto const full_hit = control->trace_shadow_segment({0, 0, -2}, {0, 0, 1});
+        ASSERT_EQ(blocked.status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(blocked.entity, full_hit.entity);
+        EXPECT_EQ(blocked.source_triangle, full_hit.source_triangle);
+        std::cout << "Rigid atlas material-only upload_B=" << material.ray_atlas_update.upload_bytes
+                  << " replacement jobs=" << changed.ray_atlas_update.jobs << "/" << full.ray_atlas_update.jobs
+                  << " overlap_payload_B=" << changed.ray_atlas_update.overlap_bytes << '\n';
+    }
+}
 } // namespace

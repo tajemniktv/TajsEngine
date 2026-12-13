@@ -264,6 +264,45 @@ bool CompressedPartitions::accepts_bounds(PackedRayGeometry const& atlas) const 
     });
 }
 
+bool CompressedPartitions::accepts_replacement(unsigned slot, RayBlas const& old_mesh, RayBlas const& replacement) const {
+    // Leaf offsets index the new triangle records. Their source IDs and order
+    // can change provided that all leaf ranges and internal links are identical.
+    return meshes.at(slot).gpu() && compressed_range(replacement) &&
+           std::ranges::equal(old_mesh.nodes(), replacement.nodes(), [](auto const& a, auto const& b) {
+               return a.left_or_first == b.left_or_first && a.right_or_count == b.right_or_count;
+           });
+}
+
+std::vector<CompressedPartitions::Interval> CompressedPartitions::intervals(unsigned slot) const {
+    if (!meshes.at(slot).gpu())
+        throw std::invalid_argument("A binary exception has no compressed dispatch range.");
+    // Breadth-first emission keeps a mesh's children adjacent at every level.
+    unsigned first = 0;
+    for (unsigned index = 0; index < slot; ++index)
+        first += meshes[index].gpu();
+    std::vector<Interval> ranges{{first, first + 1U}};
+    for (;;) {
+        auto const parent = ranges.back();
+        Interval   next{};
+        for (auto index = parent.first; index < parent.end; ++index) {
+            auto const& job = jobs[index];
+            for (auto child : std::span(children).subspan(job.first, job.count)) {
+                if (child & ray_bvh_leaf_flag)
+                    continue;
+                if (next.end == 0U)
+                    next.first = next.end = child;
+                if (child != next.end)
+                    throw std::logic_error("Non-contiguous compressed atlas level.");
+                ++next.end;
+            }
+        }
+        if (!next.end)
+            break;
+        ranges.push_back(next);
+    }
+    return ranges;
+}
+
 std::vector<RayBvhNode> CompressedPartitions::fallback(PackedRayGeometry const& atlas) const {
     std::vector<RayBvhNode> result;
     result.reserve(fallback_nodes);
@@ -340,7 +379,7 @@ PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraver
     return packed;
 }
 
-RayPartitions ray_partitions(PackedRayGeometry const& atlas) {
+RayPartitions ray_partitions(PackedRayGeometry const& atlas, std::optional<unsigned> slot) {
     constexpr unsigned height = 8U;
     struct Task {
         unsigned source, output, mesh;
@@ -349,11 +388,15 @@ RayPartitions ray_partitions(PackedRayGeometry const& atlas) {
     RayPartitions         result;
     std::vector<Task>     current;
     std::vector<unsigned> cursors;
-    current.reserve(atlas.meshes().size());
-    cursors.reserve(atlas.meshes().size());
+    if (slot && *slot >= atlas.meshes().size())
+        throw std::invalid_argument("Invalid GPU partition slot.");
+    result.changed = slot;
+    auto const selected = slot ? atlas.meshes().subspan(*slot, 1U) : atlas.meshes();
+    current.reserve(selected.size());
+    cursors.reserve(selected.size());
     // Reserve the original mesh roots. All other slots are assigned in
     // each mesh's own interval, so TLAS root offsets remain unchanged.
-    for (auto const& mesh : atlas.meshes()) {
+    for (auto const& mesh : selected) {
         auto const root = atlas.root(*mesh);
         current.push_back({root, root, static_cast<unsigned>(cursors.size())});
         cursors.push_back(root + 1U);
@@ -361,7 +404,7 @@ RayPartitions ray_partitions(PackedRayGeometry const& atlas) {
     if (atlas.triangles().size() > (1U << 26U)) {
         throw std::length_error("Binary GPU partitions exceed the triangle address range.");
     }
-    result.words.reserve((nodes.size() + current.size()) / 2U);
+    result.words.reserve(((slot ? selected.front()->nodes().size() : nodes.size()) + current.size()) / 2U);
     std::vector<std::vector<RayPartitions::Job>> levels;
     // A non-root task inherits its reserved output slot from its parent.
     // The remaining slots are assigned sequentially within each mesh.

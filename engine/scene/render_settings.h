@@ -23,7 +23,7 @@ inline constexpr std::array<std::string_view, 3> direct_light_sampling_names{"ex
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
 enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };
-enum class DiffuseIndirect { Environment, Probes, Off, ScreenSpace };
+enum class DiffuseIndirect { Environment, Probes, Off, ScreenSpace, Coordinated };
 enum class ReconstructionMethod { None, TemporalAA, Fsr };
 enum class FsrQuality : unsigned { NativeAA = 1, Quality, Balanced, Performance, UltraPerformance };
 enum class FsrFallback { None, TemporalAA };
@@ -71,6 +71,8 @@ struct RenderSettings {
     RenderQuality shadow_updates = RenderQuality::Custom;
     RenderQuality indirect_work = RenderQuality::Custom;
     unsigned      shadow_update_budget = 0;
+    unsigned      indirect_ray_budget = 0;
+    bool          coordinated_specular = false;
     bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
@@ -91,6 +93,8 @@ struct RenderSettings {
     bool                   terrain_cell_proxies = false;
     bool                   mesh_cluster_culling = false;
     unsigned               mesh_page_budget_kib = 0;
+    unsigned               material_mip_upload_kib = 0;
+    bool                   gpu_particle_instances = false;
     LightingTransport      lighting_transport = LightingTransport::Composable;
     ShadowMethod           shadow_method = ShadowMethod::Hard;
     float                  shadow_filter_scale = 1;
@@ -134,6 +138,13 @@ struct RenderSettings {
     float                  camera_far_m = Camera::far_clip;
 
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
+    [[nodiscard]] bool final_uses_rays() const {
+        return lighting_transport == LightingTransport::Path || primary_visibility == PrimaryVisibility::SoftwareRay ||
+               shadow_method == ShadowMethod::RayTraced || shadow_method == ShadowMethod::Hybrid ||
+               diffuse_indirect == DiffuseIndirect::Probes || diffuse_indirect == DiffuseIndirect::Coordinated ||
+               (diffuse_indirect == DiffuseIndirect::Environment && ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced) ||
+               (reflections_enabled && reflection_method != ReflectionMethod::ScreenSpace);
+    }
     [[nodiscard]] RayBuildSettings ray_build() const {
         return {ray_build_method,    ray_traversal, async_software_blas, ray_instance_builder, ray_instance_rebuild_percent,
                 split_ray_triangles, gpu_binary_bvh};

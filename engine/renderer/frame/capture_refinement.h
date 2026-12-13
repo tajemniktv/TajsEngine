@@ -22,13 +22,24 @@ public:
 
     [[nodiscard]] FrameOptions const& options() const { return options_; }
 
+    static void require_available(FramePlan const& plan) {
+        if (plan.available()) {
+            return;
+        }
+        if (plan.output_producer.fallback == FrameFallback::IndirectViewUnavailable) {
+            throw std::runtime_error("Requested indirect contribution unavailable. Check the effective providers and surface attachments.");
+        }
+        if (plan.output_producer.fallback == FrameFallback::NonTriangleMediumTransport) {
+            throw std::runtime_error("A path frame cannot combine raster-only primitives with medium interfaces.");
+        }
+        throw std::runtime_error(plan.path_transport ? "The path reference requires a published ray scene."
+                                                     : "The selected output requires a published ray scene.");
+    }
+
     // Call once after each submitted capture frame has completed.
     [[nodiscard]] bool complete(Renderer const& renderer) {
         auto const& plan = renderer.frame_plan();
-        if (!plan.available()) {
-            throw std::runtime_error(path_ ? "The path reference requires a published ray scene."
-                                           : "The selected output requires a published ray scene.");
-        }
+        require_available(plan);
         if (path_) {
             auto const target = plan.effective.reference_samples;
             auto const samples = renderer.path_samples();
@@ -46,12 +57,20 @@ public:
         }
         bool const temporal = !path_ && options_.output == Output::Lighting &&
                               (options_.temporal_antialiasing || options_.fsr_quality != 0U) && renderer.temporal_pending();
-        if (renderer.probes_pending() == 0U && renderer.shadows_pending() == 0U && !temporal) {
+        // A final probe refresh may still occupy this frame's reflection
+        // slots. Let a frozen capture use the same allowance as a warm view.
+        auto const& work = plan.indirect;
+        bool const  competing = work.probe_queries != 0U && work.reflection_slots < work.reflection_pixels;
+        // A sparse unjittered capture must visit the entire permutation once.
+        // Jittered views reconstruct over time and never retain this texture.
+        bool const filling = work.accumulates_reflections && work.reflection_retained < work.reflection_pixels - work.reflection_slots;
+        if (renderer.probes_pending() == 0U && renderer.shadows_pending() == 0U && !temporal && !competing && !filling) {
             return true;
         }
         // A stationary view can refresh one probe and shadow slice at a time,
         // followed by temporal jitter after the last coverage change.
-        if (++refinement_frames_ > probe_cell_count + scene::RenderSettings::max_shadow_updates_per_frame + 128U) {
+        auto const cycle = filling ? (work.reflection_pixels - 1U) / work.reflection_slots : 0U;
+        if (++refinement_frames_ > probe_cell_count + scene::RenderSettings::max_shadow_updates_per_frame + 128U + cycle) {
             throw std::runtime_error("Capture lighting updates or temporal history did not settle.");
         }
         return false;

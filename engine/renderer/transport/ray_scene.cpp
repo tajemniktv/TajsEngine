@@ -101,6 +101,7 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
             if (!acceleration_.has_blas(i) || (instance.deformed != 0U) != pose)
                 continue;
             auto& row = result[rows.at(instance.blas_root)];
+            row.owners.push_back({sections[i].id, sections[i].primitive, sections[i].mesh_page});
             if (row.placements++ == 0U) {
                 row.entity = sections[i].id;
                 row.primitive = sections[i].primitive;
@@ -121,6 +122,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
                                                     .previous = geometry_.get(),
                                                     .defer = defer});
     stats.ray_atlas_pending = geometry.pending;
+    stats.ray_atlas_update = geometry.update;
     if (geometry.pending) {
         return std::nullopt;
     }

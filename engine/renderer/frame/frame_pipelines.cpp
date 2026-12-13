@@ -478,8 +478,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     identity_arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     identity_arguments[0].Constant = {.RootParameterIndex = primitive_base_root, .DestOffsetIn32BitValues = 0U, .Num32BitValuesToSet = 1U};
     identity_arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-    D3D12_COMMAND_SIGNATURE_DESC const identity_commands{
-        .ByteStride = graphics::d3d_uint<sizeof(IdentityDraw)>(), .NumArgumentDescs = 2U, .pArgumentDescs = identity_arguments};
+    D3D12_COMMAND_SIGNATURE_DESC const identity_commands{.ByteStride = graphics::d3d_uint<sizeof(IdentityDraw)>(),
+                                                         .NumArgumentDescs = 2U,
+                                                         .pArgumentDescs = identity_arguments,
+                                                         .NodeMask = 0U};
     check(device.CreateCommandSignature(&identity_commands, root_.Get(), IID_PPV_ARGS(&identity_draws_)),
           "Create visibility primitive range signature");
 
@@ -626,13 +628,27 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
     desc.pixel = lighting_ps;
     desc.RTVFormats[0] = lighting_format;
-    create_geometry(desc, lighting_pipeline_, "Create lighting pipelines");
-    auto screen_diffuse = desc;
-    screen_diffuse.pixel = material_shader("ShadeScreenDiffuse.dxil");
-    screen_diffuse.NumRenderTargets = 3U;
-    screen_diffuse.RTVFormats[1] = lighting_format;
-    screen_diffuse.RTVFormats[2] = scene_color_format;
-    create_geometry(screen_diffuse, screen_diffuse_lighting_pipeline_, "Create screen-space diffuse lighting pipelines");
+    auto const lighting_set = [&](Description lighting, LightingSet& set, char const* extended, bool raster) {
+        for (unsigned outputs = 0; outputs < set.size(); ++outputs) {
+            std::filesystem::path file = extended;
+            if (outputs) {
+                if (outputs == diffuse_output || outputs == specular_output) {
+                    file.replace_filename(file.stem().wstring() + (outputs == diffuse_output ? L"-diffuse.dxil" : L"-specular.dxil"));
+                }
+                lighting.pixel = material_shader(file);
+            }
+            lighting.NumRenderTargets = lighting_target_count(outputs);
+            lighting.RTVFormats[1] = (outputs & diffuse_output) ? lighting_format : outputs ? scene_color_format : DXGI_FORMAT_UNKNOWN;
+            lighting.RTVFormats[2] = (outputs & diffuse_output) ? scene_color_format : DXGI_FORMAT_UNKNOWN;
+            lighting.RTVFormats[3] = outputs == (diffuse_output | specular_output) ? scene_color_format : DXGI_FORMAT_UNKNOWN;
+            if (raster) {
+                create_geometry(lighting, set[outputs], "Create raster lighting pipelines");
+            } else {
+                create_pipeline(lighting, set[outputs], "Create surface lighting resolve");
+            }
+        }
+    };
+    lighting_set(desc, raster_lighting_, "ShadeScreenDiffuse.dxil", true);
 
     auto layer_desc = desc;
     layer_desc.vertex = surface_vs;
@@ -674,17 +690,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    create_pipeline(primary, primary_lighting_pipeline_, "Create primary surface lighting pipeline");
+    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", false);
     primary.pixel = visibility_lighting_ps;
-    create_pipeline(primary, visibility_lighting_pipeline_, "Create visibility lighting resolve pipeline");
-    screen_diffuse.vertex = preview_vs;
-    screen_diffuse.InputLayout = {};
-    screen_diffuse.DepthStencilState = primary.DepthStencilState;
-    screen_diffuse.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    screen_diffuse.pixel = material_shader("ShadePrimaryScreenDiffuse.dxil");
-    create_pipeline(screen_diffuse, screen_diffuse_primary_pipeline_, "Create primary screen-space diffuse lighting pipeline");
-    screen_diffuse.pixel = material_shader("ShadeVisibilityScreenDiffuse.dxil");
-    create_pipeline(screen_diffuse, screen_diffuse_visibility_pipeline_, "Create visibility screen-space diffuse lighting pipeline");
+    lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", false);
     primary.pixel = primary_material_ps;
     create_pipeline(primary, primary_material_pipeline_, "Create primary material preview pipeline");
     primary.pixel = primary_visibility_ps;
@@ -744,6 +752,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, hybrid_reflections_pipeline_, "Create hybrid reflection pipeline");
     desc.pixel = ray_reflections_ps;
     create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
+    desc.pixel = material_shader("HybridReflectionsCounters.dxil");
+    create_pipeline(desc, hybrid_reflection_counters_, "Create instrumented hybrid reflections");
+    entries_.at(std::addressof(hybrid_reflection_counters_)).recipe.instrumented = true;
+    desc.pixel = material_shader("RayTracedReflectionsCounters.dxil");
+    create_pipeline(desc, ray_reflection_counters_, "Create instrumented ray reflections");
+    entries_.at(std::addressof(ray_reflection_counters_)).recipe.instrumented = true;
     desc.pixel = temporal_ps;
     desc.NumRenderTargets = 2U;
     desc.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
@@ -865,33 +879,49 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                                                 : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
     if (plan.pass(Stage::Occlusion).required) {
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
-    } else if (plan.uses_probes && plan.requested.ambient_occlusion && plan.pass(Stage::Lighting).required) {
+    } else if ((plan.uses_probes || frame.screen_space_diffuse) && plan.requested.ambient_occlusion &&
+               plan.pass(Stage::Lighting).required) {
         // Probe admission can fail during recording, reactivating environment AO.
         add(plan.requested.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
     }
     if (plan.pass(Stage::Probes).required)
         add(probe_pipeline_);
     if (plan.pass(Stage::Lighting).required) {
-        auto& raster = frame.screen_space_diffuse ? screen_diffuse_lighting_pipeline_ : lighting_pipeline_;
-        if (frame.output != Output::ProbeDiffuse)
+        if (frame.output != Output::ProbeDiffuse) {
             add(sky_pipeline_);
-        if (frame.software_primary) {
-            add(frame.screen_space_diffuse ? screen_diffuse_primary_pipeline_ : primary_lighting_pipeline_);
-        } else if (frame.visibility_buffer) {
-            add(frame.screen_space_diffuse ? screen_diffuse_visibility_pipeline_ : visibility_lighting_pipeline_);
-            if (nontriangles.any())
-                add(raster);
-        } else {
-            add(raster);
+        }
+        // Either attachment allocation may be denied at recording time.
+        // Prepare just the subsets reachable from the requested pair.
+        auto const outputs = frame_layout::receiver_outputs(frame);
+        for (unsigned mask = 0; mask <= outputs; ++mask) {
+            if (mask & ~outputs) {
+                continue;
+            }
+            if (frame.software_primary) {
+                add(primary_lighting_[mask]);
+            } else {
+                if (frame.visibility_buffer) {
+                    add(visibility_lighting_[mask]);
+                }
+                if (!frame.visibility_buffer || nontriangles.any()) {
+                    add(raster_lighting_[mask]);
+                }
+            }
+        }
+        if (outputs & diffuse_output) {
+            add(composition_pipeline_);
         }
     }
-    if (plan.pass(Stage::Reflections).required)
-        add(frame.ray_reflections      ? ray_reflections_pipeline_
-            : frame.hybrid_reflections ? hybrid_reflections_pipeline_
+    bool const reflection_counters =
+        ray_counters && plan.pass(Stage::Reflections).required && (frame.ray_reflections || frame.hybrid_reflections);
+    if (plan.pass(Stage::Reflections).required) {
+        add(frame.ray_reflections      ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
+            : frame.hybrid_reflections ? (reflection_counters ? hybrid_reflection_counters_ : hybrid_reflections_pipeline_)
                                        : reflections_pipeline_);
+    }
     if (plan.pass(Stage::Materials).required)
         add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);
-    bool const instrument = ray_counters && plan.pass(Stage::Reference).required;
+    bool const instrument = reflection_counters || (ray_counters && plan.pass(Stage::Reference).required);
     if (plan.pass(Stage::Reference).required) {
         add(path_phase_pipeline_);
         add(path_pipeline(plan, instrument));
@@ -899,7 +929,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Denoise).required)
         add(path_denoise_pipeline_);
     if (plan.pass(Stage::Composition).required)
-        add(frame.screen_space_diffuse ? screen_diffuse_composition_pipeline_ : composition_pipeline_);
+        add(frame_layout::diffuse_inputs(frame) ? screen_diffuse_composition_pipeline_ : composition_pipeline_);
     if (plan.pass(Stage::ViewLayers).required) {
         add(view_layer_pipeline_);
         if (refractive)

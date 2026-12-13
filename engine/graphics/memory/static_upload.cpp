@@ -19,6 +19,14 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         if (request.bytes.empty()) {
             throw std::invalid_argument("A static buffer upload requires nonempty data.");
         }
+        if (request.predecessor) {
+            auto const desc = request.predecessor->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || request.offset > desc.Width ||
+                request.bytes.size() > desc.Width - request.offset)
+                throw std::invalid_argument("Static buffer edit exceeds its immutable predecessor.");
+        } else if (request.offset) {
+            throw std::invalid_argument("A static buffer offset requires a predecessor.");
+        }
         if (request.bytes.size() > std::numeric_limits<std::size_t>::max() - bytes) {
             throw std::length_error("The static upload batch is too large.");
         }
@@ -28,10 +36,22 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
     buffers.reserve(requests.size());
     std::vector<ID3D12Resource*> keep_alive;
-    keep_alive.reserve(requests.size() + 1U);
+    keep_alive.reserve(requests.size() * 2U + 1U);
     for (auto const& request : requests) {
-        buffers.push_back(create_buffer(device.native(), request.bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                        request.name, request.subsystem));
+        auto const capacity = request.predecessor ? request.predecessor->GetDesc().Width : request.bytes.size();
+        if (request.predecessor) {
+            keep_alive.push_back(request.predecessor);
+        }
+        if (request.destination) {
+            auto const desc = request.destination->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != capacity || request.destination == request.predecessor) {
+                throw std::invalid_argument("Admitted upload destination must be a distinct buffer of matching capacity.");
+            }
+            buffers.emplace_back(request.destination);
+        } else {
+            buffers.push_back(create_buffer(device.native(), capacity, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, request.name,
+                                            request.subsystem));
+        }
         keep_alive.push_back(buffers.back().Get());
     }
 
@@ -55,7 +75,18 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
         auto const& request = requests[index];
         auto*       destination = buffers[index].Get();
         // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
-        list.CopyBufferRegion(destination, 0U, staging.Get(), offset, request.bytes.size());
+        list.CopyBufferRegion(destination, request.offset, staging.Get(), offset, request.bytes.size());
+        if (auto* source = request.predecessor) {
+            constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            auto const     end = request.offset + request.bytes.size();
+            auto const     size = source->GetDesc().Width;
+            Device::transition(list, *source, request.final_state, read);
+            if (request.offset)
+                list.CopyBufferRegion(destination, 0U, source, 0U, request.offset);
+            if (end < size)
+                list.CopyBufferRegion(destination, end, source, end, size - end);
+            Device::transition(list, *source, read, request.final_state);
+        }
         offset += request.bytes.size();
         if (request.final_state != D3D12_RESOURCE_STATE_COPY_DEST) {
             Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request.final_state);

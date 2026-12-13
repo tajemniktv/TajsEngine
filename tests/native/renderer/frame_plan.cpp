@@ -2,6 +2,8 @@
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
 
+#include <algorithm>
+#include <array>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -911,6 +913,110 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(custom.effective.shadow_update_budget, 42U);
     EXPECT_EQ(custom.effective.probe_updates_per_frame, 96U);
     EXPECT_EQ(custom.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
+}
+
+TEST(RendererFramePlan, IndirectBudgetDoesNotConsumeUnavailableOrReferenceWork) {
+    FrameOptions frame;
+    frame.diffuse_probes = true;
+    frame.screen_space_diffuse = true;
+    frame.screen_reflections = true;
+    frame.hybrid_reflections = true;
+    frame.coordinated_specular = true;
+    frame.probe_updates_per_frame = 64;
+    frame.indirect_ray_budget = 47;
+    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    auto              plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.diffuse.requested, Provider::CoordinatedDiffuse);
+    EXPECT_EQ(plan.diffuse.effective, Provider::ScreenSpaceDiffuse);
+    EXPECT_EQ(plan.diffuse.fallback, FrameFallback::InsufficientProbeBudget);
+    EXPECT_EQ(plan.effective.probe_updates_per_frame, 0U);
+    EXPECT_EQ(plan.effective.indirect_ray_budget, 47U);
+    EXPECT_TRUE(plan.effective.coordinated_specular);
+    EXPECT_FALSE(plan.executes(Stage::Probes));
+    frame.indirect_ray_budget = 480;
+    plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.diffuse.effective, Provider::CoordinatedDiffuse);
+    EXPECT_EQ(plan.effective.probe_updates_per_frame, 5U);
+    EXPECT_TRUE(includes(plan.pass(Stage::Composition).reads, Product::SpecularResponse | Product::ProbeAtlas | Product::GeometricNormals));
+    EXPECT_FALSE(plan.executes(Stage::Occlusion));
+    ready.ray_scene = RaySceneStatus::Unavailable;
+    plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.effective.indirect_ray_budget, 0U);
+    EXPECT_EQ(plan.diffuse.effective, Provider::ScreenSpaceDiffuse);
+    EXPECT_EQ(plan.diffuse.fallback, FrameFallback::RaySceneUnavailable);
+    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    ready.ray_scene = RaySceneStatus::Populated;
+    ready.screen_diffuse_supported = false;
+    ready.specular_response_supported = false;
+    plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.diffuse.effective, Provider::DiffuseProbes);
+    EXPECT_EQ(plan.diffuse.fallback, FrameFallback::ScreenDiffuseUnavailable);
+    EXPECT_EQ(plan.reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_EQ(plan.effective.probe_updates_per_frame, 10U);
+    EXPECT_FALSE(plan.composite_reflections);
+    frame.indirect_debug = IndirectDebug::SpecularWeights;
+    plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.available());
+    EXPECT_EQ(plan.output_producer.fallback, FrameFallback::IndirectViewUnavailable);
+    ready.screen_diffuse_supported = ready.specular_response_supported = true;
+    frame.temporal_antialiasing = true;
+    frame.fsr_quality = 2U;
+    frame.eye_adaptation = true;
+    for (auto view :
+         {IndirectDebug::SpecularWeights, IndirectDebug::SpecularRadiance, IndirectDebug::DiffuseWeights, IndirectDebug::DiffuseRadiance}) {
+        frame.indirect_debug = view;
+        plan = make_frame_plan(frame, ready);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.available());
+        EXPECT_EQ(plan.output_producer.effective, Provider::IndirectDiagnostic);
+        EXPECT_FALSE(plan.effective.temporal_antialiasing);
+        EXPECT_FALSE(plan.effective.fsr_quality);
+        EXPECT_FALSE(plan.effective.eye_adaptation);
+    }
+    frame.indirect_debug = IndirectDebug::None;
+    frame.output = Output::PathReference;
+    plan = make_frame_plan(frame, ready);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.uses_probes);
+    EXPECT_FALSE(plan.effective.coordinated_specular);
+    EXPECT_EQ(plan.effective.indirect_ray_budget, 0U);
+}
+
+TEST(RendererFramePlan, IndirectAllocationCoversEverySlotAcrossChangingPressure) {
+    EXPECT_EQ(probe_allowance(64, 0, true), 64U);
+    EXPECT_EQ(probe_allowance(64, 47, true), 0U);
+    EXPECT_EQ(probe_allowance(64, 48, true), 1U);
+    EXPECT_EQ(probe_allowance(64, 48 * 3, true), 1U);
+    EXPECT_EQ(probe_allowance(64, 48 * 3, false), 3U);
+    constexpr unsigned           pixels = 101U;
+    std::array<unsigned, pixels> visits{};
+    unsigned                     cursor = 0;
+    for (unsigned frame = 0; frame < 4U; ++frame) {
+        IndirectWork work;
+        work.probe_queries = frame % 2U == 0 ? 48U : 0U;
+        allocate_reflection_slots(work, 60U, pixels, cursor);
+        EXPECT_EQ(work.reflection_slots + work.probe_queries, 60U);
+        for (auto offset = 0U; offset < work.reflection_slots; ++offset) {
+            ++visits[(offset + work.reflection_first) % pixels];
+        }
+        cursor = next_reflection_slot(work);
+    }
+    EXPECT_EQ(std::ranges::count(visits, 0U), 0);
+    EXPECT_EQ(std::ranges::count(visits, 2U), 43);
+    IndirectWork work;
+    work.probe_queries = 48U;
+    allocate_reflection_slots(work, 48, pixels, cursor);
+    EXPECT_EQ(work.reflection_slots, 0U);
+    EXPECT_EQ(next_reflection_slot(work), cursor);
+    allocate_reflection_slots(work, 0, pixels, cursor);
+    EXPECT_EQ(work.reflection_slots, pixels);
+    allocate_reflection_slots(work, 48, 0, cursor);
+    EXPECT_EQ(next_reflection_slot(work), 0U);
 }
 
 TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {

@@ -156,7 +156,8 @@ PipelinePreparation FrustumCulling::poll_pipeline(RenderResources& resources, Fr
 }
 
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
-                                                    std::vector<CullingCommand> commands, std::size_t source_count) {
+                                                    std::vector<CullingCommand> commands, std::size_t source_count,
+                                                    ID3D12Resource* generated_bounds) {
     if (!std::ranges::all_of(bounds, valid_bounds))
         throw std::invalid_argument("Culling bounds must be finite and ordered.");
 
@@ -164,7 +165,14 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
     next.layout = IndirectDrawLayout::prepare(batches, std::move(commands), bounds.size(), source_count);
     next.resized = next.layout.camera_bytes != layout_.camera_bytes;
     if (next.layout.view_bytes) {
-        next.bounds = device_.upload(std::as_bytes(bounds));
+        if (generated_bounds) {
+            auto const desc = generated_bounds->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != bounds.size_bytes())
+                throw std::invalid_argument("Generated culling bounds must cover the exact command rows.");
+            next.bounds = generated_bounds;
+        } else {
+            next.bounds = device_.upload(std::as_bytes(bounds));
+        }
         next.blocks = device_.upload(std::as_bytes(std::span(next.layout.blocks)));
         next.commands = device_.upload(std::as_bytes(std::span(next.layout.commands)));
         next.draw_arguments =

@@ -40,10 +40,21 @@ struct Submission {
 struct CompressedSubmission {
     ComPtr<ID3D12RootSignature>               root;
     ComPtr<ID3D12PipelineState>               pipeline;
-    ComPtr<ID3D12Resource>                    triangles, nodes, scratch, fallback, staging;
+    ComPtr<ID3D12Resource>                    triangles, nodes, scratch, fallback, staging, predecessor;
     std::shared_ptr<CompressedTopology const> topology;
     std::shared_ptr<graphics::GpuTimestamps>  timings;
 };
+
+// Copy first and rebuild only selected jobs. The old atlas remains readable
+// by prior and later submissions and can be released independently.
+void seed_nodes(ID3D12GraphicsCommandList& list, ID3D12Resource& target, ID3D12Resource& source) {
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    graphics::Device::transition(list, source, sampled, read);
+    graphics::Device::transition(list, target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list.CopyBufferRegion(&target, 0, &source, 0, target.GetDesc().Width);
+    graphics::Device::transition(list, source, read, sampled);
+}
 
 // Each dispatch consumes only the preceding level's roots. A group can
 // sort 1024 four-triangle leaves, or reduce up to 1024 finished trees.
@@ -163,6 +174,9 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         levels = std::move(plan.levels);
     }
     auto const bytes = result.node_count * sizeof(RayBvhNode);
+    bool const patch = partitions && partitions->changed;
+    if (patch && !previous_nodes)
+        throw std::invalid_argument("Partial partitions require the preceding GPU atlas.");
     if (previous_nodes && (previous_nodes == &triangles || previous_nodes->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
                            previous_nodes->GetDesc().Width != bytes)) {
         throw std::invalid_argument("GPU BVH refit requires a matching previous node buffer.");
@@ -178,10 +192,13 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
     constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     graphics::Device::transition(list, triangles, sampled, read);
-    if (previous_nodes) {
+    if (patch) {
+        seed_nodes(list, *result.nodes.Get(), *previous_nodes);
+        previous_nodes = nullptr; // The partition kernel never samples the predecessor.
+    } else if (previous_nodes) {
         graphics::Device::transition(list, *previous_nodes, sampled, read);
     }
-    graphics::Device::transition(list, *result.nodes.Get(), D3D12_RESOURCE_STATE_COMMON, write);
+    graphics::Device::transition(list, *result.nodes.Get(), patch ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON, write);
     list.SetComputeRootSignature(root_.Get());
     list.SetPipelineState(owner->pipeline.Get());
     list.SetComputeRootShaderResourceView(0U, owner->meshes->GetGPUVirtualAddress());
@@ -205,6 +222,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
             list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
             list.Dispatch(groups, 1U, 1U);
             ++result.work.dispatches;
+            result.work.jobs += groups;
             first += groups;
         }
     }
@@ -219,7 +237,8 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
 
 GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
                                              std::shared_ptr<CompressedPartitions const> plan,
-                                             std::shared_ptr<CompressedTopology const> previous, bool measure) const {
+                                             std::shared_ptr<CompressedTopology const> previous, bool measure,
+                                             std::optional<CompressedPatch> patch) const {
     using graphics::Device;
     using graphics::create_buffer;
     constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
@@ -231,7 +250,10 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     unsigned const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
     if (!plan || plan->meshes.size() != atlas.meshes().size() || !gpu_bvh_supported(atlas) ||
         triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangles().size() * stride ||
-        (previous && previous->partitions != plan)) {
+        (previous && previous->partitions != plan) ||
+        (patch && (!previous || !patch->predecessor || patch->predecessor == &triangles ||
+                   patch->predecessor->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+                   patch->predecessor->GetDesc().Width != plan->node_count * sizeof(RayBvhNode)))) {
         throw std::invalid_argument("Compressed BVH build requires matching partitions and triangle storage.");
     }
     GpuBvhResult result;
@@ -245,7 +267,18 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     owner->pipeline = compressed_pipeline_;
     owner->triangles = &triangles;
     owner->nodes = result.nodes;
-    if (plan->fallback_nodes) {
+    std::vector<CompressedPartitions::Interval> ranges;
+    if (patch) {
+        owner->predecessor = patch->predecessor;
+        ranges = plan->intervals(patch->slot);
+    } else {
+        unsigned begin = 0;
+        for (auto end : plan->levels) {
+            ranges.push_back({begin, end});
+            begin = end;
+        }
+    }
+    if (!patch && plan->fallback_nodes) {
         auto const fallback = plan->fallback(atlas);
         auto const bytes = std::as_bytes(std::span(fallback));
         owner->fallback = device_.upload(bytes);
@@ -287,7 +320,10 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     auto node_state = state;
     if (owner->timings)
         owner->timings->stamp(list, 0U);
-    if (owner->fallback) {
+    if (owner->predecessor) {
+        seed_nodes(list, *result.nodes.Get(), *owner->predecessor.Get());
+        node_state = copy;
+    } else if (owner->fallback) {
         Device::transition(list, *result.nodes.Get(), state, copy);
         list.CopyBufferRegion(result.nodes.Get(), 0, owner->fallback.Get(), 0, result.work.node_upload_bytes);
         node_state = copy;
@@ -317,19 +353,21 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
         // origin in the final atlas and the exact maximum in temporary storage.
         constexpr unsigned batch = 8U;
         constexpr unsigned limit = batch * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
-        for (auto level = plan->levels.size(); level > 0U; --level) {
-            if (level != plan->levels.size()) {
+        for (auto level = ranges.size(); level > 0U; --level) {
+            if (level != ranges.size()) {
                 D3D12_RESOURCE_BARRIER barrier{};
                 barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
                 list.ResourceBarrier(1, &barrier);
             }
-            auto const end = plan->levels[level - 1U];
-            for (auto first = level > 1U ? plan->levels[level - 2U] : 0U; first < end;) {
+            auto const range = ranges[level - 1U];
+            auto const end = range.end;
+            for (auto first = range.first; first < end;) {
                 auto const       count = std::min(end - first, limit);
                 std::array const controls{stride, 4U * static_cast<unsigned>(plan->jobs.size()), first, first + count};
                 list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
                 list.Dispatch((count + batch - 1U) / batch, 1U, 1U);
                 ++result.work.dispatches;
+                result.work.jobs += count;
                 first += count;
             }
         }

@@ -29,7 +29,8 @@ constexpr unsigned    hudless_preview_rtv = visibility_buffer_rtv + 1;
 constexpr unsigned    overlay_preview_rtv = hudless_preview_rtv + 1;
 constexpr unsigned    screen_diffuse_response_rtv = overlay_preview_rtv + 1;
 constexpr unsigned    path_phase_rtv = screen_diffuse_response_rtv + 1;
-constexpr unsigned    frame_rtv_count = path_phase_rtv + 1;
+constexpr unsigned    specular_response_rtv = path_phase_rtv + 1;
+constexpr unsigned    frame_rtv_count = specular_response_rtv + 1;
 constexpr unsigned    view_layer_depth_dsv = 3;
 constexpr unsigned    blended_refraction_depth_dsv = view_layer_depth_dsv + 1;
 constexpr unsigned    frame_dsv_count = blended_refraction_depth_dsv + 1;
@@ -92,9 +93,27 @@ constexpr unsigned fsr_output_srv = screen_diffuse_response_srv + 1;
 constexpr unsigned eye_adaptation_srv = fsr_output_srv + 1;
 constexpr unsigned path_data_srv = eye_adaptation_srv + 1;
 constexpr unsigned path_phase_srv = path_data_srv + 1;
-constexpr unsigned material_texture_srv = path_phase_srv + 1;
+constexpr unsigned specular_response_srv = path_phase_srv + 1;
+constexpr unsigned material_texture_srv = specular_response_srv + 1;
 constexpr unsigned pass_constant_count = 16;
-constexpr auto     sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+constexpr bool diffuse_inputs(FrameOptions const& frame) {
+    return frame.screen_space_diffuse || frame.indirect_debug == IndirectDebug::DiffuseWeights ||
+           frame.indirect_debug == IndirectDebug::DiffuseRadiance;
+}
+
+// The two receiver products can be admitted independently. These bits
+// select both the actual render target slots and their pipeline formats.
+constexpr unsigned diffuse_output = 1U;
+constexpr unsigned specular_output = 2U;
+constexpr unsigned receiver_outputs(FrameOptions const& frame) {
+    return (diffuse_inputs(frame) ? diffuse_output : 0U) | (frame.coordinated_specular ? specular_output : 0U);
+}
+constexpr unsigned lighting_target_count(unsigned outputs) {
+    return 1U + ((outputs & diffuse_output) ? 2U : 0U) + ((outputs & specular_output) ? 1U : 0U);
+}
+
+constexpr auto sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 constexpr std::array light_background{0.13F, 0.26F, 0.47F, 1.0F};
 constexpr std::array occlusion_background{1.0F, 0.0F, 0.0F, 1.0F};

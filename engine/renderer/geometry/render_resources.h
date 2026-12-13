@@ -16,6 +16,8 @@
 
 namespace tajs::renderer {
 class FramePipelineWorker;
+struct MaterialMipStream;
+class ParticleInstanceBuilder;
 class PackedRayGeometry;
 class PackedVisibilityGeometry;
 class RayBlas;
@@ -28,6 +30,7 @@ struct MeshRayBuild {
 };
 
 struct RenderMesh {
+    bool                                                    detail_page = false;
     std::shared_ptr<assets::MeshAsset const>                source;
     std::array<MeshRayBuild, scene::ray_build_names.size()> ray_builds{};
     MeshRayBuild& ray_build(scene::RayBuildMethod method) { return ray_builds.at(static_cast<std::size_t>(method)); }
@@ -53,6 +56,7 @@ struct RenderTexture {
     std::shared_ptr<assets::ImageAsset const> source;
     RenderTextureKey                          key;
     graphics::SampledTexture                  texture;
+    std::uint64_t                             payload_bytes = 0;
 };
 
 struct RenderEnvironment {
@@ -72,6 +76,7 @@ struct RenderRayGeometry {
     bool                                      gpu_built = false;
     bool                                      gpu_refitted = false;
     bool                                      gpu_unavailable = false;
+    bool                                      rigid = false;
     std::vector<scene::RayTraversalMethod>    cpu_layouts;
     std::shared_ptr<CompressedTopology const> compressed;
     GpuBvhWork                                work;
@@ -93,6 +98,7 @@ struct RayAtlasRequest {
     std::filesystem::path const& shaders;
     RenderRayGeometry const*     previous = nullptr;
     bool                         defer = false;
+    bool                         range_updates = true; // False forces a fresh publication for comparison.
 };
 
 struct RayGeometryBinding {
@@ -100,6 +106,7 @@ struct RayGeometryBinding {
     bool                                     uploaded = false;
     bool                                     pending = false;
     bool                                     background = false;
+    RayAtlasUpdateStats                      update{};
 };
 
 // One render thread shares immutable uploads across views of the same device. Published views
@@ -118,6 +125,8 @@ public:
                                                             Microsoft::WRL::ComPtr<ID3D12Resource>   previous_vertices = {});
     [[nodiscard]] std::shared_ptr<RenderTexture const> find_texture(RenderTextureKey key) const;
     [[nodiscard]] std::shared_ptr<RenderTexture const> remember_texture(RenderTexture texture);
+    [[nodiscard]] std::shared_ptr<MaterialMipStream> find_stream(RenderTextureKey key) const;
+    void remember_stream(RenderTextureKey key, std::shared_ptr<MaterialMipStream> const& stream);
     [[nodiscard]] std::shared_ptr<RenderEnvironment const>
     environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
                 std::shared_ptr<assets::ImageBasedEnvironment const> image_based = {});
@@ -129,6 +138,7 @@ public:
     [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
     visibility_geometry(ID3D12GraphicsCommandList& list, std::span<std::shared_ptr<assets::MeshAsset const> const> meshes);
     void prune();
+    ParticleInstanceBuilder& particle_builder(std::filesystem::path const& shaders);
 
     // Interactive views of this device share published PSOs. Pending jobs and
     // failures belong to the requesting view, so replacing it can cancel safely.
@@ -139,14 +149,16 @@ public:
     }
 
 private:
-    std::map<std::filesystem::path, ComputePipelineCache>                    compute_pipelines_;
-    std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache> frame_pipelines_;
-    std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>          gpu_bvh_builders_;
+    std::map<std::filesystem::path, std::shared_ptr<ParticleInstanceBuilder>> particle_builders_;
+    std::map<std::filesystem::path, ComputePipelineCache>                     compute_pipelines_;
+    std::map<std::pair<std::filesystem::path, unsigned>, FramePipelineCache>  frame_pipelines_;
+    std::map<std::filesystem::path, std::shared_ptr<GpuBvhBuilder>>           gpu_bvh_builders_;
 
     graphics::Device&                                                                              device_;
     std::shared_ptr<FramePipelineWorker>                                                           pipeline_worker_;
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<RenderTexture const>, RenderTextureKeyHash> textures_;
+    std::unordered_map<RenderTextureKey, std::weak_ptr<MaterialMipStream>, RenderTextureKeyHash>   streams_;
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;
     std::vector<std::weak_ptr<RenderVisibilityGeometry const>>                                     visibility_geometry_;
     std::vector<std::weak_ptr<RenderRayGeometry const>>                                            ray_geometry_;

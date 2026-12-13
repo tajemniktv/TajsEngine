@@ -9,7 +9,7 @@ public cbuffer Frame : register(b0)
     public float reflection_distance;
     public uint material_descriptor_base;
     public uint material_sampler_base;
-    public uint composable_controls; // bits 0..3: shadows off, diffuse indirect off, deferred local shadows, fine directional pages
+    public uint composable_controls; // bits 0..4: shadows off, diffuse off, deferred local shadows, fine directional pages, specular weights
     public float4 environment_controls;
     public uint4 path_options;
     public float4 ambient_controls;
@@ -37,6 +37,7 @@ public cbuffer Frame : register(b0)
     public float4 hybrid_shadow_controls; // world camera forward, full map depth in meters (zero outside hybrid)
     public uint4 local_shadow_deferred[16]; // 2048 local atlas slices, one bit each
     public uint4 local_shadow_missing[16]; // no admitted map or ray replacement
+    public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w reserved
 };
 
 public float shadow_ray_weight(float3 world, uint trace_shadows)

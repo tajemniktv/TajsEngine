@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/indirect/indirect_work.h"
 #include "engine/renderer/shadows/shadow_stats.h"
 
 #include <cstdint>
@@ -34,14 +35,17 @@ struct FrameAvailability {
     bool                    wave_operations = false;
     bool                    shadow_culling_supported = true;
     bool                    depth_pyramid_supported = true;
+    bool                    screen_diffuse_supported = true;
+    bool                    specular_response_supported = true;
+    bool                    interactive_materials = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
 // A pass may read or write a combination of products.
-enum class [[clang::flag_enum]] FrameProduct : std::uint32_t;
+enum class [[clang::flag_enum]] FrameProduct : std::uint64_t;
 #endif
 
-enum class FrameProduct : std::uint32_t {
+enum class FrameProduct : std::uint64_t {
     None = 0,
     RasterScene = 1U << 0,
     RayScene = 1U << 1,
@@ -75,14 +79,15 @@ enum class FrameProduct : std::uint32_t {
     ScreenDiffuseInputs = 1U << 29,
     ExposureState = 1U << 30,
     ShadowDraws = 1U << 31,
+    SpecularResponse = 1ULL << 32,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
-    return static_cast<FrameProduct>(static_cast<std::uint32_t>(left) | static_cast<std::uint32_t>(right));
+    return static_cast<FrameProduct>(static_cast<std::uint64_t>(left) | static_cast<std::uint64_t>(right));
 }
 
 constexpr bool includes(FrameProduct products, FrameProduct required) {
-    return (static_cast<std::uint32_t>(products) & static_cast<std::uint32_t>(required)) == static_cast<std::uint32_t>(required);
+    return (static_cast<std::uint64_t>(products) & static_cast<std::uint64_t>(required)) == static_cast<std::uint64_t>(required);
 }
 
 enum class FrameProvider {
@@ -112,7 +117,9 @@ enum class FrameProvider {
     UnoccludedLights,
     DiffuseIndirectOff,
     RayTracedReflections,
-    HybridShadows
+    HybridShadows,
+    CoordinatedDiffuse,
+    IndirectDiagnostic
 };
 
 enum class FrameFallback {
@@ -131,7 +138,11 @@ enum class FrameFallback {
     RayBuildPending,
     PublishedRayLayout,
     UnsupportedGpuLayout,
-    CpuNodeBuild
+    CpuNodeBuild,
+    InsufficientProbeBudget,
+    ScreenDiffuseUnavailable,
+    SpecularResponseUnavailable,
+    IndirectViewUnavailable
 };
 
 struct ProviderChoice {
@@ -174,13 +185,18 @@ struct FramePlan {
     unsigned             gpu_shadow_views = 0;
     LocalShadowPageStats shadow_work;
     DirectionalPageStats directional_pages;
-    bool                 composite_reflections = false;
-    bool                 composite_radiance = false;
-    bool                 path_transport = false;
-    bool                 complex_path_transport = false;
-    bool                 thin_path_transport = false;
-    bool                 shared_surfaces = false;
-    bool                 raster_path_primary = false;
+    IndirectWork         indirect;
+    // Recording fills these from the view that actually consumes the guides.
+    bool previous_surface_available = false;
+    bool temporal_history_used = false;
+    bool lighting_history_invalidated = false;
+    bool composite_reflections = false;
+    bool composite_radiance = false;
+    bool path_transport = false;
+    bool complex_path_transport = false;
+    bool thin_path_transport = false;
+    bool shared_surfaces = false;
+    bool raster_path_primary = false;
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
@@ -196,6 +212,7 @@ struct FramePlan {
 [[nodiscard]] FrameOptions resolve_work_limits(FrameOptions requested);
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
 bool frame_needs_ray_scene(FrameOptions requested);
+[[nodiscard]] unsigned mip_upload_budget(FrameOptions const& frame);
 bool frame_allows_background_rays(FrameOptions const& requested);
 bool frame_uses_path_transport(FrameOptions const& requested);
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right);

@@ -17,6 +17,12 @@ struct StaticBufferUpload {
     D3D12_RESOURCE_STATES      final_state = D3D12_RESOURCE_STATE_COMMON;
     wchar_t const*             name = nullptr;
     MemorySubsystem            subsystem = MemorySubsystem::General;
+    // Optional fresh, unpublished COMMON buffer admitted by the caller.
+    ID3D12Resource* destination = nullptr;
+    // Optional immutable predecessor in final_state. Allocate a distinct
+    // same-size buffer and copy the prefix and suffix around this edit.
+    ID3D12Resource* predecessor = nullptr;
+    std::size_t     offset = 0;
 };
 
 // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.

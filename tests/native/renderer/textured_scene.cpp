@@ -1,4 +1,8 @@
 #include "tests/native/scene/scene_fixture.h"
+#include "engine/assets/native_import.h"
+#include "engine/platform/png.h"
+#include "tests/support/environment.h"
+#include "tests/support/gpu_gate.h"
 #include "engine/scene/scene_instances.h"
 #include "tests/support/graphics.h"
 #include "engine/platform/image.h"
@@ -413,6 +417,203 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     check_block_compression(device, viewer);
 }
 } // namespace
+
+TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
+    using namespace tajs;
+    using namespace renderer;
+    test::TestDirectory temp;
+    auto const          source = temp.path() / "Paint.png";
+    auto const          project = temp.path() / "Project";
+    std::filesystem::create_directory(project);
+    auto imported = capture::open_source_model(test::lab_directory / "Sources" / "Textured.gltf");
+    auto panels = scene::extract_render_world(imported.document, imported.assets);
+    ASSERT_EQ(panels.sections.size(), 2U);
+    auto caster = panels.sections.front();
+    caster.id = imported.document.next_entity_id;
+    test::set_translation(caster, {-3.6F, 0, -2.6F});
+    caster.bounds = test::bounds(caster);
+    ASSERT_GT(caster.material.alpha_cutoff, 0.F);
+    ASSERT_LT(caster.bounds.max.x, -2.4F);
+    auto const paint = [&](bool blue, assets::AssetId previous) {
+        std::vector<std::uint8_t> pixels;
+        for (unsigned y = 0; y < 256; ++y) {
+            for (unsigned x = 0; x < 256; ++x) {
+                auto const stripe = static_cast<std::uint8_t>(((x ^ y) & 2U) ? 250 : 82);
+                pixels.insert(pixels.end(), {blue ? std::uint8_t{20} : stripe, 64, blue ? stripe : std::uint8_t{20}, 255});
+            }
+        }
+        platform::write_png(source, 256, 256, std::move(pixels));
+        return assets::apply_native_import(imported.assets, assets::read_native_import(source, assets::AssetKind::Texture2D),
+                                           {.project_root = project, .existing = previous})
+            .asset;
+    };
+    auto const            texture = paint(false, {});
+    assets::MaterialAsset material;
+    material.surface.base_color = {1, 1, 1};
+    material.surface.specular_factor = 0.F;
+    auto const panel_material = imported.assets.create("Shared paint", material);
+    imported.assets.set_material_texture(panel_material, "base_color_texture", assets::AssetTextureBinding{texture});
+    auto const projection = scene::resolve_scene_instances(imported.document, imported.assets);
+    auto       edited = projection.graph;
+    for (auto const& panel : panels.sections) {
+        auto const* placement = projection.graph.try_get<scene::StaticMeshComponent>(panel.id);
+        ASSERT_NE(placement, nullptr);
+        auto const  mesh = imported.assets.find(placement->mesh)->get<assets::StaticMeshAsset>();
+        auto const& slot = mesh->slots.at(mesh->primitives.front().slot);
+        scene::set_material_slot(edited, panel.id, slot.identifier(), panel_material);
+    }
+    ASSERT_TRUE(scene::store_scene_edits(imported.document, projection, edited));
+    auto const resolve = [&] {
+        auto world = scene::extract_render_world(imported.document, imported.assets);
+        world.camera = {};
+        world.camera.position = {0, 0, -6};
+        world.camera.projection_kind = scene::CameraProjection::Orthographic;
+        world.camera.orthographic_width_m = 4.8F;
+        world.camera.orthographic_height_m = 3.2F;
+        world.camera.far_distance_m = 30.F;
+        world.environment.strength = 0.F;
+        world.lights = test::world().lights;
+        auto& light = world.lights.front().properties;
+        light.direction = {-.70710678F, 0, -.70710678F};
+        light.color = {1, 1, 1};
+        light.intensity = 4.F;
+        world.sections.push_back(caster);
+        world.bounds.min.x = caster.bounds.min.x;
+        world.bounds.min.z = caster.bounds.min.z;
+        return world;
+    };
+    auto const  world = resolve();
+    auto const& image = world.sections[0].material.base_color_texture.image;
+    ASSERT_TRUE(image && image == world.sections[1].material.base_color_texture.image);
+    auto distant = world.camera;
+    distant.orthographic_width_m *= 5.F;
+    distant.orthographic_height_m *= 5.F;
+    graphics::Device device(test::validation());
+    auto const       resources = std::make_shared<RenderResources>(device);
+    Renderer         close(device, test::shader_assets(), resources);
+    Renderer         overview(device, test::shader_assets(), resources);
+    Renderer         reference(device, test::shader_assets(), resources);
+    for (auto* view : {&close, &overview, &reference})
+        view->resize(width, height);
+    FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+    frame.material_mip_upload_kib = 64U;
+    auto const initial = close.set_interactive_world(world, frame);
+    EXPECT_EQ(overview.set_interactive_world(world, frame).texture_uploads, 0U);
+    EXPECT_GT(initial.texture_uploads, 1U);
+    auto const cold = close.material_mips();
+    EXPECT_EQ(cold.streamed, 1U);
+    EXPECT_GT(cold.pinned, 0U);
+    EXPECT_GT(cold.source_bytes, image->encoded.size());
+    constexpr std::uint64_t prefix = 256U * 256U * 4U + 128U * 128U * 4U;
+    EXPECT_EQ(cold.product_bytes - cold.uploaded_bytes, prefix);
+    EXPECT_EQ(overview.material_mips().source_bytes, 0U);
+    EXPECT_EQ(overview.material_mips().uploaded_bytes, 0U);
+
+    reference.set_world(world, false);
+    reference.draw(world.camera, frame);
+    auto const full = reference.capture_linear();
+    EXPECT_EQ(reference.material_mips().streamed, 0U);
+    auto blocked = world;
+    blocked.sections.back().material.alpha_cutoff = 0.F;
+    reference.set_world(blocked, false);
+    reference.draw(world.camera, frame);
+    auto const opaque = reference.capture_linear();
+    unsigned   holes = 0;
+    for (std::size_t i = 0; i < full.pixels.size(); i += 4U)
+        holes += full.pixels[i] > opaque.pixels[i] + .02F;
+    ASSERT_GT(holes, 8U) << "The off-screen cutout must cast a measurable shadow on the panels";
+
+    auto const cap = device.optional_growth_limit();
+    device.set_optional_growth_limit(0U);
+    close.draw(world.camera, frame);
+    EXPECT_EQ(close.material_mips().requests, 2U);
+    EXPECT_EQ(close.material_mips().requested_mip, 0U);
+    EXPECT_EQ(close.material_mips().resident_mip, 2U);
+    EXPECT_EQ(close.material_mips().deferred, 1U);
+    EXPECT_EQ(close.material_mips().uploaded_bytes, cold.uploaded_bytes);
+    auto const coarse = close.capture_linear();
+    EXPECT_NE(coarse.pixels, full.pixels);
+    overview.draw(distant, frame);
+    EXPECT_EQ(overview.material_mips().shared, 1U);
+    EXPECT_EQ(overview.material_mips().requested_mip, 2U);
+    EXPECT_EQ(overview.material_mips().merged_mip, 0U);
+    device.set_optional_growth_limit(cap);
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        close.prepare(world.camera, frame);
+        EXPECT_EQ(close.material_mips().pending, 1U);
+        EXPECT_EQ(close.material_mips().resident_mip, 2U);
+        EXPECT_EQ(close.material_mips().uploaded_bytes - cold.uploaded_bytes, 64U * 1024U);
+        overview.prepare(distant, frame);
+        EXPECT_EQ(overview.material_mips().pending, 1U);
+        EXPECT_EQ(overview.material_mips().resident_mip, 2U);
+        EXPECT_EQ(overview.material_mips().uploaded_bytes, 0U);
+        close.camera_moved();
+        close.prepare(distant, frame);
+    });
+    device.wait_idle();
+    close.prepare(distant, frame);
+    EXPECT_EQ(close.material_mips().stale, 1U) << "A cut made the queued promotion obsolete";
+    EXPECT_EQ(close.material_mips().resident_mip, 2U);
+    auto const before = close.material_mips();
+    close.prepare(world.camera, frame);
+    device.wait_idle();
+    overview.prepare(distant, frame);
+    EXPECT_EQ(overview.material_mips().resident_mip, 1U);
+    frame.material_mip_upload_kib = 256U;
+    close.prepare(world.camera, frame);
+    device.wait_idle();
+    close.draw(world.camera, frame);
+    auto const settled = close.material_mips();
+    EXPECT_EQ(settled.resident_mip, 0U);
+    EXPECT_EQ(settled.pending, 0U);
+    EXPECT_EQ(settled.uploaded_bytes - before.uploaded_bytes, prefix);
+    EXPECT_EQ(settled.product_bytes, before.product_bytes);
+    EXPECT_GT(settled.copied_bytes, before.copied_bytes);
+    std::cout << "Material mip bytes: encoded input " << settled.source_bytes << ", CPU product " << settled.product_bytes
+              << ", cold uploaded " << cold.uploaded_bytes << ", selective upload " << settled.uploaded_bytes - before.uploaded_bytes
+              << ", reused GPU suffix " << settled.copied_bytes - before.copied_bytes << ", retained " << settled.resident_bytes << '\n';
+    test::require_close_images(
+        close.capture_linear(), full, 3, [](float, float) { return .00001F; },
+        "Promoted material and pinned caster differ from full residency");
+
+    close.prepare(distant, frame);
+    ASSERT_EQ(close.material_mips().resident_mip, 2U);
+    ASSERT_EQ(paint(true, texture), texture);
+    auto const replacement = resolve();
+    ASSERT_NE(replacement.sections[0].material.base_color_texture.image, image);
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        close.prepare(world.camera, frame);
+        EXPECT_EQ(close.material_mips().pending, 1U);
+        close.set_interactive_world(replacement, frame);
+        EXPECT_EQ(close.material_mips().pending, 0U);
+    });
+    device.wait_idle();
+    // The second view retains the previous immutable image. Polling its old
+    // upload after reimport must never publish over the replacement.
+    overview.prepare(world.camera, frame);
+    frame.material_mip_upload_kib = 1U;
+    close.draw(world.camera, frame);
+    EXPECT_EQ(close.material_mips().resident_mip, 2U);
+    EXPECT_EQ(close.material_mips().deferred, 1U);
+    auto const refreshed = close.capture_linear();
+    double     red = 0, blue = 0;
+    for (std::size_t i = 0; i < refreshed.pixels.size(); i += 4U) {
+        red += refreshed.pixels[i];
+        blue += refreshed.pixels[i + 2U];
+    }
+    EXPECT_GT(blue, red * 2.);
+    frame.technique = Technique::RayTraced;
+    close.set_interactive_world(replacement, frame);
+    EXPECT_EQ(close.material_mips().streamed, 0U);
+    close.draw(world.camera, frame);
+    reference.set_world(replacement, true);
+    reference.draw(world.camera, frame);
+    test::require_close_images(
+        close.capture_linear(), reference.capture_linear(), 3, [](float, float) { return .00001F; },
+        "Off-camera ray visibility needs complete material products");
+}
 
 TEST(RendererTexturedSceneGpu, Contracts) {
     auto const validate = tajs::test::validation();
