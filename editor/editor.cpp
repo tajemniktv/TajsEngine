@@ -1583,6 +1583,7 @@ private:
     }
 
     void refresh_content_paths() {
+        TAJS_PROFILE_SCOPE_CATEGORY("Content paths", diagnostics::Category::Editor);
         if (!native_project()) {
             main_window().workspace.set_project_content({}, {}, {});
             for (auto& tool : windows_.secondary()) {
@@ -1600,7 +1601,7 @@ private:
         for (auto const& record : project_.session().database()->records()) {
             auto const* saved = store.find(record.id);
             auto const  path =
-                saved ? store.edited_path(record.id, record.name, record.folder)
+                saved ? store.catalog_path(record)
                       : store.asset_folder_path(record.folder) / std::filesystem::path(assets::asset_id_string(record.id))
                                                                      .replace_extension(assets::native_asset_extension(record.kind()));
             paths.push_back({record.id, path});

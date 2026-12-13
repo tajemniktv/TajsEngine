@@ -107,7 +107,7 @@ int run_application(int const argc, wchar_t** argv) {
         if (capture.capture_directory.empty() && capture_options) {
             throw std::runtime_error("Capture options require --capture-dir.");
         }
-        std::optional<EditorStartupWindow> startup;
+        std::optional<std::wstring> startup_name;
         if (argc == 1) {
             interactive = true;
             hide_private_console();
@@ -117,10 +117,14 @@ int run_application(int const argc, wchar_t** argv) {
                 return 0;
             options.capture.input = std::move(selection.path);
             core::log_path(core::LogLevel::Info, "launcher", "Selected project", capture.input);
-            startup.emplace(std::move(selection.name));
+            startup_name.emplace(std::move(selection.name));
         }
         static_cast<void>(platform::diagnostics::install_native_clock());
         tracy.emplace();
+        std::optional<EditorStartupWindow> startup;
+        if (startup_name) {
+            startup.emplace(std::move(*startup_name));
+        }
         diagnostics::name_thread(capture.capture_directory.empty() ? "Editor main" : "Capture main");
         auto const assets = runtime_assets();
         diagnostics_session.begin(options, assets);

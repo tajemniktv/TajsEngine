@@ -39,10 +39,11 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
         return {path ? session_.open_scene(*path) : assets::AssetId{}, false, project_file,
                 !path && static_cast<bool>(session_.project()->descriptor().startup_scene)};
     }
-    auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
+    auto                           catalog = std::make_shared<assets::AssetDatabase>();
+    auto                           project = std::make_unique<scene::NativeProject>(*descriptor, catalog.get());
     auto const                     path = level_path(*project);
     scene::ProjectAuthoringSession next;
-    next.reset(std::move(project));
+    next.reset(std::move(project), std::move(catalog));
     auto const level = path ? next.open_scene(*path) : assets::AssetId{};
     replace(std::move(next));
     return {level, true, project_file, !path && static_cast<bool>(session_.project()->descriptor().startup_scene)};

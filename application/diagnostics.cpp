@@ -24,8 +24,7 @@ void write_diagnostics_settings_list(std::filesystem::path const& source) {
     auto const descriptor = scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
     if (!descriptor)
         throw std::runtime_error("List diagnostics settings with --open FILE in a native project.");
-    scene::NativeProject const project(*descriptor);
-    auto const&                settings = project.descriptor().render_settings.diagnostics;
+    auto const settings = scene::NativeProject::read_descriptor(*descriptor).render_settings.diagnostics;
     std::cout << "setting\tvalue\tdefault\tmodified\trestart_required\n" << std::boolalpha;
     for (auto const& definition : scene::diagnostics_setting_schema()) {
         auto const value = definition.get(settings);
@@ -44,7 +43,7 @@ tajs::scene::ProjectRenderSettings startup_diagnostics_policy(Options const& opt
         project = source;
     else if (tajs::scene::is_native_scene(source))
         project = tajs::scene::find_native_project(source);
-    auto settings = project ? tajs::scene::NativeProject(*project).descriptor().render_settings : tajs::scene::ProjectRenderSettings{};
+    auto settings = project ? tajs::scene::NativeProject::read_descriptor(*project).render_settings : tajs::scene::ProjectRenderSettings{};
     tajs::editor::apply_diagnostics_policy(settings.diagnostics);
     return settings;
 }

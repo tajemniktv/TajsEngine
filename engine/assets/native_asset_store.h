@@ -35,7 +35,9 @@ struct NativeAssetDelete {
 // Call rebuild after external changes. An instance and its returned views belong to one authoring thread.
 class NativeAssetStore {
 public:
-    NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots);
+    // Optionally build a deferred catalog from the same manifest reads as discovery.
+    NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots,
+                     AssetDatabase* initial_catalog = nullptr);
 
     void rebuild();
     void with_read_lock(std::function<void()> const& read) const;
@@ -48,6 +50,8 @@ public:
     [[nodiscard]] std::filesystem::path checked_project_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path asset_folder(std::filesystem::path const& absolute_folder) const;
     [[nodiscard]] std::filesystem::path asset_folder_path(std::filesystem::path const& folder) const;
+    // Display only. Authoring still validates destinations against the live filesystem.
+    [[nodiscard]] std::filesystem::path catalog_path(AssetRecord const& record) const;
     [[nodiscard]] std::filesystem::path edited_path(AssetId id, std::string_view name, std::filesystem::path const& folder) const;
 
 private:
@@ -67,7 +71,8 @@ private:
     [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
     void accept_folder_move(AssetRelocations& locations);
 
-    void scan();
+    void rebuild_snapshot(AssetDatabase* initial_catalog);
+    void scan(AssetDatabase* initial_catalog = nullptr);
     [[nodiscard]] std::filesystem::path asset_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path folder_for(std::filesystem::path const& asset) const;
     [[nodiscard]] NativeAssetEntry const& require(AssetId id) const;

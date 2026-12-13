@@ -156,10 +156,13 @@ NativeProject::OpenDescriptor NativeProject::open_descriptor(fs::path const& des
     return opened;
 }
 
-NativeProject::NativeProject(fs::path const& descriptor_path) : NativeProject(open_descriptor(descriptor_path)) {}
+NativeProjectDescriptor NativeProject::read_descriptor(fs::path const& path) { return open_descriptor(path).descriptor; }
 
-NativeProject::NativeProject(OpenDescriptor opened)
-    : path_(std::move(opened.path)), assets_(path_.parent_path(), opened.descriptor.layout.content_roots),
+NativeProject::NativeProject(fs::path const& descriptor_path, assets::AssetDatabase* initial_catalog)
+    : NativeProject(open_descriptor(descriptor_path), initial_catalog) {}
+
+NativeProject::NativeProject(OpenDescriptor opened, assets::AssetDatabase* initial_catalog)
+    : path_(std::move(opened.path)), assets_(path_.parent_path(), opened.descriptor.layout.content_roots, initial_catalog),
       descriptor_(std::move(opened.descriptor)), descriptor_contents_(std::move(opened.contents)) {}
 
 std::vector<assets::AssetId> NativeProject::changed_assets(NativeProject const& other) const {

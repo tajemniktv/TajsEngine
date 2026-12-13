@@ -439,6 +439,42 @@ TEST(AssetsNativeTransactions, ProjectSlots) {
     check_project_slots(temp.path());
 }
 
+TEST(AssetsNativeTransactions, StartupCatalog) {
+    tajs::test::TestDirectory temp;
+    auto const                descriptor = temp.path() / L"Startup.tproject";
+    scene::create_native_project(descriptor, "Startup");
+    auto const            content = temp.path() / L"Content";
+    assets::AssetDatabase materials;
+    for (int i = 0; i < 150; ++i) {
+        auto const name = "Material" + std::to_string(i);
+        auto const id = materials.create(name, assets::MaterialAsset{});
+        write_text(content / (name + ".tasset"), assets::encode_native_asset(*materials.find(id), temp.path()));
+    }
+
+    assets::AssetDatabase      catalog;
+    scene::NativeProject const project(descriptor, &catalog);
+    auto const                 expected = project.asset_store().load_catalog();
+    ASSERT_EQ(catalog.records().size(), expected.records().size());
+    ASSERT_EQ(catalog.records().size(), 151U);
+    for (std::size_t i = 0; i < catalog.records().size(); ++i) {
+        auto const& actual = catalog.records()[i];
+        EXPECT_EQ(actual.id, expected.records()[i].id);
+        EXPECT_EQ(actual.folder, expected.records()[i].folder);
+        EXPECT_EQ(project.asset_store().catalog_path(actual), project.asset_store().find(actual.id)->path);
+        EXPECT_TRUE(actual.is_deferred());
+    }
+
+    // Launcher and diagnostics can read project settings without inspecting a
+    // malformed asset. A full open must still reject it and preserve the snapshot.
+    write_text(content / "Material5.tasset", "{");
+    EXPECT_EQ(scene::NativeProject::read_descriptor(descriptor).name, "Startup");
+    expect_failure([&] { static_cast<void>(scene::NativeProject(descriptor, &catalog)); }, "Material5.tasset");
+    auto const* material = materials.find(materials.records()[5].id);
+    ASSERT_NE(catalog.find(material->id), nullptr);
+    EXPECT_NE(catalog.find(material->id)->get<assets::MaterialAsset>(), nullptr);
+    expect_failure([&] { static_cast<void>(project.asset_store().load_catalog()); }, "changed since");
+}
+
 TEST(AssetsNativeTransactions, ConfigurableRoots) {
     tajs::test::TestDirectory temp;
     check_configurable_roots(temp.path());

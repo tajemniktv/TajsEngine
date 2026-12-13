@@ -8,6 +8,7 @@
 #include "editor/window_chrome.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
+#include "engine/platform/window_worker.h"
 #include "engine/project/native_project.h"
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/interactions.h"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -57,26 +59,32 @@ public:
             arrange();
             return tree;
         };
-        bind_ui(
-            std::move(current_tree), std::move(input), {}, {},
-            [this, &tree, arrange = std::move(arrange), close = std::move(close)](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                switch (message) {
-                    case WM_CLOSE:
-                        if (close) {
-                            close();
-                        }
-                        return 0;
-                    case WM_SIZE:
-                        tree.invalidate(ui::Dirty::Layout);
-                        invalidate();
-                        return 0;
-                    case WM_PAINT:
-                        paint(tree, arrange);
-                        return 0;
-                    default:
-                        return std::nullopt;
-                }
-            });
+        bind_ui(std::move(current_tree), std::move(input), {}, {},
+                [this, &tree, arrange = std::move(arrange), close = std::move(close)](UINT message, WPARAM command,
+                                                                                      LPARAM) -> std::optional<LRESULT> {
+                    switch (message) {
+                        case WM_SYSCOMMAND:
+                            // A modal drag loop on the progress window would delay its join until mouse-up.
+                            if (!close && ((command & 0xfff0U) == SC_MOVE || (command & 0xfff0U) == SC_SIZE)) {
+                                return 0;
+                            }
+                            return std::nullopt;
+                        case WM_CLOSE:
+                            if (close) {
+                                close();
+                            }
+                            return 0;
+                        case WM_SIZE:
+                            tree.invalidate(ui::Dirty::Layout);
+                            invalidate();
+                            return 0;
+                        case WM_PAINT:
+                            paint(tree, arrange);
+                            return 0;
+                        default:
+                            return std::nullopt;
+                    }
+                });
     }
 
     void invalidate() { InvalidateRect(window.handle(), nullptr, FALSE); }
@@ -181,9 +189,9 @@ private:
 
     void open(std::filesystem::path const& path) {
         if (!path.empty()) {
-            scene::NativeProject const project(path);
-            auto name = project.descriptor().name.empty() ? project.path().stem().wstring() : editor::wide(project.descriptor().name);
-            project_ = {.path = project.path(), .name = std::move(name)};
+            auto const descriptor = scene::NativeProject::read_descriptor(path);
+            auto       name = descriptor.name.empty() ? path.stem().wstring() : editor::wide(descriptor.name);
+            project_ = {.path = std::filesystem::weakly_canonical(std::filesystem::absolute(path)), .name = std::move(name)};
         }
     }
 
@@ -418,20 +426,30 @@ private:
 
 SelectedProject select_project() { return Launcher().run(); }
 
-struct EditorStartupWindow::View {
-    explicit View(std::wstring name) : name_(std::move(name)) {
+namespace {
+class StartupProgress {
+public:
+    explicit StartupProgress(std::wstring name) : name_(std::move(name)) {
         arrange();
         host_.bind(tree_, [this] { arrange(); }, [](ui::InputEvent const&) { return false; });
         host_.window.show();
         host_.repaint();
     }
 
-    void update(editor::StartupStage stage) {
-        stage_ = stage;
-        tree_.invalidate(ui::Dirty::Layout);
-        // Editor initialization runs on this thread. Paint the stage before
-        // entering the next blocking operation.
-        host_.repaint();
+    void run(std::atomic<int> const& progress) {
+        while (host_.window.poll()) {
+            auto const stage = progress.load();
+            if (stage == static_cast<int>(editor::StartupStage::Ready)) {
+                return;
+            }
+            host_.check_paint();
+            if (stage_ != stage) {
+                stage_ = stage;
+                tree_.invalidate(ui::Dirty::Layout);
+                host_.repaint();
+            }
+            platform::Window::wait_for_events(16);
+        }
     }
 
 private:
@@ -440,7 +458,7 @@ private:
             return;
         }
         constexpr std::array stages{L"Initializing graphics device…", L"Preparing editor graphics…", L"Opening project…"};
-        auto const           active = stage_ ? static_cast<int>(*stage_) : -1;
+        auto const           active = stage_;
         auto const           size = host_.client().dips();
         auto                 root = ui::control_widget("startup", ui::Role::Window, {}, L"Starting TajsEngine");
         editor::add_window_caption(root, host_.window, size.width, L"Starting TajsEngine");
@@ -467,10 +485,30 @@ private:
         tree_.arrange({0.F, 0.F, size.width, size.height});
     }
 
-    std::wstring                        name_;
-    std::optional<editor::StartupStage> stage_;
-    ui::Tree                            tree_;
+    std::wstring   name_;
+    int            stage_ = -1;
+    ui::Tree       tree_;
     SoftwareWindow host_{L"Starting TajsEngine", {.cx = 460, .cy = 118 + static_cast<LONG>(window_caption_height)}, false};
+};
+} // namespace
+
+struct EditorStartupWindow::View {
+    // Keep HWND, software graphics and UI Automation on one pumping thread.
+    // Only the latest stage crosses threads, including on exceptional teardown.
+    std::atomic<int>       stage{-1};
+    platform::WindowWorker worker{"Editor startup progress"};
+
+    explicit View(std::wstring name) {
+        worker.submit([&progress = stage, name = std::move(name)]() mutable {
+            try {
+                StartupProgress(std::move(name)).run(progress);
+            } catch (std::exception const& error) {
+                core::log_format(core::LogLevel::Warning, "launcher", "Could not show editor startup progress: {}", error.what());
+            }
+        });
+    }
+
+    ~View() { stage.store(static_cast<int>(editor::StartupStage::Ready)); }
 };
 
 EditorStartupWindow::EditorStartupWindow(std::wstring name) {
@@ -487,12 +525,7 @@ void EditorStartupWindow::update(editor::StartupStage stage) {
     if (stage == editor::StartupStage::Ready) {
         view_.reset();
     } else if (view_) {
-        try {
-            view_->update(stage);
-        } catch (std::exception const& error) {
-            core::log_format(core::LogLevel::Warning, "launcher", "Could not show editor startup progress: {}", error.what());
-            view_.reset();
-        }
+        view_->stage.store(static_cast<int>(stage));
     }
 }
 } // namespace tajs::application

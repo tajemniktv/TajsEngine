@@ -33,7 +33,9 @@ std::optional<std::filesystem::path> find_native_project(std::filesystem::path c
 
 class NativeProject {
 public:
-    explicit NativeProject(std::filesystem::path const& descriptor_path);
+    // Hosts that need only settings or a display name must not index project content.
+    static NativeProjectDescriptor read_descriptor(std::filesystem::path const& descriptor_path);
+    explicit NativeProject(std::filesystem::path const& descriptor_path, assets::AssetDatabase* initial_catalog = nullptr);
 
     static std::unique_ptr<NativeProject> create(std::filesystem::path const& destination, std::string name,
                                                  assets::AssetDatabase const& database, assets::AssetId startup,
@@ -68,7 +70,7 @@ private:
         std::string             contents;
     };
 
-    explicit NativeProject(OpenDescriptor opened);
+    explicit NativeProject(OpenDescriptor opened, assets::AssetDatabase* initial_catalog = nullptr);
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
     [[nodiscard]] project::NativeDocumentWrite startup_write(assets::AssetId startup) const;
     void validate_scenes(std::span<assets::AssetRecord const> records, std::span<assets::NativeAssetDelete const> deletions) const;

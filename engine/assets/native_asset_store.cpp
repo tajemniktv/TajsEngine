@@ -6,9 +6,12 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <exception>
 #include <format>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <unordered_set>
 
 namespace tajs::assets {
@@ -20,7 +23,8 @@ std::size_t opened_manifest_fingerprint(std::size_t const contents, fs::path con
     return contents ^ (std::hash<std::wstring_view>{}(path.native()) << 1);
 }
 
-template <typename Visitor> void visit_asset_files(fs::path const& project_root, std::span<fs::path const> roots, Visitor const& visit) {
+std::vector<NativeAssetEntry> asset_files(fs::path const& project_root, std::span<fs::path const> roots) {
+    std::vector<NativeAssetEntry> entries;
     for (auto const& root : roots) {
         static_cast<void>(project_path(project_root, root, true));
         if (!present(root)) {
@@ -39,17 +43,16 @@ template <typename Visitor> void visit_asset_files(fs::path const& project_root,
             if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || (!scene_file && !same_path(extension, L".tasset"))) {
                 continue;
             }
-            try {
-                visit(path, scene_file);
-            } catch (std::exception const& error) {
-                throw std::runtime_error("Invalid native asset " + path_text(path) + ": " + error.what());
-            }
+            entries.push_back({.metadata = {}, .path = path});
         }
     }
+    std::ranges::sort(entries, PathLess{}, &NativeAssetEntry::path);
+    return entries;
 }
 } // namespace
 
-NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots) {
+NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots,
+                                   AssetDatabase* initial_catalog) {
     if (project_root.empty()) {
         throw std::invalid_argument("A native asset store needs a project directory.");
     }
@@ -66,12 +69,14 @@ NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs:
         }
         content_roots_.push_back(std::move(root));
     }
-    rebuild();
+    rebuild_snapshot(initial_catalog);
 }
 
-void NativeAssetStore::rebuild() {
+void NativeAssetStore::rebuild() { rebuild_snapshot(nullptr); }
+
+void NativeAssetStore::rebuild_snapshot(AssetDatabase* initial_catalog) {
     with_read_lock([&] {
-        scan();
+        scan(initial_catalog);
         opened_fingerprints_.clear();
         for (auto const& entry : entries_) {
             opened_fingerprints_[entry.metadata.id] = opened_manifest_fingerprint(fingerprints_.at(entry.metadata.id), entry.path);
@@ -81,26 +86,62 @@ void NativeAssetStore::rebuild() {
 
 void NativeAssetStore::with_read_lock(std::function<void()> const& read) const { with_transaction_lock(root_, read); }
 
-void NativeAssetStore::scan() {
-    std::vector<NativeAssetEntry>                         entries;
-    std::unordered_map<AssetId, std::size_t, AssetIdHash> fingerprints;
-    visit_asset_files(root_, content_roots_, [&](fs::path const& path, bool scene_file) {
-        auto const manifest = read_text(path);
-        auto       metadata = inspect_native_asset(manifest);
-        if (scene_file != (metadata.kind == AssetKind::Scene)) {
-            throw std::invalid_argument("Scenes use .tscene files and other assets use .tasset files.");
+void NativeAssetStore::scan(AssetDatabase* initial_catalog) {
+    auto                            entries = asset_files(root_, content_roots_);
+    std::vector<std::size_t>        hashes(entries.size());
+    std::vector<AssetRecord>        records(initial_catalog ? entries.size() : 0);
+    std::vector<std::exception_ptr> errors(entries.size());
+    // The calling thread holds the transaction lock. Workers read independent files
+    // into disjoint slots and never acquire the lock. Publish in sorted path order.
+    std::atomic_size_t next{};
+    auto               inspect = [&] {
+        for (;;) {
+            auto const i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= entries.size()) {
+                return;
+            }
+            auto& entry = entries[i];
+            try {
+                auto  manifest = read_text(initial_catalog ? asset_path(entry.path) : entry.path);
+                auto& metadata = entry.metadata;
+                metadata = inspect_native_asset(manifest);
+                if (!same_path(entry.path.extension(), native_asset_extension(metadata.kind))) {
+                    throw std::invalid_argument("Scenes use .tscene files and other assets use .tasset files.");
+                }
+                hashes[i] = std::hash<std::string_view>{}(manifest);
+                if (!metadata.source.empty() && metadata.source.is_relative()) {
+                    metadata.source = (root_ / metadata.source).lexically_normal();
+                }
+                if (initial_catalog) {
+                    records[i] = defer_manifest(entry, std::move(manifest));
+                }
+            } catch (...) {
+                errors[i] = std::current_exception();
+                return;
+            }
         }
-        static_cast<void>(fingerprints.emplace(metadata.id, std::hash<std::string_view>{}(manifest)));
-        if (!metadata.source.empty() && metadata.source.is_relative()) {
-            metadata.source = (root_ / metadata.source).lexically_normal();
+    };
+    {
+        auto const                concurrency = std::min<std::size_t>({6, std::thread::hardware_concurrency(), 1 + entries.size() / 128});
+        std::vector<std::jthread> workers;
+        for (std::size_t i = 1; i < concurrency; ++i) {
+            workers.emplace_back(inspect);
         }
-        entries.push_back({.metadata = std::move(metadata), .path = path});
-    });
-    std::ranges::sort(entries, PathLess{}, &NativeAssetEntry::path);
+        inspect();
+    }
+    std::unordered_map<AssetId, std::size_t, AssetIdHash>          fingerprints;
     std::unordered_map<AssetId, std::size_t, AssetIdHash>          indices;
     std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming;
     for (std::size_t i = 0U; i < entries.size(); ++i) {
         auto const& entry = entries[i];
+        if (errors[i]) {
+            try {
+                std::rethrow_exception(errors[i]);
+            } catch (std::exception const& error) {
+                throw std::runtime_error("Invalid native asset " + path_text(entry.path) + ": " + error.what());
+            }
+        }
+        fingerprints.emplace(entry.metadata.id, hashes[i]);
         if (reserved_engine_id(entry.metadata.id)) {
             throw std::invalid_argument("Project asset uses a reserved Engine Content identity.");
         }
@@ -111,6 +152,9 @@ void NativeAssetStore::scan() {
         for (auto const dependency : entry.metadata.dependencies) {
             incoming[dependency].push_back(entry.metadata.id);
         }
+    }
+    if (initial_catalog) {
+        *initial_catalog = AssetDatabase::from_records(records);
     }
     entries_ = std::move(entries);
     indices_ = std::move(indices);
@@ -332,6 +376,14 @@ fs::path NativeAssetStore::asset_folder(fs::path const& absolute_folder) const {
         throw std::invalid_argument("This folder conflicts with another content root's name.");
     }
     return folder;
+}
+
+fs::path NativeAssetStore::catalog_path(AssetRecord const& record) const {
+    auto const& entry = require(record.id);
+    if (entry.metadata.name == record.name && folder_for(entry.path) == record.folder) {
+        return entry.path;
+    }
+    return edited_path(record.id, record.name, record.folder);
 }
 
 fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
