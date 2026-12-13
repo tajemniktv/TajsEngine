@@ -7,6 +7,7 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
+#include <format>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -89,6 +90,41 @@ TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
     workspace.resize(360.F, 278.F);
     ASSERT_TRUE(bottom());
     EXPECT_EQ(visible_height("viewport.terrain.roughness"), 21.F);
+}
+
+TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(1280.F, 720.F);
+    auto const diagnostics = std::make_shared<editor::DiagnosticsView>();
+    diagnostics->page = editor::DiagnosticsPage::Gpu;
+    auto frame = std::make_shared<renderer::CompletedRenderFrame>();
+    frame->plan = renderer::make_frame_plan({.technique = renderer::Technique::RayTraced, .output = renderer::Output::Lighting},
+                                            {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
+    auto const sky = static_cast<unsigned>(renderer::Stage::Sky);
+    frame->timings.available[sky] = true;
+    frame->timings.milliseconds[sky] = 0.125;
+    diagnostics->selected_render = frame;
+    workspace.bind_diagnostics(diagnostics);
+    if (!workspace.diagnostics_visible())
+        workspace.toggle_diagnostics();
+    auto const value = [&](std::wstring_view label) -> std::wstring {
+        auto const& tree = workspace.semantic_tree();
+        for (unsigned i = 0; auto const* name = tree.find(std::format("diagnostics.row.name.{}", i)); ++i) {
+            if (name->label == label) {
+                auto const* cell = tree.find(std::format("diagnostics.row.value.{}", i));
+                return cell ? cell->label : std::wstring{};
+            }
+        }
+        return {};
+    };
+    EXPECT_EQ(value(L"Sky and HDR clear"), L"0.125 ms");
+    EXPECT_EQ(value(L"Sun shadow rays"), L"Not recorded");
+    EXPECT_EQ(value(L"Local shadow maps"), L"Not required");
+    EXPECT_EQ(value(L"Within shader passes"), L"No separate GPU timestamps");
+    for (auto label : {L"Material evaluation", L"Texture sampling", L"BRDF evaluation", L"Light iteration", L"Local shadow rays"})
+        EXPECT_EQ(value(label), L"Surface lighting");
 }
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {

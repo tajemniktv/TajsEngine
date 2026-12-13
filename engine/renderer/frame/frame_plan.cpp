@@ -312,7 +312,10 @@ void schedule_shadows(FramePlan& plan, FrameAvailability const& availability, bo
         if (writes != Product::None)
             inputs = inputs | Product::ShadowDraws;
     }
-    schedule(plan, Stage::Shadow, inputs, writes, writes != Product::None);
+    if (directional_map)
+        schedule(plan, Stage::Shadow, inputs, Product::DirectionalShadow, plan.update_directional_shadow);
+    if (local_maps)
+        schedule(plan, Stage::LocalShadows, inputs, Product::LocalShadows, plan.update_local_shadows);
     if (directional_map && availability.directional_shadow_cached) {
         plan.published = plan.published | Product::DirectionalShadow;
     }
@@ -357,7 +360,8 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
     auto const diffuse = plan.effective.screen_space_diffuse || plan.effective.indirect_debug == IndirectDebug::DiffuseWeights ||
                          plan.effective.indirect_debug == IndirectDebug::DiffuseRadiance;
-    schedule(plan, Stage::Lighting, inputs,
+    schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
+    schedule(plan, Stage::Lighting, inputs | Product::Sky,
              Product::Lighting | (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
                  (captures_probe_diffuse(plan.effective) ? Product::ProbeDiffuse : Product::None) |
                  (plan.effective.coordinated_specular ? Product::SpecularResponse : Product::None));
@@ -758,7 +762,17 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
 
 void FramePlan::set_probes_cached(bool const cached) { set_cached(*this, Stage::Probes, Product::ProbeAtlas, cached); }
 
-void FramePlan::set_reference_cached(bool const cached) { set_cached(*this, Stage::Reference, Product::ReferenceRadiance, cached); }
+void FramePlan::set_reference_cached(bool const cached, bool const phased) {
+    set_cached(*this, Stage::Reference, Product::ReferenceRadiance, cached);
+    auto& reference = passes[static_cast<unsigned>(Stage::Reference)];
+    if (!reference.required)
+        return;
+    bool const resolve = phased && reference.execute;
+    reference.writes = resolve ? Product::PathPhase : Product::ReferenceRadiance;
+    passes[static_cast<unsigned>(Stage::PathResolve)] = {};
+    if (resolve)
+        schedule(*this, Stage::PathResolve, Product::PathPhase, Product::ReferenceRadiance);
+}
 
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.

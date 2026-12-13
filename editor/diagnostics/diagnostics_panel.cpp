@@ -352,7 +352,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
                 : std::format(L"{} slots · counts disabled", gi.reflection_slots));
     }
     auto const& work = frame->plan.shadow_work;
-    if (frame->plan.pass(renderer::Stage::Shadow).required) {
+    if (frame->plan.pass(renderer::Stage::Shadow).required || frame->plan.pass(renderer::Stage::LocalShadows).required) {
         row(rows, L"Shadow views",
             std::format(L"{} sun · {} of {} local · {} over budget", work.directional_views, work.selected_views, work.requested_views,
                         work.over_budget_views));
@@ -372,13 +372,38 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     for (std::size_t index = 0; index < frame->timings.available.size(); ++index) {
         auto const& pass = frame->plan.passes[index];
         auto const  measured = frame->timings.available[index];
-        auto const  name = renderer::stages[index].label;
+        auto const  stage = static_cast<renderer::Stage>(index);
+        auto        name = renderer::stages[index].label;
+        if (stage == renderer::Stage::Visibility && pass.required) {
+            auto const technique = frame->plan.effective.technique;
+            name = technique == renderer::Technique::Off      ? L"Visibility clear"
+                   : technique == renderer::Technique::Hybrid ? L"Sun shadows (hybrid)"
+                   : renderer::traces_shadows(technique)      ? L"Sun shadow rays"
+                                                              : L"Sun shadow lookup";
+        }
         rows.push_back({std::wstring(name),
                         measured        ? elapsed(frame->timings.milliseconds[index])
                         : pass.execute  ? L"Not recorded"
                         : pass.required ? L"Cached / reused"
                                         : L"Not required",
                         false, false, 0, measured && total > 0 ? frame->timings.milliseconds[index] / total : 0});
+    }
+    auto const lighting = frame->plan.executes(renderer::Stage::Lighting);
+    auto const path = frame->plan.executes(renderer::Stage::Reference);
+    auto const preview = frame->plan.executes(renderer::Stage::Materials);
+    if (lighting || path || preview) {
+        heading(rows, L"Within shader passes", L"No separate GPU timestamps");
+        auto const pass = path ? L"Path reference" : preview ? L"Material preview" : L"Surface lighting";
+        row(rows, L"Material evaluation", pass);
+        row(rows, L"Texture sampling", pass);
+        if (path || (lighting && frame->plan.effective.output != renderer::Output::ProbeDiffuse)) {
+            row(rows, L"BRDF evaluation", pass);
+            row(rows, L"Light iteration", pass);
+            if (path || renderer::traces_shadows(frame->plan.effective.technique))
+                row(rows, path ? L"Shadow traversal" : L"Local shadow rays", pass);
+            if (path)
+                row(rows, L"Sky on ray misses", pass);
+        }
     }
 }
 void presentation(Readouts& rows, DiagnosticsView const& state) {

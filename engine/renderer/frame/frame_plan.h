@@ -84,6 +84,8 @@ enum class FrameProduct : std::uint64_t {
     ShadowDraws = 1U << 31,
     SpecularResponse = 1ULL << 32,
     ReceiverLights = 1ULL << 33,
+    Sky = 1ULL << 34,
+    PathPhase = 1ULL << 35,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -211,7 +213,7 @@ struct FramePlan {
         return complex_path_transport ? "optical_media" : thin_path_transport ? "thin_surface" : "opaque_vacuum";
     }
     void set_probes_cached(bool cached);
-    void set_reference_cached(bool cached);
+    void set_reference_cached(bool cached, bool phased = false);
 };
 
 // Geometry publication and planning need identical numeric limits before provider admission.

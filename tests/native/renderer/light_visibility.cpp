@@ -557,7 +557,8 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
 
     frame.technique = Technique::Off;
     require_same_radiance(lighting_image(renderer, world, frame), no_caster, "Global shadows Off versus caster excluded");
-    require(renderer.frame_plan().visibility.effective == FrameProvider::UnoccludedLights && !renderer.frame_plan().executes(Stage::Shadow),
+    require(renderer.frame_plan().visibility.effective == FrameProvider::UnoccludedLights &&
+                !renderer.frame_plan().executes(Stage::Shadow) && !renderer.frame_plan().executes(Stage::LocalShadows),
             "Global shadows Off must leave incident illumination and skip shadow maps.");
 
     frame.path_transport = true;
@@ -1105,9 +1106,9 @@ TEST(RendererLightVisibilityHardware, BudgetedCasterEditsConvergeToCompleteRefre
             missing += work.missing_views;
             worst_delay = std::max(worst_delay, work.max_deferred_frames);
             auto const updated = budgeted.latest_completed_frame(), all = full.latest_completed_frame();
-            if (updated && all && updated->timings.measured(Stage::Shadow) && all->timings.measured(Stage::Shadow)) {
-                limited_ms += updated->timings.stage(Stage::Shadow);
-                full_ms += all->timings.stage(Stage::Shadow);
+            if (updated && all && updated->timings.measured(Stage::LocalShadows) && all->timings.measured(Stage::LocalShadows)) {
+                limited_ms += updated->timings.stage(Stage::LocalShadows);
+                full_ms += all->timings.stage(Stage::LocalShadows);
                 ++measured;
             }
         }
@@ -1280,12 +1281,12 @@ TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
         require(plan.effective.paged_local_shadows == (&view == &paged) && plan.visibility.effective == FrameProvider::FilteredShadows &&
                     includes(plan.pass(Stage::Lighting).reads, FrameProduct::LocalShadows),
                 "Expected filtered lighting using the requested local maps.");
-        require(plan.pass(Stage::Shadow).writes == FrameProduct::LocalShadows && completed->timings.measured(Stage::Shadow),
+        require(plan.pass(Stage::LocalShadows).writes == FrameProduct::LocalShadows && completed->timings.measured(Stage::LocalShadows),
                 "Expected a measured, local-only shadow pass.");
         require(plan.executes(Stage::ShadowCulling) && completed->timings.measured(Stage::ShadowCulling) && plan.gpu_shadow_views > 0 &&
                     plan.gpu_shadow_views == plan.dirty_shadow_views,
                 "Local-only updates must compact all and only the dirty views.");
-        return completed->timings.stage(Stage::Shadow) + completed->timings.stage(Stage::ShadowCulling);
+        return completed->timings.stage(Stage::LocalShadows) + completed->timings.stage(Stage::ShadowCulling);
     };
     // Warm up the split pass sequence, then repeat the same sweep with
     // reversed submission order for each position on its second visit.
@@ -1502,6 +1503,7 @@ TEST(RendererLightVisibilityHardware, HybridShadowTransition) {
         auto const far_field = capture(Technique::Hybrid, 4.F);
         ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::HybridShadows);
         EXPECT_FALSE(viewer.frame_plan().executes(Stage::Shadow));
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::LocalShadows));
         unsigned distinct = 0;
         for (unsigned y = height / 2 - 3; y <= height / 2 + 3; ++y) {
             for (unsigned x = width / 2 - 3; x <= width / 2 + 3; ++x) {

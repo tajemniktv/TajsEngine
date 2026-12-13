@@ -327,6 +327,9 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
         EXPECT_GE(sample.at("gpu_ms").get<double>(), 0.0);
         EXPECT_GT(sample.at("draw_wait_ms").get<double>(), 0.0);
         EXPECT_TRUE(frame.at("stages").at("lighting").at("executed").get<bool>());
+        EXPECT_TRUE(frame.at("stages").at("sky").at("executed").get<bool>());
+        EXPECT_GE(frame.at("stages").at("sky").at("milliseconds").get<double>(), 0.0);
+        EXPECT_TRUE(frame.at("stages").at("path_resolve").at("milliseconds").is_null());
     }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     EXPECT_EQ(frames.at(2).at("camera").at("position_m").at(0), 0.5);

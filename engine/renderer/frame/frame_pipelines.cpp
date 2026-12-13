@@ -889,7 +889,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                     needed.at(count++) = std::addressof(entry.variants[i]);
         }
     };
-    if (plan.pass(Stage::Shadow).required) {
+    if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
         add(shadow_pipeline_);
         add(local_shadow_pipeline_);
     }

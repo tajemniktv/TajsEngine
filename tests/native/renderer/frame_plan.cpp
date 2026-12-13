@@ -551,9 +551,10 @@ TEST(RendererFramePlan, ShadowCullingFollowsDirtyMaps) {
     EXPECT_TRUE(plan.requested.gpu_shadow_culling);
     EXPECT_FALSE(plan.effective.gpu_shadow_culling);
     EXPECT_FALSE(plan.effective.wave_culling);
-    EXPECT_TRUE(plan.executes(Stage::Shadow));
+    EXPECT_FALSE(plan.executes(Stage::Shadow));
+    EXPECT_TRUE(plan.executes(Stage::LocalShadows));
     EXPECT_FALSE(plan.pass(Stage::ShadowCulling).required);
-    EXPECT_FALSE(includes(plan.pass(Stage::Shadow).reads, Product::ShadowDraws));
+    EXPECT_FALSE(includes(plan.pass(Stage::LocalShadows).reads, Product::ShadowDraws));
 
     world.shadow_culling_supported = true;
     frame.technique = Technique::Off;
@@ -690,6 +691,10 @@ TEST(RendererFramePlan, HybridShadows) {
     verify_dependencies(plan);
     EXPECT_EQ(plan.visibility.effective, Provider::HybridShadows);
     EXPECT_TRUE(plan.update_directional_shadow && plan.update_local_shadows);
+    EXPECT_EQ(plan.pass(Stage::Shadow).writes, Product::DirectionalShadow);
+    EXPECT_EQ(plan.pass(Stage::LocalShadows).writes, Product::LocalShadows);
+    EXPECT_TRUE(plan.executes(Stage::Sky));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::Sky));
     EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::RayScene | Product::DirectionalShadow | Product::CameraDepth |
                                                                  Product::GeometricNormals | Product::SurfaceNormals));
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::RayScene | Product::LocalShadows | Product::Visibility));
@@ -701,6 +706,7 @@ TEST(RendererFramePlan, HybridShadows) {
     plan = make_frame_plan(frame, world);
     verify_dependencies(plan);
     EXPECT_FALSE(plan.executes(Stage::Shadow));
+    EXPECT_FALSE(plan.executes(Stage::LocalShadows));
     EXPECT_TRUE(includes(plan.published, Product::DirectionalShadow | Product::LocalShadows));
     frame.shadow_filter_scale = 1.5F;
     EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, frame));

@@ -156,8 +156,8 @@ private:
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
-    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& centered_inverse_projection,
-                       D3D12_GPU_VIRTUAL_ADDRESS constants, DiagnosticBuffer const* receiver);
+    void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
+                       DiagnosticBuffer const* receiver);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
                           bool instrument, bool preserve, bool secondary) const;

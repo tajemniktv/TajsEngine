@@ -413,6 +413,8 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
             ASSERT_TRUE(record);
             EXPECT_EQ(record->path_phase, phase);
             EXPECT_EQ(record->path_phase_count, 4U);
+            EXPECT_TRUE(record->plan.executes(renderer::Stage::PathResolve));
+            EXPECT_EQ(record->timings.measured(renderer::Stage::PathResolve), record->timings.measured(renderer::Stage::Reference));
             EXPECT_EQ(record->path_samples_generated, phase == 3U ? 2U : 0U);
             total += record->workload.pixel_samples;
             EXPECT_EQ(refinement.complete(view), batch == 1U && phase == 3U);
@@ -430,6 +432,7 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
         view.draw(world.camera, frame);
         ASSERT_EQ(view.path_samples(), sample + 1U);
         ASSERT_EQ(view.latest_completed_frame()->path_phase_count, 1U);
+        EXPECT_FALSE(view.latest_completed_frame()->timings.measured(renderer::Stage::PathResolve));
     }
     auto const whole = view.capture_linear(frame.output);
     ASSERT_EQ(tiled.pixels.size(), whole.pixels.size());

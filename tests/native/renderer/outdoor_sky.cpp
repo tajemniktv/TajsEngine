@@ -106,6 +106,8 @@ platform::LinearImage capture_outdoor(renderer::Renderer& renderer, scene::Rende
     static_cast<void>(renderer.set_world(world, path));
     auto const publish_ms = milliseconds(start);
     renderer.draw(world.camera, frame);
+    EXPECT_EQ(renderer.frame_plan().executes(renderer::Stage::Sky), !path);
+    EXPECT_EQ(renderer.timings().measured(renderer::Stage::Sky), renderer.timings().measured(renderer::Stage::Lighting));
     if (path) {
         require(renderer.frame_plan().primary.effective == renderer::FrameProvider::SoftwarePrimary && renderer.path_samples() == 12,
                 "The matched Path Reference capture must accumulate software camera samples.");
@@ -113,7 +115,8 @@ platform::LinearImage capture_outdoor(renderer::Renderer& renderer, scene::Rende
     if (!filename.empty()) {
         auto const image = renderer.capture_linear(frame.output);
         platform::write_png(filename, image.width, image.height, renderer.capture());
-        std::cout << filename.filename().string() << " scene publication " << publish_ms << " ms, lighting "
+        std::cout << filename.filename().string() << " scene publication " << publish_ms << " ms, sky "
+                  << renderer.timings().stage(renderer::Stage::Sky) << " ms, lighting "
                   << renderer.timings().stage(renderer::Stage::Lighting) << " ms, path "
                   << renderer.timings().stage(renderer::Stage::Reference) << " ms\n";
         return image;

@@ -404,10 +404,11 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     // Keep only the newest measured interactive phase. A cached fractional
     // update, disabled timestamps or a canceled submission supplies no timing.
     if (frame->status == diagnostics::Status::Valid && frame->path_timing_generation && frame->timings.measured(Stage::Reference) &&
-        frame->workload.pixel_samples && frame->frame_id > destination->path_timing.frame) {
+        (!frame->plan.executes(Stage::PathResolve) || frame->timings.measured(Stage::PathResolve)) && frame->workload.pixel_samples &&
+        frame->frame_id > destination->path_timing.frame) {
         destination->path_timing = {frame->path_timing_generation, frame->frame_id,
                                     frame->workload.pixel_samples * frame->plan.effective.reference_bounces,
-                                    frame->timings.stage(Stage::Reference)};
+                                    frame->timings.stage(Stage::Reference) + frame->timings.stage(Stage::PathResolve)};
     }
     diagnostics::FrameSummary summary;
     summary.id = frame->frame_id;
@@ -927,7 +928,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     auto const              previous_coverage = shadows_.local_coverage();
     bool const              uses_local_maps = plan.update_local_shadows || includes(plan.published, FrameProduct::LocalShadows);
     shadows_.begin_frame(plan.effective.paged_local_shadows, uses_local_maps);
-    if (plan.pass(Stage::Shadow).required) {
+    if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_), scene_,
                               plan.effective.directional_shadow_pages, plan.effective.shadow_update_budget, plan.update_local_shadows);
         frame_availability.directional_shadow_cached = shadows_.directional_ready();
@@ -1016,7 +1017,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.raster_path_primary);
         phase = history_.schedule_path(options, diagnostic_state_->path_timing);
-        plan.set_reference_cached(phase.samples == 0U);
+        plan.set_reference_cached(phase.samples == 0U, phase.count > 1U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);
     if (plan.executes(Stage::Upscaling)) {
@@ -1267,6 +1268,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     if (plan.update_directional_shadow) {
         shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get(), *pipelines_.local_shadow_pipeline_.Get());
     }
+    stamp_stage(Stage::LocalShadows);
     if (plan.update_local_shadows) {
         shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get());
         plan.shadow_work = shadows_.local_page_stats();
@@ -1345,9 +1347,17 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         Device::transition(list, table, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         viewport(list, targets_.width_, targets_.height_);
     }
+    stamp_stage(Stage::Sky);
+    if (plan.executes(Stage::Sky)) {
+        Device::transition(list, *targets_.lighting_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto const target = rtvs_.cpu(1U);
+        list.ClearRenderTargetView(target, light_background.data(), 0U, nullptr);
+        list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        draw_sky(list, centered_inverse_projection);
+    }
     stamp_stage(Stage::Lighting);
     if (plan.executes(Stage::Lighting)) {
-        draw_lighting(list, options, centered_inverse_projection, slot.constants->GetGPUVirtualAddress(), receiver.get());
+        draw_lighting(list, options, slot.constants->GetGPUVirtualAddress(), receiver.get());
     }
     if (receiver) {
         receiver->resolve(list);
@@ -1395,8 +1405,10 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
             counters->resolve(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
-        if (phase.count > 1U)
-            history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());
+    }
+    stamp_stage(Stage::PathResolve);
+    if (plan.executes(Stage::PathResolve)) {
+        history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());
     }
     stamp_stage(Stage::Denoise);
     if (plan.executes(Stage::Denoise)) {
@@ -1798,8 +1810,8 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList& list, XMMATRIX const& p
     Device::transition(list, *targets_.occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, XMMATRIX const& centered_inverse_projection,
-                             D3D12_GPU_VIRTUAL_ADDRESS constants, DiagnosticBuffer const* receiver) {
+void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
+                             DiagnosticBuffer const* receiver) {
     bool const     show_probes = frame.output == Output::ProbeDiffuse;
     bool const     fullscreen = frame.software_primary || frame.visibility_buffer;
     bool const     diffuse = diffuse_inputs(frame) || captures_probe_diffuse(frame);
@@ -1807,14 +1819,12 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     constexpr auto writable = D3D12_RESOURCE_STATE_RENDER_TARGET;
     auto&          color = show_probes ? *targets_.material_preview_.Get() : *targets_.lighting_.Get();
-    Device::transition(list, color, sampled, writable);
-    auto const  target = rtvs_.cpu(show_probes ? 6U : 1U);
-    auto const  depth = dsvs_.cpu(2U);
-    auto const& background = show_probes ? empty_background : light_background;
-    list.ClearRenderTargetView(target, background.data(), 0U, nullptr);
-    if (!show_probes) {
-        list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
-        draw_sky(list, centered_inverse_projection);
+    auto const     target = rtvs_.cpu(show_probes ? 6U : 1U);
+    auto const     depth = dsvs_.cpu(2U);
+    // Scene lighting continues in the HDR target left writable by the sky.
+    if (show_probes) {
+        Device::transition(list, color, sampled, writable);
+        list.ClearRenderTargetView(target, empty_background.data(), 0U, nullptr);
     }
     // Material diagnostics and SSIL are mutually exclusive. Reuse that HDR
     // allocation for the current frame's direct diffuse and emitted radiance.
