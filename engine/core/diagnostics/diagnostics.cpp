@@ -1,4 +1,5 @@
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/core/diagnostics/publication.h"
 #include "engine/core/diagnostics/staging_queue.h"
 
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <format>
 #include <memory_resource>
 #include <mutex>
 #include <stdexcept>
@@ -156,6 +158,7 @@ struct Recorder::Impl {
     explicit Impl(bool background) : background_collection(background) {}
     mutable std::mutex                                                   consumer_mutex;
     Settings                                                             settings;
+    PublicationFailureRecord                                             publications;
     detail::StagingQueue<Event, Recorder::event_staging_capacity>        event_queue;
     detail::StagingQueue<FrameSummary, Recorder::frame_staging_capacity> frame_queue;
     HistoryStorage                                                       history_storage;
@@ -204,6 +207,9 @@ struct Recorder::Impl {
             for (std::size_t count = 0; count < Recorder::event_staging_capacity && event_queue.pop(event); ++count) {
                 if (event.sequence <= event_discard_through) {
                     continue;
+                }
+                if (event.publication != PublicationStage::None) {
+                    publications.observe(event);
                 }
                 events[event_head] = event;
                 event_head = (event_head + 1) % events.size();
@@ -292,6 +298,10 @@ void Recorder::configure(Settings const& settings) {
     }
     impl_->events_overwritten.fetch_add(impl_->event_size - retained_events, std::memory_order_relaxed);
     impl_->frames_overwritten.fetch_add(impl_->frame_size - retained_frames, std::memory_order_relaxed);
+    if (impl_->settings.enabled != settings.enabled || impl_->settings.sparse_events != settings.sparse_events) {
+        // A disabled interval can hide retirements. Never re-label stale work as pending.
+        impl_->publications = {};
+    }
     impl_->settings = settings;
     impl_->events.swap(events);
     impl_->frames.swap(frames);
@@ -420,6 +430,13 @@ Snapshot Recorder::snapshot(std::uint64_t event_after, std::uint64_t frame_after
     copy_new(impl_->frames, impl_->frame_head, impl_->frame_size, impl_->frame_queue.consumed_sequence(), frame_after, result.frames);
     return result;
 }
+PublicationFailureRecord Recorder::publication_failure() const {
+    std::lock_guard consumer_lock(impl_->consumer_mutex);
+    impl_->drain();
+    auto result = impl_->publications;
+    result.staging_drops = impl_->event_queue_overflows.load(std::memory_order_relaxed);
+    return result;
+}
 PublicationCut Recorder::publication_cut() const noexcept {
     return {now(), impl_->event_queue.reserved_sequence(), impl_->frame_queue.reserved_sequence()};
 }
@@ -454,11 +471,113 @@ void Recorder::clear() {
     impl_->event_discard_through = impl_->event_queue.reserved_sequence();
     impl_->frame_discard_through = impl_->frame_queue.reserved_sequence();
     impl_->event_size = impl_->frame_size = 0;
+    impl_->publications = {};
     impl_->generation.fetch_add(1, std::memory_order_relaxed);
 }
 Recorder& recorder() {
     static Recorder instance(Settings{}, true);
     return instance;
+}
+void record_publication(PublicationKey key, PublicationStage stage, Recorder& destination, Id frame_id, Id recording_id,
+                        std::uint32_t sample_begin, std::uint32_t sample_end, Status status, Status gpu_status) noexcept {
+    constexpr std::array names{"",
+                               "Publication.Queued",
+                               "Publication.Replaced",
+                               "Publication.Accepted",
+                               "Publication.Abandoned",
+                               "Publication.Failed",
+                               "Publication.Recorded",
+                               "Publication.Retired"};
+    auto const           index = static_cast<std::size_t>(stage);
+    if (!key.request_id || !destination.enabled() || !index || index >= names.size()) {
+        return;
+    }
+    auto event = make_event(EventKind::Lifecycle, Category::Scene, names[index]);
+    event.publication = stage;
+    event.related_id = key.request_id;
+    event.frame_id = frame_id;
+    if (recording_id) {
+        event.parent_id = recording_id;
+    }
+    event.payload = {key.world_id, key.view_id, key.source_revision, (Id{sample_begin} << 32) | sample_end};
+    event.gpu_status = gpu_status;
+    if (stage == PublicationStage::Queued || stage == PublicationStage::Recorded) {
+        status = Status::Pending;
+    } else if (stage == PublicationStage::Replaced || stage == PublicationStage::Abandoned) {
+        status = Status::Canceled;
+    } else if (stage == PublicationStage::Failed) {
+        status = Status::Error;
+    }
+    event.status = status;
+    static_cast<void>(destination.publish(event));
+}
+
+void PublicationFailureRecord::observe(Event const& event) noexcept {
+    auto const stage = event.publication;
+    if (stage == PublicationStage::Executed || stage == PublicationStage::Fenced) {
+        // A host can record several independent views into one command list.
+        bool const fenced = stage == PublicationStage::Fenced;
+        Id const   recording = fenced ? event.payload[3] : event.related_id;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (pending[i].recording_id == recording && recording) {
+                pending[i].submission_id = fenced ? event.related_id : event.id;
+                if (fenced) {
+                    pending[i].fence_value = event.payload[2];
+                }
+            }
+        }
+        return;
+    }
+    PublicationOperation operation{.key = {event.payload[0], event.payload[1], event.payload[2], event.related_id},
+                                   .frame_id = event.frame_id,
+                                   .recording_id = event.frame_id ? event.parent_id : 0,
+                                   .sample_begin = static_cast<std::uint32_t>(event.payload[3] >> 32),
+                                   .sample_end = static_cast<std::uint32_t>(event.payload[3]),
+                                   .gpu_status = event.gpu_status};
+    if (stage == PublicationStage::Queued || stage == PublicationStage::Recorded) {
+        if (count == pending.size()) {
+            std::move(pending.begin() + 1, pending.end(), pending.begin());
+            --count;
+            ++evictions;
+        }
+        pending[count++] = operation;
+        return;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (pending[i].key == operation.key && pending[i].frame_id == event.frame_id) {
+            operation.submission_id = pending[i].submission_id;
+            operation.fence_value = pending[i].fence_value;
+            std::move(pending.begin() + i + 1, pending.begin() + count, pending.begin() + i);
+            pending[--count] = {};
+            break;
+        }
+    }
+    if (stage == PublicationStage::Accepted) {
+        last_accepted = operation;
+    } else if (stage == PublicationStage::Retired && event.status == Status::Valid) {
+        last_completed = operation;
+    } else if (event.status == Status::Error) {
+        last_failed = operation;
+    }
+}
+
+std::string PublicationFailureRecord::report() const {
+    auto result = std::format("\nPublications pending={} evictions={} event_staging_drops={}", count, evictions, staging_drops);
+    auto append = [&](std::string_view label, PublicationOperation const& op) {
+        if (op.key.request_id) {
+            result += std::format(
+                "\n{} world={} view={} revision={} request={} frame={} recording={} submission={} fence={} samples=[{},{}) gpu={}", label,
+                op.key.world_id, op.key.view_id, op.key.source_revision, op.key.request_id, op.frame_id, op.recording_id, op.submission_id,
+                op.fence_value, op.sample_begin, op.sample_end, status_name(op.gpu_status));
+        }
+    };
+    append("Last accepted", last_accepted);
+    append("Last completed", last_completed);
+    append("Last failed", last_failed);
+    for (std::size_t i = 0; i < count; ++i) {
+        append("Pending", pending[i]);
+    }
+    return result;
 }
 bool record(Event event) noexcept {
     try {

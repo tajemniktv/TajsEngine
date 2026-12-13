@@ -43,6 +43,7 @@ public:
     LevelSimulation& operator=(LevelSimulation const&) = delete;
 
     [[nodiscard]] scene::SceneDocument const& level() const { return level_; }
+    [[nodiscard]] std::uint64_t completed_fixed_ticks() const { return completed_ticks_; }
 
     // Install once between frames. The world and its transient body handles live until the simulation ends.
     physics::PhysicsWorld& enable_physics(assets::AssetDatabase const& database, DirectX::XMFLOAT3 focus = {});

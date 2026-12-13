@@ -226,6 +226,35 @@ def workflow(args, root):
     assert len({row["renderer_id"] for row in scene}) == 2
     assert all(int(row["sample_end"]) <= int(samples) for row in scene)
 
+    # A capture boundary can split a lifetime. Require a complete chain for
+    # both views and check every chain whose events survived the capture.
+    accepted, recorded, retired = {}, {}, {}
+    with (capture / "events.csv").open(newline="", encoding="utf-8") as file:
+        for event in csv.DictReader(file):
+            if event["label"] == "Publication.Accepted":
+                accepted[event["related_id"]] = event
+            elif event["label"] == "Publication.Recorded":
+                recorded[event["frame_id"]] = event
+            elif event["label"] == "Publication.Retired":
+                retired[event["frame_id"]] = event
+    linked_views = set()
+    for frame in scene:
+        image = frame["scene_image_id"]
+        if image not in recorded or image not in retired:
+            continue
+        start, end = recorded[image], retired[image]
+        assert start["related_id"] == end["related_id"]
+        assert start["parent_id"] == end["parent_id"] == frame["recording_id"]
+        assert start["payload1"] == frame["renderer_id"]
+        assert int(start["payload3"]) == (int(frame["sample_begin"]) << 32) | int(frame["sample_end"])
+        if source := accepted.get(start["related_id"]):
+            for field in ("payload0", "payload1", "payload2"):
+                assert source[field] == start[field] == end[field]
+            if frame["status"] == "valid":
+                assert int(frame["submission_id"]) and int(frame["fence_value"])
+                linked_views.add(frame["view_id"])
+    assert linked_views == set(view_ids.values())
+
     def between(rows, start, end):
         return [row for row in rows if start <= int(row["begin_ticks"]) < end]
 

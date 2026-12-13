@@ -42,6 +42,7 @@ public:
     [[nodiscard]] PlayerControls const& controls() const { return controls_; }
 
     [[nodiscard]] scene::SceneDocument const& level() const { return simulation_.level(); }
+    [[nodiscard]] std::uint64_t completed_fixed_ticks() const { return simulation_.completed_fixed_ticks(); }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
     [[nodiscard]] scene::RenderSettings const& settings() const { return settings_; }
     // Changes when the host needs to publish the render world again. Camera-only updates use world().camera.

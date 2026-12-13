@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/diagnostics/publication.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/diagnostics/ray_counters.h"
@@ -12,12 +13,13 @@
 
 namespace tajs::renderer {
 struct RenderDiagnosticContext {
-    std::uint64_t view_id = 0;
-    std::uint64_t host_id = 0;
-    std::uint64_t update_id = 0;
-    std::uint64_t project_generation = 0;
-    std::uint64_t settings_revision = 0;
-    std::uint64_t camera_revision = 0;
+    std::uint64_t               view_id = 0;
+    std::uint64_t               host_id = 0;
+    std::uint64_t               update_id = 0;
+    std::uint64_t               project_generation = 0;
+    std::uint64_t               settings_revision = 0;
+    std::uint64_t               camera_revision = 0;
+    diagnostics::PublicationKey publication;
 };
 
 struct RenderWorkload {
@@ -69,6 +71,15 @@ struct CompletedRenderFrame {
     RayCounterResult             ray_counters;
     RenderWorkload               workload;
 };
+inline void record_publication_pending(CompletedRenderFrame const& frame) noexcept {
+    diagnostics::record_publication(frame.context.publication, diagnostics::PublicationStage::Recorded, diagnostics::recorder(),
+                                    frame.frame_id, frame.recording_id, frame.path_sample_begin, frame.path_samples_total);
+}
+inline void record_publication_retired(CompletedRenderFrame const& frame) noexcept {
+    diagnostics::record_publication(frame.context.publication, diagnostics::PublicationStage::Retired, diagnostics::recorder(),
+                                    frame.frame_id, frame.recording_id, frame.path_sample_begin, frame.path_samples_total, frame.status,
+                                    frame.gpu.status);
+}
 struct RendererDiagnosticState;
 // Device callbacks publish here even after a view/renderer owner is destroyed.
 // The bounded process history contains values only, never GPU/scene ownership.

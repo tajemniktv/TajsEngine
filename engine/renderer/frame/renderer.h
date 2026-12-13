@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/core/diagnostics/publication.h"
 #include "engine/graphics/presentation/fsr_frame_generation.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
@@ -158,6 +159,7 @@ private:
     std::uint64_t                            last_recorded_frame_id_ = 0;
     std::uint64_t                            scene_revision_ = 0;
     scene::WorldRevision                     probe_cursor_;
+    diagnostics::PublicationKey              published_world_;
     RenderDiagnosticContext                  diagnostic_context_;
     RenderDiagnosticContext                  last_recorded_context_;
     SceneUploadStats                         scene_upload_stats_;

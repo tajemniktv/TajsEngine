@@ -2,6 +2,7 @@
 
 #include "application/play_audio.h"
 #include "application/play_hud.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/frame_plan.h"
@@ -111,6 +112,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
     ui::DrawList                       hud_draw;
     std::wstring_view                  previous_heading;
     std::optional<std::uint64_t>       scene_revision;
+    auto                               simulation_id = diagnostics::next_id();
     auto                               camera_revision = play.session().camera_revision();
     std::uint64_t                      frames = 0;
     window.show();
@@ -135,6 +137,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         }
         auto& session = play.session();
         if (restored) {
+            simulation_id = diagnostics::next_id();
             scene_revision.reset();
             camera_revision = session.camera_revision();
             renderer.camera_moved();
@@ -146,8 +149,20 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         if (!restored) {
             last_tick = now;
         }
+        diagnostics::Id update_id = 0;
         if (frames != 0 && !restored) {
+            // Some advances run no fixed steps. Others never reach a render
+            // submission, for example while the window is minimized.
+            auto       update = diagnostics::make_event(diagnostics::EventKind::Lifecycle, diagnostics::Category::Scene, "Play.Simulation");
+            auto const before = session.completed_fixed_ticks();
             session.advance(std::min(elapsed, max_elapsed));
+            update.end = diagnostics::now();
+            update_id = update.id;
+            update.related_id = renderer.diagnostics_id();
+            update.payload = {simulation_id, before, session.completed_fixed_ticks(), session.scene_revision()};
+            update.value = static_cast<double>(session.completed_fixed_ticks() - before);
+            diagnostics::set_unit(update, "fixed_ticks");
+            static_cast<void>(diagnostics::record(update));
         }
         if (!notice.empty() && now >= notice_end) {
             notice = {};
@@ -177,6 +192,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
             continue;
         }
         renderer.resize(width, height);
+        renderer.set_diagnostic_context({.view_id = renderer.diagnostics_id(), .update_id = update_id});
         if (auto const revision = session.scene_revision(); scene_revision != revision) {
             renderer.set_interactive_world(session.world(), options);
             scene_revision = revision;

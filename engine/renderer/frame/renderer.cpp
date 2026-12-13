@@ -388,6 +388,7 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.sample_end = frame->path_samples_total;
     auto const label = std::string("Scene.") + frame->integrator + (frame->ray_counters.instrumented ? ".instrumented" : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
+    record_publication_retired(*frame);
     static_cast<void>(diagnostics::record(summary));
     {
         std::lock_guard lock(completed_history_mutex);
@@ -606,6 +607,11 @@ SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool 
         history_.scene_changed(publication.temporal_changed);
         fsr_.invalidate(publication.temporal_changed);
     }
+    auto const revision = world_revision();
+    if (published_world_.source_revision != revision.revision || published_world_.world_id != revision.world) {
+        published_world_ = {revision.world, diagnostics_id_, revision.revision, diagnostics::next_id()};
+        diagnostics::record_publication(published_world_, diagnostics::PublicationStage::Accepted);
+    }
     ++scene_revision_;
     scene_upload_stats_ = publication.stats;
     return publication.stats;
@@ -786,6 +792,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     recorded->adapter_luid_low = adapter.LowPart;
     recorded->adapter_luid_high = static_cast<std::uint32_t>(adapter.HighPart);
     recorded->context = diagnostic_context_;
+    if (!recorded->context.publication.request_id)
+        recorded->context.publication = published_world_;
     recorded->context.camera_revision = camera_identity(camera);
     recorded->camera = camera;
     recorded->record_begin_ticks = begin_ticks;
@@ -1004,6 +1012,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         [recorded, timestamps = slot.timestamps, counters, destination = diagnostic_state_](auto const& submission) {
             complete_render_frame(recorded, timestamps, counters, destination, submission);
         });
+    record_publication_pending(*recorded);
     graphics::GpuStageEvents stage_events(list);
     auto                     stamp_stage = [&](Stage stage) {
         auto const index = static_cast<unsigned>(stage);

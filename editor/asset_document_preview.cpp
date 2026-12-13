@@ -16,7 +16,10 @@ bool preview_input_changed(assets::AssetRecord const* before, assets::AssetRecor
 }
 }
 
-AssetDocumentPreview::~AssetDocumentPreview() { release_image(); }
+AssetDocumentPreview::~AssetDocumentPreview() {
+    publication_.abandon();
+    release_image();
+}
 
 void AssetDocumentPreview::release_image() noexcept {
     if (auto* texture = image_.resource.Get()) {
@@ -42,6 +45,7 @@ void AssetDocumentPreview::release_inactive_resources() {
         }
         pending_ = {};
     }
+    publication_.abandon();
     release_image();
     renderer_.reset();
     world_ = {};
@@ -69,6 +73,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         ++requested_;
         diagnostic_.clear();
         dependencies_ = asset_preview_dependencies(*database, asset);
+        publication_.queue(requested_);
     }
     database_ = std::move(database);
     descriptor_binding_ = descriptor_binding;
@@ -78,9 +83,11 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 auto source = pending_.get();
                 if (running_ == requested_) {
                     publish(std::move(source));
+                    publication_.finish(running_, true);
                 }
             } catch (...) {
                 if (running_ == requested_) {
+                    publication_.finish(running_, false);
                     throw;
                 }
             }
@@ -108,6 +115,9 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
             }
         }
     } catch (std::exception const& error) {
+        if (!pending_.valid()) {
+            publication_.finish(running_, false);
+        }
         diagnostic_ = error.what();
         dirty_ = false;
     }

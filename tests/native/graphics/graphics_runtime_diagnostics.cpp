@@ -320,10 +320,20 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     graphics::configure_graphics_diagnostics(diagnostics_options);
     viewer->draw(world.camera, options);
     assert_completed(*viewer->latest_completed_frame(), true);
-    auto const before_close = viewer->latest_completed_frame()->completion_sequence;
-    Gate       closing_gate(device);
-    viewer->draw(world.camera, options, renderer::FrameExecution::Queued);
-    auto const         closing_id = viewer->last_recorded_frame_id();
+    auto const                      before_close = viewer->latest_completed_frame()->completion_sequence;
+    diagnostics::PublicationTracker preview(812);
+    preview.queue(3);
+    preview.finish(3, true);
+    auto const accepted = preview.active();
+    viewer->set_diagnostic_context({.view_id = accepted.view_id, .publication = accepted});
+    Gate closing_gate(device);
+    auto closing_camera = world.camera;
+    closing_camera.position.y += .25F;
+    viewer->draw(closing_camera, options, renderer::FrameExecution::Queued);
+    auto const closing_id = viewer->last_recorded_frame_id();
+    preview.queue(4);
+    preview.abandon();
+    auto const         blocked = diagnostics::recorder().publication_failure();
     std::promise<void> entered;
     auto               entered_future = entered.get_future();
     std::jthread       close([owned = std::move(viewer), &entered]() mutable {
@@ -333,6 +343,16 @@ void immutable_completion(Device& device, std::filesystem::path const& assets) {
     entered_future.wait();
     closing_gate.release();
     close.join();
+    auto const final_record = diagnostics::recorder().publication_failure();
+    auto const pending = std::find_if(blocked.pending.begin(), blocked.pending.end(),
+                                      [&](auto const& op) { return op.frame_id == closing_id && op.key == accepted; });
+    require(pending != blocked.pending.end() && pending->submission_id && pending->fence_value &&
+                pending->gpu_status == Status::NotRecorded && pending->sample_end == pending->sample_begin + 1,
+            "Abandoned view lost its pending GPU request or reported premature timing");
+    require(final_record.last_completed.key == accepted && final_record.last_completed.frame_id == closing_id &&
+                final_record.last_completed.submission_id == pending->submission_id &&
+                final_record.last_completed.fence_value == pending->fence_value && final_record.last_completed.gpu_status == Status::Valid,
+            "Abandoned view retired under the wrong publication or submission");
     auto closed = renderer::completed_diagnostics_history(before_close);
     require(std::any_of(closed.begin(), closed.end(),
                         [&](auto const& frame) { return frame->frame_id == closing_id && frame->status == Status::Valid; }),

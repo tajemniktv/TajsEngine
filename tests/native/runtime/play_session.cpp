@@ -303,9 +303,11 @@ TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene)
     play.controls().set_bindings({.forward = std::uint32_t{'I'}});
     play.input({.type = core::InputType::KeyDown, .key = 'I'});
     play.advance(10ms);
+    EXPECT_EQ(play.completed_fixed_ticks(), 0U);
     EXPECT_FLOAT_EQ(play.world().camera.position.z, 0.F);
     EXPECT_EQ(play.camera_revision(), camera_revision);
     play.advance(10ms);
+    EXPECT_EQ(play.completed_fixed_ticks(), 1U);
     EXPECT_GT(play.world().camera.position.z, 0.F);
     EXPECT_GT(play.camera_revision(), camera_revision);
     EXPECT_EQ(play.scene_revision(), revision);

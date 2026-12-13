@@ -54,6 +54,7 @@ add_library(tajs_native_tests OBJECT
     native/editor/viewport_picking.cpp
     native/graphics/descriptor_publication.cpp
     native/graphics/graphics_runtime_diagnostics.cpp
+    native/graphics/publication_diagnostics.cpp
     native/graphics/resource_lifetimes.cpp
     native/input/actions.cpp
     native/renderer/atmosphere_view.cpp

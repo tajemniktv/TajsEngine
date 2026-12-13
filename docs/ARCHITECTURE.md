@@ -962,6 +962,19 @@ After resize the host must query the replacement preview. Retain resources
 referenced by already submitted work until the graphics fence completes,
 even if the view closes or the caller abandons an export.
 
+[Publication diagnostics](../engine/core/diagnostics/publication.h) follow
+a request by World, view, source revision and request ID. A pending preview
+keeps the previous accepted key on frames that still display it. Ordinary
+scene publications use the renderer's ID as the view key. Join a recorded
+frame to its command recording, submission and fence through the frame
+summary. Play updates report the simulation instance and fixed tick interval
+separately from recording, UI redraw and presentation.
+
+The recorder preserves the last accepted, completed and failed operations
+and up to 16 pending operations for device-removal reports. This record
+survives ordinary history wrap. Evictions and dropped staging events limit
+what can be reconstructed. A pending fence provides no GPU duration.
+
 The graphics device accounts for engine-created committed buffers and textures
 by their owning subsystem. Live counts and D3D12 allocation sizes follow the
 resource's final native release, including references retained for queued

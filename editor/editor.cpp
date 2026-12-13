@@ -603,7 +603,7 @@ private:
         }
         auto& preview = document_previews_[view->id];
         if (!preview) {
-            preview = std::make_unique<AssetDocumentPreview>(shader_assets_, render_resources_);
+            preview = std::make_unique<AssetDocumentPreview>(shader_assets_, render_resources_, view->id);
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),

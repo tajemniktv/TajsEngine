@@ -1,6 +1,7 @@
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/core/log.h"
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/core/diagnostics/publication.h"
 
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -181,6 +182,11 @@ void check_device_removed(ID3D12Device& device, char const* operation) {
         } else {
             details += "\nDevice Removed Extended Data is unavailable.";
         }
+    }
+    try {
+        details += diagnostics::recorder().publication_failure().report();
+    } catch (...) {
+        // Recovery diagnostics must never replace the original device error.
     }
     DeviceRemovedError const error(reason, operation, details);
     std::string_view const   report(error.what());

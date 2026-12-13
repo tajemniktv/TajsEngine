@@ -23,6 +23,8 @@ template <std::size_t Size> constexpr std::string_view text_view(std::array<char
 }
 
 enum class Status : std::uint8_t { Valid, Pending, NotRecorded, Unsupported, Cached, Canceled, Dropped, Error };
+enum class PublicationStage : std::uint8_t { None, Queued, Replaced, Accepted, Abandoned, Failed, Recorded, Retired, Executed, Fenced };
+struct PublicationFailureRecord;
 enum class EventKind : std::uint8_t {
     CpuSpan,
     Instant,
@@ -110,6 +112,8 @@ struct Event {
     Status                       status = Status::Valid;
     bool                         text_truncated = false;
     bool                         boundary_truncated = false;
+    PublicationStage             publication = PublicationStage::None;
+    Status                       gpu_status = Status::NotRecorded;
     double                       value = 0.0;
     std::array<std::uint64_t, 4> payload{};
     std::array<char, 96>         label{};
@@ -239,6 +243,7 @@ public:
     // Drains staged records and copies retained history on the control caller.
     // No snapshot/configuration lock is acquired by producers. Newer-than is exclusive.
     Snapshot snapshot(std::uint64_t event_after = 0, std::uint64_t frame_after = 0) const;
+    PublicationFailureRecord publication_failure() const;
     PublicationCut publication_cut() const noexcept;
     Statistics statistics() const noexcept;
     RecorderStorage storage() const;

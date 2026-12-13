@@ -10,8 +10,8 @@
 namespace tajs::editor {
 class AssetDocumentPreview {
 public:
-    AssetDocumentPreview(std::filesystem::path assets, std::shared_ptr<renderer::RenderResources> resources)
-        : assets_(std::move(assets)), resources_(std::move(resources)) {}
+    AssetDocumentPreview(std::filesystem::path assets, std::shared_ptr<renderer::RenderResources> resources, std::uint64_t view_id)
+        : assets_(std::move(assets)), resources_(std::move(resources)), publication_(view_id) {}
     ~AssetDocumentPreview();
 
     // Prepare uploads and target sizes before starting the host's command list.
@@ -25,8 +25,12 @@ public:
     [[nodiscard]] LiveAssetPreview state() const;
     void record(std::vector<ui::ImageBinding>& images);
     void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
-        if (renderer_)
+        if (publication_.active().request_id && !drag_revision_) {
+            context.publication = publication_.active();
+        }
+        if (renderer_) {
             renderer_->set_diagnostic_context(context);
+        }
     }
     [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->diagnostics_id() : 0; }
     [[nodiscard]] std::uint64_t scene_image_id() const { return renderer_ ? renderer_->last_recorded_frame_id() : 0; }
@@ -46,6 +50,7 @@ private:
     assets::AssetId                              asset_;
     std::future<AssetPreviewSource>              pending_;
     std::uint64_t                                requested_ = 0, running_ = 0;
+    diagnostics::PublicationTracker              publication_;
     std::unique_ptr<renderer::Renderer>          renderer_;
     scene::DescriptorBinding                     descriptor_binding_ = scene::DescriptorBinding::Automatic;
     scene::RenderWorldSnapshot                   world_;

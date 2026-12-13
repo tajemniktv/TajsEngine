@@ -222,6 +222,7 @@ void CommandQueue::execute() {
     last_batch_ = active_;
     state_ = State::Submitted;
     auto event = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Executed");
+    event.publication = diagnostics::PublicationStage::Executed;
     event.id = active_->lifecycle.snapshot().submission_id;
     event.related_id = active_->lifecycle.snapshot().recording_id;
     event.payload = {queue_id_, 0, calibration.gpu_ticks, calibration.cpu_ticks};
@@ -239,6 +240,7 @@ void CommandQueue::retire(bool const wait) {
         active_->lifecycle.fenced(slots_[slot_].fence);
         auto const& submitted = active_->lifecycle.snapshot();
         auto mapping = diagnostics::make_event(diagnostics::EventKind::Submission, diagnostics::Category::Submit, "GPU.Submission.Fenced");
+        mapping.publication = diagnostics::PublicationStage::Fenced;
         mapping.related_id = submitted.submission_id;
         mapping.payload = {queue_id_, fence_.diagnostics_id(), submitted.fence_value, submitted.recording_id};
         static_cast<void>(diagnostics::record(mapping));
