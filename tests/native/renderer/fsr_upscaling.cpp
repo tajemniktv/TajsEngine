@@ -3,10 +3,13 @@
 #include "engine/graphics/shaders/fsr_api.h"
 #include "engine/platform/png.h"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <ranges>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace tajs;
@@ -150,4 +153,128 @@ TEST(RendererFsrUpscalingGpu, Contracts) {
     auto             validation = tajs::test::validation(graphics::ValidationMode::Api);
     graphics::Device device(validation);
     verify(device, tajs::test::shader_assets());
+}
+
+// This control measures the actual unsupported route. It never dispatches an
+// upscaler on a partial image and does not require the optional FSR provider.
+TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
+    constexpr unsigned    width = 288, height = 192;
+    constexpr std::size_t center = (height / 2 * width + width / 2) * 4;
+    graphics::Device      device(test::validation());
+    renderer::Renderer    view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4.5F};
+    world.camera.vertical_fov_degrees = 90.F;
+    auto edge = test::section(1);
+    test::set_scale(edge, {1.75F, 1.75F, 1.F});
+    edge.material.unlit = true;
+    edge.material.base_color = {1.F, .125F, 0.F};
+    edge.material.emission = {1.F, .125F, 0.F};
+    world.sections.push_back(edge);
+    test::publish(view, world, true);
+
+    renderer::FrameOptions frame;
+    frame.path_transport = true;
+    frame.reference_bounces = 8;
+    frame.reference_samples = 1;
+    frame.ambient_occlusion = false;
+    std::array<std::vector<float>, 2> native;
+    for (unsigned quality : {0U, 2U}) {
+        SCOPED_TRACE(quality);
+        frame.fsr_quality = quality;
+        view.reset_surface_history();
+        for (unsigned pose = 0; pose < native.size(); ++pose) {
+            SCOPED_TRACE(pose);
+            auto eye = world.camera;
+            if (pose) {
+                eye.position.x = .125F; // 3 px at the front face.
+                view.camera_moved();
+            }
+
+            // Queued executes exactly one interleaved phase. A blocking draw
+            // would drain the entire sample and hide the presentation gap.
+            view.draw(eye, frame, renderer::FrameExecution::Queued);
+            device.wait_idle();
+            view.collect_diagnostics();
+            auto const first = view.latest_completed_frame();
+            ASSERT_TRUE(first);
+            ASSERT_EQ(first->path_phase, 0U);
+            ASSERT_GT(first->path_phase_count, 1U);
+            ASSERT_EQ(first->path_samples_total, 0U);
+            ASSERT_LT(first->workload.pixel_samples, width * height);
+            auto const& plan = first->plan;
+            ASSERT_TRUE(plan.raster_path_primary);
+            ASSERT_FALSE(plan.executes(renderer::Stage::Upscaling));
+            EXPECT_FALSE(plan.executes(renderer::Stage::Composition));
+            EXPECT_FALSE(plan.executes(renderer::Stage::Reconstruction));
+            EXPECT_FALSE(view.frame_generation_inputs());
+            EXPECT_EQ(view.upscaling_status().effective_quality, 0U);
+            if (quality) {
+                EXPECT_EQ(plan.reconstruction.fallback, renderer::FrameFallback::ProgressiveUpscaling);
+                EXPECT_FALSE(view.upscaling_status().unavailable_reason.empty());
+            }
+
+            auto const preview = view.capture();
+            auto const early = view.capture_linear(renderer::Output::MotionVectors);
+            ASSERT_EQ(early.pixels.size(), 4U * width * height);
+            EXPECT_EQ(early.pixels[center + 3], pose ? 1.F : 0.F);
+            float const initial_motion = early.pixels[center] * width;
+            EXPECT_NEAR(initial_motion, pose ? 3.F : 0.F, .01F);
+
+            view.draw(eye, frame);
+            auto const submissions = view.diagnostics_history(first->frame_id - 1);
+            ASSERT_EQ(submissions.size(), first->path_phase_count);
+            std::uint64_t traced = 0;
+            double        gpu_ms = 0;
+            bool          measured = true;
+            for (auto const& submission : submissions) {
+                traced += submission->workload.pixel_samples;
+                measured &= submission->timings.measured(renderer::Stage::Reference);
+                gpu_ms += submission->timings.stage(renderer::Stage::Reference);
+            }
+            ASSERT_EQ(traced, width * height);
+            ASSERT_EQ(view.path_samples(), 1U);
+            auto const complete = view.capture();
+            ASSERT_EQ(preview.size(), 4U * width * height);
+            ASSERT_EQ(complete.size(), preview.size());
+            double   preview_error = 0;
+            unsigned changed = 0;
+            for (std::size_t p = 0; p < complete.size(); p += 4) {
+                unsigned error = 0;
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    error += static_cast<unsigned>(std::abs(int(complete[p + channel]) - int(preview[p + channel])));
+                preview_error += error;
+                changed += error != 0;
+            }
+            EXPECT_GT(changed, 0U);
+            auto const final_motion = view.capture_linear(renderer::Output::MotionVectors);
+            ASSERT_EQ(final_motion.pixels.size(), early.pixels.size());
+            float const last_motion = final_motion.pixels[center] * width;
+            // Each raster surface submission advances its own previous pose.
+            // By completion the pan is gone. Using this late guide to reproject
+            // the prior complete path image would silently lose three pixels.
+            EXPECT_NEAR(last_motion, 0.F, .01F);
+            auto const color = view.capture_linear();
+            ASSERT_EQ(color.pixels.size(), 4U * width * height);
+            if (!quality)
+                native[pose] = color.pixels;
+            EXPECT_TRUE(native[pose] == color.pixels);
+            auto const memory = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Reconstruction);
+            std::cout << "Raster path FSR requested=" << quality << " effective=0 pose=" << pose
+                      << " first-phase pixels=" << first->workload.pixel_samples << "/" << traced << " phases=" << submissions.size()
+                      << " preview changed pixels=" << changed << " preview RGB8 MAE=" << preview_error / (3. * width * height)
+                      << " complete native exact=" << (native[pose] == color.pixels) << " first/last motion px=" << initial_motion << "/"
+                      << last_motion << " reconstruction bytes=" << memory.allocated_bytes << " reference GPU ms=";
+            if (measured)
+                std::cout << gpu_ms;
+            else
+                std::cout << "unavailable";
+            std::cout << '\n';
+            view.draw(eye, frame);
+            EXPECT_FALSE(view.frame_plan().executes(renderer::Stage::Reference));
+            EXPECT_TRUE(view.capture_linear().pixels == color.pixels);
+        }
+    }
+    EXPECT_FALSE(native[0] == native[1]);
 }

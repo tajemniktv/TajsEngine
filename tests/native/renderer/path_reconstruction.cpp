@@ -1,11 +1,16 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
+#include "tests/native/renderer/direct_light_fixture.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/renderer/frame/capture_refinement.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace {
 using namespace tajs;
@@ -104,6 +109,90 @@ void verify_reconstruction(renderer::Renderer& renderer) {
 }
 } // namespace
 
+TEST(RendererPathBudget, MissingDuplicateAndPreCutTimingsDoNotDriveTheBudget) {
+    using renderer::PathSchedule;
+    renderer::FrameOptions options;
+    options.path_phase_target_ms = 2.F;
+    options.reference_samples = 32;
+    options.reference_bounces = 1;
+    PathSchedule schedule;
+    auto const   step = [&](renderer::PathPhaseTiming timing = {}) {
+        auto const phase = schedule.next(64, 64, options, timing);
+        EXPECT_EQ(phase.completed_samples(), 1U);
+        schedule.finish(phase);
+        return phase;
+    };
+    auto const initial = step();
+    ASSERT_EQ(initial.bounce_budget, PathSchedule::bounce_slots);
+    auto const                generation = initial.timing_generation;
+    renderer::PathPhaseTiming slow{generation, 1, initial.pixel_samples(), 15.};
+    auto const                reduced = step(slow);
+    EXPECT_EQ(reduced.bounce_budget, initial.bounce_budget / 2);
+    EXPECT_EQ(step(slow).bounce_budget, reduced.bounce_budget);
+    EXPECT_EQ(step().bounce_budget, reduced.bounce_budget);
+    for (double invalid : {0., -1., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        auto const phase = step({generation, 2, initial.pixel_samples(), invalid});
+        EXPECT_EQ(phase.bounce_budget, reduced.bounce_budget);
+        EXPECT_EQ(phase.timing_frame, 1U);
+    }
+    for (unsigned frame = 2; frame <= 6; ++frame) {
+        slow.frame = frame;
+        EXPECT_EQ(step(slow).bounce_budget, std::max(PathSchedule::minimum_slots, PathSchedule::bounce_slots >> frame));
+    }
+    auto const cheap = step({generation, 7, initial.pixel_samples(), .05});
+    EXPECT_EQ(cheap.bounce_budget, PathSchedule::minimum_slots * 2U);
+    EXPECT_EQ(step(slow).timing_frame, 7U);
+    schedule.reset();
+    slow.frame = 8;
+    auto const cut = step(slow);
+    EXPECT_NE(cut.timing_generation, generation);
+    EXPECT_EQ(cut.timing_frame, 0U);
+    EXPECT_EQ(cut.bounce_budget, PathSchedule::bounce_slots);
+    EXPECT_EQ(schedule.samples(), 1U);
+}
+
+TEST(RendererPathBudget, FractionalRatePreservesEveryPixelAcrossBudgetChanges) {
+    constexpr unsigned     width = 151, height = 113;
+    renderer::FrameOptions options;
+    options.reference_samples = 6;
+    options.reference_bounces = 4;
+    options.reference_samples_per_frame = .25F;
+    options.path_phase_target_ms = 1.F;
+    renderer::PathSchedule    schedule;
+    renderer::PathPhaseTiming timing;
+    std::vector<unsigned>     visits(width * height);
+    unsigned                  skipped = 0, stride = 0, largest_stride = 0;
+    for (unsigned frame = 1; frame <= 64 && schedule.samples() < options.reference_samples; ++frame) {
+        auto const phase = schedule.next(width, height, options, timing);
+        if (!phase.samples) {
+            ++skipped;
+            continue;
+        }
+        if (phase.index == 0) {
+            stride = phase.stride;
+            largest_stride = std::max(largest_stride, stride);
+        }
+        ASSERT_EQ(phase.stride, stride);
+        ASSERT_EQ(phase.samples, 1U);
+        ASSERT_LE(phase.pixel_samples() * options.reference_bounces, phase.bounce_budget);
+        for (auto y = phase.y; y < height; y += stride)
+            for (auto x = phase.x; x < width; x += stride)
+                ++visits[y * width + x];
+        auto const previous = schedule.samples();
+        timing = {phase.timing_generation, frame, phase.pixel_samples() * options.reference_bounces, previous < 3 ? 20. : .05};
+        schedule.finish(phase);
+        if (phase.index + 1U == phase.count) {
+            EXPECT_EQ(schedule.samples(), previous + 1U);
+            EXPECT_TRUE(std::ranges::all_of(visits, [&](auto count) { return count == schedule.samples(); }));
+        } else {
+            EXPECT_EQ(schedule.samples(), previous);
+        }
+    }
+    EXPECT_EQ(schedule.samples(), options.reference_samples);
+    EXPECT_GT(skipped, 0U);
+    EXPECT_GT(largest_stride, stride);
+}
+
 TEST(RendererPathReconstructionGpu, Contracts) {
     auto               validation = tajs::test::validation();
     graphics::Device   device(validation);
@@ -111,6 +200,129 @@ TEST(RendererPathReconstructionGpu, Contracts) {
     renderer.resize(41, 31);
     verify_reconstruction(renderer);
     device.wait_idle();
+}
+
+TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency()) {
+        GTEST_SKIP() << "Phase feedback needs GPU timestamps.";
+    }
+    struct RestoreOptions {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~RestoreOptions() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    auto diagnostics_options = restore.saved;
+    diagnostics_options.ray_counters = false;
+    diagnostics_options.gpu_timestamps = false;
+    graphics::configure_graphics_diagnostics(diagnostics_options);
+    constexpr unsigned width = 151, height = 113;
+    Renderer           view(device, test::shader_assets());
+    view.resize(width, height);
+    FrameOptions frame;
+    frame.path_transport = true;
+    frame.software_primary = true;
+    frame.reference_bounces = 4;
+    frame.reference_samples = 8;
+    frame.path_phase_target_ms = 1.F;
+    auto world = test::direct_light::two_banks();
+    test::publish(view, world, true);
+    auto const submit = [&](scene::Camera const& camera) {
+        view.draw(camera, frame, FrameExecution::Queued);
+        device.wait_idle();
+        view.collect_diagnostics();
+        return view.latest_completed_frame();
+    };
+    auto const missing = submit(world.camera);
+    ASSERT_TRUE(missing);
+    EXPECT_FALSE(missing->timings.measured(Stage::Reference));
+    diagnostics_options.gpu_timestamps = true;
+    graphics::configure_graphics_diagnostics(diagnostics_options);
+    auto const measured = submit(world.camera);
+    ASSERT_TRUE(measured);
+    ASSERT_TRUE(measured->timings.measured(Stage::Reference));
+    EXPECT_EQ(measured->path_timing_frame, 0U);
+    auto moved = world.camera;
+    moved.position.x += .1F;
+    auto const cut = submit(moved);
+    ASSERT_TRUE(cut);
+    EXPECT_NE(measured->path_timing_generation, cut->path_timing_generation);
+    EXPECT_EQ(cut->path_timing_frame, 0U);
+    EXPECT_EQ(cut->path_sample_begin, 0U);
+
+    for (unsigned lights : {32U, 1U}) {
+        if (lights == 1)
+            world.lights = {world.lights.back()};
+        test::publish(view, world, true);
+        view.reset_surface_history();
+        frame.output = Output::PathReference;
+        frame.path_phase_target_ms = 0;
+        for (unsigned i = 0; i < frame.reference_samples; ++i)
+            view.draw(world.camera, frame);
+        auto const fixed = view.capture_linear(frame.output);
+        frame.path_phase_target_ms = .25F;
+        view.reset_surface_history();
+        for (unsigned i = 0; i < frame.reference_samples; ++i)
+            view.draw(world.camera, frame, FrameExecution::Queued);
+        EXPECT_EQ(view.path_samples(), frame.reference_samples);
+        EXPECT_EQ(view.frame_plan().effective.path_phase_target_ms, 0.F);
+        EXPECT_TRUE(view.capture_linear(frame.output).pixels == fixed.pixels);
+        frame.output = Output::Lighting;
+        view.reset_surface_history();
+        view.draw(world.camera, frame);
+        EXPECT_EQ(view.frame_plan().effective.path_phase_target_ms, 0.F);
+
+        for (float target : {.25F, 8.F}) {
+            frame.path_phase_target_ms = target;
+            view.reset_surface_history();
+            auto const start = view.last_recorded_frame_id();
+            // Use the ordinary queued path throughout the run. Drain only
+            // after the last complete sample, then read the recorded timings.
+            unsigned submissions = 0;
+            while (view.path_samples() < frame.reference_samples && submissions < frame.reference_samples * 25U) {
+                view.draw(world.camera, frame, FrameExecution::Queued);
+                ++submissions;
+            }
+            device.wait_idle();
+            view.collect_diagnostics();
+            auto const records = view.diagnostics_history(start);
+            ASSERT_EQ(records.size(), submissions);
+            ASSERT_EQ(view.path_samples(), frame.reference_samples);
+            std::vector<double> phase_ms, record_ms;
+            std::uint64_t       total = 0;
+            unsigned            samples = 0, updates = 0;
+            for (auto const& completed : records) {
+                ASSERT_EQ(completed->status, diagnostics::Status::Valid);
+                ASSERT_TRUE(completed->timings.measured(Stage::Reference));
+                EXPECT_EQ(completed->plan.effective.path_phase_target_ms, target);
+                EXPECT_LE(completed->workload.pixel_samples * frame.reference_bounces, completed->path_bounce_budget);
+                EXPECT_EQ(completed->path_sample_begin, samples);
+                total += completed->workload.pixel_samples;
+                bool const ended = completed->path_phase + 1U == completed->path_phase_count;
+                EXPECT_EQ(completed->path_samples_generated, ended ? 1U : 0U);
+                samples += ended ? 1U : 0U;
+                EXPECT_EQ(completed->path_samples_total, samples);
+                if (ended)
+                    EXPECT_EQ(total, std::uint64_t{samples} * width * height);
+                if (completed->path_timing_frame) {
+                    EXPECT_GT(completed->path_timing_frame, start);
+                    EXPECT_LT(completed->path_timing_frame, completed->frame_id);
+                    ++updates;
+                }
+                phase_ms.push_back(completed->timings.stage(Stage::Reference));
+                record_ms.push_back(diagnostics::milliseconds(completed->record_begin_ticks, completed->record_end_ticks));
+            }
+            EXPECT_GT(updates, 0U);
+            EXPECT_EQ(samples, frame.reference_samples);
+            EXPECT_TRUE(view.capture_linear(Output::PathReference).pixels == fixed.pixels);
+            std::ranges::sort(phase_ms);
+            std::ranges::sort(record_ms);
+            auto const p95 = (submissions * 95U - 1U) / 100U;
+            std::cout << lights << " lights, target " << target << " ms, phase p50/p95 " << phase_ms[(submissions - 1) / 2] << "/"
+                      << phase_ms[p95] << " ms, CPU record p95 " << record_ms[p95] << " ms, " << samples << " complete spp in "
+                      << submissions << " submissions\n";
+        }
+    }
 }
 
 TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {

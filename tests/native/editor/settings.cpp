@@ -182,6 +182,7 @@ void check_render() {
     scene::edit_render_setting(settings, "path_sample_limit", "20000");
     scene::edit_render_setting(settings, "path_max_bounces", "24");
     scene::edit_render_setting(settings, "path_samples_per_frame", "0.25");
+    scene::edit_render_setting(settings, "path_phase_target_ms", "4.5");
     scene::edit_render_setting(settings, "path_denoise", "true");
     scene::edit_render_setting(settings, "path_continuous", "true");
     scene::edit_render_setting(settings, "probe_updates_per_frame", "17");
@@ -197,6 +198,7 @@ void check_render() {
            "Opt-in path estimators must survive project serialization.");
     expect(frame.technique == renderer::Technique::Hybrid && frame.hybrid_shadow_distance_m == 7.25F && frame.paged_local_shadows,
            "Hybrid shadows must preserve view depth in meters across a settings round trip.");
+    expect(frame.path_phase_target_ms == 4.5F, "Interactive GPU time target was lost on reopening.");
     expect(frame.path_transport && frame.software_primary && frame.reference_samples == 20000 && frame.reference_bounces == 24 &&
                frame.reference_samples_per_frame == 0.25F && frame.reference_denoise && frame.continuous_reference &&
                frame.probe_updates_per_frame == 17,
@@ -273,6 +275,8 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"path_max_bounces", "200"},
         std::pair{"path_sample_limit", "1048577"},
         std::pair{"path_sample_limit", "4294967296"},
+        std::pair{"path_phase_target_ms", "-0.1"},
+        std::pair{"path_phase_target_ms", "50.1"},
         std::pair{"path_samples_per_frame", "0"},
         std::pair{"path_samples_per_frame", "-0.25"},
         std::pair{"path_samples_per_frame", "0.001"},

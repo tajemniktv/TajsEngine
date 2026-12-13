@@ -13,6 +13,7 @@ class CaptureRefinement {
 public:
     explicit CaptureRefinement(FrameOptions options) : options_(options), path_(frame_uses_path_transport(options)) {
         options_.continuous_reference = false;
+        options_.path_phase_target_ms = 0;
         if (path_) {
             options_.reference_samples_per_frame = std::max(1.F, options_.reference_samples_per_frame);
         }

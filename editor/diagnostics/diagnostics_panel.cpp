@@ -86,6 +86,12 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
                     frame.path_samples_total));
     if (frame.plan.path_transport) {
+        if (auto const target = frame.plan.effective.path_phase_target_ms; target > 0) {
+            row(rows, L"Interactive work",
+                std::format(L"Target {} ms · {} bounce slots · {}", target, frame.path_bounce_budget,
+                            frame.path_timing_frame ? std::format(L"timing from frame {}", frame.path_timing_frame)
+                                                    : L"waiting for timing"));
+        }
         if (frame.path_phase_count > 1U) {
             row(rows, L"Path refinement",
                 std::format(L"Phase {} of {} · {} pixel samples", frame.path_phase + 1U, frame.path_phase_count,

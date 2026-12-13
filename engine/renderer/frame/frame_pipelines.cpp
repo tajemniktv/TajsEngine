@@ -863,8 +863,12 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off)
         add(uses_primary_visibility_pass(frame) ? primary_visibility_pipeline_
                                                 : visibility_pipelines_[static_cast<unsigned>(frame.technique)]);
-    if (plan.pass(Stage::Occlusion).required)
+    if (plan.pass(Stage::Occlusion).required) {
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+    } else if (plan.uses_probes && plan.requested.ambient_occlusion && plan.pass(Stage::Lighting).required) {
+        // Probe admission can fail during recording, reactivating environment AO.
+        add(plan.requested.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+    }
     if (plan.pass(Stage::Probes).required)
         add(probe_pipeline_);
     if (plan.pass(Stage::Lighting).required) {

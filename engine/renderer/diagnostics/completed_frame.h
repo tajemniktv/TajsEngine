@@ -65,6 +65,8 @@ struct CompletedRenderFrame {
     unsigned                     display_width = 0, display_height = 0;
     unsigned                     path_sample_begin = 0, path_samples_generated = 0, path_samples_total = 0;
     unsigned                     path_phase = 0, path_phase_count = 1;
+    unsigned                     path_bounce_budget = 0;
+    std::uint64_t                path_timing_generation = 0, path_timing_frame = 0;
     std::string                  integrator;
     std::string                  shader_variant;
     graphics::GpuTimestampResult gpu;

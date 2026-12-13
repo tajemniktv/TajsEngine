@@ -55,6 +55,7 @@ struct FrameReport {
     renderer::PassTimings      timings;
     std::optional<unsigned>    samples_per_pixel;
     std::optional<float>       requested_path_samples_per_frame{};
+    std::optional<float>       requested_phase_target_ms{};
     std::filesystem::path      display;
     std::filesystem::path      linear{};
     scene::Camera              camera;

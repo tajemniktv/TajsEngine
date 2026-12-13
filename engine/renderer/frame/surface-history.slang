@@ -2,6 +2,7 @@ module surface_history;
 
 import frame.frame_data;
 import frame.raster_surface;
+import reconstruction.temporal_guides;
 
 public struct SurfaceInstance
 {
@@ -40,19 +41,7 @@ public RasterSurface surface_vertex(Vertex input)
 
 public float4 project_motion(RasterSurface input)
 {
-    const float4 previous = input.previous_clip;
-    if (surface_controls.z == 0.0 || input.has_previous == 0u || previous.w <= 0.0 || !all(isfinite(
-                            previous)))
-    {
+    if (surface_controls.z == 0.0 || input.has_previous == 0u)
         return 0.0;
-    }
-    const float3 previous_ndc = previous.xyz / previous.w;
-    const float2 previous_uv = previous_ndc.xy * float2(0.5, -0.5) + 0.5;
-    if (any(previous_uv < 0.0) || any(
-                    previous_uv >= 1.0) || previous_ndc.z < 0.0 || previous_ndc.z > 1.0)
-    {
-        return 0.0;
-    }
-    const float2 current_uv = input.surface.position.xy * surface_controls.xy;
-    return float4(previous_uv - current_uv, previous_ndc.z, 1.0);
+    return guide_surface_motion(input.surface.position.xy * surface_controls.xy, input.previous_clip);
 }

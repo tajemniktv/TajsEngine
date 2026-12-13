@@ -128,6 +128,7 @@ struct FrameOptions {
     bool                       continuous_reference = false;
     unsigned                   reference_bounces = scene::RenderSettings::default_path_bounces;
     float                      reference_samples_per_frame = 1;
+    float                      path_phase_target_ms = 0;
     bool                       reference_denoise = false;
     bool                       mesh_light_sampling = false;
     bool                       spectral_absorption = false;

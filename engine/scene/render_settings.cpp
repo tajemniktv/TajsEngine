@@ -204,6 +204,10 @@ std::array const schema{
         "path_samples_per_frame", "Samples per pixel per frame",
         "Target rate from 0.01 to 32. Large batches refine over several frames. Raster batches share one primary hit.",
         Group::PathTransport, "SPP/frame", core::SettingRange{Settings::min_path_samples_per_frame, Settings::max_path_samples_per_frame}),
+    field<&Settings::path_phase_target_ms>(
+        "path_phase_target_ms", "Interactive phase target",
+        "Target GPU time for each interactive path phase. Zero uses fixed work. Positive values below 0.1 use 0.1 ms. Captures and Path Reference use fixed work.",
+        Group::PathTransport, "ms", core::SettingRange{0, 50}),
     field<&Settings::path_denoise>("path_denoise", "Denoising",
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(

@@ -105,6 +105,7 @@ struct RenderSettings {
     unsigned               path_sample_limit = default_path_samples;
     unsigned               path_max_bounces = default_path_bounces;
     float                  path_samples_per_frame = 1;
+    float                  path_phase_target_ms = 0;
     bool                   path_denoise = false;
     bool                   mesh_light_sampling = false;
     bool                   spectral_absorption = false;

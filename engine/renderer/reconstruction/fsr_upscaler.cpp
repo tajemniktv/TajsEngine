@@ -8,6 +8,7 @@
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/reconstruction/projection_jitter.h"
 #include "thirdparty/amd-fsr-api/api/include/dx12/ffx_api_dx12.h"
 #include "thirdparty/amd-fsr-api/upscalers/include/ffx_upscale.h"
 
@@ -97,7 +98,7 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
         return native_inputs();
     }
     if (frame_uses_path_transport(requested)) {
-        status_.unavailable_reason = "Progressive path accumulation uses its own reconstruction.";
+        status_.unavailable_reason = "Path phases lack complete per-frame radiance and reactive coverage for FSR.";
         return native_inputs();
     }
     if (camera.projection_kind != scene::CameraProjection::Perspective) {
@@ -281,12 +282,9 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
                     ? 16.666667F
                     : std::clamp(std::chrono::duration<float, std::milli>(now - last_frame_).count(), 0.01F, 100.0F);
     last_frame_ = now;
+    ProjectionJitter const grid{status_.render_width, status_.render_height};
     if (!active()) {
-        XMFLOAT4X4 supplied{}, base{};
-        XMStoreFloat4x4(&supplied, projection);
-        XMStoreFloat4x4(&base, unjittered);
-        jitter_ = {(supplied._31 - base._31) * static_cast<float>(status_.render_width) * 0.5F,
-                   -(supplied._32 - base._32) * static_cast<float>(status_.render_height) * 0.5F};
+        jitter_ = grid.measure(projection, unjittered);
         return projection;
     }
     ffxQueryDescUpscaleGetJitterOffset query{};
@@ -296,9 +294,7 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
     query.pOutX = &jitter_.x;
     query.pOutY = &jitter_.y;
     FsrApi::check(FsrApi::instance().query(&context_, &query.header), "Query FSR camera jitter");
-    // Pixel coordinates point downward; clip-space Y points upward.
-    return projection * XMMatrixTranslation(2.0F * jitter_.x / static_cast<float>(status_.render_width),
-                                            -2.0F * jitter_.y / static_cast<float>(status_.render_height), 0.0F);
+    return grid.apply(projection, jitter_);
 }
 
 void FsrUpscaler::record(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const frame_constants, ID3D12Resource& color,

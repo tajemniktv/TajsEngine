@@ -89,7 +89,7 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
                     view) * sheen_substrate_weight(material, nv));
 }
 
-public float3 material_environment(PbrSurface material, float3 view, bool diffuse_indirect = true)
+public float3 material_environment(PbrSurface material, float3 view, bool diffuse_indirect = true, float diffuse_visibility = 1.0)
 {
     if (material.hair)
     {
@@ -114,7 +114,7 @@ public float3 material_environment(PbrSurface material, float3 view, bool diffus
     if (environment_controls.w == 0.0)
     {
         ambient = pbr_ambient_light(material, view, float3(0.14, 0.13, 0.12), float3(0.23, 0.28,
-                        0.36), diffuse_indirect) * environment_controls.z;
+                        0.36), diffuse_indirect ? diffuse_visibility : 0.0) * environment_controls.z;
     }
     else
     {
@@ -141,7 +141,7 @@ public float3 material_environment(PbrSurface material, float3 view, bool diffus
         ambient = (reflected * reflectance_at_view + back) * (coat_weight * sheen_weight);
         if (diffuse_indirect)
         {
-            ambient += material_environment_diffuse(material, view);
+            ambient += material_environment_diffuse(material, view) * diffuse_visibility;
         }
         if (material.coat > 0.0)
         {

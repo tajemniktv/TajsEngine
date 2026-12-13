@@ -113,6 +113,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "upscaler_unavailable";
         case FrameFallback::OrthographicUpscaling:
             return "orthographic_upscaling";
+        case FrameFallback::IneligibleOcclusion:
+            return "ineligible_occlusion";
         case FrameFallback::ProgressiveUpscaling:
             return "progressive_upscaling";
         case FrameFallback::NativeOutput:
@@ -191,6 +193,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"wave_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
+        "         \"path_phase_target_ms\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"spectral_absorption\": {}, \"direct_light_sampling\": \"{}\", \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
@@ -219,7 +222,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
-        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
+        plan.effective.reference_samples_per_frame, report.requested_phase_target_ms.value_or(plan.requested.path_phase_target_ms),
+        plan.effective.path_phase_target_ms, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.effective.spectral_absorption,
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.effective.direct_light_sampling)),
         plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,

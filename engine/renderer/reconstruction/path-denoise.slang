@@ -1,5 +1,6 @@
 import frame.frame_data;
 import frame.primary_targets;
+import reconstruction.temporal_guides;
 
 Texture2D<float> guide_depth : register(t1);
 Texture2D<float4> guide_normal : register(t2);
@@ -33,7 +34,7 @@ float4 DenoisePath(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
     const uint2 material = guide_material.Load(int3(pixel, 0));
     const float3 albedo = primary_reference_albedo(material);
     const float depth = guide_depth.Load(int3(pixel, 0));
-    const bool surface = depth < 1.0;
+    const bool surface = guide_geometry_depth(depth);
     const float distance = linear_depth(depth);
     const float3 normal = guide_normal.Load(int3(pixel, 0)).xyz;
     const float center_luminance = luminance(current.rgb);
@@ -54,7 +55,7 @@ float4 DenoisePath(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
             }
             const float sample_depth = guide_depth.Load(int3(tap, 0));
             const float3 albedo_difference = primary_reference_albedo(guide_material.Load(int3(tap, 0))) - albedo;
-            if ((sample_depth < 1.0) != surface || (surface &&
+            if (guide_geometry_depth(sample_depth) != surface || (surface &&
                     (abs(linear_depth(sample_depth) - distance) > max(1e-5, 0.02 * distance) ||
                      dot(albedo_difference, albedo_difference) > 0.01)))
             {
@@ -87,7 +88,7 @@ float4 DenoisePath(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
                 continue;
             }
             const float sample_depth = guide_depth.Load(int3(tap, 0));
-            if ((sample_depth < 1.0) != surface)
+            if (guide_geometry_depth(sample_depth) != surface)
             {
                 continue;
             }

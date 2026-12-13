@@ -2075,7 +2075,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         }
         for (auto const& choice :
              {plan.output_producer, plan.primary, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse, plan.reconstruction}) {
-            if (choice.fallback != renderer::FrameFallback::None) {
+            if (choice.fallback != renderer::FrameFallback::None && choice.fallback != renderer::FrameFallback::IneligibleOcclusion) {
                 fallback = renderer::fallback_label(choice.fallback);
                 break;
             }

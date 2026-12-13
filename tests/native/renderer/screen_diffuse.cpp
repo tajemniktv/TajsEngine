@@ -49,6 +49,159 @@ std::array<double, 3> receiver_energy(Renderer& viewer, scene::RenderWorldSnapsh
     return energy;
 }
 
+TEST(RendererScreenDiffuseGpu, AmbientVisibilityOnlyAttenuatesEnvironmentDiffuse) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(80, 60);
+    auto world = corner();
+    world.camera.position = {};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 4.F;
+    world.camera.orthographic_height_m = 3.F;
+    world.camera.far_distance_m = 30.F;
+    world.environment.strength = 1.F;
+    world.sections.pop_back();
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    frame.ao_radius = 1.F;
+    frame.ao_intensity = 3.F;
+    auto const measure = [&](bool enabled, bool ray) {
+        auto request = frame;
+        request.ambient_occlusion = enabled;
+        request.ray_ambient_occlusion = ray;
+        auto const  energy = receiver_energy(viewer, world, request);
+        auto const& plan = viewer.frame_plan();
+        EXPECT_EQ(plan.executes(Stage::Occlusion), enabled);
+        if (enabled) {
+            EXPECT_EQ(plan.occlusion.effective, ray ? FrameProvider::RayTracedOcclusion : FrameProvider::ScreenSpaceOcclusion);
+        }
+        return energy;
+    };
+    test::publish(viewer, world, true);
+    auto const plane = measure(false, false);
+    ASSERT_GT(plane[0], 1.);
+    for (bool ray : {false, true}) {
+        EXPECT_EQ(measure(true, ray), plane) << "An isolated plane must not occlude itself";
+    }
+
+    // The box touches the wall. Only wall pixels enter the energy comparison.
+    auto blocker = test::section(2);
+    test::set_scale(blocker, {.8F, 1.F, .5F});
+    test::set_translation(blocker, {0, 0, 2.7F});
+    world.sections.push_back(blocker);
+    test::publish(viewer, world, true);
+    auto const open = measure(false, false);
+    for (bool ray : {false, true}) {
+        SCOPED_TRACE(ray);
+        auto const contact = measure(true, ray);
+        EXPECT_GT(contact[0], 0.);
+        EXPECT_LT(contact[0], open[0] * .995);
+        auto diagnostic = frame;
+        diagnostic.output = Output::Occlusion;
+        diagnostic.ray_ambient_occlusion = ray;
+        diagnostic.diffuse_indirect_off = true;
+        viewer.draw(world.camera, diagnostic);
+        ASSERT_TRUE(viewer.frame_plan().executes(Stage::Occlusion));
+        ASSERT_FALSE(viewer.frame_plan().executes(Stage::Lighting));
+        auto const pixels = viewer.capture();
+        auto const ids = viewer.capture_surface_ids().pixels;
+        ASSERT_EQ(pixels.size(), ids.size() * 4U);
+        unsigned dark = 0;
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            dark += ids[i] == scene::EntityId{1} && pixels[i * 4] < 245;
+        }
+        EXPECT_GT(dark, 20U) << "The standalone estimator must remain available when composable AO is disabled";
+    }
+
+    world.sections.front().material.metallic = 1.F;
+    test::publish(viewer, world, true);
+    auto const glossy = measure(false, false);
+    ASSERT_GT(glossy[0], 1.);
+    for (bool ray : {false, true}) {
+        EXPECT_EQ(measure(true, ray), glossy) << "A metallic receiver has no reflected diffuse environment term";
+    }
+
+    // Separate red emission and green direct light on the same occluded pixels.
+    world.environment.strength = 0.F;
+    world.sections.front().material.metallic = 0.F;
+    world.sections.front().material.emission = {.25F, 0, 0};
+    world.lights = test::world().lights;
+    auto& light = world.lights.front().properties;
+    light.direction = {0, 0, -1};
+    light.color = {0, 1, 0};
+    light.intensity = 2.F;
+    test::publish(viewer, world, true);
+    auto const direct = measure(false, false);
+    ASSERT_GT(direct[0], 1.);
+    ASSERT_GT(direct[1], 1.);
+    EXPECT_EQ(direct[2], 0.);
+    for (bool ray : {false, true}) {
+        EXPECT_EQ(measure(true, ray), direct);
+    }
+}
+
+TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawReference) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(64, 48);
+    auto world = corner();
+    test::publish(viewer, world, true);
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};
+    auto const   screen = receiver_energy(viewer, world, frame);
+    ASSERT_GT(screen[0], 1.);
+    for (bool ray : {false, true}) {
+        frame.ambient_occlusion = true;
+        frame.ray_ambient_occlusion = ray;
+        EXPECT_EQ(receiver_energy(viewer, world, frame), screen);
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Occlusion));
+    }
+
+    world.environment.strength = 1.F;
+    test::publish(viewer, world, true);
+    frame.screen_space_diffuse = false;
+    frame.ambient_occlusion = false;
+    frame.diffuse_probes = true;
+    frame.probe_updates_per_frame = 512;
+    auto const probes = receiver_energy(viewer, world, frame);
+    ASSERT_EQ(viewer.probes_pending(), 0U);
+    ASSERT_EQ(viewer.frame_plan().diffuse.effective, FrameProvider::DiffuseProbes);
+    ASSERT_GT(probes[0], 1.);
+    for (bool ray : {false, true}) {
+        SCOPED_TRACE(ray);
+        frame.ambient_occlusion = true;
+        frame.ray_ambient_occlusion = ray;
+        EXPECT_EQ(receiver_energy(viewer, world, frame), probes);
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Occlusion));
+        auto fallback = frame;
+        fallback.probe_spacing = 0.F;
+        auto const recovered = receiver_energy(viewer, world, fallback);
+        EXPECT_EQ(viewer.frame_plan().diffuse.fallback, FrameFallback::InvalidProbeGrid);
+        EXPECT_EQ(viewer.frame_plan().diffuse.effective, FrameProvider::EnvironmentDiffuse);
+        EXPECT_TRUE(viewer.frame_plan().executes(Stage::Occlusion));
+        fallback.diffuse_probes = false;
+        EXPECT_EQ(receiver_energy(viewer, world, fallback), recovered);
+        fallback.ambient_occlusion = false;
+        EXPECT_GT(receiver_energy(viewer, world, fallback)[0], recovered[0]);
+    }
+
+    frame.output = Output::PathReference;
+    frame.reference_bounces = 2;
+    frame.reference_samples = 1;
+    auto const reference = [&](bool enabled, bool ray) {
+        frame.ambient_occlusion = enabled;
+        frame.ray_ambient_occlusion = ray;
+        viewer.camera_moved(); // Force fresh sample zero instead of reusing a saturated image.
+        viewer.draw(world.camera, frame);
+        EXPECT_TRUE(viewer.frame_plan().executes(Stage::Reference));
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Occlusion));
+        return viewer.capture_linear(Output::PathReference);
+    };
+    auto const raw = reference(false, false);
+    for (bool ray : {false, true}) {
+        test::require_close_images(
+            reference(true, ray), raw, 3, [](float, float) { return 0.F; }, "AO settings changed raw Path Reference radiance");
+    }
+}
+
 TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());

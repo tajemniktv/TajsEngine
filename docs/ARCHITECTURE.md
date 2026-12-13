@@ -850,6 +850,14 @@ place. If pure software reflection rays are unavailable, the lighting view
 keeps its base estimate and the standalone reflection view reports the missing
 provider.
 
+Screen and ray ambient occlusion estimate visibility for reflected environment
+diffuse only. The frame plan chooses the diffuse provider first. Probe or
+screen gathering supplies its own visibility, so it skips the extra AO pass.
+A fallback to environment diffuse can restore it. Direct light, transmission,
+specular, emission and path transport remain independent. Material AO is a
+separate authored input. The ambient visibility view can inspect either
+estimator independently of the lighting configuration.
+
 Hybrid shadows use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
 view depth. Missing map coverage retains rays, and a view without a ray scene
@@ -922,12 +930,20 @@ Raster-assisted paths share one jittered first hit per batch, so raising the
 batch size can reduce silhouette coverage at the same accumulated sample count.
 Independent software camera rays sample each path separately.
 
+[Temporal guides](../engine/renderer/reconstruction/temporal-guides.slang)
+use render resolution, forward device depth with 1 reserved for clear,
+signed world normals and scene-linear color at unit pre-exposure. Motion XY
+maps current to previous top-left UV and includes both projection jitters.
+Z predicts previous device depth. W marks a valid projection. Each consumer
+must still reject disocclusion and incompatible histories for its own view.
+
 FSR upscaling and frame generation inputs are independent. Both require
 perspective composable lighting. Native-resolution presentation can supply
-generation inputs without an upscaler. Path accumulation, raw reference and
-diagnostic outputs bypass both. Integrating a temporal upscaler with paths
-would require matching jitter, motion, depth, exposure and reactive coverage
-to the current sample and resetting history when that mapping changes.
+generation inputs without an upscaler. An interactive path phase can publish
+only a subset of the pixels, or no fresh samples at all. Its private alpha
+can hold light proposal data. Neither a complete current frame nor a reactive
+mask can be inferred from that image. Path transport, raw reference and
+diagnostics bypass both presentation stages.
 
 Optional eye adaptation meters resolved Final lighting before overlays.
 Each view trims the darkest 5% and brightest 10% of a center-weighted log
@@ -952,7 +968,12 @@ random streams and primary surfaces stay at the full view resolution.
 The first phase fills a coarse preview. Later phases replace only the
 pixels they trace. Accumulation, proposal history and linear capture advance
 only after a complete batch. A camera or scene change discards partial work.
-Interactive hosts submit one phase per update. Synchronous draws finish the
+Interactive hosts submit one phase per update. A positive phase target in
+milliseconds lets Final path lighting adapt the next batch from the newest
+completed measurement for that view and history generation. The scheduler
+keeps the active grid fixed, limits each change to a factor of two and keeps
+4,096 to 131,072 bounce slots. Zero selects fixed work by default. Path
+Reference and captures always use fixed work. Synchronous draws finish the
 batch before returning.
 
 Finite path views stop at their sample budget until an edit or camera change

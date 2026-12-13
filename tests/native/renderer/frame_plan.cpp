@@ -592,6 +592,70 @@ TEST(RendererFramePlan, WaveCulling) {
 
 TEST(RendererFramePlan, RayAvailability) { verify_ray_availability(); }
 
+TEST(RendererFramePlan, AmbientVisibilityFollowsEffectiveDiffuse) {
+    FrameAvailability const ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    for (bool ray : {false, true}) {
+        SCOPED_TRACE(ray);
+        auto const   estimator = ray ? Provider::RayTracedOcclusion : Provider::ScreenSpaceOcclusion;
+        FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = true, .ray_ambient_occlusion = ray};
+        auto const   verify = [&](FrameAvailability availability, bool eligible) {
+            auto const plan = make_frame_plan(frame, availability);
+            verify_dependencies(plan);
+            EXPECT_EQ(plan.effective.ambient_occlusion, eligible);
+            EXPECT_EQ(plan.executes(Stage::Occlusion), eligible);
+            EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::Occlusion), eligible);
+            EXPECT_EQ(plan.occlusion.requested, estimator);
+            if (eligible) {
+                EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
+                EXPECT_EQ(plan.occlusion.effective, ray && availability.ray_scene == RaySceneStatus::Populated
+                                                        ? Provider::RayTracedOcclusion
+                                                        : Provider::ScreenSpaceOcclusion);
+            } else {
+                EXPECT_EQ(plan.occlusion.effective, Provider::Unavailable);
+                EXPECT_EQ(plan.occlusion.fallback, FrameFallback::IneligibleOcclusion);
+                EXPECT_FALSE(plan.effective.ray_ambient_occlusion);
+            }
+            return plan;
+        };
+        auto const environment = verify(ready, true);
+        EXPECT_EQ(frame_needs_ray_scene(frame), ray);
+        frame.diffuse_probes = true;
+        auto const probes = verify(ready, false);
+        EXPECT_EQ(probes.diffuse.effective, Provider::DiffuseProbes);
+        EXPECT_FALSE(same_temporal_lighting_inputs(probes.effective, environment.effective));
+        auto invalid = ready;
+        invalid.probe_grid_valid = false;
+        auto const fallback = verify(invalid, true);
+        EXPECT_EQ(fallback.diffuse.fallback, FrameFallback::InvalidProbeGrid);
+        EXPECT_TRUE(same_temporal_lighting_inputs(fallback.effective, environment.effective));
+        auto const pending = verify({.has_instances = true, .ray_build_pending = true}, true);
+        EXPECT_EQ(pending.diffuse.fallback, FrameFallback::RayBuildPending);
+        EXPECT_EQ(pending.occlusion.fallback, ray ? FrameFallback::RayBuildPending : FrameFallback::None);
+
+        frame.diffuse_probes = false;
+        frame.screen_space_diffuse = true;
+        EXPECT_EQ(verify(ready, false).diffuse.effective, Provider::ScreenSpaceDiffuse);
+        EXPECT_FALSE(frame_needs_ray_scene(frame));
+        frame.screen_space_diffuse = false;
+        frame.diffuse_indirect_off = true;
+        EXPECT_EQ(verify(ready, false).diffuse.effective, Provider::DiffuseIndirectOff);
+        EXPECT_FALSE(frame_needs_ray_scene(frame));
+        frame.path_transport = true;
+        EXPECT_TRUE(verify(ready, false).path_transport);
+
+        frame.ambient_occlusion = false;
+        frame.output = Output::Occlusion;
+        auto const diagnostic = make_frame_plan(frame, ready);
+        verify_dependencies(diagnostic);
+        EXPECT_EQ(diagnostic.output_producer.effective, estimator);
+        EXPECT_TRUE(diagnostic.executes(Stage::Occlusion));
+        EXPECT_FALSE(diagnostic.executes(Stage::Lighting));
+        EXPECT_EQ(frame_needs_ray_scene(frame), ray);
+        EXPECT_TRUE(includes(diagnostic.pass(Stage::Occlusion).reads,
+                             ray ? Product::RayScene | Product::GeometricNormals : Product::SurfaceNormals));
+    }
+}
+
 TEST(RendererFramePlan, HybridShadows) {
     FrameOptions      frame{.technique = Technique::Hybrid, .ambient_occlusion = false};
     FrameAvailability world{

@@ -258,8 +258,10 @@ RouteSample draw_route_frame(Renderer& renderer, scene::Camera const& camera, Fr
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity, FrameOptions frame,
                           const std::filesystem::path& stem, const CaptureOptions& options) {
-    const bool                 reference = frame_uses_path_transport(frame);
-    auto const                 requested_rate = frame.reference_samples_per_frame;
+    const bool reference = frame_uses_path_transport(frame);
+    auto const requested_rate = frame.reference_samples_per_frame;
+    auto const requested_phase_target = frame.path_phase_target_ms;
+    frame.path_phase_target_ms = 0;
     std::optional<RouteSample> sample;
     if (!options.camera_route.empty()) {
         sample = draw_route_frame(renderer, camera, frame);
@@ -275,6 +277,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         .timings = renderer.timings(),
         .samples_per_pixel = reference ? std::optional{renderer.path_samples()} : std::nullopt,
         .requested_path_samples_per_frame = reference ? std::optional{requested_rate} : std::nullopt,
+        .requested_phase_target_ms = requested_phase_target,
         .display = stem,
         .camera = camera,
         .upscaling = renderer.upscaling_status(),

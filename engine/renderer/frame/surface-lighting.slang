@@ -43,7 +43,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         return output;
     }
     const bool diffuse_indirect = composable_diffuse_indirect_enabled();
-    float3 ambient = material_environment(material.pbr, view, diffuse_indirect);
+    // AO estimates front-side diffuse environment visibility. Reflections,
+    // transmission and independently gathered indirect light own their visibility.
+    float3 ambient = material_environment(material.pbr, view, diffuse_indirect, openness);
     if (screen_transmission)
     {
         ambient = max(0.0, ambient - material_environment_transmission(material.pbr, view));
@@ -60,7 +62,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         if (probes.coverage > 0.0)
         {
             ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
-                            view) * probes.coverage) + probe_diffuse;
+                            view) * (probes.coverage * openness)) + probe_diffuse;
         }
     }
 
@@ -131,12 +133,12 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     }
     const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(
                     material.pbr.coat_normal, view));
-    const float3 radiance = ambient * (material.ao * openness) + direct + material.emission * emission_weight;
+    const float3 radiance = ambient * material.ao + direct + material.emission * emission_weight;
     output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
     // Exclude view-dependent highlights, the environment, haze and previous
     // bounces. The receiver's response also excludes specular and transmission.
     output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
-    output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * (material.ao * openness);
-    output.diffuse_response.a = environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0;
+    output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
+    output.diffuse_response.a = openness * (environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0);
     return output;
 }

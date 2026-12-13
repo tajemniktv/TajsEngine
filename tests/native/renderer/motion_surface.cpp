@@ -1,11 +1,13 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/engine_content.h"
+#include "engine/renderer/geometry/render_resources.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -210,6 +212,163 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     check_motion(sample(viewer.capture_linear(frame.output), location), 0, 0, after_group_move.depth);
 }
 
+TEST(RendererMotionSurfaceGpu, SkinnedDisocclusion) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto foreground = test::section(visible_id);
+    foreground.material.unlit = true;
+    foreground.material.base_color = {1, 0, 0};
+    auto background = test::section(other_id);
+    background.material.unlit = true;
+    background.material.base_color = {0, 0, 1};
+    test::set_scale(background, {12, 9, 1});
+    test::set_translation(background, {0, 0, 2});
+
+    // One rigid joint moves the surface without changing the instance transform.
+    auto bind = *foreground.mesh;
+    bind.skin_vertices.assign(bind.vertices.size(), {0, 1});
+    bind.skin_influences = {{0, 1}};
+    auto skin = [&](float offset, std::shared_ptr<assets::MeshAsset const> const& previous) {
+        XMFLOAT4X4 joint;
+        XMStoreFloat4x4(&joint, XMMatrixTranslation(offset, 0, 0));
+        auto mesh = std::make_shared<assets::MeshAsset>(assets::deform_mesh(bind, {}, std::array{joint}, previous.get()));
+        mesh->previous_pose_source = previous;
+        return mesh;
+    };
+    foreground.mesh = skin(0, {});
+    world.sections = {foreground, background};
+    renderer::FrameOptions frame;
+    frame.temporal_antialiasing = true;
+    frame.ambient_occlusion = false;
+    frame.technique = renderer::Technique::Off;
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    auto const first = project({0, 0, -.5F}, world.camera);
+    auto const wall = project({0, 0, 1.5F}, world.camera);
+    auto const revealed = pixel(first);
+    ASSERT_EQ(viewer.capture_surface_ids().pixels[revealed], visible_id);
+    ASSERT_NEAR(sample(viewer.capture_linear(), revealed)[0], 1.F, .001F);
+
+    world.camera.position.x = .125F;
+    world.sections.front().mesh = skin(1.5F, foreground.mesh);
+    frame.exposure_ev = 2.F; // Only the display changes. The guide sequence must continue.
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    auto const second = project({1.5F, 0, -.5F}, world.camera);
+    auto const moved = pixel(second);
+    auto const ids = viewer.capture_surface_ids();
+    ASSERT_EQ(ids.pixels[moved], visible_id);
+    ASSERT_EQ(ids.pixels[revealed], other_id);
+    auto const motion = viewer.capture_linear(renderer::Output::MotionVectors);
+    auto const normals = viewer.capture_linear(renderer::Output::Normals);
+    auto const color = viewer.capture_linear();
+    // Halton phases 1 -> 2 contribute (+1/4,+1/3) pixels of backward motion.
+    check_motion(sample(motion, moved), first.x - second.x + .25F / width, (1.F / 3.F) / height, first.depth);
+    check_motion(sample(motion, revealed), wall.x - project({0, 0, 1.5F}, world.camera).x + .25F / width, (1.F / 3.F) / height, wall.depth);
+    EXPECT_NEAR(sample(normals, moved)[2], -1.F, .001F);
+    // The background has a valid previous transform but was hidden by a nearer
+    // red surface. Reprojection must not import its radiance into the blue wall.
+    EXPECT_NEAR(sample(color, revealed)[0], 0.F, .001F);
+    EXPECT_NEAR(sample(color, revealed)[2], 1.F, .001F);
+}
+
+TEST(RendererMotionSurfaceGpu, IsolatedViewHistories) {
+    graphics::Device   device(test::validation());
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer edited(device, test::shader_assets(), resources);
+    renderer::Renderer steady(device, test::shader_assets(), resources);
+    auto               world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto box = test::section(visible_id);
+    box.material.unlit = true;
+    box.material.base_color = {.5F, .25F, .125F};
+    world.sections.push_back(box);
+    for (auto* view : {&edited, &steady}) {
+        view->resize(width, height);
+        test::publish(*view, world, true);
+    }
+    renderer::FrameOptions temporal;
+    temporal.temporal_antialiasing = true;
+    temporal.ambient_occlusion = false;
+    temporal.technique = renderer::Technique::Off;
+    auto               frame = temporal;
+    auto               camera = world.camera;
+    constexpr unsigned smaller_width = 100, smaller_height = 80;
+    // The unchanged eye must see consecutive Halton phases, even when the
+    // other view discards all correspondence or restarts just its TAA filter.
+    constexpr std::array<XMFLOAT2, 6> jitter{
+        {{0, 1.F / 6}, {-.25F, -1.F / 6}, {.25F, 7.F / 18}, {-.375F, 1.F / 18}, {.125F, -5.F / 18}, {-.125F, 5.F / 18}}};
+    auto const front = project({0, 0, -.5F}, world.camera);
+    for (unsigned step = 0; step < jitter.size(); ++step) {
+        SCOPED_TRACE(step);
+        if (step == 1) {
+            edited.resize(smaller_width, smaller_height);
+        } else if (step == 2) {
+            camera.position.x = .25F;
+            edited.reset_surface_history();
+        } else if (step == 4) {
+            frame.visibility_buffer = true;
+        }
+        edited.draw(camera, frame);
+        auto const a = edited.capture_linear(renderer::Output::MotionVectors);
+        auto const middle = sample(a, (a.height / 2) * a.width + a.width / 2);
+        if (step < 3) {
+            EXPECT_EQ(middle[3], 0.F);
+        } else {
+            // Visibility changes the lighting provider and restarts the
+            // jitter sequence. Geometry correspondence remains valid.
+            auto const sign = step == 4 ? -1.F : 1.F;
+            EXPECT_EQ(edited.frame_plan().effective.visibility_buffer, step >= 4);
+            check_motion(middle, sign * .25F / smaller_width, sign / (3.F * smaller_height), front.depth);
+        }
+
+        steady.draw(world.camera, temporal);
+        auto const b = steady.capture_linear(renderer::Output::MotionVectors);
+        ASSERT_EQ(b.width, width);
+        ASSERT_EQ(b.height, height);
+        if (step) {
+            check_motion(sample(b, pixel(front)), (jitter[step - 1].x - jitter[step].x) / width,
+                         (jitter[step - 1].y - jitter[step].y) / height, front.depth);
+        }
+    }
+
+    renderer::FrameOptions reference;
+    reference.output = renderer::Output::PathReference;
+    reference.reference_bounces = 1;
+    reference.reference_samples = 1;
+    steady.draw(world.camera, reference);
+    auto const raw = steady.capture_linear(reference.output);
+    ASSERT_GT(sample(raw, pixel(front))[0], 0.F);
+    frame.path_transport = true;
+    frame.visibility_buffer = false;
+    frame.reference_bounces = 1;
+    frame.reference_samples = 1;
+    frame.reference_denoise = true;
+    edited.draw(camera, frame);
+    ASSERT_TRUE(edited.frame_plan().executes(renderer::Stage::Denoise));
+    auto const interactive = edited.capture_linear();
+    edited.reset_surface_history();
+    frame.reference_denoise = false;
+    edited.draw(camera, frame);
+    EXPECT_TRUE(interactive.pixels == edited.capture_linear().pixels);
+
+    reference.reference_denoise = true;
+    reference.temporal_antialiasing = true;
+    reference.fsr_quality = 2U;
+    steady.draw(world.camera, reference);
+    EXPECT_FALSE(steady.frame_plan().executes(renderer::Stage::Reference));
+    EXPECT_FALSE(steady.frame_plan().executes(renderer::Stage::Denoise));
+    EXPECT_FALSE(steady.frame_plan().executes(renderer::Stage::Upscaling));
+    EXPECT_TRUE(raw.pixels == steady.capture_linear(reference.output).pixels);
+    // Also rerender from a clean independent history with the same requests.
+    edited.resize(width, height);
+    edited.draw(world.camera, reference);
+    ASSERT_TRUE(edited.frame_plan().executes(renderer::Stage::Reference));
+    EXPECT_TRUE(raw.pixels == edited.capture_linear(reference.output).pixels);
+}
 } // namespace
 
 TEST(RendererMotionSurfaceGpu, Contracts) {

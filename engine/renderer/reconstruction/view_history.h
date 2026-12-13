@@ -22,7 +22,7 @@ public:
                                      FrameOptions const& options);
     void begin_path(DirectX::XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
                     bool raster_primary = false);
-    [[nodiscard]] PathPhase schedule_path(FrameOptions const& options);
+    [[nodiscard]] PathPhase schedule_path(FrameOptions const& options, PathPhaseTiming timing = {});
     DirectX::XMMATRIX jitter_path_projection(DirectX::XMMATRIX const& projection, bool accumulate) const;
     void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, PathPhase const& phase, bool temporal);
     [[nodiscard]] unsigned path_samples() const { return path_.samples(); }

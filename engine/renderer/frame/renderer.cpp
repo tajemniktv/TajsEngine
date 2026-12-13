@@ -23,6 +23,7 @@
 namespace tajs::renderer {
 struct RendererDiagnosticState {
     std::deque<std::shared_ptr<CompletedRenderFrame const>> frames;
+    PathPhaseTiming                                         path_timing;
 };
 namespace {
 using namespace DirectX;
@@ -127,6 +128,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.continuous_reference);
         mix(o.reference_bounces);
         mix(o.reference_samples_per_frame);
+        mix(o.path_phase_target_ms);
         mix(o.reference_denoise);
         mix(o.mesh_light_sampling);
         mix(o.spectral_absorption);
@@ -360,6 +362,14 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         }
         static_cast<void>(diagnostics::record(event));
     }
+    // Keep only the newest measured interactive phase. A cached fractional
+    // update, disabled timestamps or a canceled submission supplies no timing.
+    if (frame->status == diagnostics::Status::Valid && frame->path_timing_generation && frame->timings.measured(Stage::Reference) &&
+        frame->workload.pixel_samples && frame->frame_id > destination->path_timing.frame) {
+        destination->path_timing = {frame->path_timing_generation, frame->frame_id,
+                                    frame->workload.pixel_samples * frame->plan.effective.reference_bounces,
+                                    frame->timings.stage(Stage::Reference)};
+    }
     diagnostics::FrameSummary summary;
     summary.id = frame->frame_id;
     summary.view_id = frame->context.view_id;
@@ -535,6 +545,7 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .continuous_reference = settings.path_continuous,
             .reference_bounces = settings.path_max_bounces,
             .reference_samples_per_frame = settings.path_samples_per_frame,
+            .path_phase_target_ms = settings.path_phase_target_ms,
             .reference_denoise = settings.path_denoise,
             .mesh_light_sampling = settings.mesh_light_sampling,
             .spectral_absorption = settings.spectral_absorption,
@@ -738,6 +749,8 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
+    if (execution == FrameExecution::Wait)
+        requested.path_phase_target_ms = 0;
     prepare(camera, requested);
     if (resources_->pipeline_worker()) {
         auto const preparation = prepare_pipelines(make_frame_plan(requested, availability(camera)), true);
@@ -853,12 +866,13 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     auto const  height = static_cast<float>(targets_.height_);
     auto        projection = camera.projection(static_cast<float>(targets_.display_width_) / static_cast<float>(targets_.display_height_));
     auto const  camera_view = camera.view();
-    PathPhase   phase;
+    collect_diagnostics();
+    PathPhase phase;
     if (plan.pass(Stage::Reference).required) {
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.raster_path_primary);
-        phase = history_.schedule_path(options);
+        phase = history_.schedule_path(options, diagnostic_state_->path_timing);
         plan.set_reference_cached(phase.samples == 0U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);
@@ -986,7 +1000,6 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     surface_instances_address_ = plan.executes(Stage::Surface) ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
     srvs_.begin_frame(graphics_.command_slot(), &list);
-    collect_diagnostics();
     slot.timestamps->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
     recorded->plan = plan;
@@ -995,6 +1008,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     recorded->path_samples_total = history_.path_samples() + phase.completed_samples();
     recorded->path_phase = phase.index;
     recorded->path_phase_count = phase.count;
+    recorded->path_bounce_budget = phase.bounce_budget;
+    recorded->path_timing_generation = phase.timing_generation;
+    recorded->path_timing_frame = phase.timing_frame;
     recorded->integrator = plan.path_transport ? plan.path_integrator() : "none";
     auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && accumulate;
     recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;

@@ -4,6 +4,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/reconstruction/projection_jitter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,8 @@ float radical_inverse(unsigned value, unsigned const base) {
     }
     return result;
 }
+
+XMFLOAT2 halton_pixels(unsigned phase) { return {radical_inverse(phase, 2U) - .5F, .5F - radical_inverse(phase, 3U)}; }
 } // namespace
 
 void ViewHistory::resize(unsigned const width, unsigned const height) {
@@ -57,7 +60,7 @@ void ViewHistory::scene_changed(bool const reset_temporal) {
     if (reset_temporal) {
         invalidate_scene();
     } else {
-        path_ = {};
+        path_.reset();
         path_frames_ = 0U;
         if (temporal_frames_ != 0U) {
             temporal_settle_ = temporal_phases;
@@ -66,7 +69,7 @@ void ViewHistory::scene_changed(bool const reset_temporal) {
 }
 
 void ViewHistory::invalidate_scene() {
-    path_ = {};
+    path_.reset();
     path_frames_ = 0U;
     temporal_frames_ = 0U;
     temporal_settle_ = 0U;
@@ -98,11 +101,7 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
         temporal_camera_ = stable_view;
     }
     auto const phase = temporal_frames_ % temporal_phases + 1U;
-    XMFLOAT4X4 matrix{};
-    XMStoreFloat4x4(&matrix, projection);
-    (matrix._44 == 0.0F ? matrix._31 : matrix._41) += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
-    (matrix._44 == 0.0F ? matrix._32 : matrix._42) += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
-    return XMLoadFloat4x4(&matrix);
+    return ProjectionJitter{width_, height_}.apply(projection, halton_pixels(phase));
 }
 
 void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
@@ -127,13 +126,13 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_near_ = camera.near_distance_m;
         path_far_ = camera.far_distance_m;
         path_camera_medium_ = medium;
-        path_ = {};
+        path_.reset();
         path_frames_ = 0U;
     }
 }
 
-PathPhase ViewHistory::schedule_path(FrameOptions const& options) {
-    auto const phase = path_.next(width_, height_, options);
+PathPhase ViewHistory::schedule_path(FrameOptions const& options, PathPhaseTiming timing) {
+    auto const phase = path_.next(width_, height_, options, timing);
     if (phase.count > 1U &&
         (!path_phase_target_ || path_phase_target_->GetDesc().Width < phase.width || path_phase_target_->GetDesc().Height < phase.height)) {
         auto& device = graphics_.native();
@@ -153,11 +152,7 @@ PathPhase ViewHistory::schedule_path(FrameOptions const& options) {
 
 XMMATRIX ViewHistory::jitter_path_projection(XMMATRIX const& projection, bool const accumulate) const {
     auto const phase = (accumulate ? path_samples() : path_previous_samples_) + 1U;
-    XMFLOAT4X4 matrix{};
-    XMStoreFloat4x4(&matrix, projection);
-    (matrix._44 == 0.0F ? matrix._31 : matrix._41) += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
-    (matrix._44 == 0.0F ? matrix._32 : matrix._42) += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
-    return XMLoadFloat4x4(&matrix);
+    return ProjectionJitter{width_, height_}.apply(projection, halton_pixels(phase));
 }
 
 void ViewHistory::finish_frame(XMFLOAT4X4 const& view_projection, FrameOptions const& options, PathPhase const& phase,

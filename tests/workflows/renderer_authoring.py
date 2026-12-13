@@ -171,7 +171,7 @@ configure(lighting_transport="path", reconstruction_method="fsr", frame_generati
           path_sample_limit=4, path_samples_per_frame=0.5, path_max_bounces=1)
 execute("path-fsr-bypass", [
     "wait-for\tviewport.samples\tlabel\t4 spp",
-    "assert\tviewport.fallback\tlabel\tPath accumulation bypasses FSR and frame generation",
+    "assert\tviewport.fallback\tlabel\tPath phases lack complete per-frame radiance and reactive coverage for FSR or frame generation",
     "assert-state\tframe_generation_active\teq\t0",
 ])
 configure(lighting_transport="composable", frame_generation=False, path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,

@@ -1,6 +1,7 @@
 module fsr_inputs;
 
 import frame.frame_data;
+import reconstruction.temporal_guides;
 
 Texture2D<float> input_depth : register(t1);
 Texture2D<float4> input_motion : register(t2);
@@ -18,7 +19,8 @@ void PrepareFsrInputs(uint3 dispatch_id : SV_DispatchThreadID)
     const uint2 pixel = dispatch_id.xy;
     const float depth = input_depth.Load(int3(pixel, 0));
     const float4 previous = input_motion.Load(int3(pixel, 0));
-    float2 motion = previous.xy;
+    const bool valid = guide_valid_motion(previous);
+    float2 motion = valid ? previous.xy : 0.0;
     // Sky has no finite surface. Reproject its direction, retaining rotation
     // while deliberately excluding camera translation.
     if (depth >= 1.0 && surface_controls.z != 0.0)
@@ -34,6 +36,6 @@ void PrepareFsrInputs(uint3 dispatch_id : SV_DispatchThreadID)
     output_motion[pixel] = all(isfinite(motion)) ? motion : 0.0;
     output_depth[pixel] = depth;
     const float transparency = saturate(pass_input.Load(int3(pixel, 0)).a);
-    const float missing_history = depth < 1.0 && previous.w < 0.5 ? 1.0 : 0.0;
+    const float missing_history = guide_geometry_depth(depth) && !valid ? 1.0 : 0.0;
     output_reactive[pixel] = max(transparency, missing_history);
 }

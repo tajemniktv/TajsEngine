@@ -1,4 +1,5 @@
 import frame.frame_data;
+import reconstruction.temporal_guides;
 
 Texture2D<float> current_depth : register(t1);
 Texture2D<float4> previous_color : register(t2);
@@ -11,11 +12,6 @@ struct TemporalTargets
     float4 color : SV_Target0;
     uint4 surface : SV_Target1;
 };
-
-bool geometry_depth(float depth)
-{
-    return depth >= 0.0 && depth < 1.0;
-}
 
 float device_depth_tolerance(float4x4 camera, float depth)
 {
@@ -40,7 +36,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     const float depth = current_depth.Load(int3(pixel, 0));
     const uint2 entity = current_entity.Load(int3(pixel, 0));
     output.surface = uint4(asuint(depth), entity, asuint(saturate(output.color.a)));
-    if (!(temporal_controls.x > 0.0) || !geometry_depth(depth) ||
+    if (!(temporal_controls.x > 0.0) || !guide_geometry_depth(depth) ||
             !any(entity != 0u) || !all(isfinite(output.color.rgb)) || output.color.a > 0.0)
     {
         return output;
@@ -48,7 +44,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
 
     const float4 motion = current_motion.Load(int3(pixel, 0));
     const float2 reprojection = uv + motion.xy;
-    if (!(motion.w > 0.0) || !all(isfinite(motion)) || !geometry_depth(motion.z) ||
+    if (!guide_valid_motion(motion) ||
             any(reprojection < 0.0) || any(reprojection >= 1.0))
     {
         return output;
@@ -83,7 +79,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             }
             const uint4 surface = previous_surface.Load(int3(tap, 0));
             const float tap_depth = asfloat(surface.x);
-            if (any(surface.yz != entity) || asfloat(surface.w) > 0.0 || !geometry_depth(tap_depth) || abs(
+            if (any(surface.yz != entity) || asfloat(surface.w) > 0.0 || !guide_geometry_depth(tap_depth) || abs(
                             tap_depth - motion.z) > tolerance)
             {
                 continue;
@@ -120,7 +116,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             }
             const float tap_depth = current_depth.Load(int3(tap, 0));
             if (any(current_entity.Load(int3(tap, 0)) != entity) ||
-                    !geometry_depth(tap_depth) || abs(tap_depth - depth) > neighbor_tolerance)
+                    !guide_geometry_depth(tap_depth) || abs(tap_depth - depth) > neighbor_tolerance)
             {
                 continue;
             }
