@@ -1007,7 +1007,18 @@ for both proposals and re-evaluates radiance and visibility at the current
 hit. Only the light index persists, in the private path history alpha
 channel. Camera or scene edits discard it with the path history. This can
 increase noise for small, strongly occluded or sharply specular sources.
-Subsequent bounces and participating media use the complete light list.
+Both primary-only methods use the complete list for subsequent bounces
+and participating media.
+
+**Spatial reservoir** draws eight candidates at each opaque primary and
+secondary hit in Final path lighting. It counts and selects lights in the
+existing world-space tree at the receiving position. The estimator includes
+the proposal probability and traces fresh visibility. A selection does
+not persist to the next sample. Mesh emission keeps its separate MIS path.
+Path Reference, thin or complex transport, media and scenes with point or
+line geometry fall back to all lights. The frame plan exposes that choice
+to project settings and captures. The optional tiled list for raster lighting
+is a diagnostic control. Overflow falls back to the full tree for that tile.
 
 A diagnostic variant can reproject a proposal index for an opaque raster
 first hit in vacuum. It checks the previous surface and depth, motion and

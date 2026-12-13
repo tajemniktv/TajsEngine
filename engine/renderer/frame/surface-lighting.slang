@@ -13,6 +13,27 @@ import transport.ray_query;
 import diagnostics.shadow_receiver;
 import indirect.probe_grid;
 
+#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
+Texture2D<uint4> receiver_lights : register(t152);
+#endif
+
+bool next_receiver_light(inout LightIterator iterator, uint4 tile, inout uint slot, out uint row)
+{
+    const uint count = tile.x & 255u;
+    if (count > 15u)
+    {
+        return next_light(iterator, row);
+    }
+    row = 0u;
+    if (slot >= count)
+    {
+        return false;
+    }
+    ++slot;
+    row = (tile[slot >> 2u] >> ((slot & 3u) * 8u)) & 255u;
+    return true;
+}
+
 // Only export active material responses. A specular-only request needs
 // two contiguous attachments, including the base lighting target.
 public struct LightingTargets
@@ -94,8 +115,16 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     float3 direct = pbr_evaluate(material.pbr, view, direction_to_light.xyz,
             primary_diffuse) * primary_radiance * directional_visibility * primary_filter;
     float3 direct_diffuse = primary_diffuse * primary_radiance * directional_visibility * primary_filter;
+    uint4 tile = uint4(255u, 0u, 0u, 0u);
+#if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
+    if ((composable_controls & 32u) != 0u)
+    {
+        tile = receiver_lights.Load(int3(uint2(input.position.xy) / 8u, 0));
+    }
+#endif
+    uint slot = 0u;
     uint index;
-    [loop] while (next_light(iterator, index))
+    [loop] while (next_receiver_light(iterator, tile, slot, index))
     {
         if (index == 0u)
         {

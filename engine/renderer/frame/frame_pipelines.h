@@ -146,6 +146,7 @@ private:
         return set[mask];
     }
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
+    Pipeline receiver_lights_pipeline_;
     Pipeline hybrid_reflection_counters_, ray_reflection_counters_;
     [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
@@ -165,7 +166,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    ray_diagnostic_root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> identity_draws_;
     struct PathKernels {
-        std::array<Pipeline, 2> optical, opaque, thin;
+        std::array<Pipeline, 2> optical, opaque, thin, light_trial;
     };
     PathKernels generic_paths_, compressed_paths_;
     using LightingSet = std::array<Pipeline, 4>;

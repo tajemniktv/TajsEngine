@@ -245,6 +245,9 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                frame.temporal_antialiasing && frame.frame_generation,
            "Concrete visibility and reconstruction methods must reach the renderer, including the selected FSR fallback.");
 
+    expect(scene::edit_render_setting(settings.values, "direct_light_sampling", "spatial_reservoir") &&
+               settings.values.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir,
+           "Selecting Spatial reservoir must retain the choice even while path lighting is inactive.");
     auto const path = root / "pipeline" / assets::asset_id_string(assets::new_asset_id()) / "Pipeline.tproject";
     scene::create_native_project(path, "Pipeline settings");
     scene::NativeProject project(path);
@@ -261,7 +264,18 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                json.at("render_settings").at("shadow_method") == "hard" && json.at("render_settings").at("ao_enabled") == true,
            "Saving concrete values includes values equal to shipped defaults, preventing default changes from changing saved projects.");
 
+    expect(json.at("render_settings").at("direct_light_sampling") == "spatial_reservoir",
+           "Spatial reservoir must use its stable project name.");
+    auto restored = reopened.descriptor().render_settings.values;
+    scene::edit_render_setting(restored, "lighting_transport", "path");
+    expect(renderer::frame_options(restored).direct_light_sampling == scene::DirectLightSampling::SpatialReservoir,
+           "Enabling path lighting must forward the saved spatial sampling choice.");
+    expect(scene::edit_render_setting(restored, "direct_light_sampling", std::nullopt) &&
+               restored.direct_light_sampling == scene::DirectLightSampling::Exhaustive,
+           "Resetting direct light sampling must restore all lights.");
+
     constexpr std::array invalid_values{
+        std::pair{"direct_light_sampling", "spatial"},
         std::pair{"fsr_quality", "6"},
         std::pair{"fsr_quality", "off"},
         std::pair{"fsr_fallback", "fsr"},

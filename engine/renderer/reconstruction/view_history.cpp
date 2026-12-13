@@ -114,8 +114,8 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
     if (path_bounces_ != options.reference_bounces || path_raster_primary_ != raster_primary ||
         path_reprojection_ != options.reproject_light_proposals || path_mesh_light_sampling_ != options.mesh_light_sampling ||
         path_spectral_absorption_ != options.spectral_absorption || path_direct_light_sampling_ != options.direct_light_sampling ||
-        path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m || medium_changed ||
-        !same_view(path_view_, view_projection)) {
+        path_light_trial_ != options.light_trial || path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m ||
+        medium_changed || !same_view(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_bounces_ = options.reference_bounces;
         path_raster_primary_ = raster_primary;
@@ -123,6 +123,7 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_mesh_light_sampling_ = options.mesh_light_sampling;
         path_spectral_absorption_ = options.spectral_absorption;
         path_direct_light_sampling_ = options.direct_light_sampling;
+        path_light_trial_ = options.light_trial;
         path_near_ = camera.near_distance_m;
         path_far_ = camera.far_distance_m;
         path_camera_medium_ = medium;

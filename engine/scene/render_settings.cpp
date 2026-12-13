@@ -48,7 +48,7 @@ template <class T> Choices choices() {
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
         return {names, labels};
     } else if constexpr (std::is_same_v<T, DirectLightSampling>) {
-        static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv};
+        static constexpr std::array labels{"All lights"sv, "Reservoir"sv, "Reservoir with reuse"sv, "Spatial reservoir"sv};
         return {direct_light_sampling_names, labels};
     } else if constexpr (std::is_same_v<T, ShadowMethod>) {
         static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv, "off"sv, "hybrid"sv};
@@ -252,7 +252,9 @@ std::array const schema{
         "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::PathTransport),
     field<&Settings::direct_light_sampling>(
         "direct_light_sampling", "Direct light sampling",
-        "For many analytic lights, sample eight candidates at the first surface and trace one shadow ray. Reuse proposes the preceding sample's light.",
+        "Reservoir samples eight analytic lights at the first hit. Reuse includes the previous sample's light. "
+        "In Final path lighting, Spatial reservoir draws eight candidates from lights in range at each primary and secondary opaque hit "
+        "and checks visibility anew. It uses all lights in Path Reference and unsupported optical or volume scenes.",
         Group::PathTransport),
     field<&Settings::spectral_absorption>(
         "spectral_absorption", "Spectral absorption",

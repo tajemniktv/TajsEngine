@@ -128,6 +128,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
+        mix(o.light_trial);
         mix(o.gpu_shadow_culling);
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
@@ -789,7 +790,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .ray_build_pending = scene_.ray_build_pending(),
             .wave_operations = graphics_.capabilities().wave_operations,
             .shadow_culling_supported = scene_.shadow_culling_capacity() != 0,
-            .interactive_materials = interactive_world_ && !lod_ray_queries_};
+            .interactive_materials = interactive_world_ && !lod_ray_queries_,
+            .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity};
 }
 
 std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {
@@ -921,6 +923,10 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_), scene_,
                               plan.effective.directional_shadow_pages, plan.effective.shadow_update_budget, plan.update_local_shadows);
         frame_availability.directional_shadow_cached = shadows_.directional_ready();
+        plan = make_frame_plan(requested, frame_availability);
+    }
+    if (plan.executes(Stage::ReceiverLights) && !targets_.prepare_receiver_lights()) {
+        frame_availability.receiver_lists_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
     if (diffuse_inputs(plan.effective) && !targets_.prepare_screen_diffuse()) {
@@ -1058,7 +1064,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     frame.composable_controls = (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect_off ? 2U : 0U) |
                                 (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
-                                (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U);
+                                (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U) |
+                                (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
+                                (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
                                    camera.reflected_y ? 1.0F : 0.0F};
@@ -1284,6 +1292,19 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     stamp_stage(Stage::Probes);
     if (plan.executes(Stage::Probes)) {
         probes_.record(list, *pipelines_.probe_pipeline_.Get());
+        viewport(list, targets_.width_, targets_.height_);
+    }
+    stamp_stage(Stage::ReceiverLights);
+    if (plan.executes(Stage::ReceiverLights)) {
+        auto&      table = *targets_.receiver_lights_.Get();
+        auto const description = table.GetDesc();
+        viewport(list, static_cast<unsigned>(description.Width), description.Height);
+        Device::transition(list, table, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto const target = rtvs_.cpu(receiver_lights_rtv);
+        list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        list.SetPipelineState(pipelines_.receiver_lights_pipeline_.Get());
+        list.DrawInstanced(3U, 1U, 0U, 0U);
+        Device::transition(list, table, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         viewport(list, targets_.width_, targets_.height_);
     }
     stamp_stage(Stage::Lighting);
@@ -2026,6 +2047,13 @@ std::vector<unsigned> Renderer::capture_culling_counts() {
         throw std::logic_error("The current frame did not execute GPU camera culling.");
     }
     return scene_.capture_culling_counts();
+}
+
+std::vector<std::uint8_t> Renderer::capture_receiver_lights() {
+    if (!last_plan_.executes(Stage::ReceiverLights)) {
+        throw std::logic_error("The current frame did not use receiver light lists.");
+    }
+    return graphics_.read_texture_2d(*targets_.receiver_lights_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
 DepthPredictionCounts Renderer::capture_depth_prediction() {

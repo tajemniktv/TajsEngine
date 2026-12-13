@@ -9,7 +9,10 @@ public cbuffer Frame : register(b0)
     public float reflection_distance;
     public uint material_descriptor_base;
     public uint material_sampler_base;
-    public uint composable_controls; // bits 0..4: shadows off, diffuse off, deferred local shadows, fine directional pages, specular weights
+    // Bits 0..4 control shadows off, diffuse off, deferred local shadows,
+    // fine directional pages and specular weights. Bits 5 and 6 select the
+    // receiver light lists and world-space proposals in the comparison.
+    public uint composable_controls;
     public float4 environment_controls;
     public uint4 path_options;
     public float4 ambient_controls;

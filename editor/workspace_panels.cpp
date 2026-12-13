@@ -2484,7 +2484,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             for (auto const reason :
                  {preview.output_producer.fallback, preview.primary.fallback, preview.visibility.fallback, preview.diffuse.fallback,
                   preview.occlusion.fallback, preview.reflections.fallback, preview.reconstruction.fallback, preview.generation_fallback,
-                  preview.ray_layout_fallback, preview.ray_builder_fallback}) {
+                  preview.ray_layout_fallback, preview.ray_builder_fallback, preview.direct_sampling_fallback}) {
                 using enum renderer::FrameFallback;
                 if (reason == None || (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion)) {
                     continue;

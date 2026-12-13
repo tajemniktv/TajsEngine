@@ -38,6 +38,7 @@ struct FrameAvailability {
     bool                    screen_diffuse_supported = true;
     bool                    specular_response_supported = true;
     bool                    interactive_materials = false;
+    bool                    receiver_lists_supported = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -80,6 +81,7 @@ enum class FrameProduct : std::uint64_t {
     ExposureState = 1U << 30,
     ShadowDraws = 1U << 31,
     SpecularResponse = 1ULL << 32,
+    ReceiverLights = 1ULL << 33,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -142,7 +144,8 @@ enum class FrameFallback {
     InsufficientProbeBudget,
     ScreenDiffuseUnavailable,
     SpecularResponseUnavailable,
-    IndirectViewUnavailable
+    IndirectViewUnavailable,
+    SpatialLightsUnsupported
 };
 
 struct ProviderChoice {
@@ -175,6 +178,7 @@ struct FramePlan {
     ProviderChoice       diffuse;
     ProviderChoice       primary;
     ProviderChoice       reconstruction;
+    FrameFallback        direct_sampling_fallback = FrameFallback::None;
     FrameFallback        generation_fallback = FrameFallback::None;
     FrameFallback        ray_layout_fallback = FrameFallback::None;
     FrameFallback        ray_builder_fallback = FrameFallback::None;

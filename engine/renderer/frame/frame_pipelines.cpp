@@ -723,6 +723,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
     desc.RTVFormats[0] = Device::color_format;
     create_pipeline(desc, preview_pipeline_, "Create preview pipeline");
+    desc.pixel = assets / "BuildReceiverLights.dxil";
+    desc.RTVFormats[0] = receiver_list_format;
+    create_pipeline(desc, receiver_lights_pipeline_, "Create receiver list pipeline");
     desc.pixel = occlusion_ps;
     desc.RTVFormats[0] = visibility_format;
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
@@ -752,6 +755,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         add(paths.optical, "TraceReference", L"Path transport: optical and participating media");
         add(paths.opaque, "TraceReferenceOpaque", L"Path transport: opaque vacuum");
         add(paths.thin, "TraceReferenceThin", L"Path transport: thin surface");
+        add(paths.light_trial, "TraceReferenceLightTrial", L"Path transport with all-hit light proposals");
     };
     path_variants(generic_paths_, "");
     path_variants(compressed_paths_, "-compressed8");
@@ -800,6 +804,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
     auto& paths = plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 ? compressed_paths_ : generic_paths_;
+    if (plan.effective.light_trial == AnalyticLightTrial::WorldAllHits ||
+        plan.effective.light_trial == AnalyticLightTrial::UniformAllHits) {
+        return paths.light_trial[instrumented ? 1U : 0U];
+    }
     auto& variants = plan.complex_path_transport ? paths.optical : plan.thin_path_transport ? paths.thin : paths.opaque;
     return variants[instrumented ? 1U : 0U];
 }
@@ -900,8 +908,12 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         // Probe admission can fail during recording, reactivating environment AO.
         add(plan.requested.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
     }
-    if (plan.pass(Stage::Probes).required)
+    if (plan.pass(Stage::Probes).required) {
         add(probe_pipeline_);
+    }
+    if (plan.pass(Stage::ReceiverLights).required) {
+        add(receiver_lights_pipeline_);
+    }
     if (plan.pass(Stage::Lighting).required) {
         if (frame.output != Output::ProbeDiffuse) {
             add(sky_pipeline_);

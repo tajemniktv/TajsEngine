@@ -333,6 +333,14 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
 
     auto inputs = geometry | Product::CameraDepth | Product::Visibility;
+    if (plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters && plan.effective.visibility_buffer &&
+        availability.receiver_lists_supported && !availability.has_nontriangles && !availability.has_view_layers &&
+        plan.requested.output == Output::Lighting) {
+        plan.effective.light_trial = AnalyticLightTrial::ReceiverClusters;
+        schedule(plan, Stage::ReceiverLights, Product::CameraDepth | Product::GeometricNormals | Product::RasterScene,
+                 Product::ReceiverLights);
+        inputs = inputs | Product::ReceiverLights;
+    }
     if (plan.effective.ambient_occlusion) {
         inputs = inputs | Product::Occlusion;
     }
@@ -458,6 +466,20 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
     plan.thin_path_transport = plan.path_transport && !plan.complex_path_transport && availability.has_thin_path_transport;
+    plan.effective.light_trial = AnalyticLightTrial::None;
+    bool const all_hits = plan.path_transport && requested.output == Output::Lighting && !plan.complex_path_transport &&
+                          !plan.thin_path_transport && !availability.has_nontriangles;
+    if (plan.effective.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir) {
+        if (all_hits) {
+            plan.effective.light_trial = AnalyticLightTrial::WorldAllHits;
+        } else {
+            plan.effective.direct_light_sampling = scene::DirectLightSampling::Exhaustive;
+            plan.direct_sampling_fallback = FrameFallback::SpatialLightsUnsupported;
+        }
+    } else if (all_hits && requested.direct_light_sampling == scene::DirectLightSampling::Exhaustive &&
+               (requested.light_trial == AnalyticLightTrial::UniformAllHits || requested.light_trial == AnalyticLightTrial::WorldAllHits)) {
+        plan.effective.light_trial = requested.light_trial;
+    }
     plan.raster_path_primary =
         plan.path_transport && !availability.has_medium_interfaces &&
         (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));
@@ -829,6 +851,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Screen diffuse inputs exceed the available memory budget";
         case FrameFallback::SpecularResponseUnavailable:
             return L"Specular response is unavailable, retaining the environment";
+        case FrameFallback::SpatialLightsUnsupported:
+            return L"Using all lights. Spatial sampling requires opaque triangle surfaces in Final path lighting.";
         case FrameFallback::IndirectViewUnavailable:
             return L"The selected indirect contribution is unavailable";
         case FrameFallback::PublishedRayLayout:

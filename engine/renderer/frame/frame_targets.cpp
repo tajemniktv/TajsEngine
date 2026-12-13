@@ -82,6 +82,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
                                      visibility_buffer_.Get(),
                                      screen_diffuse_response_.Get(),
                                      specular_response_.Get(),
+                                     receiver_lights_.Get(),
                                      hudless_preview_.Get(),
                                      overlay_preview_.Get()};
         graphics_.defer_release(retired);
@@ -102,6 +103,7 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     visibility_buffer_.Reset();
     screen_diffuse_response_.Reset();
     specular_response_.Reset();
+    receiver_lights_.Reset();
     hudless_preview_.Reset();
     overlay_preview_.Reset();
     primary_material_.Reset();
@@ -124,6 +126,8 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_vertex_modulation_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(screen_diffuse_response_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(specular_response_srv));
+    null_primary.Format = receiver_list_format;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(receiver_lights_srv));
     null_primary.Format = lighting_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
@@ -196,6 +200,25 @@ void FrameTargets::prepare_visibility() {
     graphics_.native().CreateRenderTargetView(buffer.Get(), nullptr, rtvs_.cpu(visibility_buffer_rtv));
     shader_view(graphics_.native(), *buffer.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(visibility_buffer_srv));
     visibility_buffer_ = std::move(buffer);
+}
+
+bool FrameTargets::prepare_receiver_lights() {
+    if (receiver_lights_) {
+        return true;
+    }
+    auto description = normals_->GetDesc();
+    description.Width = (width_ + receiver_tile_size - 1U) / receiver_tile_size;
+    description.Height = (height_ + receiver_tile_size - 1U) / receiver_tile_size;
+    description.Format = receiver_list_format;
+    receiver_lights_ = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                                          L"Receiver light lists", graphics::MemorySubsystem::FrameTargets);
+    if (!receiver_lights_) {
+        return false;
+    }
+    auto& device = graphics_.native();
+    device.CreateRenderTargetView(receiver_lights_.Get(), nullptr, rtvs_.cpu(receiver_lights_rtv));
+    shader_view(device, *receiver_lights_.Get(), receiver_list_format, srvs_.cpu(receiver_lights_srv));
+    return true;
 }
 
 bool FrameTargets::prepare_screen_diffuse() {

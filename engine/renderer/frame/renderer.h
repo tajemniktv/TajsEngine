@@ -107,6 +107,9 @@ public:
         std::vector<std::uint8_t> depth, identities;
     };
     [[nodiscard]] VisibilityReadback capture_visibility();
+    // Row-major 8x8 tiles. Each has a byte count and 15 analytic light slots.
+    // 255 means evaluate the ordinary complete tree at each receiver.
+    [[nodiscard]] std::vector<std::uint8_t> capture_receiver_lights();
     // In dirty view order: primary, invalidated cascades, then local atlas slices.
     std::vector<std::vector<unsigned>> capture_shadow_culling_counts();
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).

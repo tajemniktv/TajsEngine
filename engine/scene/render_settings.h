@@ -18,8 +18,9 @@ enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
 enum class RenderQuality { Custom, Low, Balanced, High };
 inline constexpr std::array<std::string_view, 4> render_quality_names{"custom", "low", "balanced", "high"};
 enum class LightingTransport { Composable, Path };
-enum class DirectLightSampling { Exhaustive, Reservoir, ReservoirReuse };
-inline constexpr std::array<std::string_view, 3> direct_light_sampling_names{"exhaustive", "reservoir", "reservoir_reuse"};
+enum class DirectLightSampling { Exhaustive, Reservoir, ReservoirReuse, SpatialReservoir };
+inline constexpr std::array<std::string_view, 4> direct_light_sampling_names{"exhaustive", "reservoir", "reservoir_reuse",
+                                                                             "spatial_reservoir"};
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
 enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };

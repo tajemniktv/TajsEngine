@@ -1183,6 +1183,79 @@ TEST(RendererFramePlan, InterleavedPathBatches) {
     }
 }
 
+TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
+    FrameOptions frame;
+    frame.visibility_buffer = true;
+    frame.light_trial = AnalyticLightTrial::ReceiverClusters;
+    FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .receiver_lists_supported = true};
+    auto              plan = make_frame_plan(frame, scene);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::ReceiverLights));
+    EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::ReceiverLights));
+    scene.receiver_lists_supported = false;
+    plan = make_frame_plan(frame, scene);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::None);
+    EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
+    EXPECT_TRUE(plan.executes(Stage::Lighting));
+    scene.receiver_lists_supported = true;
+    scene.has_nontriangles = true;
+    EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+    scene.has_nontriangles = false;
+    frame.path_transport = true;
+    for (auto trial : {AnalyticLightTrial::UniformAllHits, AnalyticLightTrial::WorldAllHits}) {
+        frame.light_trial = trial;
+        frame.output = Output::Lighting;
+        plan = make_frame_plan(frame, scene);
+        verify_dependencies(plan);
+        EXPECT_TRUE(plan.executes(Stage::Reference));
+        EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
+        EXPECT_EQ(plan.effective.light_trial, trial);
+        scene.has_complex_path_transport = true;
+        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+        scene.has_complex_path_transport = false;
+        frame.output = Output::PathReference;
+        EXPECT_EQ(make_frame_plan(frame, scene).effective.light_trial, AnalyticLightTrial::None);
+    }
+}
+
+TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
+    using enum tajs::scene::DirectLightSampling;
+    FrameOptions frame;
+    frame.path_transport = true;
+    frame.direct_light_sampling = SpatialReservoir;
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    for (bool software : {false, true}) {
+        frame.software_primary = software;
+        auto const plan = make_frame_plan(frame, available);
+        EXPECT_EQ(plan.effective.direct_light_sampling, SpatialReservoir);
+        EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::WorldAllHits);
+        EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::None);
+        EXPECT_EQ(plan.raster_path_primary, !software);
+        EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
+    }
+    auto const expect_fallback = [&] {
+        auto const plan = make_frame_plan(frame, available);
+        EXPECT_EQ(plan.requested.direct_light_sampling, SpatialReservoir);
+        EXPECT_EQ(plan.effective.direct_light_sampling, Exhaustive);
+        EXPECT_EQ(plan.effective.light_trial, AnalyticLightTrial::None);
+        EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::SpatialLightsUnsupported);
+    };
+    for (auto flag : {&FrameAvailability::has_complex_path_transport, &FrameAvailability::has_thin_path_transport,
+                      &FrameAvailability::has_medium_interfaces, &FrameAvailability::has_nontriangles}) {
+        available.*flag = true;
+        expect_fallback();
+        available.*flag = false;
+    }
+    frame.output = Output::PathReference;
+    expect_fallback();
+    frame.output = Output::Lighting;
+    frame.path_transport = false;
+    auto const inactive = make_frame_plan(frame, available);
+    EXPECT_EQ(inactive.effective.direct_light_sampling, Exhaustive);
+    EXPECT_EQ(inactive.direct_sampling_fallback, FrameFallback::None);
+}
+
 TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
     FrameOptions options;
     options.reference_bounces = 4;

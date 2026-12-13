@@ -52,6 +52,7 @@ enum class Stage : unsigned {
     Visibility,
     Occlusion,
     Probes,
+    ReceiverLights,
     Lighting,
     Reflections,
     Materials,
@@ -83,6 +84,7 @@ inline constexpr std::array stages{
     StageInfo{"visibility", L"Visibility"},
     StageInfo{"ao", L"Ambient occlusion"},
     StageInfo{"probes", L"Diffuse probes"},
+    StageInfo{"receiver_lights", L"Receiver light lists"},
     StageInfo{"lighting", L"Lighting"},
     StageInfo{"reflections", L"Reflections"},
     StageInfo{"materials", L"Materials"},
@@ -98,6 +100,9 @@ inline constexpr std::array stages{
 };
 static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
+// Instrumented studies opt in per view. Keep the saved direct-light sampler
+// and independent Path Reference separate from these comparisons.
+enum class AnalyticLightTrial { None, ReceiverClusters, UniformAllHits, WorldAllHits };
 enum class IndirectDebug { None, DiffuseWeights, DiffuseRadiance, SpecularWeights, SpecularRadiance };
 
 struct FrameOptions {
@@ -168,6 +173,7 @@ struct FrameOptions {
     unsigned                             indirect_ray_budget = 0;
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
+    AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
 };
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {

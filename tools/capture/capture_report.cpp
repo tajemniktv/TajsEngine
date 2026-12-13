@@ -137,6 +137,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "screen_diffuse_unavailable";
         case FrameFallback::SpecularResponseUnavailable:
             return "specular_response_unavailable";
+        case FrameFallback::SpatialLightsUnsupported:
+            return "spatial_lights_unsupported";
         case FrameFallback::IndirectViewUnavailable:
             return "indirect_view_unavailable";
         case FrameFallback::InvalidProbeGrid:
@@ -417,7 +419,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
         "         \"path_phase_target_ms\": {{\"requested\": {}, \"effective\": {}}},\n"
-        "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"spectral_absorption\": {}, \"direct_light_sampling\": \"{}\", \"path_integrator\": {},\n"
+        "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"spectral_absorption\": {}, \"direct_light_sampling\": \"{}\",\n"
+        "         \"requested_direct_light_sampling\": \"{}\", \"direct_sampling_fallback\": {}, \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
         "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
         "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}], \"reflected_y\": {}}},\n"
@@ -449,6 +452,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.effective.path_phase_target_ms, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.effective.spectral_absorption,
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.effective.direct_light_sampling)),
+        scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.requested.direct_light_sampling)),
+        plan.direct_sampling_fallback == FrameFallback::None ? "null" : json_string(fallback_id(plan.direct_sampling_fallback)),
         plan.path_transport ? json_string(plan.path_integrator()) : "null", report.camera_entity, camera.position.x, camera.position.y,
         camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m, camera.far_distance_m,
         camera.roll, json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),

@@ -38,6 +38,8 @@ struct FrameTargets {
     void prepare_presentation();
     void prepare_primary();
     void prepare_visibility();
+    Microsoft::WRL::ComPtr<ID3D12Resource> receiver_lights_;
+    [[nodiscard]] bool prepare_receiver_lights();
     [[nodiscard]] bool prepare_screen_diffuse();
     [[nodiscard]] bool prepare_specular_response();
     void prepare_composition(bool view_layers, bool refractive_layers, bool blended_refraction);

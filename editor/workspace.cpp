@@ -2090,6 +2090,9 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                 break;
             }
         }
+        if (fallback.empty() && plan.direct_sampling_fallback != renderer::FrameFallback::None) {
+            fallback = renderer::fallback_label(plan.direct_sampling_fallback);
+        }
         if (fallback.empty() && plan.generation_fallback != renderer::FrameFallback::None) {
             fallback = renderer::fallback_label(plan.generation_fallback);
         }
