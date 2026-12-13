@@ -456,7 +456,10 @@ root, draft catalog and draft project settings to an engine
 [PlaySession](../engine/runtime/play_session.h). A viewport's hidden entities,
 camera preview and source-edit projection stay in the editor. The editor pauses
 all workspace windows while the [Play window](../application/play_window.cpp)
-borrows its graphics device.
+borrows its graphics device. Play retains its opening asset revision. Reimport
+can publish a new image under the same ID while a preview, render snapshot
+or Play session still holds the old image. Each reader releases its own
+reference. Clearing derived data leaves the project's source bulk intact.
 
 The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
 language selection. Opening it clears held movement and pointer input.

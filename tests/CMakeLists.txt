@@ -32,6 +32,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/procedural_atmosphere.cpp
     native/assets/procedural_authoring.cpp
     native/assets/procedural_geometry.cpp
+    native/assets/asset_publication.cpp
     native/assets/project_assets.cpp
     native/assets/terrain_geometry.cpp
     native/assets/texture_product.cpp
