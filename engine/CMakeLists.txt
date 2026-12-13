@@ -166,6 +166,7 @@ add_library(tajs_engine STATIC
         scene/particles.cpp
         scene/cloth.cpp
         scene/render_world.cpp
+        scene/world_changes.cpp
         scene/glb_snapshot.cpp
         scene/sky_bake_queue.cpp
         scene/animation.cpp

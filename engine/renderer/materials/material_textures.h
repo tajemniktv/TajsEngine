@@ -61,6 +61,10 @@ public:
     MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);
     static void validate_bindings(std::span<SceneInstance const> instances);
     Publication prepare(std::span<SceneInstance const> instances);
+    // Another view may already own the new texture at the same slot index.
+    [[nodiscard]] bool changed(Publication const& next) const {
+        return current_.binding_buffer != next.binding_buffer || current_.entries != next.entries;
+    }
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication);
 

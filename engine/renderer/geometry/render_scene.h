@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/commands/command_queue.h"
+#include "engine/scene/world_changes.h"
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
@@ -14,12 +15,9 @@ namespace tajs::renderer {
 class ShadowSystem;
 
 struct ScenePublication {
-    SceneUploadStats           stats;
-    bool                       radiance_changed = false;
-    bool                       temporal_changed = false;
-    bool                       probes_full_invalidation = false;
-    std::vector<scene::Bounds> probe_dirty_bounds;
-    float                      probe_shadow_range = 0;
+    SceneUploadStats stats;
+    bool             radiance_changed = false;
+    bool             temporal_changed = false;
 };
 
 enum class ViewLayerKind { Blend, Refraction, BlendedRefraction };
@@ -59,6 +57,7 @@ public:
                                                                                                        : ray_geometry_mode_;
     }
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays = false);
+    [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     void prepare_visibility(ID3D12GraphicsCommandList& list);
     [[nodiscard]] bool has_density_fields() const { return has_density_fields_; }
     [[nodiscard]] bool has_absorption_spectra() const { return has_absorption_spectra_; }
@@ -148,6 +147,7 @@ private:
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, MeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
     NonTriangleTopologies                  nontriangles_;
+    scene::WorldChangeHistory              changes_;
     std::vector<SceneInstance>             instances_;
     std::vector<InstanceData>              instance_data_;
     Microsoft::WRL::ComPtr<ID3D12Resource> advanced_material_buffer_;

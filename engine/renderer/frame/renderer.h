@@ -51,6 +51,8 @@ public:
     SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
     // Only interactive final lighting may use temporary fallback providers.
     SceneUploadStats set_interactive_world(scene::RenderWorldSnapshot world, FrameOptions const& frame);
+    [[nodiscard]] scene::WorldChangeHistory const& world_changes() const { return scene_.changes(); }
+    [[nodiscard]] scene::WorldRevision world_revision() const { return scene_.changes().current(); }
     [[nodiscard]] bool ray_build_pending() const { return scene_.ray_build_pending(); }
     [[nodiscard]] scene::RayBuildSettings ray_build() const { return scene_.ray_build(); }
     // Synchronous CPU diagnostic for a closed receiver-to-emitter segment in
@@ -155,6 +157,7 @@ private:
     std::uint64_t                            diagnostics_id_ = diagnostics::next_id();
     std::uint64_t                            last_recorded_frame_id_ = 0;
     std::uint64_t                            scene_revision_ = 0;
+    scene::WorldRevision                     probe_cursor_;
     RenderDiagnosticContext                  diagnostic_context_;
     RenderDiagnosticContext                  last_recorded_context_;
     SceneUploadStats                         scene_upload_stats_;

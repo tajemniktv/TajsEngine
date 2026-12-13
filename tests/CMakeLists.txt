@@ -126,6 +126,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/sky_bake.cpp
     native/scene/terrain_lod.cpp
     native/scene/outdoor.cpp
+    native/scene/world_changes.cpp
     native/scene/world_layers.cpp
     native/scene/particles.cpp
     native/scene/cloth.cpp

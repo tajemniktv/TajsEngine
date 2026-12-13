@@ -715,6 +715,21 @@ Use typed queries for matching components and preserve explicit document order
 for hierarchy, stable render publication and cell traversal. Publish complete
 snapshots after evaluation so each consumer sees a consistent stage.
 
+Each renderer owns a bounded [change history](../engine/scene/world_changes.h)
+for its evaluated World, including view-specific residency and LOD. Successful
+publication compares ordered sections with the previous snapshot. It records
+both sides of a changed row, including a removed or replaced occupant.
+Material changes include descriptor and binding replacements even when a
+second view already uploaded the texture. A spatial no-op consumes no entry.
+
+Local shadow pages use caster footprints immediately. Diffuse probes read
+from their own cursor before scheduling their next update. A cursor names
+the World, its generation and a revision. It owns no resources. After eight
+revisions, more than 64 accumulated footprints, invalid bounds or a generation
+mismatch, a reader that cannot reconstruct coverage refreshes fully. Changed
+lighting, materials, environment or unbounded shadow reach also invalidate
+the entire probe cache. Full snapshot extraction remains authoritative.
+
 ### Geometry
 
 The material's **Displacement steps** defaults to zero for ordinary bump

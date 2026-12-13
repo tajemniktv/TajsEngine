@@ -66,31 +66,9 @@ bool refractive(SceneInstance const& instance) {
 
 bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
 
-bool same_geometry(SceneInstance const& left, SceneInstance const& right) {
-    static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
-    static_assert(sizeof(scene::Bounds) == 6U * sizeof(float));
-    return same_mesh(left, right) &&
-           std::ranges::equal(std::as_bytes(std::span(&left.transform, 1U)), std::as_bytes(std::span(&right.transform, 1U))) &&
-           std::ranges::equal(std::as_bytes(std::span(&left.bounds, 1U)), std::as_bytes(std::span(&right.bounds, 1U)));
-}
-
 std::uint32_t sidedness(SceneInstance const& instance) {
     // Mode 2 uses the geometry's outward normals on both sides.
     return instance.authored_outward_normals ? 2U : (instance.material.double_sided ? 1U : 0U);
-}
-
-bool same_shadow_caster(SceneInstance const& left, SceneInstance const& right) {
-    if (left.casts_shadows != right.casts_shadows) {
-        return false;
-    }
-    if (!left.casts_shadows) {
-        return true;
-    }
-    auto const& a = left.material;
-    auto const& b = right.material;
-    return same_geometry(left, right) && sidedness(left) == sidedness(right) && a.alpha_cutoff == b.alpha_cutoff &&
-           a.alpha_blend == b.alpha_blend &&
-           ((!a.alpha_blend && a.alpha_cutoff == 0.0F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
 }
 
 void visibility_commands(std::span<SceneInstance const> sections, std::span<CullingBatch> batches, std::vector<CullingBounds>& bounds,
@@ -703,9 +681,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                                  std::ranges::any_of(meshes_, [&](auto const& item) { return !new_meshes.contains(item.first); }));
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
-    bool const geometry_changed = !std::ranges::equal(instances_, sections, same_geometry);
+    auto       changes = scene::compare_world_sections(instances_, sections);
+    bool const geometry_changed = changes.geometry;
     bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
-    bool const casters_changed = !std::ranges::equal(instances_, sections, same_shadow_caster);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
     bool const                  batches_changed = geometry_changed || layer_flags_changed || caster_flags_changed;
@@ -767,53 +745,17 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                a.material.medium_outside_density == b.material.medium_outside_density;
     });
     bool const materials_changed = medium_changed || advanced_changed || !std::ranges::equal(instance_data_, new_data, same_gpu_material) ||
-                                   stats.texture_uploads != 0U;
+                                   material_textures_.changed(textures);
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
-    bool probes_full_invalidation = materials_changed || lights_changed || environment_changed || caster_flags_changed;
-    std::vector<scene::Bounds> probe_dirty_bounds;
-    float                      probe_shadow_range = 0.0F;
-    if (geometry_changed && !probes_full_invalidation) {
-        bool       changed_caster = false;
-        auto const append_bound = [&](SceneInstance const& instance) {
-            auto const& bound = instance.bounds;
-            if (!std::isfinite(bound.min.x) || !std::isfinite(bound.min.y) || !std::isfinite(bound.min.z) || !std::isfinite(bound.max.x) ||
-                !std::isfinite(bound.max.y) || !std::isfinite(bound.max.z) || bound.min.x > bound.max.x || bound.min.y > bound.max.y ||
-                bound.min.z > bound.max.z) {
-                probes_full_invalidation = true;
-                return;
-            }
-            probe_dirty_bounds.push_back(bound);
-            changed_caster |= instance.casts_shadows;
-        };
-        for (std::size_t row = 0U; row < std::max(instances_.size(), sections.size()); ++row) {
-            if (row < instances_.size() && row < sections.size() && same_geometry(instances_[row], sections[row])) {
-                continue;
-            }
-            if (row < instances_.size()) {
-                append_bound(instances_[row]);
-            }
-            if (row < sections.size()) {
-                append_bound(sections[row]);
-            }
+    changes.materials = materials_changed;
+    changes.lights = lights_changed;
+    changes.environment = environment_changed;
+    if (changes.casters) {
+        for (auto const& light : lights) {
+            if (light.shadows)
+                changes.include_shadow_reach(light.kind == 0U, light.range);
         }
-        if (changed_caster) {
-            for (auto const& light : lights) {
-                if (light.shadows == 0U) {
-                    continue;
-                }
-                // A changed caster can affect first-hit lighting beyond a probe's own
-                // trace segment. Directional or unknown shadow reach is unbounded.
-                if (light.kind == 0U || !std::isfinite(light.range) || light.range <= 0.0F) {
-                    probes_full_invalidation = true;
-                    break;
-                }
-                probe_shadow_range = std::max(probe_shadow_range, light.range);
-            }
-        }
-    }
-    if (probes_full_invalidation) {
-        probe_dirty_bounds.clear();
     }
 
     bool const                    instance_count_changed = instances_.size() != sections.size();
@@ -1022,8 +964,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     environment_ = std::move(pending_environment);
-    bool const radiance_changed = geometry_changed || advanced_changed || stats.instance_bytes != 0U || stats.texture_uploads != 0U ||
-                                  lights_changed || environment_changed || caster_flags_changed;
+    bool const radiance_changed = geometry_changed || materials_changed || stats.instance_bytes != 0U || lights_changed ||
+                                  environment_changed || caster_flags_changed;
     if (pending || (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0U || caster_flags_changed))) {
         rays_.invalidate();
     }
@@ -1089,29 +1031,6 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
         return !fiber_surface(instance) && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
     });
-    // Keep both footprints until publication. A removed caster must erase
-    // its previous shadow even after several edits without a shadow draw.
-    bool const                    reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
-    std::array<scene::Bounds, 64> changed_casters;
-    std::size_t                   changed_count = 0;
-    if (casters_changed && !reset_atlas && shadows.tracks_local_pages()) {
-        for (std::size_t row = 0; row < std::max(instances_.size(), sections.size()); ++row) {
-            if (row < instances_.size() && row < sections.size() && same_shadow_caster(instances_[row], sections[row])) {
-                continue;
-            }
-            if (changed_count + 2 > changed_casters.size()) {
-                // Bound CPU projection work on large or reordered publications.
-                changed_count = 0;
-                break;
-            }
-            if (row < instances_.size() && instances_[row].casts_shadows) {
-                changed_casters[changed_count++] = instances_[row].bounds;
-            }
-            if (row < sections.size() && sections[row].casts_shadows) {
-                changed_casters[changed_count++] = sections[row].bounds;
-            }
-        }
-    }
     has_density_fields_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
     has_absorption_spectra_ = std::ranges::any_of(
@@ -1126,14 +1045,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     ray_build_pending_ = pending;
     cell_source_ = !excluded_cells_.empty() && (pending || rays_.prepared_acceleration()) ? std::move(world.cell_source) : nullptr;
 
-    shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters_changed, reset_atlas,
-                    std::span(changed_casters).first(changed_count));
-    return {.stats = stats,
-            .radiance_changed = radiance_changed,
-            .temporal_changed = temporal_changed,
-            .probes_full_invalidation = probes_full_invalidation,
-            .probe_dirty_bounds = std::move(probe_dirty_bounds),
-            .probe_shadow_range = probe_shadow_range};
+    // Atlas projection changes are independent of caster motion. Local pages
+    // consume every publication, even while the view does not draw shadows.
+    auto const previous = changes_.current();
+    changes_.publish(changes);
+    auto const casters = changes_.since(previous, scene::ChangeConsumer::ShadowCasters);
+    bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
+    shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters.full || casters.count, reset_atlas,
+                    casters.bounds());
+    return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot) {

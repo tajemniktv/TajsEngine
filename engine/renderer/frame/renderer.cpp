@@ -606,11 +606,6 @@ SceneUploadStats Renderer::publish_world(scene::RenderWorldSnapshot world, bool 
         history_.scene_changed(publication.temporal_changed);
         fsr_.invalidate(publication.temporal_changed);
     }
-    if (publication.probes_full_invalidation) {
-        probes_.invalidate();
-    } else if (!publication.probe_dirty_bounds.empty()) {
-        probes_.invalidate(publication.probe_dirty_bounds, publication.probe_shadow_range);
-    }
     ++scene_revision_;
     scene_upload_stats_ = publication.stats;
     return publication.stats;
@@ -809,6 +804,16 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
         frame_availability.directional_shadow_cached = shadows_.directional_ready();
         plan = make_frame_plan(requested, frame_availability);
+    }
+    // A view can skip probe work for many publications. Only advance after
+    // invalidating the cache, before prepare schedules this frame's requests.
+    if (plan.uses_probes && probe_cursor_ != world_revision()) {
+        auto const dirty = scene_.changes().since(probe_cursor_, scene::ChangeConsumer::Probes);
+        if (dirty.full)
+            probes_.invalidate();
+        else if (dirty.count)
+            probes_.invalidate(dirty.bounds(), dirty.shadow_range);
+        probe_cursor_ = dirty.through;
     }
     if (plan.uses_probes &&
         (!std::isfinite(requested.probe_strength) || requested.probe_strength < 0.0F ||

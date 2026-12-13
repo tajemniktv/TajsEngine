@@ -102,18 +102,41 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     auto const before_material = viewer.capture_linear(frame.output);
     world.sections[1U].material.emission = {3.0F, 0.15F, 0.05F};
     check_full("A warm material edit must match a fresh renderer.");
+    auto const material_revision = viewer.world_revision();
+    auto const material = viewer.world_changes().lookup(material_revision);
+    ASSERT_TRUE(material);
+    EXPECT_TRUE(material->materials);
+    EXPECT_FALSE(material->geometry);
+    EXPECT_FALSE(material->casters);
+    test::publish(viewer, world, true);
+    EXPECT_EQ(viewer.world_revision(), material_revision);
     require(std::abs(energy(viewer.capture_linear(frame.output)) - energy(before_material)) > 0.01,
             "The probe fixture must respond to the edited offscreen emitter.");
 
+    // Skip a revision while the view is away from the probe provider.
+    test::set_translation(world.sections[1U], {0.0F, 0.0F, -1.75F});
+    test::publish(viewer, world, true);
     test::set_translation(world.sections[1U], {0.0F, 0.0F, -1.5F});
     static_cast<void>(test::publish(viewer, world, true));
     viewer.draw(world.camera, frame);
+    auto const skipped = viewer.world_changes().since(material_revision, scene::ChangeConsumer::Probes);
+    EXPECT_FALSE(skipped.full);
+    EXPECT_EQ(skipped.count, 4U);
+    std::cout << "Probe cells reused after skipped publication: " << 448U - viewer.probes_pending() << " of 512\n";
     require(viewer.probes_pending() > 0U && viewer.probes_pending() < 448U,
             "A bounded noncaster edit must preserve unaffected cells while refreshing the before-and-after influence.");
     static_cast<void>(finish(viewer, world.camera, frame));
     same_image(viewer.capture_linear(frame.output), fresh_image(device, assets, world, world.camera, frame),
                "Bounded warm geometry invalidation must match a fresh renderer.");
 
+    auto const previous = viewer.world_revision();
+    for (unsigned i = 0; i < scene::WorldChangeHistory::depth; ++i) {
+        test::set_translation(world.sections[1U], {0, 0, -1.6F - static_cast<float>(i) * .01F});
+        test::publish(viewer, world, true);
+    }
+    test::set_translation(world.sections[1U], {0, 0, -1.5F});
+    check_full("After journal overflow a stale probe view must match a fresh renderer.");
+    EXPECT_TRUE(viewer.world_changes().since(previous, scene::ChangeConsumer::Probes).full);
     world.lights = test::world().lights;
     world.lights.front().properties.color = {1.0F, 1.0F, 1.0F};
     world.lights.front().properties.intensity = 4.0F;
@@ -121,6 +144,10 @@ void check_warm_edits(graphics::Device& device, std::filesystem::path const& ass
     world.lights.front().properties.shadows = true;
     world.sections[1U].casts_shadows = true;
     check_full("Changing light and caster settings must match a fresh renderer.");
+    auto const lighting = viewer.world_changes().lookup(viewer.world_revision());
+    ASSERT_TRUE(lighting);
+    EXPECT_TRUE(lighting->lights);
+    EXPECT_TRUE(lighting->casters);
     test::set_translation(world.sections[1U], {0.25F, 0.0F, -1.5F});
     check_full("A moved directional-light shadow caster must invalidate unbounded probe influence.");
 
