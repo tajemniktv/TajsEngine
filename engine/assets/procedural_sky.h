@@ -5,6 +5,7 @@
 
 #include <array>
 #include <memory>
+#include <stop_token>
 
 namespace tajs::assets {
 using scene::ProceduralSkyParameters;
@@ -35,7 +36,9 @@ float procedural_cloud_drift(float speed_mps, double elapsed_hours);
 // The camera shader adds the visible discs and stars separately.
 core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun = {},
                                       ProceduralSkyState const& state = {});
+// A canceled background bake may return no image. Partial rows are never encoded or cached.
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
                                                                             ProceduralSkySun const&        sun = {},
-                                                                            ProceduralSkyState const&      state = {});
+                                                                            ProceduralSkyState const&      state = {},
+                                                                            std::stop_token                stop = {});
 } // namespace tajs::assets

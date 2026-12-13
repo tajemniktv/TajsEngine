@@ -13,8 +13,9 @@ namespace {
 constexpr float eye_height_m = physics::CharacterSettings{}.height_m * .9F;
 }
 
-PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings)
-    : database_(database), settings_(settings),
+PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings,
+                         scene::SkyBakeQueue::BakeImage sky_baker)
+    : database_(database), settings_(settings), sky_bake_(std::move(sky_baker)),
       simulation_(scene::instantiate_scene(root, database_), {},
                   {.fixed = {[this](scene::SceneDocument&, FixedTick const& tick) {
                        step_camera(tick.step);

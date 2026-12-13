@@ -1,16 +1,21 @@
 #include "tests/native/scene/scene_fixture.h"
 #include "tests/support/environment.h"
+#include "engine/runtime/play_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/components.h"
 #include "engine/scene/document.h"
 #include "engine/scene/sky_bake_queue.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <future>
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -52,7 +57,7 @@ TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
     std::shared_future<void> first_bake_can_finish;
     std::mutex               observation_mutex;
     std::vector<float>       baked_hours;
-    scene::SkyBakeQueue      queue([&](scene::SkyBakeRequest const& sample) {
+    scene::SkyBakeQueue      queue([&](scene::SkyBakeRequest const& sample, std::stop_token) {
         {
             std::lock_guard lock(observation_mutex);
             baked_hours.push_back(sample.celestial.hours);
@@ -89,11 +94,19 @@ TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
             require(current.encoded == midday.encoded && current.celestial == midday.celestial,
                     "Scrubbing must retain the paired HDR and light state while its current bake is in flight.");
         }
+        EXPECT_EQ(queue.stats().queued_input_bytes, sizeof(scene::SkyBakeRequest));
+        EXPECT_EQ(queue.stats().coalesced, 46U);
         release_first_bake.set_value();
     }
     auto const submit_ms = milliseconds(start);
     auto const latest = request(18.F);
     auto const dusk = settle(queue, latest);
+    auto const stats = queue.stats();
+    EXPECT_EQ(stats.queued_input_bytes, 0U);
+    EXPECT_EQ(stats.last.outcome, core::BackgroundOutcome::Accepted);
+    EXPECT_EQ(stats.last.input_bytes, sizeof(scene::SkyBakeRequest));
+    std::cout << "Sky input bytes " << stats.last.input_bytes << ", wait/execution/completion age ns " << stats.last.wait.count() << "/"
+              << stats.last.execution.count() << "/" << stats.last.completion_age.count() << '\n';
     require(dusk.encoded && dusk.celestial == latest.celestial && dusk.encoded != midday.encoded &&
                 *dusk.encoded == *assets::procedural_sky_environment(latest.parameters, latest.sun, latest.state),
             "The last scrub must publish the exact synchronous bake and the paired directional light.");
@@ -108,6 +121,87 @@ TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
     require(!queue.pending() && reverted.encoded == dusk.encoded,
             "Scrubbing back to the displayed state must retire the obsolete request.");
     std::cout << "48 warm requests submitted in " << submit_ms << " ms, final publication in " << settle_ms << " ms\n";
+}
+
+TEST(SceneSkyBake, ResetRejectsLateFailureAndActiveFailureCanBeRetried) {
+    std::promise<void>  started;
+    std::promise<void>  finish;
+    auto                gate = finish.get_future().share();
+    auto                begin = started.get_future();
+    auto                image = std::make_shared<std::vector<std::uint8_t> const>(1U, 17U);
+    unsigned            attempts = 0;
+    bool                canceled = false;
+    scene::SkyBakeQueue queue([&](scene::SkyBakeRequest const& value, std::stop_token stop) {
+        if (value.celestial.hours == 14.F && stop.stop_possible()) {
+            ++attempts;
+            if (attempts == 1) {
+                started.set_value();
+                canceled = gate.wait_for(std::chrono::seconds(5)) == std::future_status::ready && stop.stop_requested();
+                throw std::runtime_error("Canceled sky");
+            }
+            if (attempts == 2) {
+                throw std::invalid_argument("Current sky failure");
+            }
+        }
+        return image;
+    });
+    auto const          seed = request(12.F);
+    auto const          wanted = request(14.F);
+    queue.resolve(seed);
+    queue.resolve(wanted);
+    ASSERT_EQ(begin.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    queue.reset();
+    EXPECT_FALSE(queue.pending());
+    queue.resolve(seed);
+    queue.resolve(wanted);
+    finish.set_value();
+    EXPECT_THROW(settle(queue, wanted), std::invalid_argument);
+    EXPECT_EQ(queue.stats().last.outcome, core::BackgroundOutcome::Failed);
+    EXPECT_EQ(queue.resolve(seed).encoded, image);
+    EXPECT_EQ(settle(queue, wanted).celestial, wanted.celestial);
+    EXPECT_EQ(queue.stats().last.outcome, core::BackgroundOutcome::Accepted);
+    EXPECT_TRUE(canceled);
+    EXPECT_EQ(attempts, 3U);
+}
+
+TEST(SceneSkyBake, PlayStopCancelsDelayedBakeWithoutAdvancingTheSimulation) {
+    using namespace std::chrono_literals;
+    assets::AssetDatabase                 database;
+    assets::ProceduralSkyParameters const recipe{.width = 32U, .height = 16U, .multiple_scattering = false};
+    auto                                  image = assets::procedural_sky_environment(recipe);
+    auto const          sky = database.create("Play sky", assets::EnvironmentTextureAsset{.encoded = *image, .sky = recipe});
+    auto                level = scene::create_default_scene({});
+    scene::EntityRecord entity{.name = "Sky", .id = scene::allocate_entity_id(level)};
+    entity.components.environment =
+        scene::Environment{.texture = sky, .sky_clock = scene::SkyClock{.hours = 12.F, .minutes_per_second = 60.F, .playing = true}};
+    level.active_environment = level.insert(std::move(entity));
+    std::promise<void> started;
+    auto               begin = started.get_future();
+    bool               canceled = false;
+    {
+        runtime::PlaySession delayed(level, database, {}, [&](scene::SkyBakeRequest const&, std::stop_token stop) {
+            if (stop.stop_possible()) {
+                started.set_value();
+                std::mutex                  mutex;
+                std::condition_variable_any wake;
+                std::unique_lock            lock(mutex);
+                wake.wait_for(lock, stop, 5s, [] { return false; });
+                canceled = stop.stop_requested();
+            }
+            return image;
+        });
+        auto const           initial = delayed.world().environment.celestial;
+        ASSERT_TRUE(initial);
+        delayed.advance(20ms);
+        ASSERT_EQ(begin.wait_for(5s), std::future_status::ready);
+        delayed.advance(40ms);
+        EXPECT_EQ(delayed.world().environment.celestial, initial);
+        runtime::LevelSimulation serial(level, {}, {});
+        serial.advance(60ms);
+        EXPECT_EQ(scene::scene_environment(delayed.level()).sky_clock, scene::scene_environment(serial.level()).sky_clock);
+        EXPECT_NE(scene::scene_environment(delayed.level()).sky_clock, scene::scene_environment(level).sky_clock);
+    }
+    EXPECT_TRUE(canceled);
 }
 
 TEST(SceneSkyBake, AuthoredClockAndDirectionalLights) {

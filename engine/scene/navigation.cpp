@@ -396,7 +396,17 @@ std::uint64_t navigation_source_key(SceneDocument const& level, assets::AssetDat
     // Bump this when raster semantics change so persisted samples cannot be
     // mistaken for a bake produced by the new algorithm.
     hash.text("navigation-raster-v1");
-    hash.text(native_graph_json::encode(resolved.graph).dump());
+    if (resolved.graph.scene_projection) {
+        // Expanded instances contribute to collision but cannot be saved as an
+        // authored graph. Hash their ordered, resolved entity fields directly.
+        hash.text("resolved-entities-v1");
+        hash.integer(resolved.graph.size());
+        for (auto const id : resolved.graph.entities()) {
+            hash.text(native_graph_json::encode_entity(resolved.graph.record(id)).dump());
+        }
+    } else {
+        hash.text(native_graph_json::encode(resolved.graph).dump());
+    }
     SceneDocument settings;
     settings.navigation = settings_without_bake(*level.navigation);
     hash.text(native_graph_json::encode_scene_settings(settings).dump());

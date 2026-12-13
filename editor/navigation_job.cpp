@@ -1,25 +1,37 @@
 #include "editor/navigation_job.h"
 
 #include "engine/scene/navigation.h"
+#include "engine/scene/scene_instances.h"
 
 #include <chrono>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::editor {
+void NavigationJob::submit(std::unique_ptr<NavigationJob>& slot, NavigationInputs inputs, bool bake) {
+    if (slot) {
+        throw std::invalid_argument("A navigation build is already running.");
+    }
+    slot = std::make_unique<NavigationJob>(std::move(inputs), bake);
+}
+
 NavigationJob::NavigationJob(NavigationInputs source, bool save) : inputs(std::move(source)), bake(save) {
     if (!inputs.document || !inputs.document->navigation || !inputs.catalog) {
         throw std::invalid_argument("Set navigation bounds first.");
     }
-    result_ = std::async(std::launch::async,
-                         [level = *inputs.document, database = inputs.catalog, save, stop = cancellation_.get_token()]() mutable {
-                             auto const surface = save ? scene::ensure_navigation(level, *database, stop)
-                                                       : scene::bake_navigation(level, *database, *level.navigation, stop);
-                             if (save) {
-                                 return NavigationJobResult{.document = std::move(level)};
-                             }
-                             return NavigationJobResult{.samples = surface.sample_positions(4800U), .sample_count = surface.sample_count()};
-                         });
+    // Even const graph validation touches ECS query guards and transform caches.
+    // Detach linked source graphs on the owner too, before handing off the work.
+    auto snapshot = scene::instantiate_scene(*inputs.document, *inputs.catalog);
+    result_ = std::async(std::launch::async, [level = std::move(snapshot), database = inputs.catalog, save, request = request_]() mutable {
+        return request.run([&](std::stop_token stop) {
+            if (save) {
+                static_cast<void>(scene::ensure_navigation(level, *database, stop));
+                return NavigationJobResult{.document = std::move(level)};
+            }
+            auto const surface = scene::bake_navigation(level, *database, *level.navigation, stop);
+            return NavigationJobResult{.samples = surface.sample_positions(4800U), .sample_count = surface.sample_count()};
+        });
+    });
 }
 
 NavigationJob::~NavigationJob() {
@@ -46,11 +58,13 @@ std::optional<NavigationJobResult> NavigationJob::take(NavigationInputs const& c
     if (current != inputs) {
         cancel();
     }
-    if (canceled()) {
-        result_.wait();
-        result_ = {};
-        return std::nullopt;
+    auto result = result_.get().take(timing_);
+    if (result && result->document && result->document->scene_projection) {
+        // A bake is an edit to the authored Scene, never a request to flatten it.
+        auto baked = std::move(result->document->navigation->bake);
+        result->document.emplace(*inputs.document);
+        result->document->navigation->bake = std::move(baked);
     }
-    return result_.get();
+    return result;
 }
 } // namespace tajs::editor

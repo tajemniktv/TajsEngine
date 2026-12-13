@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/asset_database.h"
+#include "engine/core/background_request.h"
 #include "engine/scene/document.h"
 
 #include <cstddef>
@@ -8,7 +9,6 @@
 #include <future>
 #include <memory>
 #include <optional>
-#include <stop_token>
 #include <vector>
 
 namespace tajs::editor {
@@ -34,8 +34,11 @@ public:
     NavigationJob(NavigationJob const&) = delete;
     NavigationJob& operator=(NavigationJob const&) = delete;
 
-    void cancel() { cancellation_.request_stop(); }
-    [[nodiscard]] bool canceled() const { return cancellation_.stop_requested(); }
+    // A canceled worker still occupies the slot until the owner drains it.
+    static void submit(std::unique_ptr<NavigationJob>& slot, NavigationInputs inputs, bool bake);
+    void cancel() { request_.cancel(); }
+    [[nodiscard]] bool canceled() const { return request_.canceled(); }
+    [[nodiscard]] core::BackgroundTiming const& timing() const { return timing_; }
     // Polling invalidates a job immediately, even if a later Undo restores the previous snapshots.
     [[nodiscard]] bool ready(NavigationInputs const& current);
     // Waits for completion. Call only when ready in the editor event loop.
@@ -45,7 +48,8 @@ public:
     bool const             bake;
 
 private:
-    std::stop_source                 cancellation_;
-    std::future<NavigationJobResult> result_;
+    core::BackgroundRequest                                      request_{sizeof(NavigationInputs) + sizeof(bool)};
+    core::BackgroundTiming                                       timing_{};
+    std::future<core::BackgroundCompletion<NavigationJobResult>> result_;
 };
 } // namespace tajs::editor

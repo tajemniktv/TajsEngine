@@ -336,8 +336,9 @@ float procedural_cloud_drift(float speed_mps, double elapsed_hours) {
     return static_cast<float>(std::fmod(speed_mps * (elapsed_hours * 3600.0) * meters_to_cells, cloud_tile_cells));
 }
 
-core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun,
-                                      ProceduralSkyState const& state) {
+namespace {
+core::LinearImage integrate_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun, ProceduralSkyState const& state,
+                                std::stop_token const& stop) {
     TAJS_PROFILE_SCOPE_CATEGORY("Sky.Bake", tajs::diagnostics::Category::Asset);
     validate_procedural_sky(parameters);
     auto const color_for = [](ProceduralSkySun const& light) -> Vector {
@@ -379,7 +380,7 @@ core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters,
     // Interleave latitude rows to distribute expensive near-horizon rays. Each
     // pixel keeps the same integration order and is written by only one lane.
     auto const integrate_rows = [&](unsigned first_row) {
-        for (unsigned y = first_row; y < parameters.height; y += lanes) {
+        for (unsigned y = first_row; y < parameters.height && !stop.stop_requested(); y += lanes) {
             double const theta = (static_cast<double>(y) + 0.5) / parameters.height * std::numbers::pi;
             double const vertical = std::cos(theta), horizontal = std::sin(theta);
             for (unsigned x = 0U; x < parameters.width; ++x) {
@@ -419,10 +420,20 @@ core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters,
     }
     return image;
 }
+} // namespace
+
+core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun,
+                                      ProceduralSkyState const& state) {
+    return integrate_sky(parameters, sun, state, {});
+}
 
 std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(ProceduralSkyParameters const& parameters,
-                                                                            ProceduralSkySun const& sun, ProceduralSkyState const& state) {
+                                                                            ProceduralSkySun const& sun, ProceduralSkyState const& state,
+                                                                            std::stop_token stop) {
     validate_procedural_sky(parameters);
+    if (stop.stop_requested()) {
+        return {};
+    }
     auto const key = procedural_sky_bake_key(parameters);
     struct CachedSky {
         ProceduralSkyParameters                        key;
@@ -443,8 +454,11 @@ std::shared_ptr<std::vector<std::uint8_t> const> procedural_sky_environment(Proc
             }
         }
     }
-    auto image =
-        std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(bake_procedural_sky(parameters, sun, state)));
+    auto radiance = integrate_sky(parameters, sun, state, stop);
+    if (stop.stop_requested()) {
+        return {};
+    }
+    auto            image = std::make_shared<std::vector<std::uint8_t> const>(platform::encode_radiance_hdr(radiance));
     std::lock_guard lock(mutex);
     cache.push_back({.key = key, .sun = sun, .state = state, .image = image});
     return image;

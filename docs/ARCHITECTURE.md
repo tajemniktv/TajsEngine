@@ -56,6 +56,18 @@ open for editing. A view can skip revisions or redraw without a tick. A GPU
 submission can outlive its view. Diagnostics should correlate these events
 without treating any one counter as the clock for all of them.
 
+[Background requests](../engine/core/background_request.h) carry cancellation
+through the owner's final check, even after worker completion. Navigation
+rejects a second request until the first drains. The sky worker keeps one
+active bake and only the latest pending input. A compatible intermediate sky
+can still advance the displayed clock. Reset detaches the work before asking
+it to stop. Workers never need an owner callback to finish.
+
+Both owners admit one large input into an available slot. Queue bytes measure
+the fixed request record, excluding referenced assets, detached Scene data
+and worker scratch. Wait, execution and age at collection are separate
+intervals. None of these intervals advances simulation time.
+
 World placement is a shared numerical contract across transforms, physics,
 navigation, rendering and finite queries. A view-relative representation
 must preserve world identity and previous motion for other views. The
@@ -580,7 +592,10 @@ whether the current settings and collision inputs match. Collision Walk uses a
 transient physics character controller independently of the navigation bake.
 
 The editor admits one [navigation job](../editor/navigation_job.h) at a time.
-The worker receives an isolated document and a shared immutable asset catalog.
+The editor resolves linked instances before handing an isolated document
+and immutable asset catalog to the worker. The cache key includes the
+expanded entity fields. Only the bake returns to the authored Scene,
+preserving its links.
 Only the owning editor thread publishes results, and only while view, project
 generation and both input snapshots still match. Cancellation invalidates even
 completed results. Teardown requests stop before waiting for the worker.

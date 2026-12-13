@@ -3440,12 +3440,8 @@ private:
     }
 
     void begin_navigation_job(DocumentView const& view, bool bake) {
-        if (navigation_job_) {
-            throw std::invalid_argument("A navigation build is already running.");
-        }
         auto const& projection = graph_projection(view);
-        navigation_job_ =
-            std::make_unique<NavigationJob>(NavigationInputs{view.id, project_.generation(), projection.level, projection.catalog}, bake);
+        NavigationJob::submit(navigation_job_, {view.id, project_.generation(), projection.level, projection.catalog}, bake);
         sync_navigation(context_workspace(), true);
     }
 

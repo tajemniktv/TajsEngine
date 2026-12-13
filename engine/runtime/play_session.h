@@ -21,7 +21,8 @@ namespace tajs::runtime {
 // The starting Scene and catalog may be saved data or the editor's current drafts.
 class PlaySession {
 public:
-    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {});
+    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {},
+                scene::SkyBakeQueue::BakeImage sky_baker = {});
 
     void advance(std::chrono::nanoseconds elapsed);
     // Both calls reuse the live session's fixed-step physics world.
