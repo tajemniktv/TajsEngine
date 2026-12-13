@@ -30,6 +30,7 @@ struct SessionEdit {
 struct SessionChange {
     std::vector<DocumentKey> documents;
     std::vector<DocumentKey> render_inputs;
+    bool                     catalog_changed = false;
 };
 
 // An authoring thread owns one session. Hosts select and present its documents independently.

@@ -502,6 +502,10 @@ void publish_clock_sky(EvaluatedEnvironment& environment, EntityId entity, XMFLO
     auto product = queue
                        ? queue->resolve(std::move(request))
                        : SkyBakePublication{celestial, assets::procedural_sky_environment(request.parameters, request.sun, request.state)};
+    if (queue) {
+        environment.world_to_environment = product.world_to_environment;
+        environment.yaw_degrees = product.yaw_degrees;
+    }
     environment.encoded = std::move(product.encoded);
     environment.celestial = product.celestial;
     environment.sky_sun = product.celestial.sun;

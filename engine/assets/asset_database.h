@@ -17,9 +17,11 @@
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -229,8 +231,41 @@ private:
 
 class AssetDatabase {
 public:
-    // Copies share immutable payloads and can stage a batch before publication.
-    [[nodiscard]] std::span<AssetRecord const> records() const { return records_; }
+    // Ordered and non-contiguous. Iterators refer to the database, not the temporary range.
+    struct Records {
+        struct Iterator {
+            using value_type = AssetRecord;
+            using difference_type = std::ptrdiff_t;
+            using pointer = AssetRecord const*;
+            using reference = AssetRecord const&;
+            using iterator_category = std::forward_iterator_tag;
+            AssetDatabase const* database = nullptr;
+            std::size_t          index = 0;
+            reference operator*() const { return database->at(index); }
+            pointer operator->() const { return &**this; }
+            Iterator& operator++() {
+                ++index;
+                return *this;
+            }
+            Iterator operator++(int) {
+                auto old = *this;
+                ++*this;
+                return old;
+            }
+            bool operator==(Iterator const&) const = default;
+        };
+        AssetDatabase const* database;
+        Iterator begin() const { return {database, 0}; }
+        Iterator end() const { return {database, size()}; }
+        std::size_t size() const { return database->size_; }
+        bool empty() const { return size() == 0; }
+        AssetRecord const& operator[](std::size_t index) const { return database->at(index); }
+    };
+    [[nodiscard]] Records records() const { return {this}; }
+    [[nodiscard]] std::vector<AssetId> change_candidates(AssetDatabase const& previous) const;
+    // Restore a transaction without rebuilding unrelated records or indices.
+    [[nodiscard]] AssetDatabase with_changes(std::span<AssetRecord const> edits, std::span<AssetId const> removed = {}) const;
+    void validate_changes(std::span<AssetId const> ids) const;
     [[nodiscard]] AssetRecord const* find(AssetId id) const;
     [[nodiscard]] AssetRecord const* find(std::filesystem::path const& source, std::string_view source_key) const;
     AssetId create(std::string name, AssetPayload payload, std::filesystem::path folder = {}, std::filesystem::path const& source = {},
@@ -259,18 +294,31 @@ public:
 
 private:
     [[nodiscard]] AssetRecord const& require(AssetId id) const;
-    void check_edit(AssetRecord const& record) const;
+    void check_edit(AssetRecord const& record, bool check_source = true) const;
     void insert(AssetRecord record);
+    void remove_records(std::span<AssetId const> ids);
 
-    std::vector<AssetRecord>                              records_;
-    std::unordered_map<AssetId, std::size_t, AssetIdHash> indices_;
-    // Import keys and display names are scoped by source/folder. Index the
-    // string first, then compare only its candidates instead of the full catalog.
-    std::unordered_multimap<std::string, AssetId> source_keys_;
-    std::unordered_multimap<std::string, AssetId> names_;
+    static constexpr std::size_t page_size = 64;
+    using Page = std::vector<AssetRecord>;
+    struct Index {
+        std::unordered_map<AssetId, std::size_t, AssetIdHash> indices;
+        std::unordered_multimap<std::string, AssetId>         source_keys;
+        std::unordered_multimap<std::string, AssetId>         names;
+    };
+    using Incoming = std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash>;
+    std::array<std::shared_ptr<Incoming>, 64> incoming_{};
+    std::shared_ptr<Index>                    index_ = std::make_shared<Index>();
+    std::vector<std::shared_ptr<Page>>        pages_;
+    std::size_t                               size_ = 0;
+    [[nodiscard]] AssetRecord const& at(std::size_t i) const { return (*pages_[i / page_size])[i % page_size]; }
+    AssetRecord& writable(std::size_t i);
+    void detach_index();
+    void update_references(AssetId owner, std::span<AssetId const> before, std::span<AssetId const> after);
 };
 
 void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset);
 std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size, unsigned version = 3U,
                                                                     bool allow_terrain_cutouts = false);
 } // namespace tajs::assets
+
+template <> inline constexpr bool std::ranges::enable_borrowed_range<tajs::assets::AssetDatabase::Records> = true;

@@ -165,6 +165,7 @@ public:
     [[nodiscard]] assets::AssetId reference_target() const;
     void set_project_references(assets::AssetId target, std::optional<std::vector<scene::ProjectReference>> references, bool show);
     void show_reference_entity();
+    void update_asset_payloads(std::shared_ptr<assets::AssetDatabase const> database);
     void set_native_assets(std::shared_ptr<assets::AssetDatabase const> database, assets::AssetId selected = {},
                            bool reset_selection = false);
     [[nodiscard]] ui::TextureId native_asset_thumbnail(assets::AssetId id) const;

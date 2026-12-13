@@ -30,6 +30,8 @@ struct SkyBakeRequest {
 struct SkyBakePublication {
     CelestialSky                                     celestial;
     std::shared_ptr<std::vector<std::uint8_t> const> encoded;
+    std::array<float, 4>                             world_to_environment{0, 0, 0, 1};
+    float                                            yaw_degrees = 0;
 };
 
 struct SkyBakeStats {

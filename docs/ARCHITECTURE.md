@@ -268,6 +268,12 @@ The [authoring session](../engine/project/project_authoring_session.h) owns draf
 saved baselines and transaction history on the authoring thread. A
 [document key](../engine/project/document_key.h) pairs kind with persistent ID.
 Use that key to locate a draft across tabs, renames and window changes.
+Catalog snapshots share ordered pages of 64 records, lookup indices and
+shards of the reverse dependency index. Editing a payload copies its page
+and only the affected dependency shards. Transactions compare changed
+pages and validate edited records and affected dependents. Opening a
+catalog still validates all records and import sources.
+
 The draft catalog includes newly created and imported Scenes before the
 first save. Open views share the catalog payload, including through first
 publication. The editor keeps its selection by entity ID. Undo, Redo and
@@ -386,7 +392,15 @@ unless overridden. Previously authored clip distances remain explicit.
 
 The global Environment owns the selected sky source and local procedural
 settings. An HDRI references an environment texture. A procedural sky's
-generated lighting is derived from the authoring parameters.
+generated lighting is derived from the authoring parameters. The editor
+samples a playing sky clock every 125 ms. After the first HDR for a recipe,
+clock and orientation edits publish the image, orientation and celestial
+lights together when the worker finishes.
+
+The Environment is global. Moving its icon cannot move the sky or fog.
+Rotation affects HDRIs and procedural skies, while solid color and disabled
+skies are direction independent. Transform edits still update spatial
+components on the same entity and its descendants.
 
 ### Registering an authored component
 

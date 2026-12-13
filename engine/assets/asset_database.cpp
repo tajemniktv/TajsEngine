@@ -449,10 +449,8 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
                 }
             }
         };
-        for (auto const& other : db.records()) {
-            if (!std::ranges::binary_search(other.dependencies(), record.id)) {
-                continue;
-            }
+        for (auto id : db.references_to(record.id)) {
+            auto const& other = *db.find(id);
             if (auto const* material = other.get<MaterialAsset>()) {
                 check_usage(*material, all_parameters);
             }
@@ -622,7 +620,11 @@ static AssetKind payload_kind(AssetPayload const& payload) {
 
 DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies, Loader loader,
                                            std::optional<TextureCompression> compression)
-    : kind(asset_kind), dependencies(std::move(asset_dependencies)), texture_compression(compression), loader_(std::move(loader)) {}
+    : kind(asset_kind), dependencies(std::move(asset_dependencies)), texture_compression(compression), loader_(std::move(loader)) {
+    // Match the canonical dependency list produced by AssetRecord::dependencies.
+    if (!std::ranges::is_sorted(dependencies) || std::ranges::adjacent_find(dependencies) != dependencies.end())
+        throw std::invalid_argument("Indexed asset dependencies must be sorted and unique.");
+}
 
 std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
     std::call_once(load_once_, [this] {
@@ -720,15 +722,15 @@ std::vector<AssetId> AssetRecord::dependencies() const {
 }
 
 AssetRecord const* AssetDatabase::find(AssetId const id) const {
-    auto const index = indices_.find(id);
-    return index == indices_.end() ? engine_asset(id) : &records_[index->second];
+    auto const index = index_->indices.find(id);
+    return index == index_->indices.end() ? engine_asset(id) : &at(index->second);
 }
 
 AssetRecord const* AssetDatabase::find(std::filesystem::path const& source, std::string_view const source_key) const {
     if (source.empty()) {
         return nullptr;
     }
-    auto const [first, last] = source_keys_.equal_range(std::string(source_key));
+    auto const [first, last] = index_->source_keys.equal_range(std::string(source_key));
     if (first == last) {
         return nullptr;
     }
@@ -749,7 +751,7 @@ AssetRecord const& AssetDatabase::require(AssetId const id) const {
     throw std::invalid_argument(std::format("No asset has ID {}.", asset_id_string(id)));
 }
 
-void AssetDatabase::check_edit(AssetRecord const& record) const {
+void AssetDatabase::check_edit(AssetRecord const& record, bool check_source) const {
     if (reserved_engine_id(record.id)) {
         throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
     }
@@ -761,15 +763,24 @@ void AssetDatabase::check_edit(AssetRecord const& record) const {
             throw std::invalid_argument("Asset dependencies cannot contain cycles.");
         }
     }
-    auto const [first_name, last_name] = names_.equal_range(record.name);
+    auto const [first_name, last_name] = index_->names.equal_range(record.name);
     for (auto candidate = first_name; candidate != last_name; ++candidate) {
         auto const* other = find(candidate->second);
         if (other && other->id != record.id && other->folder == record.folder) {
             throw std::invalid_argument("An asset with that name already exists in this folder.");
         }
     }
-    if (auto const* owner = find(record.source, record.source_key); owner != nullptr && owner->id != record.id) {
-        throw std::invalid_argument("That import source is already registered under the same import key.");
+    if (!check_source || record.source.empty())
+        return;
+    auto const [first, last] = index_->source_keys.equal_range(record.source_key);
+    std::optional<std::filesystem::path> path;
+    for (auto candidate = first; candidate != last; ++candidate) {
+        if (candidate->second == record.id)
+            continue;
+        if (!path)
+            path = normalized_source(record.source);
+        if (matches_source(require(candidate->second).source, *path))
+            throw std::invalid_argument("That import source is already registered under the same import key.");
     }
 }
 
@@ -786,26 +797,42 @@ void AssetDatabase::insert(AssetRecord record) {
     if (reserved_engine_id(record.id)) {
         throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
     }
-    auto const [index, added] = indices_.emplace(record.id, records_.size());
+    check_metadata(record);
+    auto const dependencies = record.dependencies();
+    detach_index();
+    auto const [index, added] = index_->indices.emplace(record.id, size_);
     if (!added) {
         throw std::runtime_error("Duplicate asset identity.");
     }
-    auto name_added = names_.end();
-    auto source_added = source_keys_.end();
+    auto name_added = index_->names.end();
+    auto source_added = index_->source_keys.end();
+    bool appended = false;
     try {
-        name_added = names_.emplace(record.name, record.id);
+        name_added = index_->names.emplace(record.name, record.id);
         if (!record.source.empty()) {
-            source_added = source_keys_.emplace(record.source_key, record.id);
+            source_added = index_->source_keys.emplace(record.source_key, record.id);
         }
-        records_.push_back(std::move(record));
+        if (size_ % page_size == 0) {
+            pages_.push_back(std::make_shared<Page>());
+        } else if (pages_.back().use_count() != 1) {
+            pages_.back() = std::make_shared<Page>(*pages_.back());
+        }
+        pages_.back()->push_back(std::move(record));
+        appended = true;
+        update_references(index->first, {}, dependencies);
+        ++size_;
     } catch (...) {
-        if (name_added != names_.end()) {
-            names_.erase(name_added);
+        if (appended)
+            pages_.back()->pop_back();
+        if (!pages_.empty() && pages_.back()->empty())
+            pages_.pop_back();
+        if (name_added != index_->names.end()) {
+            index_->names.erase(name_added);
         }
-        if (source_added != source_keys_.end()) {
-            source_keys_.erase(source_added);
+        if (source_added != index_->source_keys.end()) {
+            index_->source_keys.erase(source_added);
         }
-        static_cast<void>(indices_.erase(index));
+        static_cast<void>(index_->indices.erase(index));
         throw;
     }
 }
@@ -839,6 +866,20 @@ AssetId AssetDatabase::create_with_id(AssetId const id, std::string name, AssetP
     return id;
 }
 
+namespace {
+void validate_material_descendants(AssetDatabase const& database, AssetId id) {
+    std::vector descendants{id};
+    for (std::size_t index = 0; index < descendants.size(); ++index) {
+        for (auto const referrer : database.references_to(descendants[index])) {
+            if (database.find(referrer)->kind() == AssetKind::MaterialInstance) {
+                static_cast<void>(database.resolve_authored_material(referrer));
+                descendants.push_back(referrer);
+            }
+        }
+    }
+}
+} // namespace
+
 void AssetDatabase::replace(AssetId const id, AssetPayload payload) {
     auto record = require(id);
     if (record.kind() != payload_kind(payload)) {
@@ -847,22 +888,16 @@ void AssetDatabase::replace(AssetId const id, AssetPayload payload) {
     record.revision = next_revision(record.revision);
     record.payload = std::make_shared<AssetPayload>(std::move(payload));
     record.deferred_payload.reset();
-    check_edit(record);
-    auto&      previous = records_[indices_.at(id)];
+    check_edit(record, false);
+    auto&      previous = writable(index_->indices.at(id));
     bool const recheck_instances = is_material(record.kind()) && changes_hair_optics(previous, record);
+    update_references(id, previous.dependencies(), record.dependencies());
     std::swap(previous, record);
     if (recheck_instances) {
         try {
-            std::vector descendants{id};
-            for (std::size_t index = 0; index < descendants.size(); ++index) {
-                for (auto const referrer : references_to(descendants[index])) {
-                    if (require(referrer).kind() == AssetKind::MaterialInstance) {
-                        static_cast<void>(resolve_authored_material(referrer));
-                        descendants.push_back(referrer);
-                    }
-                }
-            }
+            validate_material_descendants(*this, id);
         } catch (...) {
+            update_references(id, previous.dependencies(), record.dependencies());
             std::swap(previous, record);
             throw;
         }
@@ -879,10 +914,11 @@ void AssetDatabase::set_import_source(AssetId id, std::filesystem::path const& s
     record.import_provenance = std::move(provenance);
     record.revision = next_revision(record.revision);
     check_edit(record);
+    detach_index();
     if (require(id).source.empty() && !record.source.empty()) {
-        source_keys_.emplace(record.source_key, id);
+        index_->source_keys.emplace(record.source_key, id);
     }
-    records_[indices_.at(id)] = std::move(record);
+    writable(index_->indices.at(id)) = std::move(record);
 }
 
 void AssetDatabase::rename(AssetId const id, std::string name) {
@@ -893,12 +929,13 @@ void AssetDatabase::rename(AssetId const id, std::string name) {
     auto const previous_name = record.name;
     record.name = std::move(name);
     check_edit(record);
-    names_.emplace(record.name, id);
-    records_[indices_.at(id)] = std::move(record);
-    auto const [first, last] = names_.equal_range(previous_name);
+    detach_index();
+    index_->names.emplace(record.name, id);
+    writable(index_->indices.at(id)) = std::move(record);
+    auto const [first, last] = index_->names.equal_range(previous_name);
     for (auto entry = first; entry != last; ++entry) {
         if (entry->second == id) {
-            names_.erase(entry);
+            index_->names.erase(entry);
             break;
         }
     }
@@ -912,7 +949,7 @@ void AssetDatabase::move(AssetId const id, std::filesystem::path folder) {
     }
     record.folder = std::move(target);
     check_edit(record);
-    records_[indices_.at(id)] = std::move(record);
+    writable(index_->indices.at(id)) = std::move(record);
 }
 
 AssetId AssetDatabase::duplicate(AssetId const id, std::string name) {
@@ -929,40 +966,107 @@ AssetId AssetDatabase::duplicate(AssetId const id, std::string name) {
     return duplicate_id;
 }
 
-std::vector<AssetId> AssetDatabase::references_to(AssetId const id) const {
-    std::vector<AssetId> results;
-    for (auto const& record : records_) {
-        if (auto const dependencies = record.dependencies(); std::ranges::binary_search(dependencies, id)) {
-            results.push_back(record.id);
-        }
-    }
-    return results;
+void AssetDatabase::detach_index() {
+    if (index_.use_count() != 1)
+        index_ = std::make_shared<Index>(*index_);
 }
 
-void AssetDatabase::erase(AssetId const id) {
-    if (reserved_engine_id(id)) {
-        throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
-    }
-    static_cast<void>(require(id));
-    if (!references_to(id).empty()) {
-        throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
-    }
-    auto const erase_key = [&](auto& lookup, std::string const& key) {
-        auto const [first, last] = lookup.equal_range(key);
-        for (auto entry = first; entry != last; ++entry) {
-            if (entry->second == id) {
-                lookup.erase(entry);
-                break;
-            }
-        }
+AssetRecord& AssetDatabase::writable(std::size_t i) {
+    auto& page = pages_[i / page_size];
+    if (page.use_count() != 1)
+        page = std::make_shared<Page>(*page);
+    return (*page)[i % page_size];
+}
+
+void AssetDatabase::update_references(AssetId owner, std::span<AssetId const> before, std::span<AssetId const> after) {
+    auto edit = [&](AssetId id) -> Incoming& {
+        auto& shard = incoming_[AssetIdHash{}(id) % incoming_.size()];
+        if (!shard)
+            shard = std::make_shared<Incoming>();
+        else if (shard.use_count() != 1)
+            shard = std::make_shared<Incoming>(*shard);
+        return *shard;
     };
-    auto const& record = require(id);
-    erase_key(names_, record.name);
-    erase_key(source_keys_, record.source_key);
-    static_cast<void>(records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(indices_.at(id))));
-    static_cast<void>(indices_.erase(id));
-    for (std::size_t i = 0U; i < records_.size(); ++i) {
-        indices_.at(records_[i].id) = i;
+    // Detach and reserve before modifying any edge. A failed allocation leaves
+    // the previous graph intact, even when an edit spans several shards.
+    for (auto id : before)
+        if (!std::ranges::binary_search(after, id))
+            static_cast<void>(edit(id));
+    for (auto id : after)
+        if (!std::ranges::binary_search(before, id)) {
+            auto& refs = edit(id)[id];
+            if (refs.size() == refs.capacity())
+                refs.reserve(refs.size() * 2 + 1);
+        }
+    for (auto id : before)
+        if (!std::ranges::binary_search(after, id)) {
+            auto& shard = edit(id);
+            auto& refs = shard.at(id);
+            std::erase(refs, owner);
+            if (refs.empty())
+                shard.erase(id);
+        }
+    for (auto id : after)
+        if (!std::ranges::binary_search(before, id))
+            edit(id)[id].push_back(owner);
+}
+
+std::vector<AssetId> AssetDatabase::references_to(AssetId id) const {
+    auto const& shard = incoming_[AssetIdHash{}(id) % incoming_.size()];
+    if (!shard || !shard->contains(id))
+        return {};
+    auto result = shard->at(id);
+    std::ranges::sort(result, {}, [&](AssetId key) { return index_->indices.at(key); });
+    return result;
+}
+
+namespace {
+void erase_key(auto& lookup, std::string const& key, AssetId id) {
+    auto const [first, last] = lookup.equal_range(key);
+    for (auto entry = first; entry != last; ++entry) {
+        if (entry->second == id) {
+            lookup.erase(entry);
+            break;
+        }
+    }
+}
+} // namespace
+
+void AssetDatabase::erase(AssetId const id) {
+    if (!references_to(id).empty())
+        throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
+    remove_records({&id, 1});
+}
+
+void AssetDatabase::remove_records(std::span<AssetId const> ids) {
+    if (ids.empty())
+        return;
+    detach_index();
+    auto first = size_;
+    for (auto id : ids) {
+        if (reserved_engine_id(id))
+            throw std::invalid_argument("Engine Content is read-only. Duplicate into the project to edit.");
+        auto const& record = require(id);
+        first = std::min(first, index_->indices.at(id));
+        update_references(id, record.dependencies(), {});
+        erase_key(index_->names, record.name, id);
+        erase_key(index_->source_keys, record.source_key, id);
+        index_->indices.erase(id);
+    }
+    // Preserve catalog order, compacting the affected suffix once per batch.
+    auto output = first;
+    for (auto i = first; i < size_; ++i) {
+        auto entry = index_->indices.find(at(i).id);
+        if (entry == index_->indices.end())
+            continue;
+        writable(output) = at(i);
+        entry->second = output++;
+    }
+    size_ = output;
+    pages_.resize((size_ + page_size - 1) / page_size);
+    if (size_ % page_size) {
+        static_cast<void>(writable(size_ - 1));
+        pages_.back()->resize(size_ % page_size);
     }
 }
 
@@ -1046,7 +1150,7 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
     std::vector<MaterialInstanceAsset const*> inheritance;
     auto*                                     record = &require(id);
     while (auto const* instance = record->get<MaterialInstanceAsset>()) {
-        if (inheritance.size() == records_.size()) {
+        if (inheritance.size() == size_) {
             throw std::runtime_error("Cyclic material inheritance.");
         }
         inheritance.push_back(instance);
@@ -1121,18 +1225,96 @@ void AssetDatabase::validate_authored_material_geometry(MeshAsset const& mesh, M
     }
 }
 
+std::vector<AssetId> AssetDatabase::change_candidates(AssetDatabase const& previous) const {
+    std::vector<AssetId> ids;
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        if (i < previous.pages_.size() && pages_[i] == previous.pages_[i])
+            continue;
+        for (auto const& r : *pages_[i])
+            ids.push_back(r.id);
+    }
+    if (index_ != previous.index_) {
+        for (auto const& r : previous.records())
+            if (!find(r.id))
+                ids.push_back(r.id);
+    }
+    return ids;
+}
+
+AssetDatabase AssetDatabase::with_changes(std::span<AssetRecord const> edits, std::span<AssetId const> removed) const {
+    auto result = *this;
+    result.remove_records(removed);
+    std::vector<AssetId>                     ids(removed.begin(), removed.end());
+    std::unordered_set<AssetId, AssetIdHash> seen(removed.begin(), removed.end());
+    for (auto const& edit : edits) {
+        check_metadata(edit);
+        if (!seen.insert(edit.id).second)
+            throw std::invalid_argument("Duplicate asset in transaction.");
+        ids.push_back(edit.id);
+        auto const* old = result.find(edit.id);
+        if (!old) {
+            result.insert(edit);
+            continue;
+        }
+        if (reserved_engine_id(edit.id) || old->kind() != edit.kind())
+            throw std::invalid_argument("An existing project asset must retain its type.");
+        if (old->name != edit.name) {
+            result.detach_index();
+            erase_key(result.index_->names, old->name, edit.id);
+            result.index_->names.emplace(edit.name, edit.id);
+        }
+        if (old->source_key != edit.source_key || old->source.empty() != edit.source.empty()) {
+            result.detach_index();
+            erase_key(result.index_->source_keys, old->source_key, edit.id);
+            if (!edit.source.empty())
+                result.index_->source_keys.emplace(edit.source_key, edit.id);
+        }
+        result.update_references(edit.id, old->dependencies(), edit.dependencies());
+        result.writable(result.index_->indices.at(edit.id)) = edit;
+    }
+    // Validate the final state so swaps and references within the batch work.
+    for (auto const& edit : edits) {
+        auto const* old = find(edit.id);
+        result.check_edit(edit, !old || old->source != edit.source || old->source_key != edit.source_key);
+    }
+    result.validate_changes(ids);
+    for (auto const& edit : edits) {
+        auto const* old = find(edit.id);
+        if (old && !old->shares_payload(edit) && is_material(edit.kind()) && changes_hair_optics(*old, edit))
+            validate_material_descendants(result, edit.id);
+    }
+    return result;
+}
+
+namespace {
+void validate_record(AssetDatabase const& database, AssetRecord const& record) {
+    if (record.is_deferred())
+        check_dependency_ids(database, record);
+    else {
+        check_payload(*record.payload_data());
+        check_dependencies(database, record);
+    }
+    if (dependency_reaches(database, record, record.id))
+        throw std::invalid_argument("Asset dependencies cannot contain cycles.");
+}
+} // namespace
+
+void AssetDatabase::validate_changes(std::span<AssetId const> ids) const {
+    for (auto id : ids) {
+        auto const* record = find(id);
+        if (!record) {
+            if (!references_to(id).empty())
+                throw std::invalid_argument("Cannot remove a referenced asset.");
+            continue;
+        }
+        validate_record(*this, *record);
+    }
+}
+
 void AssetDatabase::validate() const {
-    for (auto const& record : records_) {
+    for (auto const& record : records()) {
         check_edit(record);
-        if (record.is_deferred()) {
-            check_dependency_ids(*this, record);
-        } else {
-            check_payload(*record.payload_data());
-            check_dependencies(*this, record);
-        }
-        if (dependency_reaches(*this, record, record.id)) {
-            throw std::invalid_argument("Asset dependencies cannot contain cycles.");
-        }
+        validate_record(*this, record);
     }
 }
 

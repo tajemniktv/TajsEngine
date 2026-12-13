@@ -6,12 +6,12 @@ namespace tajs::scene {
 namespace {
 bool same_source(SkyBakeRequest const& a, SkyBakeRequest const& b) {
     return a.texture == b.texture && a.environment_entity == b.environment_entity &&
-           assets::procedural_sky_bake_key(a.parameters) == assets::procedural_sky_bake_key(b.parameters) &&
-           a.world_to_environment == b.world_to_environment && a.yaw_degrees == b.yaw_degrees;
+           assets::procedural_sky_bake_key(a.parameters) == assets::procedural_sky_bake_key(b.parameters);
 }
 
 bool same_request(SkyBakeRequest const& a, SkyBakeRequest const& b) {
-    return same_source(a, b) && a.sun == b.sun && a.state == b.state && a.celestial == b.celestial;
+    return same_source(a, b) && a.world_to_environment == b.world_to_environment && a.yaw_degrees == b.yaw_degrees && a.sun == b.sun &&
+           a.state == b.state && a.celestial == b.celestial;
 }
 
 auto bake(SkyBakeRequest const& request, std::stop_token stop) {
@@ -29,8 +29,14 @@ SkyBakeQueue::~SkyBakeQueue() {
 SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
     assets::validate_procedural_sky(request.parameters);
     std::unique_lock lock(mutex_);
+    // While orientation or time changes, sample the previous HDR with its own
+    // transform and light state. Never rotate it underneath the previous sun.
+    auto current = [this] {
+        auto const& state = published_->request;
+        return SkyBakePublication{state.celestial, published_->encoded, state.world_to_environment, state.yaw_degrees};
+    };
     if (!published_ || !same_source(published_->request, request)) {
-        // A newly selected recipe/orientation has no compatible HDR to hold
+        // A newly selected recipe has no compatible HDR to hold
         // while it bakes. Seed its first publication before accepting live edits.
         discard_pending(lock);
         published_.reset();
@@ -38,7 +44,7 @@ SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
         auto encoded = bake_image_(request, {});
         lock.lock();
         published_ = Published{.request = std::move(request), .encoded = std::move(encoded)};
-        return {published_->request.celestial, published_->encoded};
+        return current();
     }
     if (!same_request(published_->request, request)) {
         collect(request);
@@ -46,17 +52,17 @@ SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
     if (same_request(published_->request, request)) {
         // Undo or a scrub back to the displayed time supersedes outstanding bakes.
         discard_pending(lock);
-        return {published_->request.celestial, published_->encoded};
+        return current();
     }
     if (running_ && same_request(running_->request, request)) {
         if (pending_) {
             ++stats_.coalesced;
             pending_.reset();
         }
-        return {published_->request.celestial, published_->encoded};
+        return current();
     }
     if (pending_ && same_request(pending_->request, request)) {
-        return {published_->request.celestial, published_->encoded};
+        return current();
     }
     if (!worker_.joinable()) {
         worker_ = std::jthread([this](std::stop_token stop) { work(stop); });
@@ -66,7 +72,7 @@ SkyBakePublication SkyBakeQueue::resolve(SkyBakeRequest request) {
     }
     pending_ = Job{.request = std::move(request)};
     wake_.notify_one();
-    return {published_->request.celestial, published_->encoded};
+    return current();
 }
 
 void SkyBakeQueue::collect(SkyBakeRequest const& request) {
@@ -77,7 +83,9 @@ void SkyBakeQueue::collect(SkyBakeRequest const& request) {
     // A compatible intermediate time is useful while the sky is advancing.
     // Only the exact request may surface an error to the viewport.
     try {
-        if (auto encoded = std::move(completed->result).take(stats_.last)) {
+        if (auto encoded = std::move(completed->result).take(stats_.last);
+            encoded && completed->job.request.world_to_environment == request.world_to_environment &&
+            completed->job.request.yaw_degrees == request.yaw_degrees) {
             published_ = Published{.request = std::move(completed->job.request), .encoded = std::move(*encoded)};
         }
     } catch (...) {

@@ -415,6 +415,7 @@ private:
         Clock::time_point                                     last_scene_start{};
         double                                                scene_seconds = 0.0;
         LevelTransformGesture                                 gesture;
+        bool                                                  staged_transform = false;
         std::optional<Bounds>                                 selection_bounds;
         std::optional<XMFLOAT4X4>                             selection_world;
         std::vector<OverlayTriangle>                          overlay;
@@ -2097,13 +2098,25 @@ private:
         publish_asset_changes(edited, selected);
     }
 
+    void sync_edited_catalog(scene::SessionChange const& edited, assets::AssetId selected = {}) {
+        if (edited.catalog_changed || selected) {
+            if (std::ranges::any_of(edited.documents, [](DocumentKey key) { return key.kind == DocumentKind::Scene; }))
+                list_project_scenes();
+            set_asset_catalog(selected);
+        } else if (!edited.documents.empty()) {
+            auto const& database = project_.session().database();
+            main_window().workspace.update_asset_payloads(database);
+            for (auto& tool : windows_.secondary())
+                if (!tool->closing)
+                    tool->workspace.update_asset_payloads(database);
+            refresh_asset_references(context_workspace().reference_target());
+        }
+    }
+
     void publish_asset_changes(scene::SessionChange const& edited, assets::AssetId selected) {
         reconcile_views(edited, false);
         invalidate_level_views(edited);
-        if (std::ranges::any_of(edited.documents, [](DocumentKey key) { return key.kind == DocumentKind::Scene; })) {
-            list_project_scenes();
-        }
-        set_asset_catalog(selected);
+        sync_edited_catalog(edited, selected);
         sync_active_document();
         main_window().workspace.set_status(L"Project assets edited");
     }
@@ -2194,8 +2207,9 @@ private:
             L"Preview material · " + wide(slot.name)};
     }
 
-    scene::RenderWorldSnapshot build_drag_world(DocumentView const& view, AssetEvent const& edit, assets::AssetDatabase const& database,
-                                                scene::SkyBakeQueue* sky_bake = nullptr) {
+    std::optional<scene::RenderWorldSnapshot> build_drag_world(DocumentView const& view, AssetEvent const& edit,
+                                                               assets::AssetDatabase const& database,
+                                                               scene::SkyBakeQueue*         sky_bake = nullptr) {
         if (edit.action == AssetAction::Place) {
             return std::get<scene::RenderWorldSnapshot>(build_asset_preview(database, edit.asset, 0, false));
         }
@@ -2213,6 +2227,8 @@ private:
         auto graph = graph_projection(view).document;
         if (edit.action == AssetAction::SetEntityProperty && edit.value) {
             scene::apply_property_edit(graph, {.entity = edit.entity, .property = edit.property, .value = utf8(*edit.value)});
+            if (scene::same_render_inputs(graph_projection(view).document, graph))
+                return std::nullopt;
         } else if (edit.action == AssetAction::AssignMaterial) {
             scene::set_material_slot(graph, edit.entity, edit.property, edit.asset);
         } else if (edit.entity) {
@@ -2271,15 +2287,18 @@ private:
             return std::tie(edit.view, edit.action, edit.asset, edit.reference, edit.entity, edit.property, edit.value,
                             edit.texture_binding);
         };
-        auto const  document = level ? level->document : nullptr;
-        bool const  same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
-                           asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
-        bool const  clock_scrub = level && hover->action == AssetAction::SetEntityProperty && hover->property == "environment.clock.hours";
-        auto* const sky_preview = clock_scrub ? &level_runtimes_.at(view->id).viewport : nullptr;
+        auto const document = level ? level->document : nullptr;
+        bool const same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
+                          asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
+        bool const sky_scrub =
+            level && hover->action == AssetAction::SetEntityProperty &&
+            (hover->property == "environment.clock.hours" || hover->property.starts_with("transform.rotation.") ||
+             hover->property == "environment.yaw" || hover->property == "environment.pitch" || hover->property == "environment.roll");
+        auto* const sky_preview = sky_scrub ? &level_runtimes_.at(view->id).viewport : nullptr;
         try {
             if (!same || (sky_preview && sky_preview->sky_preview_queue().ready())) {
                 auto       previous = std::exchange(asset_drag_scene_, std::nullopt);
-                bool const continued_scrub = sky_preview && previous && previous->edit.view == view->id &&
+                bool const continued_scrub = sky_preview && previous && previous->world && previous->edit.view == view->id &&
                                              previous->edit.entity == hover->entity && previous->edit.property == hover->property &&
                                              previous->catalog == database && previous->level == document;
                 if (previous && !continued_scrub) {
@@ -2295,7 +2314,10 @@ private:
                     AssetDragScene{.edit = *hover, .catalog = database, .level = document, .revision = ++asset_drag_revision_});
                 asset_drag_scene_->world =
                     build_drag_world(*view, asset_drag_scene_->edit, *database, sky_preview ? &sky_preview->sky_preview_queue() : nullptr);
-                if (continued_scrub && previous->world && previous->world->environment == asset_drag_scene_->world->environment) {
+                if (continued_scrub && previous->world && !asset_drag_scene_->world)
+                    clear_drag_world(view->id);
+                if (continued_scrub && previous->world && asset_drag_scene_->world && hover->property == "environment.clock.hours" &&
+                    previous->world->environment == asset_drag_scene_->world->environment) {
                     asset_drag_scene_->revision = previous->revision;
                 }
             }
@@ -3470,13 +3492,12 @@ private:
     }
 
     void invalidate_level_views(scene::SessionChange const& edited) {
-        if (edited.render_inputs.empty()) {
-            return;
-        }
         for (auto const& view : views_.ordered()) {
             if (view.document.kind == DocumentKind::Scene) {
                 auto const* level = project_.session().find_scene(view.document.id);
-                if (level && level->document && affects_level(edited, *level)) {
+                if (std::ranges::contains(edited.documents, view.document))
+                    level_runtimes_.at(view.id).viewport.invalidate_overlay();
+                if (!edited.render_inputs.empty() && level && level->document && affects_level(edited, *level)) {
                     auto& runtime = level_runtimes_.at(view.id);
                     runtime.walking.reset();
                     runtime.viewport.invalidate_publication();
@@ -3779,6 +3800,7 @@ private:
         auto const edited = project_.session().commit({.scene = active_level_id(), .document = authored_level_edit(document)});
         level_view().selected_entity = selection.id;
         context_workspace().set_status({});
+        sync_edited_catalog(edited);
         invalidate_level_views(edited);
         if (level_runtime().viewport.failed()) {
             level_runtime().viewport.invalidate_publication();
@@ -3793,8 +3815,7 @@ private:
         if (edited.documents.empty()) {
             return;
         }
-        list_project_scenes();
-        set_asset_catalog();
+        sync_edited_catalog(edited);
         reconcile_views(edited, !target);
         context_workspace().set_status({});
         invalidate_level_views(edited);
@@ -4927,7 +4948,13 @@ private:
             runtime.gesture.accept(std::move(*next));
             context_workspace().update_drag(level_document().record_at(index), level_dirty());
             try {
-                runtime.viewport.stage(level_document(), *project_.session().database(), level_view(), runtime.viewport.frame());
+                auto const& initial = graph_projection(*views_.find(views_.active(context_host_))).document;
+                if (runtime.staged_transform || !scene::same_render_inputs(initial, level_document())) {
+                    runtime.staged_transform = true;
+                    runtime.viewport.stage(level_document(), *project_.session().database(), level_view(), runtime.viewport.frame());
+                } else {
+                    runtime.viewport.invalidate_overlay();
+                }
             } catch (std::exception const& error) {
                 context_workspace().set_status(L"Transform preview update failed. " + wide(error.what()));
                 return;
@@ -5012,13 +5039,16 @@ private:
 
                 } else if (result.level) {
                     auto const edited = project_.session().commit({.scene = result.key.id, .document = std::move(*result.level)});
+                    sync_edited_catalog(edited);
                     invalidate_level_views(edited);
                 }
             } catch (std::exception const& error) {
                 context_workspace().set_status(wide(error.what()));
             }
+            bool const staged = std::exchange(level_runtime().staged_transform, false);
             if (result.changed && result.key.kind == DocumentKind::Scene) {
-                level_runtime().viewport.invalidate_publication();
+                if (staged)
+                    level_runtime().viewport.invalidate_publication();
                 sync_active_document();
             } else {
                 sync_document();

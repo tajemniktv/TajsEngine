@@ -120,14 +120,40 @@ bool same_vector(DirectX::XMFLOAT3 const& first, DirectX::XMFLOAT3 const& second
     return first.x == second.x && first.y == second.y && first.z == second.z;
 }
 
-bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
-    return first.id == second.id && first.parent == second.parent && same_vector(first.position, second.position) &&
-           std::ranges::equal(first.local_basis.m, second.local_basis.m,
-                              [](auto const& a, auto const& b) { return std::ranges::equal(a, b); }) &&
-           first.components.static_mesh == second.components.static_mesh && first.components.terrain == second.components.terrain &&
-           first.components.camera == second.components.camera && first.components.light == second.components.light &&
-           first.components.environment == second.components.environment && first.components.visibility == second.components.visibility &&
-           first.components.data_layer == second.components.data_layer &&
+bool directional_sky(Environment const& environment) {
+    auto const source = environment.sky_source();
+    return source == EnvironmentSource::Texture || source == EnvironmentSource::ProceduralAtmosphere;
+}
+
+bool same_environment_inputs(std::optional<Environment> const& first, std::optional<Environment> const& second) {
+    if (!first || !second || directional_sky(*first))
+        return first == second;
+    auto normalized = *first;
+    normalized.yaw_degrees = second->yaw_degrees;
+    normalized.pitch_degrees = second->pitch_degrees;
+    normalized.roll_degrees = second->roll_degrees;
+    return normalized == *second;
+}
+
+bool same_entity_inputs(EntityWorld const& graph, EntityRecord const& first, EntityRecord const& second) {
+    auto const same_basis = std::ranges::equal(first.local_basis.m, second.local_basis.m,
+                                               [](auto const& a, auto const& b) { return std::ranges::equal(a, b); });
+    if (!same_vector(first.position, second.position) || !same_basis) {
+        // A global environment samples directions, never the position of its icon.
+        // Its transform still drives descendants and any co-located spatial component.
+        auto const& parts = first.components;
+        if (!parts.environment || first.composition || parts.static_mesh || parts.terrain || parts.camera || parts.light ||
+            parts.particle_emitter || parts.cloth_panel || parts.animation_player || parts.animation_node ||
+            std::ranges::any_of(graph.entities(), [&](EntityId id) { return graph.get<ParentComponent>(id).entity == first.id; }))
+            return false;
+        if (!same_basis && directional_sky(*parts.environment))
+            return false;
+    }
+    return first.id == second.id && first.parent == second.parent && first.components.static_mesh == second.components.static_mesh &&
+           first.components.terrain == second.components.terrain && first.components.camera == second.components.camera &&
+           first.components.light == second.components.light &&
+           same_environment_inputs(first.components.environment, second.components.environment) &&
+           first.components.visibility == second.components.visibility && first.components.data_layer == second.components.data_layer &&
            first.components.layer_membership == second.components.layer_membership &&
            first.components.particle_emitter == second.components.particle_emitter &&
            first.components.cloth_panel == second.components.cloth_panel &&
@@ -279,7 +305,7 @@ bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
         return false;
     }
     for (std::size_t row = 0; row < first.size(); ++row) {
-        if (!same_entity_inputs(first.record_at(row), second.record_at(row))) {
+        if (!same_entity_inputs(first, first.record_at(row), second.record_at(row))) {
             return false;
         }
     }

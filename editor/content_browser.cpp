@@ -61,8 +61,7 @@ void append_mounted_assets(std::span<ContentAssetPath const> paths, assets::Asse
     }
 }
 
-template <typename Append>
-void append_catalog_assets(std::span<assets::AssetRecord const> records, bool include_scenes, Append const& append) {
+template <typename Append> void append_catalog_assets(auto records, bool include_scenes, Append const& append) {
     for (auto const& record : records) {
         if (include_scenes || record.kind() != assets::AssetKind::Scene) {
             append(record, record.folder);

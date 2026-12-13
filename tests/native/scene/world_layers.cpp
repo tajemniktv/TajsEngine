@@ -15,6 +15,28 @@ namespace {
 using namespace tajs;
 using namespace tajs::scene;
 
+TEST(SceneWorldLayers, GlobalEnvironmentTranslationOnlyMovesSpatialDependents) {
+    assets::AssetDatabase database;
+    SceneDocument         level;
+    auto const            sky = create_entity(level, database, EntityTemplate::Environment, {});
+    auto                  before = level;
+    ASSERT_TRUE(apply_property_edit(level, {sky, "transform.position.x", "5"}));
+    EXPECT_TRUE(same_render_inputs(before, level));
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {sky, "transform.rotation.y", "30"}));
+    EXPECT_FALSE(same_render_inputs(before, level));
+    ASSERT_TRUE(apply_property_edit(level, {sky, "environment.source", "solid_color"}));
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {sky, "transform.rotation.y", "45"}));
+    ASSERT_TRUE(apply_property_edit(level, {sky, "environment.yaw", "60"}));
+    EXPECT_TRUE(same_render_inputs(before, level));
+    auto const box = create_entity(level, database, EntityTemplate::Box, {});
+    reparent(level, box, sky);
+    before = level;
+    ASSERT_TRUE(apply_property_edit(level, {sky, "transform.position.x", "7"}));
+    EXPECT_FALSE(same_render_inputs(before, level));
+}
+
 TEST(SceneWorldLayers, RenderInvalidationTracksMembershipAndEffects) {
     assets::AssetDatabase database;
     SceneDocument         level;

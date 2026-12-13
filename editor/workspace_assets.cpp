@@ -271,6 +271,11 @@ assets::AssetDatabase const& Workspace::State::native_assets() const {
     return asset_catalog ? *asset_catalog : empty;
 }
 
+void Workspace::update_asset_payloads(std::shared_ptr<assets::AssetDatabase const> database) {
+    state_->asset_catalog = std::move(database);
+    state_->request();
+}
+
 void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> assets, AssetId selected, bool const reset_selection) {
     auto& s = *state_;
     if (reset_selection) {
@@ -299,7 +304,7 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
         static_cast<void>(s.thumbnail_assets.erase(entry.second));
         return true;
     });
-    for (auto const catalog : {database.records(), assets::engine_content()}) {
+    auto append = [&](auto catalog) {
         for (auto const& record : catalog) {
             if (!s.asset_thumbnails.contains(record.id)) {
                 auto const token = s.next_asset_thumbnail++;
@@ -307,7 +312,9 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
                 s.thumbnail_assets.emplace(token, record.id);
             }
         }
-    }
+    };
+    append(database.records());
+    append(assets::engine_content());
     if (auto const* record = selected ? database.find(selected) : nullptr) {
         s.content.show_engine_content(assets::reserved_engine_id(selected));
         // Selection in Content is not an editing session. Never replace the
@@ -375,7 +382,7 @@ void Workspace::State::ask_asset_text(std::wstring title, std::wstring initial, 
 void Workspace::State::open_asset_choices(std::string popup_id, std::string_view const anchor,
                                           std::function<bool(AssetRecord const&)> const& filter, std::function<void(AssetId)> const& choose,
                                           std::vector<MenuItem> extra) {
-    for (auto const catalog : {native_assets().records(), assets::engine_content()}) {
+    auto append = [&](auto catalog) {
         for (auto const& record : catalog) {
             if (!filter(record)) {
                 continue;
@@ -394,7 +401,9 @@ void Workspace::State::open_asset_choices(std::string popup_id, std::string_view
             }
             extra.push_back(std::move(option));
         }
-    }
+    };
+    append(native_assets().records());
+    append(assets::engine_content());
     if (extra.empty()) {
         extra.push_back({.id = "asset.choice.empty", .label = L"No compatible assets", .choose = {}, .enabled = false});
     }

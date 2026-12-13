@@ -80,40 +80,17 @@ template <typename Replacement> AssetCatalog replace_records(AssetCatalog const&
     if (ids.empty()) {
         return base;
     }
-    std::vector<AssetRecord> records;
-    records.reserve(base->records().size() + ids.size());
-    for (auto const& record : base->records()) {
-        auto const* next = ids.contains(record.id) ? replacement(record.id) : &record;
-        if (next != nullptr) {
-            records.push_back(*next);
-        }
+    std::vector<AssetRecord> edits;
+    std::vector<AssetId>     removed;
+    for (auto id : ids) {
+        if (auto const* next = replacement(id))
+            edits.push_back(*next);
+        else if (base->find(id))
+            removed.push_back(id);
     }
-    std::vector<AssetId> additions;
-    for (auto const id : ids) {
-        if (base->find(id) == nullptr && replacement(id) != nullptr) {
-            additions.push_back(id);
-        }
-    }
-    std::ranges::sort(additions);
-    for (auto const id : additions) {
-        records.push_back(*replacement(id));
-    }
-    return std::make_shared<AssetDatabase const>(AssetDatabase::from_records(records));
-}
-
-bool depends_on(std::vector<AssetId> pending, AssetDatabase const& database, AssetIds const& roots) {
-    AssetIds visited;
-    for (std::size_t index = 0; index < pending.size(); ++index) {
-        auto const id = pending[index];
-        if (roots.contains(id)) {
-            return true;
-        }
-        if (auto const* record = database.find(id); record && visited.insert(id).second) {
-            auto const dependencies = record->dependencies();
-            pending.insert(pending.end(), dependencies.begin(), dependencies.end());
-        }
-    }
-    return false;
+    // Keep the relative order of newly appended records deterministic.
+    std::ranges::sort(edits, {}, &AssetRecord::id);
+    return std::make_shared<AssetDatabase const>(base->with_changes(edits, removed));
 }
 
 // Only a live target in the draft creates a new persistence requirement. Overrides
@@ -432,15 +409,9 @@ std::vector<AssetId> ProjectAuthoringSession::dirty_assets() const {
     if (database_ == saved_database_) {
         return ids;
     }
-    for (auto const& record : database_->records()) {
-        if (asset_dirty(record.id)) {
-            ids.push_back(record.id);
-        }
-    }
-    for (auto const& saved : saved_database_->records()) {
-        if (database_->find(saved.id) == nullptr) {
-            ids.push_back(saved.id);
-        }
+    for (auto id : database_->change_candidates(*saved_database_)) {
+        if (asset_dirty(id))
+            ids.push_back(id);
     }
     std::ranges::sort(ids);
     return ids;
@@ -460,7 +431,7 @@ bool ProjectAuthoringSession::assets_dirty() const {
         return false;
     }
     return database_->records().size() != saved_database_->records().size() ||
-           std::ranges::any_of(database_->records(), [&](auto const& record) { return asset_dirty(record.id); });
+           std::ranges::any_of(database_->change_candidates(*saved_database_), [&](auto id) { return asset_dirty(id); });
 }
 
 bool ProjectAuthoringSession::dirty(DocumentKey key) const {
@@ -506,19 +477,21 @@ void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
     Transaction transaction;
     transaction.history_owner = edit.history_owner;
-    AssetIds   staged;
-    auto const stage_scene = [&](AssetId id, SceneDocument document) {
+    AssetIds                       staged;
+    std::shared_ptr<AssetDatabase> catalog;
+    auto const                     stage_scene = [&](AssetId id, SceneDocument document) {
         if (document.scene_projection) {
             throw std::invalid_argument("Store linked Scene edits before committing a Scene draft.");
         }
         if (!staged.insert(id).second)
             throw std::invalid_argument("A transaction may stage a Scene only once.");
-        auto        catalog = std::make_shared<AssetDatabase>(edit.database ? *edit.database : *database_);
+        if (!catalog)
+            catalog = std::make_shared<AssetDatabase>(edit.database ? *edit.database : *database_);
         auto const* record = catalog->find(id);
         if (!record || record->kind() != assets::AssetKind::Scene)
             throw std::invalid_argument("Scene is unavailable.");
         catalog->replace(id, assets::SceneAsset{std::move(document)});
-        edit.database = std::move(catalog);
+        edit.database = catalog;
     };
     if (edit.document) {
         stage_scene(edit.scene, std::move(*edit.document));
@@ -527,22 +500,14 @@ SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
         stage_scene(id, std::move(document));
     }
     if (edit.database && edit.database != database_) {
-        for (auto const& record : edit.database->records()) {
-            auto const* old = database_->find(record.id);
-            if (changed(old, &record)) {
-                transaction.assets.push_back({record.id, copy_record(old), record});
-            }
+        for (auto id : edit.database->change_candidates(*database_)) {
+            auto const* old = database_->find(id);
+            auto const* next = edit.database->find(id);
+            if (changed(old, next))
+                transaction.assets.push_back({id, copy_record(old), copy_record(next)});
         }
-        for (auto const& record : database_->records()) {
-            if (edit.database->find(record.id) == nullptr) {
-                transaction.assets.push_back({record.id, record, std::nullopt});
-            }
-        }
-        if (!transaction.assets.empty()) {
-            edit.database->validate();
-        } else {
+        if (transaction.assets.empty())
             edit.database.reset();
-        }
     }
     if (edit.settings && *edit.settings != settings()) {
         static_cast<void>(require_project());
@@ -567,32 +532,40 @@ AssetCatalog ProjectAuthoringSession::apply_assets(Transaction const& transactio
 }
 
 void ProjectAuthoringSession::validate_edit(Transaction const& transaction, AssetDatabase const& database) const {
-    AssetIds assets_changed;
-    AssetIds scenes_changed;
+    // Follow reverse edges from changed inputs. Unrelated manifests remain deferred.
+    std::vector<AssetId> affected;
+    AssetIds             seen;
+    auto                 add = [&](AssetId id) {
+        if (seen.insert(id).second)
+            affected.push_back(id);
+    };
     for (auto const& edit : transaction.assets) {
         auto const* previous = database_->find(edit.id);
         auto const* next = database.find(edit.id);
-        if (previous && next && previous->kind() != next->kind()) {
+        if (previous && next && previous->kind() != next->kind())
             throw std::invalid_argument("An existing asset cannot change type.");
-        }
-        if (previous && (!next || asset_edit_affects_graph_validation(*previous, *next))) {
-            assets_changed.insert(edit.id);
-        }
-        if (next && next->kind() == assets::AssetKind::Scene && (!previous || !previous->shares_payload(*next))) {
-            scenes_changed.insert(edit.id);
-        }
+        if (previous && (!next || asset_edit_affects_graph_validation(*previous, *next)))
+            add(edit.id);
     }
-    if (!assets_changed.empty() || !scenes_changed.empty()) {
-        for (auto const& record : database.records()) {
-            if (record.kind() == assets::AssetKind::Scene &&
-                (scenes_changed.contains(record.id) ||
-                 (!assets_changed.empty() && depends_on(record.dependencies(), database, assets_changed)))) {
-                try {
-                    validate_authored_scene(record.get<assets::SceneAsset>()->graph, database, SceneValidation::Edit);
-                } catch (std::invalid_argument const& error) {
-                    throw std::invalid_argument(std::format("Scene '{}': {}", record.name, error.what()));
-                }
-            }
+    for (std::size_t i = 0; i < affected.size(); ++i) {
+        for (auto parent : database.references_to(affected[i]))
+            add(parent);
+    }
+    for (auto const& edit : transaction.assets) {
+        auto const* previous = database_->find(edit.id);
+        auto const* next = database.find(edit.id);
+        if (!previous || !next || !previous->shares_payload(*next))
+            add(edit.id);
+    }
+    database.validate_changes(affected);
+    for (auto id : affected) {
+        auto const* record = database.find(id);
+        if (!record || record->kind() != assets::AssetKind::Scene)
+            continue;
+        try {
+            validate_authored_scene(record->get<assets::SceneAsset>()->graph, database, SceneValidation::Edit);
+        } catch (std::invalid_argument const& error) {
+            throw std::invalid_argument(std::format("Scene '{}': {}", record->name, error.what()));
         }
     }
 }
@@ -680,6 +653,9 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
                                      : DocumentKind::Asset;
         DocumentKey const key{kind, edit.id};
         result.documents.push_back(key);
+        auto const* old = database_->find(edit.id);
+        auto const* next = database->find(edit.id);
+        result.catalog_changed |= !old || !next || old->name != next->name || old->folder != next->folder;
         if (asset_render_inputs_changed(database_->find(edit.id), database->find(edit.id))) {
             result.render_inputs.push_back(key);
         }
@@ -698,9 +674,8 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
             }
         }
     }
-    if (database_ != database) {
-        asset_dirty_cache_.clear();
-    }
+    for (auto const& edit : transaction.assets)
+        asset_dirty_cache_.erase(edit.id);
     database_ = std::move(database);
     if (scene_ids) {
         scene_entity_ids_.swap(*scene_ids);

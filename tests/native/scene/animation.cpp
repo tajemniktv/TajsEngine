@@ -504,7 +504,7 @@ void catalog_indexes(std::filesystem::path const& directory) {
     rejects([&] { database.rename(second, "First"); }, "Indexed name collisions must retain folder uniqueness.");
     database.erase(replacement);
     database.rename(second, "First");
-    auto reconstructed = AssetDatabase::from_records(database.records());
+    auto reconstructed = AssetDatabase::from_records(std::vector(database.records().begin(), database.records().end()));
     reconstructed.validate();
     require(reconstructed.find(first_source, "material:First")->id == first,
             "Loading a native catalog must rebuild source and name indexes.");

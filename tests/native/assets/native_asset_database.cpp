@@ -13,6 +13,52 @@
 namespace {
 using namespace tajs::assets;
 
+TEST(AssetSnapshots, IsolateChangedPagesAndDependencyEdges) {
+    AssetDatabase assets;
+    auto const    a = assets.create("A", MaterialAsset{});
+    auto const    b = assets.create("B", MaterialAsset{});
+    auto const    instance = assets.create("Child", MaterialInstanceAsset{.parent = a});
+    for (int i = 0; i < 130; ++i)
+        assets.create("Other" + std::to_string(i), MaterialAsset{});
+    auto const distant = assets.create("Distant", MaterialAsset{});
+    auto const original = assets;
+    assets.replace(instance, MaterialInstanceAsset{.parent = b});
+    EXPECT_EQ(original.find(distant), assets.find(distant));
+    EXPECT_NE(original.find(instance), assets.find(instance));
+    EXPECT_EQ(original.references_to(a), std::vector{instance});
+    EXPECT_TRUE(original.references_to(b).empty());
+    EXPECT_TRUE(assets.references_to(a).empty());
+    EXPECT_EQ(assets.references_to(b), std::vector{instance});
+    EXPECT_THROW(assets.replace(instance, MaterialInstanceAsset{.parent = instance}), std::invalid_argument);
+    EXPECT_EQ(assets.references_to(b), std::vector{instance});
+    assets.erase(instance);
+    EXPECT_TRUE(assets.references_to(b).empty());
+    EXPECT_TRUE(assets.find(distant));
+    EXPECT_TRUE(original.find(instance));
+    assets.validate();
+}
+
+TEST(AssetSnapshots, ValidateBatchesAgainstTheFinalGraph) {
+    AssetDatabase assets;
+    auto const    a = assets.create("A", MaterialAsset{});
+    auto const    b = assets.create("B", MaterialAsset{});
+    auto const    instance = assets.create("Child", MaterialInstanceAsset{.parent = a});
+    auto          first = *assets.find(a);
+    auto          second = *assets.find(b);
+    std::swap(first.name, second.name);
+    auto const renamed = assets.with_changes(std::array{first, second});
+    EXPECT_EQ(renamed.find(a)->name, "B");
+    EXPECT_EQ(renamed.find(b)->name, "A");
+    EXPECT_THROW(static_cast<void>(assets.with_changes({}, std::array{a})), std::invalid_argument);
+    auto const stripped = assets.with_changes({}, std::array{a, instance});
+    ASSERT_EQ(stripped.records().size(), 1U);
+    EXPECT_EQ(stripped.records()[0].id, b);
+    auto const restored = stripped.with_changes(std::array{*assets.find(instance), *assets.find(a)});
+    EXPECT_EQ(restored.references_to(a), std::vector{instance});
+    EXPECT_EQ(assets.find(a)->name, "A");
+    restored.validate();
+}
+
 void expect(bool passed, const char* message) {
     if (!passed) {
         throw std::runtime_error(message);

@@ -42,7 +42,8 @@ scene::SkyBakePublication settle(scene::SkyBakeQueue& queue, scene::SkyBakeReque
     auto const deadline = Clock::now() + std::chrono::seconds(12);
     while (Clock::now() < deadline) {
         auto result = queue.resolve(wanted);
-        if (result.celestial == wanted.celestial) {
+        if (result.celestial == wanted.celestial && result.yaw_degrees == wanted.yaw_degrees &&
+            result.world_to_environment == wanted.world_to_environment) {
             return result;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -50,6 +51,24 @@ scene::SkyBakePublication settle(scene::SkyBakeQueue& queue, scene::SkyBakeReque
     throw std::runtime_error("The final queued clock request did not publish.");
 }
 } // namespace
+
+TEST(SceneSkyBake, RotationsPublishWithTheMatchingImageOffThread) {
+    auto const          caller = std::this_thread::get_id();
+    scene::SkyBakeQueue queue([caller](scene::SkyBakeRequest const& sample, std::stop_token) {
+        if (sample.yaw_degrees != 0 && caller == std::this_thread::get_id())
+            throw std::runtime_error("Synchronous rotation");
+        return std::make_shared<std::vector<std::uint8_t>>(1, static_cast<std::uint8_t>(sample.yaw_degrees));
+    });
+    auto                sample = request(12.F);
+    auto                initial = queue.resolve(sample);
+    sample.yaw_degrees = 45;
+    auto held = queue.resolve(sample);
+    EXPECT_EQ(held.encoded, initial.encoded);
+    EXPECT_EQ(held.yaw_degrees, 0);
+    sample.yaw_degrees = 90;
+    auto final = settle(queue, sample);
+    EXPECT_EQ(final.encoded->at(0), 90);
+}
 
 TEST(SceneSkyBake, CoalescesAndPublishesMatchingLightState) {
     constexpr float          first_scrub_hour = 12.125F;
