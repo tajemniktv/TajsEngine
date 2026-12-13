@@ -103,6 +103,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/volume_sampling.cpp
     native/runtime/level_simulation.cpp
     native/runtime/play_session.cpp
+    native/runtime/play_replay.cpp
     native/runtime/light_replication.cpp
     native/runtime/play_hud.cpp
     native/audio/spatial_audio.cpp

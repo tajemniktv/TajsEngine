@@ -516,6 +516,14 @@ requests between frames and replaces the session only after a successful
 restore. Closing Play discards the slot. The development host borrows its
 session and exposes no checkpoint controls.
 
+[Play replay](../engine/runtime/play_replay.h) identifies an in-memory route
+by root Scene, host-supplied source digest and generator seed. The engine
+applies recorded controls and light edits in order before each one-based
+fixed tick. It saves the checkpoint before an optional presentation callback.
+A dropped or late capture changes presentation counts only. The first
+divergence names a checkpoint field and tick. This comparison excludes
+transient state and makes no cross-platform physics guarantee.
+
 In Animation Player Details, **Make editable copy** duplicates an imported
 animation set and rebinds the player in one transaction. Select a track and
 click its timeline to preview a key. Time and value edits update the native

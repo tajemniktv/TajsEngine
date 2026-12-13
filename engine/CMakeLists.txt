@@ -150,6 +150,7 @@ add_library(tajs_engine STATIC
         runtime/level_simulation.cpp
         runtime/light_replication.cpp
         runtime/play_session.cpp
+        runtime/play_replay.cpp
         runtime/play_state.cpp
         runtime/navigation_agent.cpp
         runtime/player_controls.cpp
