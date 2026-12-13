@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "tests/support/gpu_gate.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
@@ -8,42 +9,18 @@
 #include "tests/support/render_fixture.h"
 
 #include <array>
-#include <chrono>
-#include <exception>
-#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
-#include <thread>
 #include <utility>
 
 namespace {
 using namespace tajs;
 
 using tajs::test::require;
-
-template <class Work> void run_with_gpu_held(graphics::Device& device, Work work) {
-    Microsoft::WRL::ComPtr<ID3D12Fence> gate;
-    graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "Create resource lifetime test gate");
-    device.enqueue_wait(*gate.Get(), 1);
-    std::promise<void> queued;
-    auto               completion = queued.get_future();
-    std::jthread       submitter([&] {
-        try {
-            work();
-            queued.set_value();
-        } catch (...) {
-            queued.set_exception(std::current_exception());
-        }
-    });
-    const auto         status = completion.wait_for(std::chrono::seconds(5));
-    graphics::check(gate->Signal(1), "Release resource lifetime test gate");
-    submitter.join();
-    completion.get();
-    require(status == std::future_status::ready, "Scene publication drained a queue with free submission slots.");
-}
+using tajs::test::run_with_gpu_held;
 
 void run(const std::filesystem::path& assets_dir, graphics::ValidationMode validation) {
     auto document = test::open_source_world(test::lab_directory / "Sources" / "Textured.gltf");

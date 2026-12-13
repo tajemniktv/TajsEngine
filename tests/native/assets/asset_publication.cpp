@@ -1,12 +1,16 @@
 #include "editor/asset_preview_source.h"
+#include "editor/navigation_job.h"
 #include "engine/assets/native_import.h"
 #include "engine/assets/texture_product.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/runtime/play_session.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "tests/support/graphics.h"
+#include "tests/support/gpu_gate.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/world_cells.h"
 #include "tests/support/environment.h"
 
 #include <algorithm>
@@ -14,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -44,36 +49,55 @@ void expect_shared(scene::RenderWorldSnapshot const& snapshot, std::shared_ptr<a
     }
 }
 
-template <class Observe> void exercise_publication(Observe observe) {
+struct PaintProject {
     test::TestDirectory temp;
-    auto const          source = temp.path() / L"Paint.png";
-    auto const          project = temp.path() / L"Project" / L"Paint.tproject";
-    fs::create_directory(project.parent_path());
-    assets::DerivedDataOptions const cache{.directory = temp.path() / L"Cache"};
-    auto const                       import_image = [&](assets::AssetDatabase& database, assets::AssetId existing = {}) {
+    fs::path const      source = temp.path() / L"Paint.png";
+    fs::path const      project = temp.path() / L"Project" / L"Paint.tproject";
+    assets::AssetId     texture, material;
+
+    assets::AssetId import_image(assets::AssetDatabase& database, assets::AssetId existing = {}) const {
         return assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Texture2D),
                                            {.project_root = project.parent_path(), .existing = existing})
             .asset;
-    };
+    }
 
-    scene::ProjectAuthoringSession session;
-    assets::AssetId                texture, material, root;
-    {
-        assets::AssetDatabase catalog;
+    void create_material(assets::AssetDatabase& catalog) {
+        fs::create_directory(project.parent_path());
         write_pattern(source, 64);
         texture = import_image(catalog);
         material = catalog.create("Shared paint", assets::MaterialAsset{});
         catalog.set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture});
+    }
+
+    scene::EntityId box(scene::SceneDocument& level, assets::AssetDatabase& catalog, DirectX::XMFLOAT3 position) const {
+        auto const entity = scene::create_entity(level, catalog, scene::EntityTemplate::Box, position);
+        scene::apply_asset_edit(
+            level, catalog,
+            {.operation = scene::AssetOperation::AssignMaterial, .asset = material, .property = "surface", .entity = entity});
+        return entity;
+    }
+};
+
+template <class Observe> void exercise_publication(Observe observe) {
+    PaintProject                     paint;
+    auto const&                      source = paint.source;
+    auto const&                      project = paint.project;
+    assets::DerivedDataOptions const cache{.directory = paint.temp.path() / L"Cache"};
+
+    scene::ProjectAuthoringSession session;
+    assets::AssetId                root;
+    {
+        assets::AssetDatabase catalog;
+        paint.create_material(catalog);
         auto level = scene::create_default_scene();
         for (auto x : {-1.F, 1.F}) {
-            auto const box = scene::create_entity(level, catalog, scene::EntityTemplate::Box, {x, 0, 3});
-            scene::apply_asset_edit(
-                level, catalog,
-                {.operation = scene::AssetOperation::AssignMaterial, .asset = material, .property = "surface", .entity = box});
+            paint.box(level, catalog, {x, 0, 3});
         }
         root = catalog.create("Main", assets::SceneAsset{std::move(level)});
         session.reset(scene::NativeProject::create(project, "Paint", catalog, root));
     }
+    auto const texture = paint.texture;
+    auto const material = paint.material;
     ASSERT_EQ(session.open_scene(session.project()->startup_scene()), root);
     auto       play = std::make_unique<runtime::PlaySession>(*session.find_scene(root)->document, *session.database());
     auto const published = [&] { return scene::extract_render_world(*session.find_scene(root)->document, *session.database()); };
@@ -110,7 +134,7 @@ template <class Observe> void exercise_publication(Observe observe) {
 
         write_pattern(source, 255);
         auto next = std::make_shared<assets::AssetDatabase>(*session.database());
-        ASSERT_EQ(import_image(*next, texture), texture);
+        ASSERT_EQ(paint.import_image(*next, texture), texture);
         auto const change = session.commit({.database = std::move(next)});
         ASSERT_EQ(change.render_inputs.size(), 1U);
         EXPECT_EQ(change.render_inputs.front(), (scene::DocumentKey{scene::DocumentKind::Asset, texture}));
@@ -139,7 +163,7 @@ template <class Observe> void exercise_publication(Observe observe) {
         std::ofstream(source, std::ios::binary | std::ios::trunc) << "damaged PNG";
         auto const generation = session.database();
         auto       broken = *generation;
-        EXPECT_THROW(static_cast<void>(import_image(broken, texture)), std::exception);
+        EXPECT_THROW(static_cast<void>(paint.import_image(broken, texture)), std::exception);
         EXPECT_TRUE(broken.find(texture)->shares_payload(*generation->find(texture)));
         ASSERT_EQ(session.database(), generation);
         session.save_all();
@@ -196,7 +220,9 @@ TEST(AssetsPublicationGpu, ReimportChangesBothSurfacesAndPreservesPlayPixels) {
     exercise_publication(
         [](scene::RenderWorldSnapshot const& previous, scene::RenderWorldSnapshot const& edited, scene::RenderWorldSnapshot const& play) {
             graphics::Device   device(test::validation());
-            renderer::Renderer viewer(device, test::shader_assets());
+            auto               resources = std::make_shared<renderer::RenderResources>(device);
+            renderer::Renderer viewer(device, test::shader_assets(), resources);
+            renderer::Renderer producer(device, test::shader_assets(), resources);
             constexpr unsigned width = 128, height = 80;
             viewer.resize(width, height);
             scene::Camera          camera{.position = {0, 0, -2}};
@@ -209,8 +235,19 @@ TEST(AssetsPublicationGpu, ReimportChangesBothSurfacesAndPreservesPlayPixels) {
                 return viewer.capture();
             };
             auto const before = capture(previous);
+            auto const original_revision = viewer.world_revision();
+            EXPECT_EQ(producer.set_world(edited, false).texture_uploads, 1U);
             viewer.draw(camera, frame, renderer::FrameExecution::Queued);
-            auto const after = capture(edited);
+            EXPECT_EQ(viewer.set_world(edited, false).texture_uploads, 0U);
+            auto const replacement = viewer.world_revision();
+            EXPECT_GT(replacement.revision, original_revision.revision);
+            auto const entry = viewer.world_changes().lookup(replacement);
+            ASSERT_TRUE(entry);
+            EXPECT_TRUE(entry->materials);
+            EXPECT_FALSE(entry->geometry);
+            EXPECT_TRUE(viewer.world_changes().since(original_revision, scene::ChangeConsumer::Probes).full);
+            viewer.draw(camera, frame);
+            auto const after = viewer.capture();
             ASSERT_EQ(before.size(), 4U * width * height);
             ASSERT_EQ(after.size(), before.size());
             for (auto start : {0U, width / 2}) {
@@ -227,5 +264,193 @@ TEST(AssetsPublicationGpu, ReimportChangesBothSurfacesAndPreservesPlayPixels) {
             }
             EXPECT_TRUE(capture(play) == before);
         });
+}
+
+TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
+    PaintProject                   paint;
+    scene::ProjectAuthoringSession session;
+    assets::AssetId                root;
+    scene::EntityId                west, east, caster, prop;
+    float                          seam;
+    {
+        assets::AssetDatabase catalog;
+        paint.create_material(catalog);
+        auto level = scene::create_default_scene();
+        west = scene::create_entity(level, catalog, scene::EntityTemplate::Terrain, {});
+        east = scene::add_terrain_region(level, catalog, west, 1, 0);
+        seam = scene::terrain_data(level, catalog, west)->terrain->width_m / 2;
+        caster = paint.box(level, catalog, {seam - 1, 1, 3});
+        prop = paint.box(level, catalog, {seam + 1, 1, 3});
+        scene::reparent(level, caster, west);
+        scene::reparent(level, prop, east);
+        level.navigation = scene::NavigationSettings{.bounds = {{seam - 4, -1, -4}, {seam + 4, 3, 5}}};
+        root = catalog.create("Main", assets::SceneAsset{std::move(level)});
+        session.reset(scene::NativeProject::create(paint.project, "Terrain", catalog, root));
+    }
+    ASSERT_EQ(session.open_scene(session.project()->startup_scene()), root);
+    auto const         document = [&] { return session.find_scene(root)->document; };
+    auto const         extract = [&] { return scene::extract_render_world(*document(), *session.database()); };
+    graphics::Device   device(test::validation());
+    auto const         resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer detail(device, test::shader_assets(), resources), overview(device, test::shader_assets(), resources);
+    detail.resize(128, 80);
+    overview.resize(160, 96);
+    scene::Camera const    near_view{.position = {seam - .25F, 1, -2}}, far_view{.position = {seam, 1, -4}};
+    renderer::FrameOptions frame{.technique = renderer::Technique::Filtered, .ambient_occlusion = false};
+    frame.gpu_occlusion_culling = true;
+    frame.gpu_frustum_culling = false;
+    device.set_optional_growth_limit(0);
+    auto const before = device.gpu_memory_snapshot();
+    {
+        auto const world = extract();
+        ASSERT_EQ(world.resident_cell_count, 2U);
+        detail.set_world(world, false);
+        EXPECT_EQ(overview.set_world(world, false).texture_uploads, 0U);
+    }
+    detail.draw(near_view, frame);
+    overview.draw(far_view, frame);
+    EXPECT_FALSE(detail.frame_plan().executes(renderer::Stage::OcclusionCulling));
+    EXPECT_FALSE(overview.frame_plan().executes(renderer::Stage::ShadowCulling));
+    auto const original = overview.capture_surface_ids().pixels;
+    ASSERT_TRUE(std::ranges::contains(original, caster));
+    ASSERT_TRUE(std::ranges::contains(original, prop));
+    auto const paint_pixels = [&](renderer::Renderer& view) {
+        auto color = frame;
+        color.output = renderer::Output::BaseColor;
+        view.draw(far_view, color);
+        return view.capture();
+    };
+    auto const original_paint = paint_pixels(overview);
+    auto       play = std::make_unique<runtime::PlaySession>(*document(), *session.database());
+    auto const first_detail = detail.world_revision();
+    auto const first_overview = overview.world_revision();
+    EXPECT_NE(first_detail.generation, first_overview.generation);
+    auto const inputs = [&] {
+        auto const publication = detail.world_revision();
+        return editor::NavigationInputs{detail.diagnostics_id(), publication.revision, document(), session.database()};
+    };
+    std::unique_ptr<editor::NavigationJob> slot;
+    editor::NavigationJob::submit(slot, inputs(), true);
+
+    auto level = *document();
+    level.patch<scene::TransformComponent>(caster, [](auto& pose) { pose.position.y += .75F; });
+    write_pattern(paint.source, 255);
+    auto next = std::make_shared<assets::AssetDatabase>(*session.database());
+    ASSERT_EQ(paint.import_image(*next, paint.texture), paint.texture);
+    auto const change = session.commit({.scene = root, .document = std::move(level), .database = std::move(next)});
+    EXPECT_TRUE(std::ranges::contains(change.render_inputs, scene::DocumentKey{scene::DocumentKind::Asset, paint.texture}));
+    EXPECT_TRUE(std::ranges::contains(change.render_inputs, scene::DocumentKey{scene::DocumentKind::Scene, root}));
+    EXPECT_THROW(editor::NavigationJob::submit(slot, inputs(), false), std::invalid_argument);
+
+    // Both views have the same committed inputs. Only the near view loses
+    // the eastern region and retires its previous targets behind a fence.
+    auto edited = extract();
+    auto local = edited;
+    local.camera = near_view;
+    edited.camera = far_view;
+    auto const cells = scene::index_world_cells(*document(), *session.database());
+    auto const resident = std::ranges::find(cells.cells, west, &scene::WorldCell::id);
+    ASSERT_NE(resident, cells.cells.end());
+    device.wait_idle();
+    auto const idle = device.gpu_memory_snapshot();
+    ASSERT_GT(idle.admission.denials, before.admission.denials);
+    test::run_with_gpu_held(device, [&] {
+        detail.draw(near_view, frame, renderer::FrameExecution::Queued);
+        EXPECT_FALSE(device.submission_complete(device.last_submission()));
+        EXPECT_TRUE(scene::stream_render_cells(local, near_view.position, resident->bytes));
+        EXPECT_EQ(local.resident_cell_count, 1U);
+        EXPECT_LE(local.resident_cell_bytes, resident->bytes);
+        EXPECT_TRUE(std::ranges::contains(local.excluded_cells, east));
+        EXPECT_EQ(detail.set_world(std::move(local), false).texture_uploads, 1U);
+        detail.resize(160, 96);
+        auto const held = device.gpu_memory_snapshot();
+        EXPECT_GT(held.total.pending_retirement_bytes, idle.total.pending_retirement_bytes);
+        EXPECT_LE(held.total.pending_retirement_bytes, held.total.allocated_bytes);
+        std::cout << "In-flight/allocated GPU bytes " << held.total.pending_retirement_bytes << "/" << held.total.allocated_bytes
+                  << ", denied optional allocations " << held.admission.denials - before.admission.denials << '\n';
+    });
+    EXPECT_EQ(overview.world_revision(), first_overview);
+    EXPECT_EQ(overview.set_world(std::move(edited), false).texture_uploads, 0U);
+    auto const newer_detail = detail.world_revision();
+    auto const newer_overview = overview.world_revision();
+    EXPECT_GT(newer_detail.revision, first_detail.revision);
+    EXPECT_GT(newer_overview.revision, first_overview.revision);
+    EXPECT_EQ(newer_detail.generation, first_detail.generation);
+    EXPECT_EQ(newer_overview.generation, first_overview.generation);
+    auto const detail_entry = detail.world_changes().lookup(newer_detail);
+    auto const overview_entry = overview.world_changes().lookup(newer_overview);
+    ASSERT_TRUE(detail_entry && overview_entry);
+    EXPECT_TRUE(detail_entry->membership && detail_entry->casters);
+    EXPECT_TRUE(overview_entry->geometry && overview_entry->casters && overview_entry->materials);
+    EXPECT_FALSE(overview_entry->membership);
+    EXPECT_FALSE(detail.world_changes().lookup(newer_overview));
+    detail.draw(near_view, frame);
+    overview.draw(far_view, frame);
+    auto const limited = detail.capture_surface_ids().pixels;
+    auto const complete = overview.capture_surface_ids().pixels;
+    EXPECT_TRUE(std::ranges::contains(limited, caster));
+    EXPECT_FALSE(std::ranges::contains(limited, prop));
+    EXPECT_TRUE(std::ranges::contains(complete, caster));
+    EXPECT_TRUE(std::ranges::contains(complete, prop));
+    ASSERT_EQ(original.size(), complete.size());
+    EXPECT_NE(original, complete);
+    auto const current_paint = paint_pixels(overview);
+    ASSERT_EQ(current_paint.size(), original_paint.size());
+    ASSERT_EQ(current_paint.size(), complete.size() * 4U);
+    // The eastern prop did not move. Its pixels can only change because
+    // the shared paint was replaced.
+    unsigned brighter = 0;
+    for (std::size_t pixel = 0; pixel < complete.size(); ++pixel) {
+        if (complete[pixel] == prop && original[pixel] == prop && current_paint[4 * pixel] > original_paint[4 * pixel] + 16) {
+            ++brighter;
+        }
+    }
+    EXPECT_GT(brighter, 16U);
+
+    // The superseded bake cannot overwrite the newer Scene, even if it
+    // finished before the owner noticed the edit. The same slot recovers.
+    EXPECT_FALSE(slot->take(inputs()));
+    EXPECT_EQ(slot->timing().outcome, core::BackgroundOutcome::Canceled);
+    std::cout << "Superseded navigation input bytes " << slot->timing().input_bytes << ", completion age ns "
+              << slot->timing().completion_age.count() << ", near/full cell bytes " << resident->bytes << "/"
+              << play->world().resident_cell_bytes << '\n';
+    slot.reset();
+    editor::NavigationJob::submit(slot, inputs(), false);
+    auto const preview = slot->take(inputs());
+    ASSERT_TRUE(preview);
+    EXPECT_GT(preview->sample_count, 0U);
+    slot.reset();
+    device.set_optional_growth_limit(8U * 1024U * 1024U);
+    detail.draw(near_view, frame);
+    overview.draw(far_view, frame);
+    EXPECT_TRUE(detail.frame_plan().executes(renderer::Stage::OcclusionCulling));
+    EXPECT_TRUE(overview.frame_plan().executes(renderer::Stage::OcclusionCulling));
+    EXPECT_EQ(detail.world_revision(), newer_detail);
+    EXPECT_EQ(overview.world_revision(), newer_overview);
+    EXPECT_EQ(detail.capture_surface_ids().pixels, limited);
+    EXPECT_EQ(overview.capture_surface_ids().pixels, complete);
+    session.save_all();
+    session.reset();
+    play->set_light_intensity(play->level().active_sun, 3.F);
+    play->advance(std::chrono::milliseconds{20});
+    EXPECT_EQ(play->world().resident_cell_count, 2U);
+    detail.set_world(play->world(), false);
+    detail.draw(far_view, frame);
+    EXPECT_EQ(detail.capture_surface_ids().pixels, original);
+    EXPECT_EQ(paint_pixels(detail), original_paint);
+    play.reset();
+    detail.set_world({}, false);
+    overview.set_world({}, false);
+    session.reset(std::make_unique<scene::NativeProject>(paint.project));
+    ASSERT_EQ(session.open_scene(session.project()->startup_scene()), root);
+    EXPECT_FLOAT_EQ(document()->get<scene::TransformComponent>(caster).position.y, 1.75F);
+    auto const reopened = extract();
+    ASSERT_EQ(reopened.resident_cell_count, 2U);
+    detail.set_world(reopened, false);
+    detail.draw(far_view, frame);
+    EXPECT_EQ(detail.capture_surface_ids().pixels, complete);
+    EXPECT_EQ(paint_pixels(detail), current_paint);
+    device.wait_idle();
+    EXPECT_EQ(device.gpu_memory_snapshot().total.pending_retirement_bytes, idle.total.pending_retirement_bytes);
 }
 } // namespace
