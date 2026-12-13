@@ -42,10 +42,9 @@ constexpr AdmissionDecision plan_admission(std::optional<VideoMemoryBudget> budg
     return {retryable ? AdmissionResult::Deferred : AdmissionResult::Impossible, 0};
 }
 
-// Optional default-heap scratch only. A null result requires a correct fallback.
+// Optional default-heap resources. A null result requires a correct fallback.
 // Device failures and invalid descriptors are not budget failures.
-[[nodiscard]] Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& device, D3D12_RESOURCE_DESC const& preferred,
-                                                                              D3D12_RESOURCE_STATES state, wchar_t const* name,
-                                                                              MemorySubsystem            subsystem,
-                                                                              D3D12_RESOURCE_DESC const* reduced = nullptr);
+[[nodiscard]] Microsoft::WRL::ComPtr<ID3D12Resource>
+create_optional_resource(Device& device, D3D12_RESOURCE_DESC const& preferred, D3D12_RESOURCE_STATES state, wchar_t const* name,
+                         MemorySubsystem subsystem, D3D12_RESOURCE_DESC const* reduced = nullptr, D3D12_CLEAR_VALUE const* clear = nullptr);
 } // namespace tajs::graphics

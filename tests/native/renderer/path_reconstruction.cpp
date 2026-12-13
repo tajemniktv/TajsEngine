@@ -5,6 +5,7 @@
 #include "engine/renderer/frame/capture_refinement.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -321,6 +322,55 @@ TEST(RendererPathReconstructionGpu, InteractivePhaseTargets) {
             std::cout << lights << " lights, target " << target << " ms, phase p50/p95 " << phase_ms[(submissions - 1) / 2] << "/"
                       << phase_ms[p95] << " ms, CPU record p95 " << record_ms[p95] << " ms, " << samples << " complete spp in "
                       << submissions << " submissions\n";
+        }
+    }
+
+    // Match the raw sample sequence through motion, a cut and rest. A partial
+    // phase counts work, but never completes a pixel sample by itself.
+    frame.reference_samples = 4;
+    frame.reference_samples_per_frame = 1;
+    std::array<platform::LinearImage, 3> raw;
+    for (bool interactive : {false, true}) {
+        frame.output = interactive ? Output::Lighting : Output::PathReference;
+        frame.path_phase_target_ms = interactive ? .25F : 8.F;
+        frame.reference_denoise = interactive;
+        frame.fsr_quality = interactive ? 2 : 0;
+        view.reset_surface_history();
+        for (unsigned pose = 0; pose < raw.size(); ++pose) {
+            auto camera = world.camera;
+            camera.position.x += pose == 2 ? 1.3F : static_cast<float>(pose) * .12F;
+            if (pose == 2) {
+                view.reset_surface_history();
+            } else if (pose != 0) {
+                view.camera_moved();
+            }
+            unsigned const target = pose == 2 ? frame.reference_samples : 1U;
+            unsigned       iterations = 0;
+            std::uint64_t  coverage = 0;
+            double         gpu_ms = 0;
+            do {
+                auto const completed = submit(camera);
+                ASSERT_TRUE(completed);
+                ASSERT_TRUE(completed->timings.measured(Stage::Reference));
+                ASSERT_EQ(completed->plan.effective.fsr_quality, 0U);
+                if (iterations == 0) {
+                    ASSERT_EQ(completed->path_sample_begin, 0U);
+                    EXPECT_EQ(completed->path_timing_frame, 0U);
+                }
+                gpu_ms += completed->timings.stage(Stage::Reference);
+                coverage += completed->workload.pixel_samples;
+                ASSERT_LT(++iterations, 128U);
+            } while (view.path_samples() < target);
+            ASSERT_EQ(view.path_samples(), target);
+            EXPECT_EQ(coverage, static_cast<std::uint64_t>(width) * height * target);
+            auto const image = view.capture_linear(Output::PathReference);
+            if (interactive) {
+                EXPECT_TRUE(image.pixels == raw[pose].pixels) << "Raw sample stream changed at pose " << pose;
+            } else {
+                raw[pose] = image;
+            }
+            std::cout << "Path route interactive=" << interactive << " pose=" << pose << " spp=" << view.path_samples()
+                      << " coverage=" << coverage << " submissions=" << iterations << " reference_ms=" << gpu_ms << '\n';
         }
     }
 }

@@ -521,6 +521,7 @@ private:
 
     void collect_diagnostics() {
         graphics_.collect_diagnostics();
+        bool availability_changed = false;
         for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
             completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
             diagnostics_.consume(completed);
@@ -529,9 +530,21 @@ private:
                 auto& runtime = level_runtimes_.at(view->id);
                 if (completed->renderer_id == runtime.viewport.diagnostics_id()) {
                     runtime.completed_frame = completed;
+                    if (last_scene_availability_ != completed->plan.availability) {
+                        last_scene_availability_ = completed->plan.availability;
+                        availability_changed = true;
+                    }
                     if (views_.active(view->host) == view->id) {
                         host_workspace(view->host).set_completed_frame(completed);
                     }
+                }
+            }
+        }
+        if (availability_changed) {
+            if (auto const key = project_.session().settings_document()) {
+                auto const* settings = views_.find(*key);
+                if (settings && views_.active(settings->host) == settings->id) {
+                    host_workspace(settings->host).set_quality_preview(last_scene_availability_);
                 }
             }
         }
@@ -1559,6 +1572,7 @@ private:
         views_.clear();
         document_previews_.clear();
         level_runtimes_.clear();
+        last_scene_availability_.reset();
         graph_projections_.clear();
         inactive_views_.clear();
         content_imports_.clear();
@@ -3255,6 +3269,9 @@ private:
         workspace.set_document_tabs(std::move(tabs), active, detached);
         sync_navigation(workspace, true);
         workspace.set_completed_frame(level_runtime().completed_frame);
+        if (view && view->project_settings_state) {
+            workspace.set_quality_preview(last_scene_availability_);
+        }
         workspace.set_unsaved_actions(project_.session().unsaved_actions());
         workspace.bind_preferences(preferences_view_);
         if (!view || !view->level_state)
@@ -4877,15 +4894,17 @@ private:
         }
     }
 
-    std::filesystem::path                                             shader_assets_;
-    graphics::Device                                                  graphics_;
-    EditorWindows                                                     windows_;
-    platform::SystemUtilization                                       utilization_;
-    std::shared_ptr<RenderResources>                                  render_resources_;
-    std::optional<ViewportCapture>                                    viewport_capture_;
-    ui::D3D12Compositor                                               compositor_;
-    AssetThumbnails                                                   thumbnails_;
-    EditorDiagnostics                                                 diagnostics_;
+    std::filesystem::path            shader_assets_;
+    graphics::Device                 graphics_;
+    EditorWindows                    windows_;
+    platform::SystemUtilization      utilization_;
+    std::shared_ptr<RenderResources> render_resources_;
+    std::optional<ViewportCapture>   viewport_capture_;
+    ui::D3D12Compositor              compositor_;
+    AssetThumbnails                  thumbnails_;
+    EditorDiagnostics                diagnostics_;
+    // Keep only the last Scene's capabilities after inactive view resources retire.
+    std::optional<renderer::FrameAvailability>                        last_scene_availability_;
     std::uint64_t                                                     completion_cursor_ = 0;
     std::uint64_t                                                     update_id_ = 0;
     double                                                            raw_delta_seconds_ = 0;

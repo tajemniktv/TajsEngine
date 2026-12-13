@@ -1,13 +1,15 @@
 #include "engine/renderer/transport/gpu_bvh.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/transport/ray_layout.h"
 
 #include <algorithm>
 #include <array>
-#include <limits>
+#include <cstring>
 #include <stdexcept>
 
 namespace tajs::renderer {
@@ -33,6 +35,14 @@ struct Submission {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12Resource>      meshes, triangles, previous, nodes, partitions;
+};
+
+struct CompressedSubmission {
+    ComPtr<ID3D12RootSignature>               root;
+    ComPtr<ID3D12PipelineState>               pipeline;
+    ComPtr<ID3D12Resource>                    triangles, nodes, scratch, fallback, staging;
+    std::shared_ptr<CompressedTopology const> topology;
+    std::shared_ptr<graphics::GpuTimestamps>  timings;
 };
 
 // Each dispatch consumes only the preceding level's roots. A group can
@@ -91,26 +101,8 @@ struct BuildPlan {
 };
 } // namespace
 
-bool gpu_bvh_supported(PackedRayGeometry const& atlas) {
-    // ByteAddressBuffer offsets are uints. This also keeps every absolute
-    // triangle and node index below the high bit used to tag alternate roots.
-    return !atlas.meshes().empty() && atlas.triangles().size_bytes() <= std::numeric_limits<std::uint32_t>::max() &&
-           std::ranges::all_of(atlas.meshes(), [](auto const& mesh) { return !mesh->triangles().empty(); });
-}
-
-bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry const& current) {
-    return gpu_bvh_supported(current) && std::ranges::equal(previous.meshes(), current.meshes(), [](auto const& before, auto const& after) {
-               // A fresh CPU build (including a quality or topology reset) must also
-               // discard the GPU ordering. try_refit checks the mesh index stream.
-               return before == after ||
-                      (after->refit_count() == before->refit_count() + 1U && before->build_method() == after->build_method() &&
-                       std::ranges::equal(before->triangles(), after->triangles(), {}, &RayGeometryTriangle::source_triangle,
-                                          &RayGeometryTriangle::source_triangle));
-           });
-}
-
 GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path const& shaders) : device_(device) {
-    std::array<D3D12_ROOT_PARAMETER, 7> parameters{};
+    std::array<D3D12_ROOT_PARAMETER, 8> parameters{};
     for (unsigned index = 0U; index < 5U; ++index) {
         parameters[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         parameters[index].Descriptor.ShaderRegister = 4U + index;
@@ -119,6 +111,8 @@ GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path con
     parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[6].Constants.RegisterSpace = 4U;
     parameters[6].Constants.Num32BitValues = 4U;
+    parameters[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[7].Descriptor.ShaderRegister = 1U;
     D3D12_ROOT_SIGNATURE_DESC description{};
     description.NumParameters = static_cast<unsigned>(parameters.size());
     description.pParameters = parameters.data();
@@ -134,6 +128,9 @@ GpuBvhBuilder::GpuBvhBuilder(graphics::Device& device, std::filesystem::path con
     auto const partition_shader = graphics::load_shader(shaders / "BuildPartitionedBvh.dxil");
     pipeline.CS = {partition_shader.data(), partition_shader.size()};
     check(device.native().CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&partition_pipeline_)), "Create partitioned GPU BVH builder");
+    auto const compressed_shader = graphics::load_shader(shaders / "BuildCompressedBvh.dxil");
+    pipeline.CS = {compressed_shader.data(), compressed_shader.size()};
+    check(device.native().CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&compressed_pipeline_)), "Create compressed GPU BVH builder");
 }
 
 GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split, ID3D12Resource* previous_nodes,
@@ -157,10 +154,12 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         }
         jobs = device_.upload(std::as_bytes(std::span(partitions->jobs)));
         words = device_.upload(std::as_bytes(std::span(partitions->words)));
+        result.work.topology_bytes = std::span(partitions->jobs).size_bytes() + std::span(partitions->words).size_bytes();
         levels = partitions->levels;
     } else {
         BuildPlan plan(atlas, result);
         jobs = device_.upload(std::as_bytes(std::span(plan.jobs)));
+        result.work.topology_bytes = std::span(plan.jobs).size_bytes();
         levels = std::move(plan.levels);
     }
     auto const bytes = result.node_count * sizeof(RayBvhNode);
@@ -205,6 +204,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
             std::array const controls{stride, previous_nodes ? 1U : 0U, first, merge ? 1U : 0U};
             list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
             list.Dispatch(groups, 1U, 1U);
+            ++result.work.dispatches;
             first += groups;
         }
     }
@@ -213,6 +213,133 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         graphics::Device::transition(list, *previous_nodes, read, sampled);
     }
     graphics::Device::transition(list, triangles, read, sampled);
+    device_.submit(false);
+    return result;
+}
+
+GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
+                                             std::shared_ptr<CompressedPartitions const> plan,
+                                             std::shared_ptr<CompressedTopology const> previous, bool measure) const {
+    using graphics::Device;
+    using graphics::create_buffer;
+    constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
+    constexpr auto copy = D3D12_RESOURCE_STATE_COPY_DEST;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    constexpr auto group = graphics::MemorySubsystem::RayTracing;
+    unsigned const stride = split ? ray_vertex_stride : sizeof(RayGeometryTriangle);
+    if (!plan || plan->meshes.size() != atlas.meshes().size() || !gpu_bvh_supported(atlas) ||
+        triangles.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || triangles.GetDesc().Width < atlas.triangles().size() * stride ||
+        (previous && previous->partitions != plan)) {
+        throw std::invalid_argument("Compressed BVH build requires matching partitions and triangle storage.");
+    }
+    GpuBvhResult result;
+    result.node_count = plan->node_count;
+    for (auto const& mesh : plan->meshes)
+        result.roots.emplace(mesh.source, mesh.root);
+    result.nodes = create_buffer(device_.native(), result.node_count * sizeof(RayBvhNode), D3D12_HEAP_TYPE_DEFAULT, state,
+                                 L"Compressed mesh BLAS", group, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto owner = std::make_shared<CompressedSubmission>();
+    owner->root = root_;
+    owner->pipeline = compressed_pipeline_;
+    owner->triangles = &triangles;
+    owner->nodes = result.nodes;
+    if (plan->fallback_nodes) {
+        auto const fallback = plan->fallback(atlas);
+        auto const bytes = std::as_bytes(std::span(fallback));
+        owner->fallback = device_.upload(bytes);
+        result.work.node_upload_bytes = bytes.size();
+    }
+
+    static_assert(sizeof(CompressedPartitions::Job) == 4U * sizeof(unsigned));
+    if (previous) {
+        result.compressed = std::move(previous);
+    } else {
+        auto topology = std::make_shared<CompressedTopology>();
+        topology->partitions = plan;
+        if (!plan->jobs.empty()) {
+            auto const             jobs = std::as_bytes(std::span(plan->jobs));
+            auto const             children = std::as_bytes(std::span(plan->children));
+            std::vector<std::byte> bytes(jobs.size() + children.size());
+            std::memcpy(bytes.data(), jobs.data(), jobs.size());
+            std::memcpy(bytes.data() + jobs.size(), children.data(), children.size());
+            owner->staging = device_.upload(bytes);
+            result.work.topology_bytes = bytes.size();
+            topology->words =
+                create_buffer(device_.native(), bytes.size(), D3D12_HEAP_TYPE_DEFAULT, state, L"Compressed mesh partitions", group);
+        }
+        result.compressed = std::move(topology);
+    }
+    owner->topology = result.compressed;
+    if (measure && device_.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps) {
+        result.timings = std::make_shared<graphics::GpuTimestamps>(device_, 2U);
+        owner->timings = result.timings;
+    }
+    if (!plan->jobs.empty()) {
+        result.work.scratch_bytes = plan->jobs.size() * sizeof(DirectX::XMFLOAT3);
+        owner->scratch = create_buffer(device_.native(), result.work.scratch_bytes, D3D12_HEAP_TYPE_DEFAULT, state,
+                                       L"Compressed group maxima", group, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
+
+    auto& list = device_.begin();
+    device_.retain_recording_owner(owner);
+    auto node_state = state;
+    if (owner->timings)
+        owner->timings->stamp(list, 0U);
+    if (owner->fallback) {
+        Device::transition(list, *result.nodes.Get(), state, copy);
+        list.CopyBufferRegion(result.nodes.Get(), 0, owner->fallback.Get(), 0, result.work.node_upload_bytes);
+        node_state = copy;
+    }
+    if (owner->staging) {
+        auto& words = *result.compressed->words.Get();
+        Device::transition(list, words, state, copy);
+        list.CopyBufferRegion(&words, 0, owner->staging.Get(), 0, result.work.topology_bytes);
+        Device::transition(list, words, copy, read);
+    }
+    if (owner->timings)
+        owner->timings->stamp(list, 1U);
+    if (owner->scratch) {
+        auto& words = *result.compressed->words.Get();
+        Device::transition(list, triangles, sampled, read);
+        Device::transition(list, *owner->scratch.Get(), state, write);
+        Device::transition(list, *result.nodes.Get(), node_state, write);
+        node_state = write;
+        list.SetComputeRootSignature(root_.Get());
+        list.SetPipelineState(compressed_pipeline_.Get());
+        list.SetComputeRootShaderResourceView(1U, triangles.GetGPUVirtualAddress());
+        list.SetComputeRootShaderResourceView(4U, words.GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(5U, result.nodes->GetGPUVirtualAddress());
+        list.SetComputeRootUnorderedAccessView(7U, owner->scratch->GetGPUVirtualAddress());
+
+        // Eight jobs per group. Children at each level publish both the exact
+        // origin in the final atlas and the exact maximum in temporary storage.
+        constexpr unsigned batch = 8U;
+        constexpr unsigned limit = batch * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+        for (auto level = plan->levels.size(); level > 0U; --level) {
+            if (level != plan->levels.size()) {
+                D3D12_RESOURCE_BARRIER barrier{};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                list.ResourceBarrier(1, &barrier);
+            }
+            auto const end = plan->levels[level - 1U];
+            for (auto first = level > 1U ? plan->levels[level - 2U] : 0U; first < end;) {
+                auto const       count = std::min(end - first, limit);
+                std::array const controls{stride, 4U * static_cast<unsigned>(plan->jobs.size()), first, first + count};
+                list.SetComputeRoot32BitConstants(6U, 4U, controls.data(), 0U);
+                list.Dispatch((count + batch - 1U) / batch, 1U, 1U);
+                ++result.work.dispatches;
+                first += count;
+            }
+        }
+        Device::transition(list, triangles, read, sampled);
+    }
+    Device::transition(list, *result.nodes.Get(), node_state, sampled);
+    if (owner->timings) {
+        owner->timings->stamp(list, 2U);
+        owner->timings->resolve(list);
+    }
     device_.submit(false);
     return result;
 }

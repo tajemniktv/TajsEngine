@@ -1,4 +1,6 @@
 #include "tests/support/environment.h"
+#include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
 #include "engine/renderer/shadows/directional_cascades.h"
 
 #include <cmath>
@@ -82,4 +84,177 @@ TEST(RendererDirectionalCascades, Contracts) {
         }
     }
     stability_and_rejection();
+}
+
+TEST(RendererDirectionalCascades, ReceiverKeysScrollAndRejectIncompleteDepth) {
+    using namespace renderer;
+    scene::Camera camera{.position = {0, 0, -6}};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 6;
+    camera.orthographic_height_m = 4;
+    camera.far_distance_m = 50;
+    scene::Bounds const               bounds{{-8, -4, -4}, {8, 4, 4}};
+    scene::EvaluatedStaticMeshSection receiver;
+    receiver.bounds = {{-6, -2, -.1F}, {6, 2, .1F}};
+    DirectionalPages pages;
+    XMFLOAT3         light{0, 0, -1};
+    auto const       prepare = [&](bool complete = true, unsigned allowance = 2) {
+        pages.prepare(camera, 1.5F, bounds, light, std::span(&receiver, 1), complete, allowance);
+        return pages.stats;
+    };
+    auto first = prepare();
+    ASSERT_EQ(first.requested, 4U);
+    EXPECT_EQ(first.redrawn, 2U);
+    EXPECT_EQ(first.pending, 2U);
+    // Dropping a prepared batch publishes none of its proposed keys.
+    EXPECT_EQ(prepare().invalid, 4U);
+    pages.finish();
+    EXPECT_EQ(prepare().invalid, 2U);
+    pages.finish();
+    auto const warm = prepare();
+    EXPECT_EQ(warm.ready, 4U);
+    EXPECT_EQ(warm.redrawn, 0U);
+    camera.position.x += 2.F;
+    auto const scroll = prepare();
+    EXPECT_EQ(scroll.ready, 4U);
+    EXPECT_EQ(scroll.redrawn, 2U);
+    pages.finish();
+    scene::Bounds const old_caster{{.4F, .4F, -3}, {.6F, .6F, -2}};
+    scene::Bounds const new_caster{{2.4F, .4F, -3}, {2.6F, .6F, -2}};
+    std::array const    moved{old_caster, new_caster};
+    pages.invalidate(moved);
+    auto const interrupted = prepare(true, 0);
+    EXPECT_EQ(interrupted.invalid, 2U);
+    EXPECT_EQ(interrupted.ready, 2U);
+    EXPECT_EQ(interrupted.pending, 0U);
+    EXPECT_EQ(prepare().redrawn, 2U);
+    pages.finish();
+    light = {.2F, 0, -1};
+    auto const rotated = prepare();
+    EXPECT_EQ(rotated.invalid, rotated.requested);
+    pages.finish();
+    EXPECT_EQ(prepare(false).ready, 0U);
+    auto const restored = prepare();
+    EXPECT_EQ(restored.invalid, restored.requested);
+    light = {0, 0, -1};
+    camera.position.x = 0;
+    receiver.bounds = {{.3F, .3F, -.1F}, {.6F, .6F, .1F}};
+    auto const sparse = prepare();
+    EXPECT_EQ(sparse.considered, 4U);
+    EXPECT_EQ(sparse.rejected, 3U);
+    EXPECT_EQ(sparse.requested, 1U);
+    receiver.bounds = {{8, .3F, -.1F}, {9, .6F, .1F}};
+    EXPECT_EQ(prepare().requested, 0U);
+}
+
+TEST(RendererDirectionalCascadesGpu, FinePagesRecoverSubtexelOffCameraShadow) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(320, 120);
+    auto world = test::world();
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 4;
+    world.camera.orthographic_height_m = 1.5F;
+    // A long orthographic slice makes the standard cascade too coarse to
+    // resolve a narrow blocker. The receiver is still near the camera.
+    world.camera.far_distance_m = 200;
+    world.lights.front().properties.direction = {-1, 0, -1};
+    world.lights.front().properties.shadows = true;
+    auto wall = test::section(1);
+    wall.casts_shadows = false;
+    test::set_scale(wall, {6, 4, .1F});
+    auto caster = test::section(2);
+    test::set_translation(caster, {-3, 0, -3.05F});
+    test::set_scale(caster, {.022F, 1.F, .006F});
+    world.sections = {wall, caster};
+    test::publish(viewer, world, true);
+    FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
+    viewer.draw(world.camera, frame);
+    auto const ray = viewer.capture_linear();
+    frame.technique = Technique::Hard;
+    viewer.draw(world.camera, frame);
+    auto const coarse = viewer.capture_linear();
+    frame.directional_shadow_pages = true;
+    auto const growth_limit = device.optional_growth_limit();
+    device.set_optional_growth_limit(0);
+    viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.frame_plan().directional_pages.admitted);
+    EXPECT_EQ(viewer.frame_plan().directional_pages.pending, 0U);
+    EXPECT_EQ(viewer.capture_linear().pixels, coarse.pixels);
+    device.set_optional_growth_limit(growth_limit);
+    viewer.draw(world.camera, frame);
+    auto const first = viewer.frame_plan().directional_pages;
+    auto const memory = device.video_memory_budget();
+    if (!first.admitted && memory && memory->budget_bytes && memory->usage_bytes + 20U * 1024U * 1024U > memory->budget_bytes) {
+        GTEST_SKIP() << "Not enough video memory to qualify the expanded directional depth array.";
+    }
+    ASSERT_TRUE(first.admitted);
+    ASSERT_TRUE(first.complete_depth);
+    ASSERT_EQ(first.requested, 4U);
+    EXPECT_EQ(first.redrawn, 2U);
+    EXPECT_EQ(first.bytes, 4U * 1024U * 1024U);
+    auto const partial = viewer.capture_linear();
+    viewer.draw(world.camera, frame);
+    auto const fine = viewer.capture_linear();
+    auto const repair_timing = viewer.timings();
+    ASSERT_EQ(viewer.frame_plan().directional_pages.ready, 4U);
+    auto const revision = viewer.frame_plan().directional_pages.coverage_revision;
+    viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.frame_plan().executes(Stage::Shadow));
+    EXPECT_EQ(viewer.frame_plan().directional_pages.redrawn, 0U);
+    EXPECT_EQ(viewer.frame_plan().directional_pages.coverage_revision, revision);
+    EXPECT_EQ(viewer.capture_linear().pixels, fine.pixels);
+    double   coarse_error = 0, fine_error = 0;
+    unsigned improved = 0, retained = 0;
+    for (std::size_t offset = 0; offset < fine.pixels.size(); offset += 4) {
+        auto const a = coarse.pixels[offset], b = fine.pixels[offset], reference = ray.pixels[offset];
+        ASSERT_TRUE(std::isfinite(a) && std::isfinite(b) && std::isfinite(reference));
+        coarse_error += std::abs(a - reference);
+        fine_error += std::abs(b - reference);
+        if (std::abs(a - reference) > std::abs(b - reference)) {
+            ++improved;
+            retained += partial.pixels[offset] == a;
+        }
+    }
+    EXPECT_GT(improved, 20U);
+    EXPECT_GT(retained, 0U) << "Unwritten pages must retain current cascade coverage";
+    EXPECT_LT(fine_error, coarse_error);
+
+    // The occluder spans the horizontal page seam. PCSS blocker search and
+    // filtering must see matching depth from both guard bands.
+    frame.technique = Technique::Soft;
+    viewer.draw(world.camera, frame);
+    auto const soft = viewer.capture_linear();
+    ASSERT_EQ(soft.width, 320U);
+    ASSERT_EQ(soft.height, 120U);
+    for (unsigned x = 0; x < soft.width; ++x) {
+        auto const row = soft.height / 2;
+        auto const a = soft.pixels[((row - 1) * soft.width + x) * 4];
+        auto const b = soft.pixels[(row * soft.width + x) * 4];
+        EXPECT_NEAR(a, b, 1.e-4F * std::max(1.F, std::abs(a)));
+    }
+    frame.technique = Technique::Hard;
+
+    // Move the offscreen caster without changing the depth interval. Cancel
+    // the first repair and require a new update on the next recording.
+    test::set_translation(world.sections.back(), {-2.6F, 0, -3.05F});
+    test::publish(viewer, world, true);
+    viewer.prepare(world.camera, frame);
+    static_cast<void>(device.begin());
+    viewer.record(world.camera, frame);
+    auto const repair = viewer.frame_plan().directional_pages;
+    device.cancel_recording();
+    EXPECT_GT(repair.invalid, 0U);
+    viewer.draw(world.camera, frame);
+    EXPECT_EQ(viewer.frame_plan().directional_pages.invalid, 4U);
+    viewer.draw(world.camera, frame);
+    EXPECT_NE(viewer.frame_plan().directional_pages.coverage_revision, revision);
+    EXPECT_NE(viewer.capture_linear().pixels, fine.pixels);
+    std::cout << "Directional pages requested=" << first.requested << " ready=" << first.ready << " bytes=" << first.bytes
+              << " cascade_error=" << coarse_error << " fine_error=" << fine_error << " improved_pixels=" << improved
+              << " partial_coarse_pixels=" << retained
+              << " refine_shadow_ms=" << (repair_timing.measured(Stage::Shadow) ? repair_timing.stage(Stage::Shadow) : -1.) << '\n';
 }

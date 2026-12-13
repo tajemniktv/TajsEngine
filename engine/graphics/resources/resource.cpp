@@ -43,7 +43,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_committed_resource(ID3D12Device& d
 
 Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D3D12_RESOURCE_DESC const& preferred,
                                                                 D3D12_RESOURCE_STATES state, wchar_t const* name, MemorySubsystem subsystem,
-                                                                D3D12_RESOURCE_DESC const* reduced) {
+                                                                D3D12_RESOURCE_DESC const* reduced, D3D12_CLEAR_VALUE const* clear) {
     auto&      device = owner.native();
     auto const demand = [&](D3D12_RESOURCE_DESC const& desc) {
         auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -87,8 +87,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
     record_admission(device, choice.result, request.backing, choice.growth, false);
     try {
         auto const& desc = choice.result == AdmissionResult::Reduced ? *reduced : preferred;
-        auto        resource = allocate_committed(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, nullptr, name, subsystem,
-                                                  "Create optional GPU resource", true);
+        auto        resource =
+            allocate_committed(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem, "Create optional GPU resource", true);
         finish(resource ? choice.result : AdmissionResult::AllocationFailed, resource ? choice.growth : 0);
         return resource;
     } catch (...) {

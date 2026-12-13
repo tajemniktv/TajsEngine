@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <utility>
 
 namespace {
 using namespace tajs;
@@ -199,5 +200,195 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         std::cout << scene::direct_light_sampling_names[static_cast<unsigned>(mode)] << " both states GPU ms " << total << ", deviation % "
                   << 100 * (total / control - 1) << '\n';
     }
+}
+constexpr unsigned poses = 5;
+
+struct MotionError {
+    double        sum = 0, squared = 0, stale = 0, change = 0, gpu_ms = 0;
+    std::uint64_t values = 0, exposed = 0, reused = 0, candidates = 0, visibility = 0;
+
+    // Ghost coefficient projects the current residual onto the old-to-new
+    // reference difference at disocclusions. 1 means fully stale, 0 no
+    // component in that direction. Never feed these masks to the renderer.
+    unsigned observe(platform::LinearImage const& image, platform::LinearImage const& reference, platform::LinearImage const& previous,
+                     renderer::SurfaceIdImage const& ids, renderer::SurfaceIdImage const& previous_ids,
+                     platform::LinearImage const& motion) {
+        require(image.pixels.size() == side * side * 4U && reference.pixels.size() == image.pixels.size() &&
+                    previous.pixels.size() == image.pixels.size() && ids.pixels.size() == side * side &&
+                    motion.pixels.size() == image.pixels.size(),
+                "Expected a complete motion comparison frame.");
+        unsigned matched = 0;
+        for (unsigned p = 0; p < side * side; ++p) {
+            auto const base = 4U * p;
+            auto const x = (static_cast<float>(p % side) + .5F) / side + motion.pixels[base];
+            auto const y = (static_cast<float>(p / side) + .5F) / side + motion.pixels[base + 1U];
+            if (previous_ids.pixels.empty() || !(motion.pixels[base + 3] > 0) || !(x >= 0 && x < 1 && y >= 0 && y < 1))
+                continue;
+            auto const source = static_cast<unsigned>(y * side) * side + static_cast<unsigned>(x * side);
+            bool const disoccluded = ids.pixels[p] != previous_ids.pixels[source];
+            matched += !disoccluded && p != source ? 1U : 0U;
+            exposed += disoccluded ? 1U : 0U;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                double const target = reference.pixels[base + channel];
+                double const error = image.pixels[base + channel] - target;
+                sum += error;
+                squared += error * error;
+                ++values;
+                if (disoccluded) {
+                    auto const delta = previous.pixels[source * 4U + channel] - target;
+                    stale += error * delta;
+                    change += delta * delta;
+                }
+            }
+        }
+        return matched;
+    }
+
+    void report(char const* name) const {
+        auto const mean = sum / static_cast<double>(values);
+        std::cout << name << " moving RGB residual mean/variance " << mean << "/" << squared / static_cast<double>(values) - mean * mean
+                  << ", disocclusion ghost coefficient " << stale / change << " over " << exposed << " pixels, " << gpu_ms / poses
+                  << " GPU ms/view, proposals/reuse/visibility " << candidates << "/" << reused << "/" << visibility << '\n';
+    }
+};
+
+TEST(RendererDirectLightHardware, MovingProposalReprojection) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (!device.timestamp_frequency()) {
+        GTEST_SKIP() << "The motion comparison needs GPU timestamps.";
+    }
+    RestoreDiagnostics restore;
+    auto               options = restore.saved;
+    options.gpu_timestamps = true;
+    options.ray_counters = false;
+    graphics::configure_graphics_diagnostics(options);
+    Renderer view(device, test::shader_assets());
+    view.resize(side, side);
+    auto world = test::direct_light::two_banks();
+    world.camera.projection_kind = scene::CameraProjection::Perspective;
+    world.camera.vertical_fov_degrees = 15.F;
+    world.sections[0].material.double_sided = true;
+    test::publish(view, world, true);
+    auto const pose = [&](unsigned index) {
+        auto camera = world.camera;
+        camera.position.x = .1F - .05F * static_cast<float>(index);
+        return camera;
+    };
+    // Independently jittered camera rays, exhaustive lights and no reused
+    // row, surface or radiance at any reference pose.
+    FrameOptions frame;
+    frame.output = Output::PathReference;
+    frame.reference_bounces = 1;
+    frame.reference_samples = reference_spp;
+    frame.reference_samples_per_frame = max_batch;
+    std::array<platform::LinearImage, poses> truth;
+    for (unsigned i = 0; i < poses; ++i) {
+        view.reset_surface_history();
+        for (unsigned start = 0; start < reference_spp; start += max_batch)
+            view.draw(pose(i), frame);
+        ASSERT_EQ(view.path_samples(), reference_spp);
+        truth[i] = view.capture_linear(frame.output);
+    }
+    frame.output = Output::Lighting;
+    frame.path_transport = true;
+    frame.reference_samples = 1;
+    frame.reference_samples_per_frame = 1;
+    auto const draw = [&](unsigned i) {
+        view.camera_moved();
+        view.draw(pose(i), frame, FrameExecution::Queued);
+        device.wait_idle();
+        view.collect_diagnostics();
+        auto const result = view.latest_completed_frame();
+        require(result && result->frame_id == view.last_recorded_frame_id() && result->status == diagnostics::Status::Valid &&
+                    result->plan.raster_path_primary && result->path_sample_begin == 0 && result->path_samples_generated == 1 &&
+                    result->plan.effective.reproject_light_proposals == frame.reproject_light_proposals &&
+                    result->ray_counters.instrumented == options.ray_counters,
+                "Expected one complete raster-primary sample per pose.");
+        return result;
+    };
+    std::array<MotionError, 2>  results{};
+    std::array<unsigned, poses> matches{};
+    for (bool instrument : {false, true}) {
+        options.ray_counters = instrument;
+        graphics::configure_graphics_diagnostics(options);
+        for (bool reproject : {false, true}) {
+            auto& error = results[reproject ? 1U : 0U];
+            frame.direct_light_sampling = reproject ? ReservoirReuse : Reservoir;
+            frame.reproject_light_proposals = reproject;
+            draw(0); // Keep PSO creation and the instrumentation switch out of the measured sequence.
+            view.reset_surface_history();
+            SurfaceIdImage previous_ids;
+            std::uint64_t  previous_frame = 0;
+            for (unsigned i = 0; i < poses; ++i) {
+                auto const result = draw(i);
+                EXPECT_EQ(result->light_proposal_source_frame, reproject ? previous_frame : 0U);
+                previous_frame = result->frame_id;
+                if (instrument) {
+                    auto const& counters = result->ray_counters;
+                    ASSERT_EQ(counters.status, diagnostics::Status::Valid);
+                    EXPECT_EQ(counters.values[15], 8U * side * side);
+                    EXPECT_EQ(counters.values[17], side * side);
+                    EXPECT_LE(counters.values[16], reproject ? matches[i] : 0U);
+                    if (reproject && i == 1U) {
+                        EXPECT_EQ(counters.values[16], matches[i]);
+                    }
+                    error.candidates += counters.values[15];
+                    error.reused += counters.values[16];
+                    error.visibility += counters.values[17];
+                } else {
+                    auto const& gpu = result->gpu;
+                    ASSERT_EQ(gpu.status, diagnostics::Status::Valid);
+                    ASSERT_GT(gpu.frequency, 0U);
+                    ASSERT_EQ(gpu.ticks.size(), stages.size() + 1U);
+                    error.gpu_ms += 1000. * static_cast<double>(gpu.ticks.back() - gpu.ticks.front()) / static_cast<double>(gpu.frequency);
+                    auto       ids = view.capture_surface_ids();
+                    auto const matched = error.observe(view.capture_linear(frame.output), truth[i], truth[i ? i - 1 : 0], ids, previous_ids,
+                                                       view.capture_linear(Output::MotionVectors));
+                    if (reproject) {
+                        EXPECT_EQ(matched, matches[i]);
+                    } else {
+                        matches[i] = matched;
+                    }
+                    previous_ids = std::move(ids);
+                }
+            }
+        }
+    }
+    ASSERT_GT(results[1].reused, 0U);
+    ASSERT_EQ(results[0].visibility, results[1].visibility);
+    ASSERT_EQ(results[0].candidates, results[1].candidates);
+    for (auto const& result : results) {
+        ASSERT_GT(result.exposed, 0U);
+        ASSERT_GT(result.change, 0.);
+        ASSERT_TRUE(std::isfinite(result.squared));
+    }
+    results[0].report("Independent");
+    results[1].report("One-hop");
+
+    // A transform with no useful motion, a large jump, changed lighting
+    // or a changed receiver all require an independent sample.
+    EXPECT_EQ(draw(poses - 1U)->ray_counters.values[16], 0U);
+    EXPECT_EQ(draw(0)->ray_counters.values[16], 0U);
+    std::swap(world.lights.front(), world.lights.back());
+    test::publish(view, world, true);
+    EXPECT_EQ(draw(1)->ray_counters.values[16], 0U);
+    world.sections[0].material.roughness = .33F;
+    test::publish(view, world, true);
+    EXPECT_EQ(draw(2)->ray_counters.values[16], 0U);
+    // A multi-sample draw can reuse rows within a pixel, but cannot
+    // import a row from the prior view or become the next view's source.
+    frame.reference_samples = 2;
+    frame.reference_samples_per_frame = 2;
+    view.camera_moved();
+    view.draw(pose(3), frame, FrameExecution::Queued);
+    device.wait_idle();
+    view.collect_diagnostics();
+    ASSERT_TRUE(view.latest_completed_frame());
+    EXPECT_EQ(view.latest_completed_frame()->path_samples_generated, 2U);
+    EXPECT_EQ(view.latest_completed_frame()->light_proposal_source_frame, 0U);
+    frame.reference_samples = 1;
+    frame.reference_samples_per_frame = 1;
+    EXPECT_EQ(draw(4)->light_proposal_source_frame, 0U);
 }
 } // namespace

@@ -842,6 +842,77 @@ TEST(RendererFramePlan, RaySettingsAndFallbacksStayConsistentAcrossLightingChoic
     }
 }
 
+TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
+    using namespace tajs;
+    auto settings = scene::decode_render_settings(
+        R"({"geometry_detail":"low","shadow_updates":"low","indirect_work":"low","shadow_method":"hybrid","diffuse_indirect":"probes","ray_traversal":"compressed8","static_mesh_lod_error_pixels":0.25,"mesh_page_budget_kib":70000,"shadow_update_budget":42,"probe_updates_per_frame":96,"path_sample_limit":512,"path_max_bounces":6})");
+    EXPECT_EQ(scene::decode_render_settings(scene::encode_render_settings(settings)), settings);
+    for (auto key : {"static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"}) {
+        EXPECT_FALSE(scene::render_setting_inactive_reason(settings, key).empty());
+    }
+    auto const        request = frame_options(settings);
+    FrameAvailability ready{
+        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true, .ray_build = settings.ray_build()};
+    auto const plan = make_frame_plan(request, ready);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.effective.static_mesh_lod_error_pixels, 4.F);
+    EXPECT_EQ(plan.effective.mesh_page_budget_kib, 8192U);
+    EXPECT_EQ(plan.effective.shadow_update_budget, 2U);
+    EXPECT_TRUE(plan.effective.paged_local_shadows);
+    EXPECT_EQ(plan.effective.probe_updates_per_frame, 16U);
+    EXPECT_EQ(plan.requested.shadow_update_budget, 42U);
+    EXPECT_EQ(plan.requested.probe_updates_per_frame, 96U);
+    EXPECT_EQ(plan.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
+    EXPECT_EQ(plan.ray_layout_fallback, FrameFallback::None);
+    auto const pending = make_frame_plan(request, {.has_instances = true, .ray_build_pending = true});
+    verify_dependencies(pending);
+    EXPECT_EQ(pending.requested.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
+    EXPECT_EQ(pending.effective.ray_build.traversal, scene::RayTraversalMethod::Binary);
+    EXPECT_EQ(pending.ray_layout_fallback, FrameFallback::PublishedRayLayout);
+    EXPECT_EQ(pending.visibility.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(pending.effective.shadow_update_budget, 2U);
+    EXPECT_EQ(pending.effective.probe_updates_per_frame, 0U);
+    EXPECT_EQ(pending.diffuse.effective, Provider::EnvironmentDiffuse);
+
+    auto path = request;
+    path.path_transport = true;
+    path.reference_denoise = true;
+    path.fsr_quality = 2;
+    path.path_phase_target_ms = 0.01F;
+    path.frame_generation = true;
+    path.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
+    path.reproject_light_proposals = true;
+    auto const interactive = make_frame_plan(path, ready);
+    EXPECT_EQ(interactive.reconstruction.fallback, FrameFallback::ProgressiveUpscaling);
+    EXPECT_EQ(interactive.generation_fallback, FrameFallback::ProgressiveUpscaling);
+    EXPECT_EQ(interactive.effective.path_phase_target_ms, 0.1F);
+    EXPECT_TRUE(interactive.effective.reproject_light_proposals);
+    path.output = Output::PathReference;
+    auto const reference = make_frame_plan(path, ready);
+    verify_dependencies(reference);
+    EXPECT_EQ(reference.effective.reference_samples, 512U);
+    EXPECT_EQ(reference.effective.reference_bounces, 6U);
+    EXPECT_EQ(reference.effective.path_phase_target_ms, 0.F);
+    EXPECT_FALSE(reference.effective.reference_denoise);
+    EXPECT_FALSE(reference.effective.reproject_light_proposals);
+    EXPECT_EQ(reference.effective.static_mesh_lod_error_pixels, 0.F);
+    EXPECT_EQ(reference.effective.mesh_page_budget_kib, 0U);
+    EXPECT_EQ(reference.effective.shadow_update_budget, 0U);
+    EXPECT_EQ(reference.effective.probe_updates_per_frame, 0U);
+    EXPECT_EQ(reference.effective.fsr_quality, 0U);
+    EXPECT_EQ(reference.reconstruction.fallback, FrameFallback::NativeOutput);
+
+    for (auto key : {"geometry_detail", "shadow_updates", "indirect_work"}) {
+        EXPECT_TRUE(scene::edit_render_setting(settings, key, std::nullopt));
+    }
+    auto const custom = make_frame_plan(frame_options(settings), ready);
+    EXPECT_EQ(custom.effective.static_mesh_lod_error_pixels, .25F);
+    EXPECT_EQ(custom.effective.mesh_page_budget_kib, 70000U);
+    EXPECT_EQ(custom.effective.shadow_update_budget, 42U);
+    EXPECT_EQ(custom.effective.probe_updates_per_frame, 96U);
+    EXPECT_EQ(custom.effective.ray_build.traversal, scene::RayTraversalMethod::Compressed8);
+}
+
 TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     using namespace tajs;
     scene::RenderSettings settings;
@@ -853,6 +924,8 @@ TEST(RendererFramePlan, PendingReflectionsAndBindingLimitsKeepAuthoredChoices) {
     EXPECT_TRUE(frame_options(settings).ray_build.gpu_binary);
     EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Compressed8;
+    EXPECT_TRUE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
+    settings.ray_traversal = scene::RayTraversalMethod::Wide4;
     EXPECT_FALSE(scene::render_setting_inactive_reason(settings, "gpu_binary_bvh").empty());
     settings.ray_traversal = scene::RayTraversalMethod::Binary;
     settings.async_software_blas = true;
@@ -899,6 +972,22 @@ TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
     EXPECT_FALSE(active("probe_updates_per_frame"));
     EXPECT_FALSE(active("ssil_strength"));
     EXPECT_FALSE(active("reflection_method"));
+    EXPECT_TRUE(active("paged_local_shadows"));
+    settings.shadow_updates = scene::RenderQuality::Balanced;
+    EXPECT_FALSE(active("paged_local_shadows"));
+    settings.shadow_updates = scene::RenderQuality::Custom;
+    settings.shadow_update_budget = 1U;
+    EXPECT_FALSE(active("paged_local_shadows"));
+    settings.shadow_update_budget = 0U;
+    settings.ao_enabled = true;
+    settings.ao_method = scene::AmbientOcclusionMethod::RayTraced;
+    settings.diffuse_indirect = scene::DiffuseIndirect::Environment;
+    EXPECT_TRUE(active("ray_traversal"));
+    for (auto diffuse : {scene::DiffuseIndirect::Off, scene::DiffuseIndirect::ScreenSpace}) {
+        settings.diffuse_indirect = diffuse;
+        EXPECT_FALSE(active("ray_traversal"));
+        EXPECT_FALSE(frame_needs_ray_scene(frame_options(settings)));
+    }
     EXPECT_FALSE(active("fsr_quality"));
     settings.eye_adaptation = true;
     settings.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;

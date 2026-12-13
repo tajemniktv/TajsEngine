@@ -7,6 +7,7 @@
 #include "engine/renderer/transport/ray_build_queue.h"
 
 #include <filesystem>
+#include <string_view>
 
 namespace tajs::graphics {
 class DescriptorHeap;
@@ -15,6 +16,19 @@ class DescriptorHeap;
 namespace tajs::renderer {
 class RenderResources;
 struct RenderRayGeometry;
+
+enum class RayMeshFallback { None, SingleLeaf, CompressionSize, CompressionRange, CompressionEncoding, GpuAddressRange };
+[[nodiscard]] std::string_view ray_mesh_fallback_name(RayMeshFallback reason);
+
+// One row per bound mesh. The first placement provides authored identity.
+// Zero placements denotes a mesh retained by a shared atlas from another view.
+struct RayMeshLayout {
+    scene::EntityId           entity = 0;
+    unsigned                  primitive = 0, placements = 0, cpu_root = 0, gpu_root = 0, triangles = 0;
+    bool                      pose_atlas = false, gpu_built = false, gpu_refitted = false;
+    scene::RayTraversalMethod traversal = scene::RayTraversalMethod::Binary;
+    RayMeshFallback           fallback = RayMeshFallback::None;
+};
 
 class RayScene {
 public:
@@ -28,6 +42,7 @@ public:
 
     RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs, std::filesystem::path const& shaders);
     [[nodiscard]] bool gpu_binary_active() const;
+    [[nodiscard]] std::vector<RayMeshLayout> mesh_layouts(std::span<SceneInstance const> sections) const;
     std::optional<Publication> prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
                                        scene::RayBuildSettings settings, bool defer);

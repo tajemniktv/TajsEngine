@@ -639,9 +639,9 @@ tracks the work needed to meet these contracts.
 | Owner | Responsibility | Current limit |
 | --- | --- | --- |
 | **TajsGeometry** | Select detail, maintain residency and publish geometry for camera, shadow and ray consumers. | The two-level page prototype rebuilds indexed meshes when residency changes. |
-| **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | Hybrid distance and local page invalidation exist. There is no shared update budget across lights. |
+| **TajsShadows** | Estimate direct-light visibility and decide which maps, cached regions and ray queries to update. | The update limit covers assigned map projections. Critical sun coverage can exceed it. |
 | **TajsGI** | Coordinate indirect diffuse and specular transport across screen, world and environment estimates. | Probes and screen diffuse are alternatives. Reflections have their own fallback path. |
-| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | GPU construction covers binary nodes. Compressed8 packing runs on the CPU. |
+| **TajsRT** | Build and refit spatial indices and answer intersection and visibility queries. Lighting policy belongs to the caller. | Binary and Compressed8 can build nodes on the GPU. The CPU supplies spatial partitions for Compressed8. |
 | **TajsPT** | Integrate light transport for interactive paths and independent Path Reference. | Progressive sampling and a raster first hit are available. Interactive reuse needs separate qualification. |
 | **TajsReconstruction** | Define guide conventions, history validity, denoising and presentation inputs for each view. | Path accumulation and composable temporal upscaling use different input contracts. |
 
@@ -796,7 +796,9 @@ for queries. GPU traversal can use the binary tree, stackless escape links,
 four-child groups or eight-child groups with conservative byte bounds.
 Wide uploads compact the node stream and remap placement roots. Triangle offsets
 stay fixed. A mesh that cannot be encoded conservatively in its original space
-keeps its binary tree. A single leaf needs no traversal.
+keeps its binary tree. A single leaf needs no traversal. Scalar and packed
+box tests admit a small rounding margin at finite ray endpoints and shared
+edges. Triangle tests still enforce the exact requested interval.
 
 Compressed traversal intersects two groups of four child boxes at a time,
 then follows the nearest candidate before the other surviving siblings.
@@ -813,15 +815,23 @@ geometry resident across animation updates. The optional split triangle layout
 separates the 48-byte intersection record from 148 bytes of shading attributes.
 Bounded descriptors keep ordinary interleaved geometry and support refitting.
 
-Binary traversal builds mesh nodes on the GPU by default. Turn off **Build binary
-nodes on GPU** for CPU-built nodes. CPU queries keep their own hierarchy.
-Median and binned SAH share its spatial partitions through a compact stream
-of leaf ranges and split depths. Compute groups reconstruct the links and
+Binary and Compressed8 traversal request GPU node builds by default. Turn off
+**Build BVH nodes on GPU** for CPU-built nodes. CPU queries keep their own
+hierarchy. In the Binary layout, median and binned SAH share the spatial
+partitions through a compact stream of leaf ranges and split depths.
+Compute groups reconstruct the links and
 bounds eight levels at a time. Morton instead sorts groups of up to four
 triangles on the GPU and combines subtrees of up to 4,096 triangles.
 Both preserve leaf order on a compatible refit and insert UAV barriers
 between dependent dispatches. Atlases beyond the 32-bit byte-address range
-use CPU nodes. The other traversal layouts use their own CPU packing.
+use CPU nodes. Stackless and Wide4 use CPU packing.
+
+Compressed8 uses the CPU partition order for every builder. The CPU describes
+the child links and leaf ranges. Compute groups reduce bounds from the current
+triangles, quantize outward and publish the compact nodes from leaves to root.
+Compatible pose refits can retain the uploaded topology. A topology, eligibility
+or root mapping change requires a fresh layout. The capture report identifies
+the actual layout and build path of each bound mesh, including binary fallbacks.
 
 Background builds are opt-in. Two workers per render resource pool build
 immutable rigid meshes and pack static atlases. Their shared queue admits
@@ -838,6 +848,15 @@ The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested outp
 settings and available capabilities into effective providers and their inputs.
 Check the effective plan when an image differs between adapters. A fallback
 and an unavailable output need distinct diagnostics.
+
+**Quality and limits** in Project Settings resolves three independent presets
+for Final using the last view's capabilities. Custom is the default in each
+domain. It reads the saved numeric fields directly. Low, Balanced and High
+supply their own limits without overwriting those fields. Geometry selection
+uses the same resolved limits before publication. Probe work is measured in
+cells refreshed per frame. Path Reference requests full geometry and ignores
+interactive lighting quotas. The actual frame and capture report remain
+authoritative when availability changes.
 
 Composable lighting separates direct light visibility from indirect diffuse
 and material reflections. Shadows Off leaves analytic lights unoccluded.
@@ -877,6 +896,22 @@ and current bounds. Changes to atlas slots or projections invalidate the
 whole atlas. Scattered changes can trigger a full slice redraw to bound the
 number of scene draws. All pages stay resident.
 
+The shadow limit counts dirty projection views per rendered frame. Zero
+refreshes all. Charge the sun and its cascades first, then refresh at least
+one waiting local slice. Report any overrun. A budget enables page tracking
+and prioritizes the oldest assigned light faces with deterministic ties.
+With N stable dirty slices and k slots per frame, a face waits at most
+ceil(N/k) − 1 eligible frames. Deferred slices cannot sample stale depths.
+Hybrid can replace up to eight deferred map slices with ray queries. When
+neither source is available, suppress that direct contribution and report
+missing coverage.
+
+Optional directional detail uses visible receiver bounds to request
+world-aligned pages for the first sun. Reuse requires compatible depth,
+projection, caster coverage and backing. Each update can refine at most two
+pages after required work. Cascades supply visibility where detail is missing,
+invalid or outside the page's guarded filter footprint.
+
 For CPU diagnostics, [finite shadow queries](../engine/renderer/transport/shadow_segment.h)
 check one published ray scene. A known opaque blocker is conclusive. A miss
 is incomplete if the segment could cross missing or coarse geometry or an
@@ -912,6 +947,12 @@ hit. Only the light index persists, in the private path history alpha
 channel. Camera or scene edits discard it with the path history. This can
 increase noise for small, strongly occluded or sharply specular sources.
 Subsequent bounces and participating media use the complete light list.
+
+A diagnostic variant can reproject a proposal index for an opaque raster
+first hit in vacuum. It checks the previous surface and depth, motion and
+scene revision. Only a complete single-sample frame can contribute. It
+never imports previous radiance, visibility or weights. This experiment
+stays off in projects, continuous multi-phase work and fixed references.
 
 For a separate CPU diagnostic, run
 `TajsEngine --open Scene.tscene --export-caustics NewFile.pfm`. The output

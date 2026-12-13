@@ -304,7 +304,8 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     // Temporal history and probe convergence don't end interactive rendering.
     // Only a finite path budget can settle an available output.
     bool const live = available && (!path || renderer_->path_samples() < limit);
-    bool const scene_pending = !ready || changed || live || renderer_->probes_pending() != 0U || renderer_->ray_build_pending();
+    bool const scene_pending = !ready || changed || live || renderer_->probes_pending() != 0U || renderer_->shadows_pending() != 0U ||
+                               renderer_->ray_build_pending();
     // Playback and publication can wake a settled view before they produce a new scene.
     bool const live_updates =
         animation_.playing() || animation_pending_ || sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();

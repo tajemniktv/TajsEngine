@@ -354,15 +354,44 @@ bool frame_allows_background_rays(FrameOptions const& requested) {
            !frame_uses_path_transport(requested) && frame_needs_ray_scene(requested);
 }
 
+FrameOptions resolve_work_limits(FrameOptions requested) {
+    // Custom fields remain authored independently. Presets never mutate the project.
+    struct Limits {
+        float    mesh_error_pixels;
+        unsigned page_kib, shadow_views, probes;
+    };
+    constexpr std::array limits{Limits{0.F, 0, 0, 0}, // Custom
+                                Limits{4.F, 8192, 2, 16}, Limits{2.F, 32768, 8, 64}, Limits{1.F, 131072, 24, 256}};
+    if (requested.geometry_detail != scene::RenderQuality::Custom) {
+        auto const& detail = limits.at(static_cast<unsigned>(requested.geometry_detail));
+        requested.static_mesh_lod_error_pixels = detail.mesh_error_pixels;
+        requested.mesh_page_budget_kib = detail.page_kib;
+    }
+    if (requested.shadow_updates != scene::RenderQuality::Custom) {
+        requested.shadow_update_budget = limits.at(static_cast<unsigned>(requested.shadow_updates)).shadow_views;
+    }
+    if (requested.indirect_work != scene::RenderQuality::Custom) {
+        requested.probe_updates_per_frame = limits.at(static_cast<unsigned>(requested.indirect_work)).probes;
+    }
+    if (requested.output == Output::PathReference) {
+        requested.static_mesh_lod_error_pixels = 0;
+        requested.mesh_page_budget_kib = 0;
+    }
+    requested.shadow_update_budget = std::min(requested.shadow_update_budget, scene::RenderSettings::max_shadow_updates_per_frame);
+    requested.probe_updates_per_frame =
+        std::clamp(requested.probe_updates_per_frame, 1U, scene::RenderSettings::max_probe_updates_per_frame);
+    return requested;
+}
+
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability) {
     FramePlan plan{};
+    plan.availability = availability;
     plan.requested = requested;
+    requested = resolve_work_limits(requested);
     if (requested.output == Output::PathReference) {
         // A view-local reference selection preserves authored settings while using
         // independent camera rays and unfiltered accumulated radiance.
         requested.software_primary = true;
-        requested.static_mesh_lod_error_pixels = 0;
-        requested.mesh_page_budget_kib = 0;
         requested.visibility_buffer = false;
         requested.path_transport = true;
         requested.reference_denoise = false;
@@ -398,6 +427,10 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.raster_path_primary =
         plan.path_transport && !availability.has_medium_interfaces &&
         (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));
+    plan.effective.reproject_light_proposals = requested.reproject_light_proposals && plan.raster_path_primary &&
+                                               requested.output == Output::Lighting && !plan.complex_path_transport &&
+                                               !plan.thin_path_transport && !availability.has_nontriangles &&
+                                               plan.effective.direct_light_sampling == scene::DirectLightSampling::ReservoirReuse;
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
     if (ray_ready) {
@@ -413,6 +446,27 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         .probes = uses_probes(requested),
     };
     choose_providers(plan, needs, availability, ray_ready);
+    if (!plan.uses_probes) {
+        plan.effective.probe_updates_per_frame = 0;
+    }
+    if (output != Output::ShadowMap && (!needs.visibility || !maps_shadows(plan.effective.technique))) {
+        plan.effective.shadow_update_budget = 0;
+    }
+    plan.effective.directional_shadow_pages =
+        requested.directional_shadow_pages && needs.visibility && maps_shadows(plan.effective.technique);
+    plan.effective.paged_local_shadows |= plan.effective.shadow_update_budget != 0;
+    if (frame_needs_ray_scene(requested)) {
+        if (requested.ray_build.traversal != plan.effective.ray_build.traversal) {
+            plan.ray_layout_fallback = FrameFallback::PublishedRayLayout;
+        }
+        if (requested.ray_build.gpu_binary && !plan.effective.ray_build.gpu_binary) {
+            plan.ray_builder_fallback =
+                !scene::supports_gpu_build(plan.effective.ray_build.traversal) ? FrameFallback::UnsupportedGpuLayout
+                : !ray_ready ? (availability.ray_build_pending ? FrameFallback::RayBuildPending : FrameFallback::RaySceneUnavailable)
+                : availability.ray_scene == RaySceneStatus::Empty ? FrameFallback::None
+                                                                  : FrameFallback::CpuNodeBuild;
+        }
+    }
     plan.composite_radiance = !plan.path_transport && output == Output::Lighting &&
                               (plan.composite_reflections || plan.effective.screen_space_diffuse || plan.effective.temporal_antialiasing ||
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
@@ -587,7 +641,8 @@ void FramePlan::set_reference_cached(bool const cached) { set_cached(*this, Stag
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
     bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::Soft || left.technique == Technique::Hybrid;
-    return left.technique == right.technique && (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
+    return left.technique == right.technique && left.directional_shadow_pages == right.directional_shadow_pages &&
+           (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::Hybrid || left.hybrid_shadow_distance_m == right.hybrid_shadow_distance_m) &&
            left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
            left.ambient_occlusion == right.ambient_occlusion &&
@@ -690,6 +745,12 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Reference and diagnostic outputs bypass FSR and frame generation";
         case FrameFallback::PresentationUnavailable:
             return L"Frame generation inputs are unavailable";
+        case FrameFallback::PublishedRayLayout:
+            return L"Using the traversal layout of the published ray scene";
+        case FrameFallback::UnsupportedGpuLayout:
+            return L"GPU node builds require Binary or Compressed 8 traversal";
+        case FrameFallback::CpuNodeBuild:
+            return L"The published ray scene uses CPU-built nodes";
         case FrameFallback::InvalidProbeGrid:
             return L"Probe settings or scene bounds are invalid";
     }

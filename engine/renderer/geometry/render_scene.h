@@ -45,10 +45,11 @@ public:
     [[nodiscard]] scene::RayBuildSettings effective_ray_build() const {
         auto effective = ray_build_;
         effective.split_triangles &= extended_bindings_;
-        effective.gpu_binary &= effective.traversal == scene::RayTraversalMethod::Binary;
+        effective.gpu_binary &= scene::supports_gpu_build(effective.traversal);
         return effective;
     }
     [[nodiscard]] bool gpu_binary_active() const { return rays_.gpu_binary_active(); }
+    [[nodiscard]] std::vector<RayMeshLayout> ray_mesh_layouts() const { return rays_.mesh_layouts(instances_); }
     [[nodiscard]] bool ray_build_pending() const { return ray_build_pending_; }
     bool complete_ray_builds(bool wait, SceneUploadStats& stats);
     [[nodiscard]] scene::RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }
@@ -104,6 +105,9 @@ public:
     [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
     [[nodiscard]] bool has_blended_refractive_layers() const { return blended_refractive_layers_; }
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
+    // Borrowed until the next publication. Fine pages require complete caster coverage.
+    [[nodiscard]] std::span<SceneInstance const> shadow_receivers() const { return instances_; }
+    [[nodiscard]] bool complete_shadow_depth() const { return excluded_cells_.empty(); }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }
 

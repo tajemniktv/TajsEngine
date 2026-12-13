@@ -1,6 +1,7 @@
 module local_shadow_maps;
 
 import emitters.lights;
+import frame.frame_data;
 
 struct LocalShadowMatrix
 {
@@ -57,9 +58,10 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
 }
 
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
-        uint filtered, out bool covered)
+        uint filtered, out bool covered, out bool missing)
 {
     covered = false;
+    missing = false;
     if (light.shadow_slice == 0xffffffffu || light.kind > 2u)
     {
         return 1.0;
@@ -78,6 +80,19 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     if (slice >= layers || width == 0u || height == 0u)
     {
         return 1.0;
+    }
+    // Test validity before touching any depth texel. Treat a whole dirty
+    // projection as unavailable, including filter taps across a page seam.
+    if ((composable_controls & 4u) != 0u)
+    {
+        const uint group = slice >> 7u;
+        const uint word = (slice >> 5u) & 3u;
+        const uint bit = 1u << (slice & 31u);
+        if ((local_shadow_deferred[group][word] & bit) != 0u)
+        {
+            missing = (local_shadow_missing[group][word] & bit) != 0u;
+            return 0.0;
+        }
     }
 
     const float4x4 view_projection = local_shadow_matrices[slice].view_projection;

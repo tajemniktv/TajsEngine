@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -22,20 +21,27 @@ PreparedRayAtlas RayAtlasInput::pack() const {
     atlas = std::make_shared<PackedRayGeometry const>(meshes);
     auto& alternate = result.alternate;
     auto  nodes = atlas->nodes();
-    if (traversal != scene::RayTraversalMethod::Binary) {
+    if (partitioned && traversal == scene::RayTraversalMethod::Compressed8 && gpu_bvh_supported(*atlas)) {
+        bool const refit =
+            previous_compressed && previous && gpu_bvh_can_refit(*previous, *atlas) && previous_compressed->accepts_bounds(*atlas);
+        result.compressed = refit ? previous_compressed : std::make_shared<CompressedPartitions const>(*atlas);
+    } else if (traversal != scene::RayTraversalMethod::Binary) {
         alternate = gpu_ray_nodes(*atlas, traversal);
         nodes = alternate.nodes;
-    } else if (partitioned && atlas->triangles().size_bytes() <= std::numeric_limits<std::uint32_t>::max()) {
+    } else if (partitioned && gpu_bvh_supported(*atlas)) {
         result.partitions = ray_partitions(*atlas);
     }
     // Determine actual layouts once per uploaded generation. Single-leaf
     // meshes need no traversal, even when a wide layout was requested.
-    for (auto const& mesh : atlas->meshes()) {
+    for (unsigned index = 0; index < atlas->meshes().size(); ++index) {
+        auto const& mesh = atlas->meshes()[index];
         auto const  binary_root = atlas->root(*mesh);
         auto const& root = nodes[alternate.roots.empty() ? binary_root : alternate.roots.at(binary_root)];
         if ((root.right_or_count & ray_bvh_leaf_flag) != 0U) {
             ++result.single_leaves;
-        } else if (traversal != scene::RayTraversalMethod::Binary && gpu_ray_traversal(root) == scene::RayTraversalMethod::Binary) {
+        } else if (result.compressed
+                       ? !result.compressed->meshes[index].gpu()
+                       : traversal != scene::RayTraversalMethod::Binary && gpu_ray_traversal(root) == scene::RayTraversalMethod::Binary) {
             ++result.binary_fallbacks;
         }
     }

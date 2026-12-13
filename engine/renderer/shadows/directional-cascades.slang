@@ -27,6 +27,12 @@ float cascade_depth_gap(uint cascade, float3 receiver, float4 plane, int2 tap)
     // along the plane and the estimated bend. Flat receivers keep exact PCF.
     const float allowance = plane.w * length(float3(offset * plane.z, delta));
     const float depth = receiver.z + delta - allowance;
+    if (cascade >= 4u)
+    {
+        const uint page = cascade - 4u;
+        const int2 origin = int2(page & 1u, page >> 1u) * 512;
+        return depth - directional_maps.Load(int4(tap + origin, 4, 0));
+    }
     return depth - directional_maps.Load(int4(tap, int(cascade), 0));
 }
 
@@ -39,6 +45,16 @@ float cascade_visibility(uint index, float3 world, float3 normal, uint filter_mo
     const float3 projected = mul(float4(world + bias, 1.0), cascade.view_projection).xyz;
     const float3 receiver = float3(projected.xy * float2(0.5, -0.5) + 0.5, projected.z);
     inside = all(receiver >= 0.0) && all(receiver <= 1.0);
+    if (index >= 4u)
+    {
+        // The fit includes sixteen border texels. PCSS blocker and filter
+        // taps both reach at most 8 texels. A wider PCF setting must also
+        // fit as a whole; never pair a fine center with stale border taps.
+        const float reach = filter_mode == 1u ? ceil(abs(filter_scale) * 2.0) + 1.0 : 9.0;
+        const float guard = max(16.0, reach);
+        const float2 texel = receiver.xy * extent;
+        inside = inside && all(texel >= guard) && all(texel < extent - guard);
+    }
     if (!inside)
     {
         return 1.0;
@@ -105,6 +121,21 @@ public float directional_visibility(float3 world, float3 normal, uint filter_mod
     [unroll] for (uint candidate = 0u; candidate < 3u; ++candidate)
     {
         index += depth > cascade_metadata[candidate].distances.y ? 1u : 0u;
+    }
+    if ((composable_controls & 8u) != 0u)
+    {
+        [loop] for (uint page = 4u; page < 8u; ++page)
+        {
+            const DirectionalCascade detail = cascade_metadata[page];
+            if (detail.view.w > 0.0 && detail.distances.z < cascade_metadata[index].distances.z)
+            {
+                const float fine = cascade_visibility(page, world, normal, filter_mode, filter_scale, bend, covered);
+                if (covered)
+                {
+                    return fine;
+                }
+            }
+        }
     }
     float value = cascade_visibility(index, world, normal, filter_mode, filter_scale, bend, covered);
     if (!covered && index < 3u)

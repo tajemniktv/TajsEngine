@@ -13,6 +13,10 @@ inline constexpr std::array<std::string_view, 4> ray_traversal_labels{"Binary", 
                                                                       "Compressed (8 children)"};
 inline constexpr std::array<std::string_view, 3> ray_geometry_labels{"Rebuild", "Refit", "Refit and split animated meshes"};
 
+[[nodiscard]] constexpr bool supports_gpu_build(RayTraversalMethod traversal) {
+    return traversal == RayTraversalMethod::Binary || traversal == RayTraversalMethod::Compressed8;
+}
+
 struct RayBuildSettings {
     RayBuildMethod     build = RayBuildMethod::Median;
     RayTraversalMethod traversal = RayTraversalMethod::Binary;

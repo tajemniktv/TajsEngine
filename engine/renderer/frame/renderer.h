@@ -118,6 +118,9 @@ public:
     MeshLodStatus const& mesh_lods() const { return mesh_selection_.status; }
     MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
     LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }
+    [[nodiscard]] std::span<LocalShadowRequest const> local_shadow_schedule() const { return shadows_.local_schedule(); }
+    [[nodiscard]] unsigned shadows_pending() const { return last_plan_.shadow_work.deferred_views + last_plan_.directional_pages.pending; }
+    [[nodiscard]] std::vector<RayMeshLayout> ray_mesh_layouts() const { return scene_.ray_mesh_layouts(); }
     void set_diagnostic_context(RenderDiagnosticContext value) noexcept { diagnostic_context_ = value; }
     void collect_diagnostics();
     [[nodiscard]] std::shared_ptr<CompletedRenderFrame const> latest_completed_frame() const;
@@ -158,6 +161,7 @@ private:
     std::uint64_t                            diagnostics_id_ = diagnostics::next_id();
     std::uint64_t                            last_recorded_frame_id_ = 0;
     std::uint64_t                            scene_revision_ = 0;
+    std::uint64_t                            proposal_scene_revision_ = 0;
     scene::WorldRevision                     probe_cursor_;
     diagnostics::PublicationKey              published_world_;
     RenderDiagnosticContext                  diagnostic_context_;

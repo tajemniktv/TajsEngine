@@ -150,6 +150,12 @@ struct FrameOptions {
     scene::DescriptorBinding   descriptor_binding = scene::DescriptorBinding::Automatic;
     scene::RayGeometryMode     ray_geometry_mode = scene::RayGeometryMode::Rebuild;
     scene::RayBuildSettings    ray_build{};
+    scene::RenderQuality       geometry_detail = scene::RenderQuality::Custom;
+    scene::RenderQuality       shadow_updates = scene::RenderQuality::Custom;
+    scene::RenderQuality       indirect_work = scene::RenderQuality::Custom;
+    unsigned                   shadow_update_budget = 0;
+    bool                       directional_shadow_pages = false;
+    bool                       reproject_light_proposals = false;
 };
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {
@@ -200,6 +206,10 @@ struct SceneUploadStats {
     unsigned    ray_gpu_meshes = 0;
     unsigned    ray_gpu_fallback_meshes = 0;
     unsigned    ray_gpu_refit_meshes = 0;
+    unsigned    ray_gpu_dispatches = 0;
+    std::size_t ray_gpu_topology_bytes = 0;
+    std::size_t ray_gpu_scratch_bytes = 0;
+    std::size_t ray_node_upload_bytes = 0;
     // Bound atlases may also contain meshes shared with another view.
     unsigned    ray_atlas_meshes = 0;
     unsigned    ray_atlas_single_leaves = 0;

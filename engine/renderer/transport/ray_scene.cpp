@@ -5,6 +5,8 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
 
+#include <unordered_map>
+
 namespace tajs::renderer {
 namespace {
 using namespace frame_layout;
@@ -26,6 +28,87 @@ RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& s
 }
 
 bool RayScene::gpu_binary_active() const { return ready_ && ((geometry_ && geometry_->gpu_built) || (poses_ && poses_->gpu_built)); }
+
+std::string_view ray_mesh_fallback_name(RayMeshFallback reason) {
+    switch (reason) {
+        case RayMeshFallback::None:
+            return "none";
+        case RayMeshFallback::SingleLeaf:
+            return "single_leaf";
+        case RayMeshFallback::CompressionSize:
+            return "compression_size";
+        case RayMeshFallback::CompressionRange:
+            return "compression_range";
+        case RayMeshFallback::CompressionEncoding:
+            return "compression_encoding";
+        case RayMeshFallback::GpuAddressRange:
+            return "gpu_address_range";
+    }
+    return "unknown";
+}
+
+std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const> sections) const {
+    std::vector<RayMeshLayout> result;
+    if (!prepared_acceleration() || sections.size() != acceleration_.instances().size())
+        return result;
+    for (auto const* bound : {geometry_.get(), poses_.get()}) {
+        if (!bound)
+            continue;
+        bool const                                pose = bound == poses_.get();
+        std::unordered_map<unsigned, std::size_t> rows;
+        for (auto const& mesh : bound->atlas->meshes()) {
+            auto const root = bound->atlas->root(*mesh);
+            auto const index = rows.size();
+            rows.emplace(root, result.size());
+            auto& row = result.emplace_back();
+            row.cpu_root = root;
+            row.gpu_root = bound->gpu_roots.empty() ? root : bound->gpu_roots.at(root);
+            row.triangles = static_cast<unsigned>(mesh->triangles().size());
+            row.pose_atlas = pose;
+            row.gpu_built = bound->gpu_built;
+            if (bound->compressed) {
+                using Mode = CompressedPartitions::Mode;
+                auto const& layout = bound->compressed->partitions->meshes[index];
+                row.gpu_built = layout.gpu();
+                switch (layout.mode) {
+                    case Mode::Group:
+                        row.traversal = scene::RayTraversalMethod::Compressed8;
+                        break;
+                    case Mode::SingleLeaf:
+                        row.fallback = RayMeshFallback::SingleLeaf;
+                        break;
+                    case Mode::BinarySize:
+                        row.fallback = RayMeshFallback::CompressionSize;
+                        break;
+                    case Mode::BinaryRange:
+                        row.fallback = RayMeshFallback::CompressionRange;
+                        break;
+                }
+            } else {
+                if (!bound->cpu_layouts.empty())
+                    row.traversal = bound->cpu_layouts[index];
+                if (bound->gpu_unavailable)
+                    row.fallback = RayMeshFallback::GpuAddressRange;
+                else if (mesh->nodes().size() == 1U && bound->traversal != scene::RayTraversalMethod::Binary)
+                    row.fallback = RayMeshFallback::SingleLeaf;
+                else if (row.traversal != bound->traversal)
+                    row.fallback = RayMeshFallback::CompressionEncoding;
+            }
+            row.gpu_refitted = row.gpu_built && bound->gpu_refitted;
+        }
+        for (unsigned i = 0; i < sections.size(); ++i) {
+            auto const& instance = acceleration_.instances()[i];
+            if (!acceleration_.has_blas(i) || (instance.deformed != 0U) != pose)
+                continue;
+            auto& row = result[rows.at(instance.blas_root)];
+            if (row.placements++ == 0U) {
+                row.entity = sections[i].id;
+                row.primitive = sections[i].primitive;
+            }
+        }
+    }
+    return result;
+}
 
 std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInput const> const    placements,
                                                        std::span<InstanceData const> const        instances,
@@ -67,14 +150,23 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
         if (bound) {
             auto const count = static_cast<unsigned>(bound->atlas->meshes().size());
             stats.ray_atlas_meshes += count;
-            if (bound->gpu_built) {
-                stats.ray_gpu_meshes += count;
-                bool const uploaded = bound == publication.geometry.get() ? geometry.uploaded : stats.ray_deformed_atlas_uploaded;
-                if (uploaded && bound->gpu_refitted) {
-                    stats.ray_gpu_refit_meshes += count;
-                }
-            } else if (settings.gpu_binary) {
-                stats.ray_gpu_fallback_meshes += count;
+            unsigned gpu_meshes = bound->gpu_built ? count : 0U;
+            if (bound->compressed) {
+                gpu_meshes = 0U;
+                for (auto const& mesh : bound->compressed->partitions->meshes)
+                    gpu_meshes += mesh.gpu();
+            }
+            stats.ray_gpu_meshes += gpu_meshes;
+            if (settings.gpu_binary)
+                stats.ray_gpu_fallback_meshes += count - gpu_meshes;
+            bool const uploaded = bound == publication.geometry.get() ? geometry.uploaded : stats.ray_deformed_atlas_uploaded;
+            if (uploaded) {
+                if (bound->gpu_refitted)
+                    stats.ray_gpu_refit_meshes += gpu_meshes;
+                stats.ray_gpu_dispatches += bound->work.dispatches;
+                stats.ray_gpu_scratch_bytes += bound->work.scratch_bytes;
+                stats.ray_gpu_topology_bytes += bound->work.topology_bytes;
+                stats.ray_node_upload_bytes += bound->work.node_upload_bytes;
             }
             stats.ray_atlas_single_leaves += bound->single_leaves;
             stats.ray_atlas_binary_fallbacks += bound->binary_fallbacks;

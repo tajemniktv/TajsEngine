@@ -15,11 +15,12 @@
 
 namespace tajs::renderer {
 struct PreparedRayAtlas {
-    std::shared_ptr<PackedRayGeometry const> atlas;
-    PackedGpuRayNodes                        alternate;
-    RayPartitions                            partitions;
-    std::vector<std::byte>                   positions, attributes;
-    unsigned                                 single_leaves = 0, binary_fallbacks = 0;
+    std::shared_ptr<PackedRayGeometry const>    atlas;
+    PackedGpuRayNodes                           alternate;
+    RayPartitions                               partitions;
+    std::shared_ptr<CompressedPartitions const> compressed;
+    std::vector<std::byte>                      positions, attributes;
+    unsigned                                    single_leaves = 0, binary_fallbacks = 0;
 
     [[nodiscard]] std::span<RayBvhNode const> nodes() const {
         return alternate.nodes.empty() ? atlas->nodes() : std::span<RayBvhNode const>(alternate.nodes);
@@ -35,6 +36,10 @@ struct RayAtlasInput {
     scene::RayTraversalMethod                   traversal = scene::RayTraversalMethod::Binary;
     bool                                        separate = false;
     bool                                        partitioned = false;
+    // Immutable CPU data only. The publication owner resolves GPU storage
+    // after accepting the completed ticket for its current generation.
+    std::shared_ptr<PackedRayGeometry const>    previous;
+    std::shared_ptr<CompressedPartitions const> previous_compressed;
 
     void include(std::shared_ptr<RayBlas const> const& blas);
     [[nodiscard]] PreparedRayAtlas pack() const;

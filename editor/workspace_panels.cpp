@@ -70,8 +70,9 @@ struct RenderCategory {
     RenderGroup    group;
     wchar_t const* name;
 };
-// Present the visibility and transport selectors before their dependent effects.
+// Preserve group IDs when changing the display order.
 constexpr std::array render_categories{
+    RenderCategory{RenderGroup::Quality, L"Quality and limits"},
     RenderCategory{RenderGroup::Geometry, L"Geometry"},
     RenderCategory{RenderGroup::PathTransport, L"Path transport"},
     RenderCategory{RenderGroup::Shadows, L"Shadows"},
@@ -84,7 +85,7 @@ constexpr std::array render_categories{
     RenderCategory{RenderGroup::Implementation, L"Rays and bindings"},
     RenderCategory{RenderGroup::Camera, L"Camera"},
 };
-static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Camera) + 1U);
+static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Quality) + 1U);
 constexpr float      modified_filter_width = 114.F;
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
@@ -2433,6 +2434,69 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             } else {
                 y += field_height;
             }
+        }
+        if (category.group == RenderGroup::Quality && !show_heading) {
+            // Re-evaluate the edited project against the most recent view. A settings tab
+            // can still be active while no camera is rendering or a new scene is opening.
+            auto const request = renderer::frame_options(settings.values);
+            auto const preview = renderer::make_frame_plan(request, quality_preview.value_or(renderer::FrameAvailability{}));
+            auto const limits = quality_preview ? preview.effective : renderer::resolve_work_limits(request);
+            auto const detail_row = [&](std::string const& name, std::wstring const& text) {
+                auto const width = std::max(1.F, bounds.width - 16.F);
+                auto const height = std::ceil(ui::measure_text(text, width, editor_theme.control_font_size).height) + 7.F;
+                label(list, "project.quality." + name, {12.F, y, width, height}, text, muted, false, ui::TextOverflow::Wrap);
+                y += height;
+            };
+            auto const mesh =
+                limits.static_mesh_lod_error_pixels > 0 ? std::format(L"{} px LOD", limits.static_mesh_lod_error_pixels) : L"Full mesh";
+            auto const pages = limits.mesh_page_budget_kib ? std::format(L"{} KiB detail", limits.mesh_page_budget_kib) : L"Paging off";
+            auto const shadows = (quality_preview ? !preview.pass(renderer::Stage::Shadow).required
+                                                  : request.path_transport || !renderer::maps_shadows(request.technique))
+                                     ? L"No map updates"
+                                 : limits.shadow_update_budget ? std::format(L"{} shadow views/frame", limits.shadow_update_budget)
+                                                               : L"All dirty shadow views";
+            auto const probes = (quality_preview ? preview.uses_probes : request.diffuse_probes && !request.path_transport)
+                                    ? std::format(L"{} probes/frame", limits.probe_updates_per_frame)
+                                    : L"Probes off";
+            detail_row("limits", std::format(L"{} · {} · {} · {}", mesh, pages, shadows, probes));
+            if (quality_preview) {
+                std::wstring line = L"Final on last view";
+                for (auto const& choice : {preview.output_producer, preview.primary, preview.visibility, preview.diffuse, preview.occlusion,
+                                           preview.reflections, preview.reconstruction}) {
+                    if (choice.requested != renderer::FrameProvider::Unavailable) {
+                        line += std::format(L" · {}", renderer::provider_label(choice.effective));
+                    }
+                }
+                detail_row("providers", line);
+                if (renderer::frame_needs_ray_scene(request)) {
+                    detail_row("layout",
+                               std::format(L"Mesh traversal · {}",
+                                           wide(scene::ray_traversal_labels.at(static_cast<unsigned>(limits.ray_build.traversal)))));
+                }
+            } else {
+                detail_row("providers", L"Render a view to check provider availability.");
+            }
+            std::wstring reasons;
+            for (auto const reason :
+                 {preview.output_producer.fallback, preview.primary.fallback, preview.visibility.fallback, preview.diffuse.fallback,
+                  preview.occlusion.fallback, preview.reflections.fallback, preview.reconstruction.fallback, preview.generation_fallback,
+                  preview.ray_layout_fallback, preview.ray_builder_fallback}) {
+                using enum renderer::FrameFallback;
+                if (reason == None || (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion)) {
+                    continue;
+                }
+                auto const text = renderer::fallback_label(reason);
+                if (!reasons.contains(text)) {
+                    if (!reasons.empty()) {
+                        reasons += L" · ";
+                    }
+                    reasons += text;
+                }
+            }
+            if (!reasons.empty()) {
+                detail_row("fallback", reasons);
+            }
+            y += 6.F;
         }
     }
     if (y == 0.F) {

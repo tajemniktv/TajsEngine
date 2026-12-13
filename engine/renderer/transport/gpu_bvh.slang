@@ -247,3 +247,137 @@ void BuildPartitionedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         }
     }
 }
+
+// Immutable job words followed by absolute leaf references or child job indices.
+// u1 retains exact maxima until parent reduction. The unquantized minima are
+// already stored as the origin of each group in u0.
+RWStructuredBuffer<float3> group_maxima : register(u1);
+
+uint4 compressed_job(uint index)
+{
+    const uint offset = index * 4u;
+    return uint4(partition_words[offset], partition_words[offset + 1u],
+                 partition_words[offset + 2u], partition_words[offset + 3u]);
+}
+
+uint3 compressed_scale(float3 origin, float3 high)
+{
+    // One byte multiplied by a normal power of two is exact. Recheck the
+    // envelope with traversal precision, including near-total cancellation.
+    const uint3 exponent = max(asuint(abs(high - origin)) >> 23u, 8u) - 7u;
+    precise float3 decoded = origin + 255.0 * asfloat(exponent << 23u);
+    return exponent + select(decoded < high, 1u, 0u);
+}
+
+uint3 compressed_code(float3 value, float3 origin, uint3 exponent, bool upper)
+{
+    const float3 scale = asfloat(exponent << 23u);
+    uint3 code = uint3(clamp((value - origin) / scale, 0.0, 255.0));
+    precise float3 decoded = origin + float3(code) * scale;
+    if (upper)
+        code = min(255u, code + select(decoded < value, 1u, 0u));
+    else
+        code = max(1u, code + select(decoded > value, 0u, 1u)) - 1u;
+    // A conservative endpoint is always legal, even if a rounded estimate
+    // missed by more than one. The final compare mirrors ray_packet().
+    precise float3 corrected = origin + float3(code) * scale;
+    return upper ? select(corrected < value, 255u, code) : select(corrected > value, 0u, code);
+}
+
+groupshared uint3 group_lower[64];
+groupshared uint3 group_upper[64];
+
+[numthreads(64, 1, 1)]
+void BuildCompressedBvh(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    // Eight independent groups per wave-sized batch. Lanes beyond a partial
+    // batch join both barriers but must neither read nor write another job.
+    const uint job_index = first_job + group.x * 8u + lane / 8u;
+    const uint slot = lane & 7u;
+    const uint first_lane = lane - slot;
+    const uint child_base = refit;
+    const uint job_end = merge_trees;
+    uint4 job = 0u;
+    RayBvhNode child = {};
+    uint reference = 0u;
+    if (job_index < job_end)
+    {
+        job = compressed_job(job_index);
+        if (slot < job.w)
+        {
+            reference = partition_words[child_base + job.z + slot];
+            if ((reference & 0x80000000u) != 0u)
+            {
+                child = leaf_bounds(reference & 0x1fffffffu, ((reference >> 29u) & 3u) + 1u);
+            }
+            else
+            {
+                const uint address = compressed_job(reference).y;
+                child.minimum = output_nodes[address].minimum;
+                child.maximum = group_maxima[reference];
+                reference = address;
+            }
+        }
+    }
+    slots[lane] = reference;
+    lower_bounds[lane] = child.minimum;
+    upper_bounds[lane] = child.maximum;
+    GroupMemoryBarrierWithGroupSync();
+
+    float3 low = lower_bounds[first_lane];
+    float3 high = upper_bounds[first_lane];
+    [unroll] for (uint i = 1u; i < 8u; ++i)
+    {
+        if (i < job.w)
+        {
+            low = min(low, lower_bounds[first_lane + i]);
+            high = max(high, upper_bounds[first_lane + i]);
+        }
+    }
+    const uint3 exponent = compressed_scale(low, high);
+    group_lower[lane] = slot < job.w ? compressed_code(child.minimum, low, exponent, false) : uint3(0u);
+    group_upper[lane] = slot < job.w ? compressed_code(child.maximum, low, exponent, true) : uint3(0u);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (slot != 0u || job_index >= job_end) return;
+    if (job.w == 1u)
+    {
+        output_nodes[job.x] = child;
+        return;
+    }
+    group_maxima[job_index] = high;
+    if (job.x != 0x80000000u)
+    {
+        RayBvhNode root;
+        root.minimum = low;
+        root.maximum = high;
+        root.left_or_first = job.y | 0x80000000u;
+        root.right_or_count = 8u;
+        output_nodes[job.x] = root;
+    }
+
+    uint3 low0 = 0u, low1 = 0u, high0 = 0u, high1 = 0u;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        low0 |= group_lower[lane + i] << (8u * i);
+        low1 |= group_lower[lane + i + 4u] << (8u * i);
+        high0 |= group_upper[lane + i] << (8u * i);
+        high1 |= group_upper[lane + i + 4u] << (8u * i);
+    }
+    RayBvhNode a, b, links;
+    a.minimum = low;
+    a.left_or_first = exponent.x | (exponent.y << 8u) | (exponent.z << 16u) | (job.w << 24u);
+    a.maximum = asfloat(uint3(low0.x, low1.x, high0.x));
+    a.right_or_count = high1.x;
+    b.minimum = asfloat(uint3(low0.y, low1.y, high0.y));
+    b.left_or_first = high1.y;
+    b.maximum = asfloat(uint3(low0.z, low1.z, high0.z));
+    b.right_or_count = high1.z;
+    links.minimum = asfloat(uint3(slots[lane], slots[lane + 1u], slots[lane + 2u]));
+    links.left_or_first = slots[lane + 3u];
+    links.maximum = asfloat(uint3(slots[lane + 4u], slots[lane + 5u], slots[lane + 6u]));
+    links.right_or_count = slots[lane + 7u];
+    output_nodes[job.y] = a;
+    output_nodes[job.y + 1u] = b;
+    output_nodes[job.y + 2u] = links;
+}

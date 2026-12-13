@@ -61,7 +61,6 @@ void ViewHistory::scene_changed(bool const reset_temporal) {
         invalidate_scene();
     } else {
         path_.reset();
-        path_frames_ = 0U;
         if (temporal_frames_ != 0U) {
             temporal_settle_ = temporal_phases;
         }
@@ -70,7 +69,6 @@ void ViewHistory::scene_changed(bool const reset_temporal) {
 
 void ViewHistory::invalidate_scene() {
     path_.reset();
-    path_frames_ = 0U;
     temporal_frames_ = 0U;
     temporal_settle_ = 0U;
     temporal_resolved_ = false;
@@ -114,12 +112,14 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         lighting_changed();
     }
     if (path_bounces_ != options.reference_bounces || path_raster_primary_ != raster_primary ||
-        path_mesh_light_sampling_ != options.mesh_light_sampling || path_spectral_absorption_ != options.spectral_absorption ||
-        path_direct_light_sampling_ != options.direct_light_sampling || path_near_ != camera.near_distance_m ||
-        path_far_ != camera.far_distance_m || medium_changed || !same_view(path_view_, view_projection)) {
+        path_reprojection_ != options.reproject_light_proposals || path_mesh_light_sampling_ != options.mesh_light_sampling ||
+        path_spectral_absorption_ != options.spectral_absorption || path_direct_light_sampling_ != options.direct_light_sampling ||
+        path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m || medium_changed ||
+        !same_view(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_bounces_ = options.reference_bounces;
         path_raster_primary_ = raster_primary;
+        path_reprojection_ = options.reproject_light_proposals;
         path_mesh_light_sampling_ = options.mesh_light_sampling;
         path_spectral_absorption_ = options.spectral_absorption;
         path_direct_light_sampling_ = options.direct_light_sampling;
@@ -127,7 +127,6 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_far_ = camera.far_distance_m;
         path_camera_medium_ = medium;
         path_.reset();
-        path_frames_ = 0U;
     }
 }
 
@@ -159,7 +158,7 @@ void ViewHistory::finish_frame(XMFLOAT4X4 const& view_projection, FrameOptions c
                                bool const temporal) {
     if (phase.completed_samples() != 0U) {
         path_previous_samples_ = path_samples();
-        ++path_frames_;
+        path_write_slot_ ^= 1U;
     }
     path_.finish(phase);
     temporal_resolved_ = temporal;
@@ -178,13 +177,13 @@ void ViewHistory::finish_frame(XMFLOAT4X4 const& view_projection, FrameOptions c
 
 ViewHistory::Image ViewHistory::preview_image(bool const path, bool const accumulate) const {
     if (path) {
-        auto const frame = accumulate || path_frames_ == 0U ? path_frames_ : path_frames_ - 1U;
-        return {path_color_srv + frame % 2U, path_history_[frame % 2U].Get()};
+        auto const slot = accumulate || path_samples() == 0U ? path_write_slot_ : 1U - path_write_slot_;
+        return {path_color_srv + slot, path_history_[slot].Get()};
     }
     return {temporal_color_srv + temporal_frames_ % 2U, temporal_history_[temporal_frames_ % 2U].color.Get()};
 }
 
-ID3D12Resource* ViewHistory::resolved_path() const { return path_frames_ != 0U ? path_history_[(path_frames_ - 1U) % 2U].Get() : nullptr; }
+ID3D12Resource* ViewHistory::resolved_path() const { return path_samples() != 0U ? path_history_[1U - path_write_slot_].Get() : nullptr; }
 
 ID3D12Resource* ViewHistory::resolved_temporal() const {
     return temporal_resolved_ ? temporal_history_[(temporal_frames_ - 1U) % 2U].color.Get() : nullptr;
@@ -209,7 +208,7 @@ void ViewHistory::ensure_path_history() {
 
 void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
                               PathPhase const& phase) const {
-    unsigned const next = path_frames_ % 2U;
+    unsigned const next = path_write_slot_;
     auto&          target = phase.count == 1U ? *path_history_[next].Get() : *path_phase_target_.Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_data_srv));
@@ -228,7 +227,7 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
 }
 
 void ViewHistory::resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const {
-    unsigned const next = path_frames_ % 2U;
+    unsigned const next = path_write_slot_;
     auto&          target = *path_history_[next].Get();
     list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_phase_srv));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_color_srv + 1U - next));

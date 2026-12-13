@@ -289,6 +289,67 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     EXPECT_EQ(find("project.render.reflection_method.value"), nullptr);
 }
 
+TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallbacks) {
+    using namespace tajs;
+    platform::Window  window(nullptr);
+    editor::Workspace workspace(window);
+    workspace.resize(980.F, 800.F);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    auto state = std::make_shared<editor::ProjectSettingsViewState>();
+    state->project_selected = true;
+    state->group = static_cast<std::size_t>(scene::RenderSettingGroup::Quality);
+    auto settings = std::make_shared<scene::ProjectRenderSettings>();
+    settings->values = scene::decode_render_settings(
+        R"({"geometry_detail":"low","shadow_updates":"balanced","indirect_work":"high","shadow_method":"hybrid","diffuse_indirect":"probes","ray_traversal":"compressed8"})");
+    renderer::FrameAvailability const pending{.has_instances = true};
+    workspace.set_quality_preview(pending);
+    auto show = [&] {
+        workspace.set_document_tabs({{.view = 1,
+                                      .document = {scene::DocumentKind::ProjectSettings, {}},
+                                      .title = L"Settings",
+                                      .dirty = false,
+                                      .project_settings_state = state,
+                                      .project_settings = settings}},
+                                    1, true);
+    };
+    auto check = [&](std::string const& id, std::wstring_view part) {
+        SCOPED_TRACE(id);
+        auto const* text = workspace.semantic_tree().find("project.quality." + id);
+        ASSERT_NE(text, nullptr);
+        EXPECT_NE(text->label.find(part), std::wstring::npos) << text->label;
+    };
+    show();
+    check("limits", L"8192 KiB");
+    check("limits", L"8 shadow views/frame");
+    check("limits", L"Probes off");
+    check("layout", L"Binary");
+    check("providers", L"Filtered shadows");
+    check("fallback", L"Ray scene is unavailable");
+    check("fallback", L"published ray scene");
+    workspace.set_quality_preview(renderer::FrameAvailability{
+        .ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .ray_build = settings->values.ray_build()});
+    workspace.set_completed_frame(nullptr);
+    check("limits", L"256 probes/frame");
+    check("providers", L"Hybrid shadows");
+    if (auto const* reason = workspace.semantic_tree().find("project.quality.fallback")) {
+        EXPECT_EQ(reason->label.find(L"Ray scene is unavailable"), std::wstring::npos);
+        EXPECT_EQ(reason->label.find(L"published ray scene"), std::wstring::npos);
+    }
+    workspace.set_quality_preview(std::nullopt);
+    check("providers", L"Render a view");
+    EXPECT_EQ(workspace.semantic_tree().find("project.quality.layout"), nullptr);
+    workspace.set_quality_preview(pending);
+    check("fallback", L"Ray scene is unavailable");
+    settings = std::make_shared<scene::ProjectRenderSettings>(*settings);
+    settings->values.lighting_transport = scene::LightingTransport::Path;
+    settings->values.reconstruction_method = scene::ReconstructionMethod::Fsr;
+    settings->values.frame_generation = true;
+    show();
+    check("fallback", L"Path phases lack complete per-frame radiance");
+    check("limits", L"No map updates");
+    EXPECT_EQ(settings->values.ray_traversal, scene::RayTraversalMethod::Compressed8);
+}
+
 TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsReachable) {
     using namespace tajs;
     platform::Window  window(nullptr);

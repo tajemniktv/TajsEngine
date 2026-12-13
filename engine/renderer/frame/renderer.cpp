@@ -116,6 +116,12 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.shadow_filter_scale);
         mix(o.hybrid_shadow_distance_m);
         mix(o.paged_local_shadows);
+        mix(o.geometry_detail);
+        mix(o.shadow_updates);
+        mix(o.indirect_work);
+        mix(o.shadow_update_budget);
+        mix(o.directional_shadow_pages);
+        mix(o.reproject_light_proposals);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.gpu_shadow_culling);
@@ -206,6 +212,7 @@ struct FrameConstants {
     XMFLOAT4                      aerial_controls;
     XMFLOAT4                      height_fog_controls;
     XMFLOAT4                      hybrid_shadow_controls;
+    LocalShadowCoverage           local_shadow_coverage;
 };
 
 static_assert(offsetof(FrameConstants, composable_controls) == 172U);
@@ -234,7 +241,8 @@ static_assert(offsetof(FrameConstants, sky_night_controls) == 784U);
 static_assert(offsetof(FrameConstants, aerial_controls) == 800U);
 static_assert(offsetof(FrameConstants, height_fog_controls) == 816U);
 static_assert(offsetof(FrameConstants, hybrid_shadow_controls) == 832U);
-static_assert(sizeof(FrameConstants) == 848U);
+static_assert(offsetof(FrameConstants, local_shadow_coverage) == 848U);
+static_assert(sizeof(FrameConstants) == 1360U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
@@ -567,7 +575,12 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .frame_generation = settings.frame_generation,
             .descriptor_binding = settings.descriptor_binding,
             .ray_geometry_mode = settings.ray_geometry_mode,
-            .ray_build = settings.ray_build()};
+            .ray_build = settings.ray_build(),
+            .geometry_detail = settings.geometry_detail,
+            .shadow_updates = settings.shadow_updates,
+            .indirect_work = settings.indirect_work,
+            .shadow_update_budget = settings.shadow_update_budget,
+            .directional_shadow_pages = settings.directional_shadow_pages};
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
@@ -583,7 +596,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, bool co
     auto const                                displacement = displacement_cache_.apply(world);
     std::optional<scene::RenderWorldSnapshot> source;
     TerrainLodSelection                       selection;
-    auto const&                               options = last_plan_.requested;
+    auto const                                options = resolve_work_limits(last_plan_.requested);
     auto                                      meshes =
         mesh_cache_.select(world, world.camera, targets_.display_width_, targets_.display_height_, options, mesh_selection_.choices);
     if (!meshes.choices.empty() ||
@@ -647,7 +660,8 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
-    if (!lod_source_ && needs_mesh_lods(requested) && scene_.has_instances()) {
+    auto const detail = resolve_work_limits(requested);
+    if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_levels_.resize(lod_source_->sections.size());
     }
@@ -657,7 +671,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         auto selection = select_terrain_lods(*lod_source_, camera, targets_.display_width_, targets_.display_height_,
                                              requested.output == Output::PathReference);
         auto meshes =
-            mesh_cache_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_, requested, mesh_selection_.choices);
+            mesh_cache_.select(*lod_source_, camera, targets_.display_width_, targets_.display_height_, detail, mesh_selection_.choices);
         if (selection.levels != terrain_levels_ || meshes.choices != mesh_selection_.choices) {
             auto world = *lod_source_;
             world.camera = camera;
@@ -668,7 +682,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         }
         terrain_lod_status_ = selection.status;
         mesh_selection_ = std::move(meshes);
-        if (selection.status.chunks == 0 && !needs_mesh_lods(requested)) {
+        if (selection.status.chunks == 0 && !needs_mesh_lods(detail)) {
             lod_source_.reset();
             terrain_levels_.clear();
         }
@@ -749,8 +763,10 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
-    if (execution == FrameExecution::Wait)
+    if (execution == FrameExecution::Wait) {
         requested.path_phase_target_ms = 0;
+        requested.reproject_light_proposals = false;
+    }
     prepare(camera, requested);
     if (resources_->pipeline_worker()) {
         auto const preparation = prepare_pipelines(make_frame_plan(requested, availability(camera)), true);
@@ -820,9 +836,12 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
     auto                    frame_availability = availability(camera);
     auto                    plan = make_frame_plan(requested, frame_availability);
-    shadows_.begin_frame(plan.effective.paged_local_shadows);
+    auto const              previous_coverage = shadows_.local_coverage();
+    bool const              uses_local_maps = plan.update_local_shadows || includes(plan.published, FrameProduct::LocalShadows);
+    shadows_.begin_frame(plan.effective.paged_local_shadows, uses_local_maps);
     if (plan.pass(Stage::Shadow).required) {
-        shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
+        shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_), scene_,
+                              plan.effective.directional_shadow_pages, plan.effective.shadow_update_budget, plan.update_local_shadows);
         frame_availability.directional_shadow_cached = shadows_.directional_ready();
         plan = make_frame_plan(requested, frame_availability);
     }
@@ -838,7 +857,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     if (plan.uses_probes &&
         (!std::isfinite(requested.probe_strength) || requested.probe_strength < 0.0F ||
-         !probes_.prepare(camera.position, requested.probe_spacing, requested.probe_radius, requested.probe_updates_per_frame))) {
+         !probes_.prepare(camera.position, requested.probe_spacing, requested.probe_radius, plan.effective.probe_updates_per_frame))) {
         frame_availability.probe_grid_valid = false;
         plan = make_frame_plan(requested, frame_availability);
     }
@@ -846,7 +865,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         frame_availability.depth_pyramid_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
-    auto const shadow_views = shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows);
+    auto const shadow_views =
+        shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows, plan.effective.shadow_update_budget,
+                                 plan.effective.technique == Technique::Hybrid && scene_.has_ray_geometry());
     auto const dirty = static_cast<unsigned>(shadow_views.size());
     auto const indirect = plan.effective.gpu_shadow_culling ? scene_.prepare_shadow_culling(dirty) : 0U;
     if (dirty && !indirect && plan.effective.gpu_shadow_culling) {
@@ -855,11 +876,20 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     plan.dirty_shadow_views = dirty;
     plan.gpu_shadow_views = indirect;
+    plan.shadow_work = shadows_.local_page_stats();
     auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr);
     if (preparation.state != PipelinePreparation::State::Ready)
         throw std::runtime_error(std::string(preparation.detail));
-    if (plan.uses_probes && probes_.needs_update()) {
+    if (plan.effective.directional_shadow_pages) {
+        plan.directional_pages = shadows_.directional_page_stats();
+    }
+    bool const coverage_changed = previous_coverage != shadows_.local_coverage() ||
+                                  plan.directional_pages.coverage_revision != last_plan_.directional_pages.coverage_revision;
+    if (coverage_changed || (plan.uses_probes && probes_.needs_update())) {
         history_.lighting_changed();
+    }
+    if (coverage_changed) {
+        fsr_.invalidate(true);
     }
     auto const& options = plan.effective;
     auto const  width = static_cast<float>(targets_.width_);
@@ -913,7 +943,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                                  atmosphere.fog_range_m};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
-    frame.composable_controls = (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect_off ? 2U : 0U);
+    frame.local_shadow_coverage = shadows_.local_coverage();
+    frame.composable_controls = (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect_off ? 2U : 0U) |
+                                (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
                                    camera.projection_kind == scene::CameraProjection::Orthographic ? 1.0F : 0.0F,
                                    camera.reflected_y ? 1.0F : 0.0F};
@@ -954,7 +986,17 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         }
     }
     // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
-    // Bits 26-27 select direct lighting. Bits 30-31 mark spectra and grids.
+    // Bits 26-27 select direct lighting. Bits 28/29 write/read tagged
+    // proposals. Bits 30-31 mark spectra and grids.
+    auto const write_proposal = options.reproject_light_proposals && plan.raster_path_primary && scene_.has_ray_geometry() &&
+                                !plan.complex_path_transport && !plan.thin_path_transport && !scene_.has_nontriangles() &&
+                                scene_.light_count() > 8U && scene_.light_count() <= 128U && scene_.instance_count() <= 127U &&
+                                history_.path_samples() == 0U && phase.samples == 1U && phase.count == 1U;
+    // A row ID is meaningful only in the same immutable scene publication.
+    // Any intervening render, edit, light reorder or surface reset loses it.
+    auto const read_proposal =
+        write_proposal && previous_surface_valid_ && proposal_scene_revision_ != 0 && proposal_scene_revision_ == scene_revision_;
+    recorded->light_proposal_source_frame = read_proposal ? last_recorded_frame_id_ : 0;
     bool const     grids = plan.path_transport && scene_.has_ray_geometry() && scene_.has_density_fields();
     bool const     spectra = options.spectral_absorption && scene_.has_ray_geometry() && scene_.has_absorption_spectra();
     unsigned const mesh_lights = grids || spectra || (options.mesh_light_sampling && scene_.has_ray_geometry())
@@ -963,7 +1005,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     frame.path_options = {history_.path_samples(), options.reference_bounces,
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
-                              (spectra ? 0x40000000U : 0U),
+                              (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),
                           phase.samples};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};
     bool const accumulate = plan.executes(Stage::Reference);
@@ -1059,6 +1101,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     if (plan.update_local_shadows) {
         shadows_.record_local(list, scene_, *pipelines_.local_shadow_pipeline_.Get());
+        plan.shadow_work = shadows_.local_page_stats();
+        recorded->plan.shadow_work = plan.shadow_work;
     }
     stamp_stage(Stage::DepthPrepass);
     if (plan.executes(Stage::DepthPrepass)) {
@@ -1201,6 +1245,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         probes_.finish_update();
     }
     history_.finish_frame(frame.view_projection, options, phase, temporal);
+    proposal_scene_revision_ = write_proposal ? scene_revision_ : 0;
     last_camera_ = camera;
     last_preview_inputs_ = preview;
     last_plan_ = plan;

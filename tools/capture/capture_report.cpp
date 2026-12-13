@@ -121,6 +121,12 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "native_output";
         case FrameFallback::PresentationUnavailable:
             return "presentation_unavailable";
+        case FrameFallback::PublishedRayLayout:
+            return "published_ray_layout";
+        case FrameFallback::UnsupportedGpuLayout:
+            return "unsupported_gpu_layout";
+        case FrameFallback::CpuNodeBuild:
+            return "cpu_node_build";
         case FrameFallback::InvalidProbeGrid:
             return "invalid_probe_grid";
     }
@@ -145,6 +151,58 @@ std::string_view ray_geometry_id(scene::RayGeometryMode mode) {
     return "unknown";
 }
 
+void write_work_limits(std::ostream& out, FrameReport const& report) {
+    auto const& plan = report.plan;
+    auto const& requested = plan.requested;
+    auto const& effective = plan.effective;
+    auto const  name = [](scene::RenderQuality preset) { return scene::render_quality_names.at(static_cast<unsigned>(preset)); };
+    auto const  reason = [](FrameFallback fallback) {
+        return fallback == FrameFallback::None ? "null" : json_string(fallback_id(fallback));
+    };
+    out << std::format("\"work_limits\": {{\"geometry_detail\": \"{}\", \"shadow_updates\": \"{}\", \"indirect_work\": \"{}\", "
+                       "\"lod_error_px\": {}, \"page_kib\": {}, \"shadow_views_per_frame\": {}, \"probe_updates_per_frame\": {}, "
+                       "\"ray_layout_fallback\": {}, \"ray_builder_fallback\": {}}},\n",
+                       name(requested.geometry_detail), name(requested.shadow_updates), name(requested.indirect_work),
+                       effective.static_mesh_lod_error_pixels, effective.mesh_page_budget_kib, effective.shadow_update_budget,
+                       effective.probe_updates_per_frame, reason(plan.ray_layout_fallback), reason(plan.ray_builder_fallback));
+    auto const& pages = plan.directional_pages;
+    out << std::format("         \"directional_pages\": {{\"requested\": {}, \"enabled\": {}, \"complete_depth\": {}, \"admitted\": {}, "
+                       "\"receivers\": {}, \"rejected\": {}, \"requests\": {}, \"ready\": {}, \"invalid\": {}, \"redrawn\": {}, "
+                       "\"pending\": {}, \"bytes\": {}, \"revision\": {}}},\n",
+                       requested.directional_shadow_pages, effective.directional_shadow_pages, pages.complete_depth, pages.admitted,
+                       pages.considered, pages.rejected, pages.requested, pages.ready, pages.invalid, pages.redrawn, pages.pending,
+                       pages.bytes, pages.coverage_revision);
+    out << "         \"ray_meshes\": [";
+    bool first_mesh = true;
+    for (auto const& mesh : report.ray_meshes) {
+        out << std::format(
+            "{}{{\"entity\": {}, \"primitive\": {}, \"placements\": {}, \"triangles\": {}, \"pose_atlas\": {}, "
+            "\"cpu_root\": {}, \"gpu_root\": {}, \"gpu_built\": {}, \"gpu_refitted\": {}, \"traversal\": \"{}\", \"fallback\": \"{}\"}}",
+            first_mesh ? "" : ", ", mesh.entity, mesh.primitive, mesh.placements, mesh.triangles, mesh.pose_atlas, mesh.cpu_root,
+            mesh.gpu_root, mesh.gpu_built, mesh.gpu_refitted, scene::ray_traversal_names.at(static_cast<unsigned>(mesh.traversal)),
+            ray_mesh_fallback_name(mesh.fallback));
+        first_mesh = false;
+    }
+    out << "],\n";
+    auto const& work = plan.shadow_work;
+    out << std::format("         \"shadow_work\": {{\"directional_views\": {}, \"local_requested\": {}, \"local_selected\": {}, "
+                       "\"local_deferred\": {}, \"ray_views\": {}, \"missing_views\": {}, \"over_budget_views\": {}, "
+                       "\"max_deferred_frames\": {}, \"updated_pages\": {}, \"draw_regions\": {}, \"requests\": [",
+                       work.directional_views, work.requested_views, work.selected_views, work.deferred_views, work.ray_views,
+                       work.missing_views, work.over_budget_views, work.max_deferred_frames, work.updated_pages, work.draw_regions);
+    bool first = true;
+    for (auto const& request : report.shadow_requests) {
+        auto const source = request.source == LocalShadowSource::Updated ? "map"
+                            : request.source == LocalShadowSource::Ray   ? "ray"
+                                                                         : "missing";
+        out << std::format(
+            "{}{{\"light\": {}, \"face\": {}, \"slice\": {}, \"page_mask\": \"{:016x}\", \"age_frames\": {}, \"source\": \"{}\"}}",
+            first ? "" : ", ", request.light, request.face, request.slice, request.page_mask, request.deferred_frames, source);
+        first = false;
+    }
+    out << "]},\n         ";
+}
+
 void write_frame(std::ostream& out, const FrameReport& report) {
     const auto& plan = report.plan;
     const auto  output = plan.requested.output;
@@ -152,6 +210,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     const auto  samples = report.samples_per_pixel;
     auto const& camera = report.camera;
     out << "        {";
+    write_work_limits(out, report);
     if (auto const& sample = report.route_sample) {
         out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
                            "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
@@ -294,23 +353,25 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         out << (index + 1 == report.gpu_memory.subsystems.size() ? "\n" : ",\n");
     }
     out << "      }}";
-    out << std::format(",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
-                       "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {},\n"
-                       "                 \"ray_tlas_quality_rebuilt\": {},\n"
-                       "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
-                       "                 \"ray_blas_background\": {}, \"ray_blas_pending\": {}, \"ray_atlas_meshes\": {},\n"
-                       "                 \"ray_atlas_pending\": {}, \"ray_atlas_background\": {},\n"
-                       "                 \"ray_gpu_meshes\": {}, \"ray_gpu_refit_meshes\": {}, \"ray_gpu_fallback_meshes\": {},\n"
-                       "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
-                       "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
-                       "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
-                       uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,
-                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds,
-                       uploads.ray_blas_refits, uploads.ray_deformed_triangles, uploads.ray_blas_background, uploads.ray_blas_pending,
-                       uploads.ray_atlas_meshes, uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_gpu_meshes,
-                       uploads.ray_gpu_refit_meshes, uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves,
-                       uploads.ray_atlas_binary_fallbacks, uploads.ray_atlas_node_bytes, uploads.ray_atlas_triangle_bytes,
-                       uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
+    out << std::format(
+        ",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
+        "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {},\n"
+        "                 \"ray_tlas_quality_rebuilt\": {},\n"
+        "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
+        "                 \"ray_blas_background\": {}, \"ray_blas_pending\": {}, \"ray_atlas_meshes\": {},\n"
+        "                 \"ray_atlas_pending\": {}, \"ray_atlas_background\": {},\n"
+        "                 \"ray_gpu_dispatches\": {}, \"ray_gpu_topology_bytes\": {}, \"ray_gpu_scratch_bytes\": {}, \"ray_node_upload_bytes\": {},\n"
+        "                 \"ray_gpu_meshes\": {}, \"ray_gpu_refit_meshes\": {}, \"ray_gpu_fallback_meshes\": {},\n"
+        "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
+        "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
+        "                 \"ray_static_atlas_uploaded\": {}, \"ray_deformed_atlas_uploaded\": {}}},\n",
+        uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt, uploads.ray_blas_uploaded,
+        uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds, uploads.ray_blas_refits,
+        uploads.ray_deformed_triangles, uploads.ray_blas_background, uploads.ray_blas_pending, uploads.ray_atlas_meshes,
+        uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_gpu_dispatches, uploads.ray_gpu_topology_bytes,
+        uploads.ray_gpu_scratch_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_meshes, uploads.ray_gpu_refit_meshes,
+        uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks, uploads.ray_atlas_node_bytes,
+        uploads.ray_atlas_triangle_bytes, uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format("     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"
                        "                         \"reusable_allocations\": {}, \"reuses\": {},\n"

@@ -391,10 +391,14 @@ bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum
     std::array const directions{ray.direction.x, ray.direction.y, ray.direction.z};
     std::array const minima{node.minimum.x, node.minimum.y, node.minimum.z};
     std::array const maxima{node.maximum.x, node.maximum.y, node.maximum.z};
+    // Match GPU broad-phase slack at finite endpoints. Triangle acceptance
+    // and may_intersect's conservative rejection remain separate decisions.
+    constexpr float slab_margin = 2.e-6F;
     entry = ray.minimum;
     for (unsigned axis = 0U; axis < 3U; ++axis) {
         if (directions[axis] == 0.0F) {
-            if (origins[axis] < minima[axis] || origins[axis] > maxima[axis]) {
+            auto const margin = (maxima[axis] - minima[axis]) * slab_margin;
+            if (origins[axis] < minima[axis] - margin || origins[axis] > maxima[axis] + margin) {
                 return false;
             }
             continue;
@@ -403,11 +407,11 @@ bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum
         float const b = (maxima[axis] - origins[axis]) / directions[axis];
         entry = std::max(entry, std::min(a, b));
         maximum = std::min(maximum, std::max(a, b));
-        if (maximum < entry) {
-            return false;
-        }
     }
-    return true;
+    if (std::isfinite(entry)) {
+        entry = std::max(ray.minimum, entry - std::abs(entry) * slab_margin);
+    }
+    return entry <= maximum + std::abs(maximum) * slab_margin;
 }
 
 bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle, float const maximum, float& distance,

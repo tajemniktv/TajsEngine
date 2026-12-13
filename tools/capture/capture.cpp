@@ -284,6 +284,11 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, scene
         .camera_entity = camera_entity,
         .route_sample = sample,
     };
+    if (frame_needs_ray_scene(frame)) {
+        report.ray_meshes = renderer.ray_mesh_layouts();
+    }
+    auto const shadow_schedule = renderer.local_shadow_schedule();
+    report.shadow_requests.assign(shadow_schedule.begin(), shadow_schedule.end());
     if (stem.empty()) {
         return report;
     }

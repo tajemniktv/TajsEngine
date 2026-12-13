@@ -1,30 +1,41 @@
 #pragma once
 
+#include "engine/renderer/transport/ray_layout.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <unordered_map>
 
 namespace tajs::graphics {
 class Device;
+class GpuTimestamps;
 }
 
 namespace tajs::renderer {
-class PackedRayGeometry;
-struct RayPartitions;
+struct CompressedTopology {
+    std::shared_ptr<CompressedPartitions const> partitions;
+    Microsoft::WRL::ComPtr<ID3D12Resource>      words;
+};
+
+struct GpuBvhWork {
+    unsigned    dispatches = 0;
+    std::size_t topology_bytes = 0, scratch_bytes = 0, node_upload_bytes = 0;
+};
 
 struct GpuBvhResult {
     Microsoft::WRL::ComPtr<ID3D12Resource>           nodes;
     unsigned                                         node_count = 0;
     std::unordered_map<std::uint32_t, std::uint32_t> roots;
+    std::shared_ptr<CompressedTopology const>        compressed;
+    GpuBvhWork                                       work;
+    // Optional qualification intervals, read only after queue completion.
+    std::shared_ptr<graphics::GpuTimestamps> timings;
 };
-
-// Group-local sorts are reduced to a single binary root per mesh.
-// A false result requests the existing CPU layout for the entire atlas.
-[[nodiscard]] bool gpu_bvh_supported(PackedRayGeometry const& atlas);
-[[nodiscard]] bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry const& current);
 
 class GpuBvhBuilder {
 public:
@@ -35,11 +46,17 @@ public:
     // the preceding generation of this atlas when gpu_bvh_can_refit accepts it.
     [[nodiscard]] GpuBvhResult build(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
                                      ID3D12Resource* previous_nodes = nullptr, RayPartitions const* partitions = nullptr) const;
+    // The owner supplies a topology matched to this generation. Exact refits
+    // share immutable job words while writing a distinct, fully owned atlas.
+    [[nodiscard]] GpuBvhResult build_compressed(PackedRayGeometry const& atlas, ID3D12Resource& triangles, bool split,
+                                                std::shared_ptr<CompressedPartitions const> partitions,
+                                                std::shared_ptr<CompressedTopology const> previous = {}, bool measure = false) const;
 
 private:
     graphics::Device&                           device_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> partition_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> compressed_pipeline_;
 };
 } // namespace tajs::renderer

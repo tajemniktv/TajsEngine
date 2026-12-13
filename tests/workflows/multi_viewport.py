@@ -118,8 +118,9 @@ def workflow(args, root):
 
             settle(main)
             click(main, "status.save")
-            command = next(row["id"] for row in rows(main, "[.]menu$").values()
-                           if row["name"] == "Open another viewport")
+            command = wait_for(lambda: next((row["id"] for row in rows(main, "[.]menu$").values()
+                                             if row["name"].split("\t", 1)[0] == "Open another viewport"), None),
+                               "the project menu's Open another viewport action")
             automation_act(main, process.pid, command, "invoke")
             detached = wait_for(lambda: next((host for host in hosts() if host != main), None), "detached viewport")
             assert user32.SetWindowPos(detached, 0, width // 2 + 5, 30, width // 2 - 25, height - 140, 0x0014)

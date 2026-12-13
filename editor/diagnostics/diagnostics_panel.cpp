@@ -132,13 +132,16 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                         wide(scene::ray_traversal_labels.at(static_cast<unsigned>(build.traversal))),
                         build.asynchronous ? L"Background" : L"Synchronous"));
         if (frame.plan.requested.ray_build.gpu_binary) {
-            if (build.traversal != scene::RayTraversalMethod::Binary) {
-                row(rows, L"GPU node build", L"Inactive · requires binary traversal", true);
+            if (!scene::supports_gpu_build(build.traversal)) {
+                row(rows, L"GPU node build", L"Inactive · requires Binary or Compressed 8", true);
             } else if (uploads.ray_atlas_meshes) {
                 row(rows, L"GPU node build",
                     std::format(L"{} GPU meshes · {} refit · {} CPU fallback", uploads.ray_gpu_meshes, uploads.ray_gpu_refit_meshes,
                                 uploads.ray_gpu_fallback_meshes),
                     uploads.ray_gpu_fallback_meshes != 0U);
+                row(rows, L"BVH preparation",
+                    std::format(L"{} dispatches · {} B topology · {} B nodes · {} B scratch", uploads.ray_gpu_dispatches,
+                                uploads.ray_gpu_topology_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_scratch_bytes));
             }
         }
         row(rows, L"Triangle attributes",
@@ -306,6 +309,17 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, name,
             std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
                         choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));
+    }
+    auto const& work = frame->plan.shadow_work;
+    if (frame->plan.pass(renderer::Stage::Shadow).required) {
+        row(rows, L"Shadow views",
+            std::format(L"{} sun · {} of {} local · {} over budget", work.directional_views, work.selected_views, work.requested_views,
+                        work.over_budget_views));
+        if (work.deferred_views) {
+            row(rows, L"Deferred shadow views",
+                std::format(L"{} ray · {} missing · oldest {} frames", work.ray_views, work.missing_views, work.max_deferred_frames),
+                work.missing_views != 0);
+        }
     }
     row(rows, L"Frame generation inputs",
         !frame->plan.requested.frame_generation ? L"Off"

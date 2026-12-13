@@ -1,15 +1,22 @@
 #include "tests/support/graphics.h"
+#include "tests/support/render_fixture.h"
 
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/transport/gpu_bvh.h"
+#include "engine/renderer/transport/ray_build_queue.h"
 #include "engine/renderer/transport/ray_layout.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <limits>
+#include <iostream>
 #include <vector>
 
 namespace {
@@ -298,6 +305,278 @@ TEST(RendererGpuBvhGpu, MultipleGroupsKeepDistinctMeshRootsAcrossRefit) {
     for (std::size_t i = 0; i < before.size(); ++i) {
         ASSERT_EQ(before[i].left_or_first, after[i].left_or_first);
         ASSERT_EQ(before[i].right_or_count, after[i].right_or_count);
+    }
+}
+
+// Decode the traversal ABI independently. Derive children from the original
+// binary tree, without consulting the CPU dispatch plan or its child words.
+void check_compressed_tree(graphics::Device& device, PackedRayGeometry const& atlas, GpuBvhResult const& tree) {
+    auto const nodes = read_buffer<RayBvhNode>(device, *tree.nodes.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    ASSERT_EQ(nodes.size(), tree.node_count);
+    ASSERT_EQ(tree.roots.size(), atlas.meshes().size());
+    auto const            binary = atlas.nodes();
+    std::vector<unsigned> visits(nodes.size());
+    using Coordinates = std::array<float, 3>;
+    auto const visit = [&](auto const& self, unsigned source, unsigned output) -> void {
+        ASSERT_LE(output, nodes.size());
+        ASSERT_GE(nodes.size() - output, 3U);
+        for (unsigned slot = output; slot < output + 3U; ++slot)
+            ASSERT_EQ(visits[slot]++, 0U);
+        auto const words = std::bit_cast<std::array<unsigned, 24>>(std::array{nodes[output], nodes[output + 1U], nodes[output + 2U]});
+        auto const count = words[3] >> 24U;
+        std::vector<unsigned> children;
+        auto const            descend = [&](auto const& recurse, unsigned index, unsigned depth) -> void {
+            auto const& node = binary[index];
+            if (depth == 3U || (node.right_or_count & ray_bvh_leaf_flag)) {
+                children.push_back(index);
+                return;
+            }
+            recurse(recurse, node.left_or_first, depth + 1U);
+            recurse(recurse, node.right_or_count, depth + 1U);
+        };
+        descend(descend, source, 0U);
+        ASSERT_EQ(count, children.size());
+        ASSERT_GE(count, 2U);
+        ASSERT_LE(count, 8U);
+        for (unsigned slot = 0; slot < count; ++slot) {
+            auto const& child = binary[children[slot]];
+            auto const  low = std::bit_cast<Coordinates>(child.minimum);
+            auto const  high = std::bit_cast<Coordinates>(child.maximum);
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                auto const origin = std::bit_cast<float>(words[axis]);
+                auto const scale = std::bit_cast<float>(((words[3] >> (8 * axis)) & 255U) << 23U);
+                ASSERT_TRUE(std::isnormal(scale) && scale > 0.F);
+                EXPECT_EQ(origin, std::bit_cast<Coordinates>(binary[source].minimum)[axis]);
+                auto decode = [&](unsigned plane) {
+                    auto const word = words[4U + axis * 4U + plane + slot / 4U];
+                    return origin + scale * static_cast<float>((word >> ((slot % 4U) * 8U)) & 255U);
+                };
+                auto const lo = decode(0), hi = decode(2);
+                ASSERT_TRUE(std::isfinite(lo) && std::isfinite(hi));
+                EXPECT_LE(lo, low[axis]);
+                EXPECT_GE(hi, high[axis]);
+                // Reject an encoder that merely assigns the full grid to every child.
+                EXPECT_LE(low[axis] - lo, 2.F * scale);
+                EXPECT_LE(hi - high[axis], 2.F * scale);
+            }
+            auto const reference = words[16U + slot];
+            if (child.right_or_count & ray_bvh_leaf_flag) {
+                ASSERT_NE(reference & ray_bvh_leaf_flag, 0U);
+                EXPECT_EQ(reference & 0x1fff'ffffU, child.left_or_first);
+                EXPECT_EQ(((reference >> 29U) & 3U) + 1U, child.right_or_count & ~ray_bvh_leaf_flag);
+            } else {
+                ASSERT_GT(reference, output);
+                ASSERT_NO_FATAL_FAILURE(self(self, children[slot], reference));
+            }
+        }
+    };
+    for (auto const& mesh : atlas.meshes()) {
+        auto const source = atlas.root(*mesh);
+        auto const root = tree.roots.at(source);
+        ASSERT_LT(root, nodes.size());
+        auto const& node = nodes[root];
+        if (gpu_ray_traversal(node) == scene::RayTraversalMethod::Compressed8) {
+            ASSERT_EQ(visits[root]++, 0U);
+            EXPECT_EQ(std::bit_cast<Coordinates>(node.minimum), std::bit_cast<Coordinates>(binary[source].minimum));
+            EXPECT_EQ(std::bit_cast<Coordinates>(node.maximum), std::bit_cast<Coordinates>(binary[source].maximum));
+            ASSERT_NO_FATAL_FAILURE(visit(visit, source, node.left_or_first & ~ray_bvh_leaf_flag));
+        } else {
+            ASSERT_EQ(gpu_ray_traversal(node), scene::RayTraversalMethod::Binary);
+            for (unsigned i = 0; i < mesh->nodes().size(); ++i) {
+                ASSERT_LT(root + i, nodes.size());
+                ASSERT_EQ(visits[root + i]++, 0U);
+                auto expected = binary[source + i];
+                if (!(expected.right_or_count & ray_bvh_leaf_flag)) {
+                    expected.left_or_first = root + mesh->nodes()[i].left_or_first;
+                    expected.right_or_count = root + mesh->nodes()[i].right_or_count;
+                }
+                EXPECT_EQ(std::memcmp(&nodes[root + i], &expected, sizeof(expected)), 0);
+            }
+        }
+    }
+    EXPECT_EQ(std::ranges::count(visits, 1U), nodes.size());
+}
+
+TEST(RendererGpuBvhGpu, CompressedGroupsEncloseEveryChildAndIsolateFallbacks) {
+    graphics::Device    device(test::validation());
+    GpuBvhBuilder const builder(device, test::shader_assets());
+    auto                source = make_mesh(1031);
+    for (auto& vertex : source->vertices) {
+        // Off-grid, mixed-sign X, and Y steps small relative to their origin.
+        vertex.position.x = vertex.position.x * .113F - 73.123F;
+        vertex.position.y += 1'000'000.F;
+        vertex.position.z *= .007F;
+    }
+    auto extreme = make_mesh(17);
+    for (auto& vertex : extreme->vertices)
+        vertex.position.y += 0x1p84F;
+    auto const single = build_mesh(*make_mesh(1));
+    auto const small_mesh = build_mesh(*make_mesh(8));
+    auto const flat = build_mesh(*make_mesh(37, true));
+    auto const fallback = build_mesh(*extreme);
+    using Mode = CompressedPartitions::Mode;
+    for (auto method : {scene::RayBuildMethod::Median, scene::RayBuildMethod::BinnedSah, scene::RayBuildMethod::Morton}) {
+        auto          mesh = build_ray_blas(source->vertices, source->indices, {}, method);
+        RayAtlasInput input{
+            .traversal = scene::RayTraversalMethod::Compressed8, .separate = method != scene::RayBuildMethod::Median, .partitioned = true};
+        for (auto const& part : {mesh, single, small_mesh, flat, fallback})
+            input.include(part);
+        auto const packed = input.pack();
+        ASSERT_TRUE(packed.alternate.nodes.empty());
+        auto const& plan = packed.compressed;
+        ASSERT_TRUE(plan);
+        ASSERT_GT(plan->levels.size(), 1U);
+        ASSERT_EQ(plan->meshes.size(), 5U);
+        EXPECT_EQ(plan->meshes[0].mode, Mode::Group);
+        EXPECT_EQ(plan->meshes[1].mode, Mode::SingleLeaf);
+        EXPECT_EQ(plan->meshes[2].mode, Mode::BinarySize);
+        EXPECT_EQ(plan->meshes[3].mode, Mode::Group);
+        EXPECT_EQ(plan->meshes[4].mode, Mode::BinaryRange);
+        graphics::StaticBufferUpload const upload{.bytes = packed.triangle_bytes(),
+                                                  .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+        auto const                         inputs = graphics::upload_static_buffers(device, std::span(&upload, 1U));
+        auto const tree = builder.build_compressed(*packed.atlas, *inputs.front().Get(), input.separate, plan, {}, true);
+        EXPECT_EQ(tree.work.node_upload_bytes, small_mesh->nodes().size_bytes() + fallback->nodes().size_bytes());
+        EXPECT_EQ(tree.work.topology_bytes, std::span(plan->jobs).size_bytes() + std::span(plan->children).size_bytes());
+        EXPECT_EQ(tree.work.scratch_bytes, plan->jobs.size() * sizeof(DirectX::XMFLOAT3));
+        EXPECT_EQ(tree.work.dispatches, plan->levels.size());
+        ASSERT_NO_FATAL_FAILURE(check_compressed_tree(device, *packed.atlas, tree));
+        std::cout << "Compressed8 " << scene::ray_build_names[static_cast<unsigned>(method)] << " nodes=" << tree.node_count
+                  << " fallback_B=" << tree.work.node_upload_bytes << " topology_B=" << tree.work.topology_bytes
+                  << " scratch_B=" << tree.work.scratch_bytes << " dispatches=" << tree.work.dispatches;
+        std::array<double, 2> times{};
+        std::array<bool, 2>   available{};
+        if (tree.timings)
+            tree.timings->read(times, available);
+        if (available[0] && available[1])
+            std::cout << " topology_and_fallback_copy_gpu_ms=" << times[0] << " build_gpu_ms=" << times[1];
+        else
+            std::cout << " GPU timing unavailable";
+        std::cout << '\n';
+    }
+}
+
+TEST(RendererGpuBvhGpu, CompressedRefitSharesTopologyAndRejectsLateReplacement) {
+    using namespace std::chrono_literals;
+    graphics::Device device(test::validation());
+    RenderResources  resources(device);
+    auto const       shaders = test::shader_assets();
+    auto const       source = make_mesh(1031);
+    auto const       original = build_mesh(*source);
+    auto const       rigid = build_mesh(*make_mesh(19));
+    auto const       single = build_mesh(*make_mesh(1));
+    std::array       placements{RayInstanceInput{.blas = original}, RayInstanceInput{.blas = single}, RayInstanceInput{.blas = rigid}};
+    std::shared_ptr<RayBuildQueue::AtlasTicket> ticket;
+    RayAtlasRequest request{.kind = RayAtlasKind::Unified,
+                            .settings = {.traversal = scene::RayTraversalMethod::Compressed8, .gpu_binary = true},
+                            .shaders = shaders};
+    auto const      check = [&](RenderRayGeometry const& bound) {
+        GpuBvhResult tree{.nodes = bound.nodes, .node_count = bound.node_count, .roots = bound.gpu_roots};
+        ASSERT_NO_FATAL_FAILURE(check_compressed_tree(device, *bound.atlas, tree));
+        ASSERT_NO_FATAL_FAILURE(check_hits(device, *bound.atlas, tree));
+
+        auto                               packed = gpu_ray_nodes(*bound.atlas, scene::RayTraversalMethod::Compressed8);
+        graphics::StaticBufferUpload const upload{.bytes = std::as_bytes(std::span(packed.nodes)),
+                                                  .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+        auto                               uploaded = graphics::upload_static_buffers(device, std::span(&upload, 1U));
+        tree.nodes = uploaded.front();
+        tree.roots = std::move(packed.roots);
+        ASSERT_NO_FATAL_FAILURE(check_hits(device, *bound.atlas, tree));
+    };
+    auto const first = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(first.uploaded && first.buffers->compressed);
+    ASSERT_NO_FATAL_FAILURE(check(*first.buffers));
+    auto pose = *source;
+    pose.previous_pose_source = source;
+    pose.deformation_active = pose.previous_pose_valid = true;
+    for (auto& vertex : pose.vertices) {
+        pose.previous_positions.push_back(vertex.position);
+        vertex.position.x = 2.F * vertex.position.x - 1024.F;
+        vertex.position.z += 8.F;
+    }
+    placements[0].blas = original->try_refit(pose);
+    ASSERT_TRUE(placements[0].blas);
+    request.previous = first.buffers.get();
+    auto const second = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(second.uploaded && second.buffers->gpu_refitted);
+    ASSERT_EQ(second.buffers->compressed, first.buffers->compressed);
+    EXPECT_EQ(second.buffers->work.topology_bytes, 0U);
+    EXPECT_EQ(second.buffers->work.node_upload_bytes, 0U);
+    EXPECT_NE(second.buffers->nodes.Get(), first.buffers->nodes.Get());
+    ASSERT_NO_FATAL_FAILURE(check(*second.buffers));
+    ASSERT_NO_FATAL_FAILURE(check(*first.buffers));
+
+    // Hold a stale result alive across replacement, regardless of worker timing.
+    // The superseding request must select a different ticket and only its roots.
+    std::swap(pose.indices[0], pose.indices[1]);
+    ASSERT_FALSE(original->try_refit(pose));
+    placements[0].blas = build_mesh(pose);
+    request.previous = second.buffers.get();
+    request.defer = true;
+    auto stale_mesh = placements[0].blas;
+    ASSERT_TRUE(resources.ray_geometry(placements, ticket, request).pending);
+    auto stale = ticket;
+    ASSERT_TRUE(stale);
+    placements[0].blas = build_mesh(*make_mesh(63));
+    ASSERT_TRUE(resources.ray_geometry(placements, ticket, request).pending);
+    ASSERT_TRUE(ticket && ticket != stale);
+    ASSERT_EQ(stale->result.wait_for(5s), std::future_status::ready);
+    ASSERT_NO_FATAL_FAILURE(check(*second.buffers));
+    request.defer = false;
+    auto const replaced = resources.ray_geometry(placements, ticket, request);
+    ASSERT_TRUE(replaced.uploaded && replaced.background);
+    EXPECT_TRUE(replaced.buffers->atlas->contains(*placements[0].blas));
+    EXPECT_FALSE(replaced.buffers->atlas->contains(*stale_mesh));
+    EXPECT_FALSE(replaced.buffers->gpu_refitted);
+    EXPECT_NE(second.buffers->compressed, replaced.buffers->compressed);
+    EXPECT_GT(replaced.buffers->work.topology_bytes, 0U);
+    ASSERT_NO_FATAL_FAILURE(check(*replaced.buffers));
+}
+
+TEST(RendererGpuBvhGpu, CompressedLayoutReportsEachBoundMesh) {
+    graphics::Device              device(test::validation());
+    scene::RayBuildSettings const settings{.traversal = scene::RayTraversalMethod::Compressed8, .gpu_binary = true};
+    Renderer view(device, test::shader_assets(), {}, scene::DescriptorBinding::Automatic, RendererLifetime::WaitForIdle,
+                  scene::RayGeometryMode::Rebuild, settings);
+    view.resize(64U, 48U);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto place = [&](unsigned id, unsigned count) {
+        auto section = test::section(id);
+        auto mesh = make_mesh(count);
+        mesh->min = {0, 0, 0};
+        mesh->max = {3.F * static_cast<float>(count), 2, 4};
+        section.mesh = mesh;
+        world.sections.push_back(section);
+    };
+    place(1, 8);
+    // Two binary leaves need three slots, fewer than the header plus group.
+    auto const fallback = test::publish(view, world, true);
+    EXPECT_EQ(fallback.ray_gpu_meshes, 0U);
+    EXPECT_EQ(fallback.ray_gpu_fallback_meshes, 1U);
+    EXPECT_EQ(fallback.ray_node_upload_bytes, 3U * sizeof(RayBvhNode));
+    EXPECT_EQ(fallback.ray_gpu_dispatches, 0U);
+
+    place(2, 1);
+    place(3, 37);
+    auto duplicate = world.sections.back();
+    duplicate.id = 4;
+    world.sections.push_back(duplicate);
+    auto const mixed = test::publish(view, world, true);
+    EXPECT_EQ(mixed.ray_gpu_meshes, 2U);
+    EXPECT_EQ(mixed.ray_gpu_fallback_meshes, 1U);
+    EXPECT_EQ(mixed.ray_node_upload_bytes, 3U * sizeof(RayBvhNode));
+    auto const rows = view.ray_mesh_layouts();
+    ASSERT_EQ(rows.size(), 3U);
+    for (auto const& row : rows) {
+        EXPECT_EQ(row.gpu_refitted, false);
+        EXPECT_FALSE(row.pose_atlas);
+        EXPECT_EQ(row.gpu_built, row.entity != 1U);
+        EXPECT_EQ(row.placements, row.entity >= 3U ? 2U : 1U);
+        EXPECT_EQ(row.traversal, row.entity >= 3U ? scene::RayTraversalMethod::Compressed8 : scene::RayTraversalMethod::Binary);
+        EXPECT_EQ(row.fallback, row.entity == 1U   ? RayMeshFallback::CompressionSize
+                                : row.entity == 2U ? RayMeshFallback::SingleLeaf
+                                                   : RayMeshFallback::None);
     }
 }
 } // namespace

@@ -379,13 +379,13 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
             using Traversal = scene::RayTraversalMethod;
             for (auto const& [traversal, gpu] :
                  {std::pair{Traversal::Binary, false}, std::pair{Traversal::Stackless, false}, std::pair{Traversal::Wide4, true},
-                  std::pair{Traversal::Compressed8, false}, std::pair{Traversal::Binary, true}}) {
+                  std::pair{Traversal::Compressed8, false}, std::pair{Traversal::Compressed8, true}, std::pair{Traversal::Binary, true}}) {
                 SCOPED_TRACE(std::string(scene::ray_build_names.at(static_cast<unsigned>(builder))));
                 SCOPED_TRACE(std::string(scene::ray_traversal_names.at(static_cast<unsigned>(traversal))));
                 SCOPED_TRACE(gpu ? "GPU build requested" : "CPU build");
                 scene::RayBuildSettings const selected{builder, traversal, false, builder, 50, split, gpu};
                 auto                          effective = selected;
-                effective.gpu_binary &= traversal == Traversal::Binary;
+                effective.gpu_binary &= scene::supports_gpu_build(traversal);
                 effective.split_triangles &= device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2;
                 auto view = std::make_unique<Renderer>(device, test::shader_assets(), resources, scene::DescriptorBinding::Automatic,
                                                        RendererLifetime::WaitForIdle, scene::RayGeometryMode::SplitDeformations, selected);
@@ -397,6 +397,13 @@ TEST(RendererRayTraversalGpu, BuildersAndTraversalAgreeOnPrimaryShadowsAndPath) 
                 EXPECT_GE(update.ray_atlas_meshes, 3U);
                 EXPECT_EQ(update.ray_gpu_meshes, effective.gpu_binary ? update.ray_atlas_meshes : 0U);
                 EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
+                if (effective.gpu_binary) {
+                    EXPECT_EQ(update.ray_node_upload_bytes, 0U);
+                    EXPECT_GT(update.ray_gpu_dispatches, 0U);
+                    EXPECT_GT(update.ray_gpu_topology_bytes, 0U);
+                } else {
+                    EXPECT_EQ(update.ray_node_upload_bytes, update.ray_atlas_node_bytes);
+                }
                 if (traversal == scene::RayTraversalMethod::Binary) {
                     binary_bytes = update.ray_atlas_node_bytes;
                 } else if (traversal == scene::RayTraversalMethod::Stackless) {

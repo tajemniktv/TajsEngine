@@ -159,6 +159,8 @@ def main():
             "assert\tproject.render.ray_build_method.value\tlabel\tBinned SAH",
             "assert\tproject.render.ray_traversal.value\tlabel\tCompressed (8 children)",
             "assert\tproject.render.ray_instance_builder.value\tlabel\tMorton order",
+            "assert-missing\tproject.render.gpu_binary_bvh.inactive",
+            *choose("ray_traversal", "wide4"),
             "assert\tproject.render.gpu_binary_bvh.inactive\trole\tlabel",
             *choose("ray_traversal", "binary"),
             "assert-missing\tproject.render.gpu_binary_bvh.inactive",

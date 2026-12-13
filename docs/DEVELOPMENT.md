@@ -151,6 +151,24 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Compare compressed layouts
+
+The optional Godot Ball control needs a local TajsGodot source tree with the
+pinned mesh, packer and TinyBVH headers. Only the offline generator uses
+those headers. In an x64 Visual Studio developer shell, set `$godot` to that
+tree and run the following commands.
+
+```powershell
+python tests/fixtures/ray_layout/prepare.py $godot .codex/temp/ray-layout
+$env:TAJS_CWBVH_FIXTURE = (Resolve-Path .codex/temp/ray-layout/ball.cwbvh).Path
+python tools/tajs.py test --batch --type native --environment hardware --filter '^RendererRayLayoutHardware\.'
+```
+
+The test uses one normalized mesh and a shared triangle stream. Check the
+reported source digests and binary-oracle agreement for every ray set before
+using timings. This isolates layout and topology effects. The separate
+full-scene comparison includes material evaluation and frame costs.
+
 ### Moving cameras
 
 Run the terrain trail in Hillside and a camera move toward the Cornell room

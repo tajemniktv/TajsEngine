@@ -10,6 +10,8 @@
 #include <bit>
 #include <cmath>
 #include <span>
+#include <stdexcept>
+#include <tuple>
 
 namespace tajs::renderer {
 using namespace DirectX;
@@ -63,8 +65,84 @@ CullingVolume local_volume(XMFLOAT4X4 const& matrix, LocalShadowRegions const& r
 }
 } // namespace
 
+void LocalShadowScheduler::prepare(std::span<LocalShadowOwner const> owners, std::span<std::uint64_t const> masks, unsigned directional,
+                                   unsigned budget, bool hybrid_rays, LocalShadowPageStats& stats) {
+    if (owners.size() > LocalShadowMaps::max_layers || (!masks.empty() && masks.size() != owners.size())) {
+        throw std::invalid_argument("Local shadow owners and dirty masks must match the atlas layout.");
+    }
+    // Anonymous preview lights have no persistent ID. Their slot breaks ties,
+    // but an authored light's waiting time follows the entity through a repack.
+    auto const identity = [](LocalShadowRequest const& request) {
+        return std::tuple{request.light, request.face, request.light ? 0U : request.slice};
+    };
+    coverage_ = {};
+    requests_.clear();
+    requests_.reserve(owners.size());
+    for (unsigned slice = 0; slice < owners.size(); ++slice) {
+        auto const mask = masks.empty() ? LocalShadowMaps::all_pages : masks[slice];
+        if (!mask) {
+            continue;
+        }
+        LocalShadowRequest request{owners[slice].light, owners[slice].face, slice, mask};
+        auto const         previous = std::ranges::lower_bound(waiting_, identity(request), {}, identity);
+        if (previous != waiting_.end() && identity(*previous) == identity(request)) {
+            request.deferred_frames = previous->deferred_frames;
+        }
+        requests_.push_back(request);
+    }
+    stats.directional_views = directional;
+    stats.requested_views = static_cast<unsigned>(requests_.size());
+    // Directional coverage cannot be deferred. Always reserve at least one
+    // local projection to prevent a moving camera from starving local lights.
+    auto const allowance = !budget ? stats.requested_views : budget > directional ? budget - directional : 1U;
+    stats.selected_views = std::min(stats.requested_views, allowance);
+    stats.deferred_views = stats.requested_views - stats.selected_views;
+    stats.ray_views = hybrid_rays ? std::min(max_ray_views, stats.deferred_views) : 0U;
+    stats.missing_views = stats.deferred_views - stats.ray_views;
+    auto const total = directional + stats.selected_views;
+    stats.over_budget_views = budget && total > budget ? total - budget : 0U;
+    stats.max_deferred_frames = 0;
+    if (!stats.deferred_views) {
+        return;
+    }
+    waiting_.reserve(stats.deferred_views);
+    std::ranges::sort(requests_, [&](auto const& left, auto const& right) {
+        if (left.deferred_frames != right.deferred_frames) {
+            return left.deferred_frames > right.deferred_frames;
+        }
+        return std::tie(left.light, left.face, left.slice) < std::tie(right.light, right.face, right.slice);
+    });
+    for (unsigned i = stats.selected_views; i < stats.requested_views; ++i) {
+        auto& request = requests_[i];
+        ++request.deferred_frames;
+        stats.max_deferred_frames = std::max(stats.max_deferred_frames, request.deferred_frames);
+        unsigned const word = request.slice / 32U;
+        auto const     bit = 1U << (request.slice % 32U);
+        coverage_.deferred[word] |= bit;
+        if (i - stats.selected_views < stats.ray_views) {
+            request.source = LocalShadowSource::Ray;
+        } else {
+            request.source = LocalShadowSource::Missing;
+            coverage_.missing[word] |= bit;
+        }
+    }
+}
+
+void LocalShadowScheduler::finish() {
+    waiting_.clear();
+    for (auto const& request : requests_) {
+        if (request.source != LocalShadowSource::Updated) {
+            waiting_.push_back(request);
+        }
+    }
+    std::ranges::sort(waiting_, [](auto const& left, auto const& right) {
+        return std::tie(left.light, left.face, left.slice) < std::tie(right.light, right.face, right.slice);
+    });
+}
+
 ShadowSystem::ShadowSystem(Device& graphics, graphics::DescriptorHeap const& dsvs, graphics::DescriptorHeap const& srvs)
-    : dsvs_(dsvs), local_shadows_(graphics), cascades_(graphics, srvs), layer_budget_(LocalShadowMaps::layer_budget(graphics)) {
+    : graphics_(graphics), dsvs_(dsvs), local_shadows_(graphics), cascades_(graphics, srvs),
+      layer_budget_(LocalShadowMaps::layer_budget(graphics)) {
     auto&                       device = graphics.native();
     constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
     shadow_ = create_texture_2d(device, shadow_size, shadow_size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
@@ -75,21 +153,34 @@ ShadowSystem::ShadowSystem(Device& graphics, graphics::DescriptorHeap const& dsv
     device.CreateDepthStencilView(shadow_.Get(), &view, dsvs_.cpu(0U));
     shader_view(device, *shadow_.Get(), DXGI_FORMAT_R32_FLOAT, srvs.cpu(static_cast<unsigned>(Output::ShadowMap)));
     local_shadows_.write_srv(srvs.cpu(local_depth_srv));
+    local_owners_.reserve(layer_budget_);
 }
 
-void ShadowSystem::begin_frame(bool paged_local_shadows) {
-    auto const count = local_shadows_.matrices().size();
-    if (!paged_local_shadows) {
+void ShadowSystem::begin_frame(bool paged_local_shadows, bool uses_local_maps) {
+    if (interrupted_->exchange(false)) {
+        directional_ready_ = local_ready_ = false;
         dirty_pages_.clear();
-    } else if (dirty_pages_.size() != count) {
-        dirty_pages_.assign(count, local_ready_ ? 0 : LocalShadowMaps::all_pages);
+        cascades_.invalidate();
+        cascades_.invalidate_pages();
+    }
+    cascades_.begin_frame();
+    auto const count = local_shadows_.matrices().size();
+    // A ray-only or debug pass has no opinion on map residency. Preserve
+    // pending slices so the next map consumer continues the same update.
+    if (uses_local_maps) {
+        if (!paged_local_shadows) {
+            dirty_pages_.clear();
+        } else if (dirty_pages_.size() != count) {
+            dirty_pages_.assign(count, local_ready_ ? 0 : LocalShadowMaps::all_pages);
+        }
     }
     local_page_stats_ = {.resident_pages = static_cast<unsigned>(count) * LocalShadowMaps::pages_per_slice,
                          .mask_bytes = dirty_pages_.capacity() * sizeof(std::uint64_t)};
 }
 
 void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction, float const clip_near, bool const casters_changed,
-                           bool const local_views_changed, std::span<scene::Bounds const> changed_casters) {
+                           bool const local_views_changed, std::span<scene::Bounds const> changed_casters,
+                           std::span<AnalyticLight const> lights, std::span<scene::EvaluatedLight const> sources) {
     auto const  minimum = XMLoadFloat3(&bounds.min);
     auto const  maximum = XMLoadFloat3(&bounds.max);
     auto const  center = (minimum + maximum) * 0.5F;
@@ -106,7 +197,38 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
         directional_ready_ = false;
         cascades_.invalidate();
     }
-    if (local_views_changed || (casters_changed && (changed_casters.empty() || !tracks_local_pages()))) {
+    // RenderScene rotates the first directional light to slot zero (or adds
+    // a synthetic one). Every other light remains in authored order. Walk
+    // backwards so each allocated slice range ends at the next allocation.
+    auto const sun = std::ranges::find(sources, scene::LightKind::Directional, &scene::EvaluatedLight::kind);
+    auto const sun_id = sun == sources.end() ? 0 : sun->entity;
+    if (sun_id_ != sun_id) {
+        cascades_.invalidate_pages();
+    } else if (casters_changed) {
+        cascades_.invalidate_pages(changed_casters);
+    }
+    sun_id_ = sun_id;
+    sun_enabled_ = sun != sources.end() && sun->properties.shadows;
+    auto     cursor = lights.size();
+    unsigned end = static_cast<unsigned>(local_shadows_.matrices().size());
+    bool     remapped = local_owners_.size() != end;
+    local_owners_.resize(end);
+    for (auto it = sources.end(); it != sources.begin();) {
+        if (--it == sun) {
+            continue;
+        }
+        auto const first = lights[--cursor].shadow_slice;
+        if (first == no_local_shadow_slice) {
+            continue;
+        }
+        for (auto slice = first; slice < end; ++slice) {
+            LocalShadowOwner const owner{it->entity, slice - first};
+            remapped |= local_owners_[slice] != owner;
+            local_owners_[slice] = owner;
+        }
+        end = first;
+    }
+    if (remapped || local_views_changed || (casters_changed && (changed_casters.empty() || !tracks_local_pages()))) {
         // A changed projection, remapped atlas or unbounded edit invalidates all slices.
         local_ready_ = false;
         dirty_pages_.clear();
@@ -128,11 +250,14 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
     XMStoreFloat4(&direction_to_light_, light);
 }
 
-void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect) {
-    cascades_.prepare(camera, aspect, bounds_, {direction_to_light_.x, direction_to_light_.y, direction_to_light_.z});
+void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect, RenderScene const& scene, bool detail, unsigned budget,
+                                bool local) {
+    unsigned const reserved = (directional_ready_ ? 0U : 1U) + (local ? 1U : 0U);
+    cascades_.prepare(camera, aspect, bounds_, {direction_to_light_.x, direction_to_light_.y, direction_to_light_.z}, scene,
+                      detail && sun_enabled_, budget, reserved);
 }
 
-std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, bool local) {
+std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, bool local, unsigned budget, bool hybrid_rays) {
     volumes_.clear();
     local_updates_.clear();
     if (directional) {
@@ -140,16 +265,28 @@ std::span<CullingVolume const> ShadowSystem::prepare_updates(bool directional, b
             volumes_.push_back(culling_volume(light_view_projection_));
         cascades_.append_dirty_views(volumes_);
     }
+    auto const owners = local ? std::span<LocalShadowOwner const>(local_owners_) : std::span<LocalShadowOwner const>{};
+    auto const masks = local ? std::span<std::uint64_t const>(dirty_pages_) : std::span<std::uint64_t const>{};
+    scheduler_.prepare(owners, masks, static_cast<unsigned>(volumes_.size()), budget, hybrid_rays, local_page_stats_);
     if (local) {
         auto const matrices = local_shadows_.matrices();
-        for (unsigned index = 0; index < matrices.size(); ++index) {
-            auto const mask = tracks_local_pages() ? dirty_pages_[index] : LocalShadowMaps::all_pages;
-            if (mask == 0)
-                continue;
+        for (auto const& request : scheduler_.requests().first(local_page_stats_.selected_views)) {
+            auto const index = request.slice;
+            auto const mask = request.page_mask;
             auto const regions = mask == LocalShadowMaps::all_pages ? LocalShadowRegions{} : local_page_regions(mask);
             local_updates_.push_back({index, static_cast<unsigned>(volumes_.size()), regions});
             volumes_.push_back(local_volume(matrices[index], regions));
         }
+    }
+    // Queue order allows a later recording to reuse an earlier submitted
+    // update. Revoke speculative cache state on cancellation or loss, even
+    // if the renderer owner has already gone away.
+    if (!volumes_.empty()) {
+        graphics_.observe_recording([interrupted = interrupted_](auto const& submission) {
+            if (!submission.complete() || submission.error != graphics::SubmissionError::None) {
+                interrupted->store(true);
+            }
+        });
     }
     return volumes_;
 }
@@ -160,8 +297,13 @@ void ShadowSystem::finish_frame(bool const directional, bool const local) {
         cascades_.finish_update();
     }
     if (local) {
-        local_ready_ = true;
-        std::ranges::fill(dirty_pages_, 0);
+        local_ready_ = !local_page_stats_.deferred_views;
+        if (tracks_local_pages()) {
+            for (auto const& update : local_updates_) {
+                dirty_pages_[update.slice] = 0;
+            }
+        }
+        scheduler_.finish();
     }
 }
 

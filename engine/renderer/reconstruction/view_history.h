@@ -72,14 +72,17 @@ private:
     DirectX::XMFLOAT4X4                                   path_view_{};
     Microsoft::WRL::ComPtr<ID3D12Resource>                path_phase_target_;
     PathSchedule                                          path_;
-    unsigned                                              path_frames_ = 0;
-    unsigned                                              path_previous_samples_ = 0;
-    unsigned                                              path_bounces_ = 0;
-    bool                                                  path_raster_primary_ = false;
-    bool                                                  path_mesh_light_sampling_ = false;
-    bool                                                  path_spectral_absorption_ = false;
-    scene::DirectLightSampling                            path_direct_light_sampling_ = scene::DirectLightSampling::Exhaustive;
-    float                                                 path_near_ = 0, path_far_ = 0;
-    std::array<float, 7U>                                 path_camera_medium_{};
+    // The slot survives a camera move so a validated proposal can still
+    // read metadata. Only path_.samples() authorizes radiance accumulation.
+    unsigned                   path_write_slot_ = 0;
+    bool                       path_reprojection_ = false;
+    unsigned                   path_previous_samples_ = 0;
+    unsigned                   path_bounces_ = 0;
+    bool                       path_raster_primary_ = false;
+    bool                       path_mesh_light_sampling_ = false;
+    bool                       path_spectral_absorption_ = false;
+    scene::DirectLightSampling path_direct_light_sampling_ = scene::DirectLightSampling::Exhaustive;
+    float                      path_near_ = 0, path_far_ = 0;
+    std::array<float, 7U>      path_camera_medium_{};
 };
 } // namespace tajs::renderer

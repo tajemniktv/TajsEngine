@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/transport/ray_scene.h"
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/scene/document.h"
@@ -51,17 +52,19 @@ struct RouteSample {
 };
 
 struct FrameReport {
-    renderer::FramePlan        plan;
-    renderer::PassTimings      timings;
-    std::optional<unsigned>    samples_per_pixel;
-    std::optional<float>       requested_path_samples_per_frame{};
-    std::optional<float>       requested_phase_target_ms{};
-    std::filesystem::path      display;
-    std::filesystem::path      linear{};
-    scene::Camera              camera;
-    renderer::UpscalingStatus  upscaling;
-    scene::EntityId            camera_entity = 0;
-    std::optional<RouteSample> route_sample{};
+    renderer::FramePlan                       plan;
+    renderer::PassTimings                     timings;
+    std::optional<unsigned>                   samples_per_pixel;
+    std::optional<float>                      requested_path_samples_per_frame{};
+    std::optional<float>                      requested_phase_target_ms{};
+    std::filesystem::path                     display;
+    std::filesystem::path                     linear{};
+    scene::Camera                             camera;
+    renderer::UpscalingStatus                 upscaling;
+    scene::EntityId                           camera_entity = 0;
+    std::optional<RouteSample>                route_sample{};
+    std::vector<renderer::LocalShadowRequest> shadow_requests{};
+    std::vector<renderer::RayMeshLayout>      ray_meshes{};
 };
 
 struct SceneReport {

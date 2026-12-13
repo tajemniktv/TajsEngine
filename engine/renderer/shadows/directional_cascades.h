@@ -3,10 +3,13 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/visibility/indirect_draws.h"
+#include "engine/renderer/shadows/shadow_stats.h"
+#include "engine/scene/render_world.h"
 #include "engine/scene/document.h"
 
 #include <array>
 #include <cstddef>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -30,10 +33,31 @@ using DirectionalCascadePlan = std::array<DirectionalCascade, directional_cascad
 DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, float aspect, scene::Bounds const& bounds,
                                                  DirectX::XMFLOAT3 direction);
 
+inline constexpr unsigned directional_page_extent = 512;
+inline constexpr unsigned directional_page_count = 4;
+
+class DirectionalPages {
+public:
+    void prepare(scene::Camera const& camera, float aspect, scene::Bounds const& bounds, DirectX::XMFLOAT3 direction,
+                 std::span<scene::EvaluatedStaticMeshSection const> receivers, bool complete, unsigned allowance);
+    void invalidate(std::span<scene::Bounds const> casters = {});
+    void finish();
+    DirectionalPageStats                                   stats{};
+    std::array<DirectionalCascade, directional_page_count> active{};
+    std::array<bool, directional_page_count>               redraw{};
+
+private:
+    std::array<DirectionalCascade, directional_page_count> cached_{};
+};
+
 class DirectionalCascades {
 public:
     DirectionalCascades(graphics::Device& graphics, graphics::DescriptorHeap const& srvs);
-    void prepare(scene::Camera const& camera, float aspect, scene::Bounds const& bounds, DirectX::XMFLOAT3 direction);
+    void prepare(scene::Camera const& camera, float aspect, scene::Bounds const& bounds, DirectX::XMFLOAT3 direction,
+                 RenderScene const& scene, bool detail, unsigned budget, unsigned reserved);
+    void invalidate_pages(std::span<scene::Bounds const> casters = {}) { pages_.invalidate(casters); }
+    DirectionalPageStats const& page_stats() const { return pages_.stats; }
+    void begin_frame() { pages_.stats = {}; }
     void invalidate();
     bool ready() const;
     void append_dirty_views(std::vector<CullingVolume>& volumes);
@@ -41,7 +65,7 @@ public:
     void finish_update();
 
 private:
-    void allocate();
+    void allocate(bool detail);
     void write_depth_view() const;
 
     graphics::Device&                                                                      graphics_;
@@ -52,5 +76,9 @@ private:
     DirectionalCascadePlan                                                                 plan_{};
     std::array<bool, directional_cascade_count>                                            valid_{};
     std::array<unsigned, directional_cascade_count>                                        view_indices_{};
+    DirectionalPages                                                                       pages_;
+    bool                                                                                   page_storage_ = false;
+    std::uint64_t                                                                          coverage_revision_ = 0;
+    std::array<unsigned, directional_page_count>                                           page_views_{};
 };
 } // namespace tajs::renderer

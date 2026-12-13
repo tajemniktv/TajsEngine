@@ -7,6 +7,11 @@
 #include <vector>
 
 namespace tajs::renderer {
+// Addressing and immutable-topology checks are shared by the CPU preparation
+// queue and GPU publication. No device or renderer is needed to run them.
+[[nodiscard]] bool gpu_bvh_supported(PackedRayGeometry const& atlas);
+[[nodiscard]] bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry const& current);
+
 struct PackedGpuRayNodes {
     std::vector<RayBvhNode> nodes;
     // Original atlas root to compact GPU root, including binary fallbacks.
@@ -26,6 +31,29 @@ struct RayPartitions {
 };
 
 [[nodiscard]] RayPartitions ray_partitions(PackedRayGeometry const& atlas);
+
+// Immutable topology only. Each reference is either a packed leaf or a job
+// index on the next level. Levels run in reverse, never polling another group.
+struct CompressedPartitions {
+    enum class Mode { Group, SingleLeaf, BinarySize, BinaryRange };
+    struct Mesh {
+        std::uint32_t source, root;
+        Mode          mode;
+        [[nodiscard]] bool gpu() const { return mode == Mode::Group || mode == Mode::SingleLeaf; }
+    };
+    struct Job {
+        std::uint32_t root, destination, first, count;
+    };
+    std::vector<Mesh>          meshes;
+    std::vector<Job>           jobs;
+    std::vector<std::uint32_t> children, levels;
+    unsigned                   node_count = 0, fallback_nodes = 0;
+
+    explicit CompressedPartitions(PackedRayGeometry const& atlas);
+    // Call only after checking refit lineage and identical binary links.
+    [[nodiscard]] bool accepts_bounds(PackedRayGeometry const& atlas) const;
+    [[nodiscard]] std::vector<RayBvhNode> fallback(PackedRayGeometry const& atlas) const;
+};
 
 // Only node offsets change. Triangle indices remain absolute in the CPU atlas.
 [[nodiscard]] PackedGpuRayNodes gpu_ray_nodes(PackedRayGeometry const& atlas, scene::RayTraversalMethod method);

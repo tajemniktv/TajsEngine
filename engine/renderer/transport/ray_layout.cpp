@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <ranges>
 #include <stdexcept>
 
@@ -77,6 +78,34 @@ static_assert(sizeof(CompressedGroup) == sizeof(GroupSlots));
 static_assert(offsetof(CompressedGroup, header) == 12 && offsetof(CompressedGroup, planes) == 16 &&
               offsetof(CompressedGroup, references) == 64);
 
+bool compressed_range(RayBlas const& mesh) {
+    // Keep every nonzero coordinate, difference and quantization step normal,
+    // including cancellation of nearby FP32 values. Extreme data stays binary.
+    auto safe = [](float value) {
+        auto const magnitude = std::bit_cast<std::uint32_t>(value) & 0x7fff'ffffU;
+        return magnitude == 0U || (magnitude >= (47U << 23U) && magnitude <= (207U << 23U)); // [2^-80, 2^80]
+    };
+    return std::ranges::all_of(mesh.nodes(), [&](RayBvhNode const& node) {
+        return safe(node.minimum.x) && safe(node.minimum.y) && safe(node.minimum.z) && safe(node.maximum.x) && safe(node.maximum.y) &&
+               safe(node.maximum.z);
+    });
+}
+
+unsigned group_count(std::span<RayBvhNode const> nodes, unsigned index, unsigned depth) {
+    auto const& node = nodes[index];
+    if (leaf(node))
+        return 0U;
+    return unsigned(depth % 3U == 0U) + group_count(nodes, node.left_or_first, depth + 1U) +
+           group_count(nodes, node.right_or_count, depth + 1U);
+}
+
+std::uint32_t compressed_leaf(RayBvhNode const& child) {
+    auto const size = child.right_or_count & ~ray_bvh_leaf_flag;
+    if (size == 0 || size > 4 || child.left_or_first >= (1U << 29U))
+        return 0U;
+    return ray_bvh_leaf_flag | ((size - 1U) << 29U) | child.left_or_first;
+}
+
 bool encode_bound(float value, float origin, float scale, bool upper, std::uint32_t& word, unsigned shift) {
     // Test the actual FP32 reconstruction. A large origin can absorb small
     // offsets even in the double precision estimate. Move outward if needed.
@@ -136,11 +165,10 @@ bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> 
     for (std::uint32_t i = 0; i < count; ++i) {
         auto const& child = binary[children[i]];
         if (leaf(child)) {
-            auto const size = child.right_or_count & ~ray_bvh_leaf_flag;
-            if (size == 0 || size > 4 || child.left_or_first >= (1U << 29U)) {
+            group.references[i] = compressed_leaf(child);
+            if (!group.references[i]) {
                 return false;
             }
-            group.references[i] = ray_bvh_leaf_flag | ((size - 1U) << 29U) | child.left_or_first;
         } else {
             group.references[i] = next;
             if (!write_compressed(binary, output, children[i], next)) {
@@ -153,6 +181,106 @@ bool write_compressed(std::span<RayBvhNode const> binary, std::span<RayBvhNode> 
     return true;
 }
 } // namespace
+
+bool gpu_bvh_supported(PackedRayGeometry const& atlas) {
+    // ByteAddressBuffer offsets are uints. This also keeps every absolute
+    // triangle and node index below the high bit used to tag alternate roots.
+    return !atlas.meshes().empty() && atlas.triangles().size_bytes() <= std::numeric_limits<std::uint32_t>::max() &&
+           std::ranges::all_of(atlas.meshes(), [](auto const& mesh) { return !mesh->triangles().empty(); });
+}
+
+bool gpu_bvh_can_refit(PackedRayGeometry const& previous, PackedRayGeometry const& current) {
+    return gpu_bvh_supported(current) && std::ranges::equal(previous.meshes(), current.meshes(), [](auto const& before, auto const& after) {
+               // A fresh CPU build (including a quality or topology reset) must also
+               // discard the GPU ordering. try_refit checks the mesh index stream.
+               return before == after ||
+                      (after->refit_count() == before->refit_count() + 1U && before->build_method() == after->build_method() &&
+                       std::ranges::equal(before->nodes(), after->nodes(),
+                                          [](auto const& a, auto const& b) {
+                                              return a.left_or_first == b.left_or_first && a.right_or_count == b.right_or_count;
+                                          }) &&
+                       std::ranges::equal(before->triangles(), after->triangles(), {}, &RayGeometryTriangle::source_triangle,
+                                          &RayGeometryTriangle::source_triangle));
+           });
+}
+
+CompressedPartitions::CompressedPartitions(PackedRayGeometry const& atlas) {
+    auto const nodes = atlas.nodes();
+    // One contiguous prefix holds the exceptions. No completed record of a
+    // GPU-built mesh enters this upload, including a one-leaf mesh.
+    for (auto const& mesh : atlas.meshes()) {
+        auto const source = atlas.root(*mesh);
+        auto const size = static_cast<unsigned>(mesh->nodes().size());
+        auto const mode = !compressed_range(*mesh)                                   ? Mode::BinaryRange
+                          : size == 1U                                               ? Mode::SingleLeaf
+                          : group_count(nodes, source, 0U) * group_slots + 1U > size ? Mode::BinarySize
+                                                                                     : Mode::Group;
+        auto&      placement = meshes.emplace_back(Mesh{source, fallback_nodes, mode});
+        if (!placement.gpu())
+            fallback_nodes += size;
+    }
+
+    node_count = fallback_nodes;
+    std::vector<std::uint32_t> sources;
+    for (auto& mesh : meshes) {
+        if (!mesh.gpu())
+            continue;
+        mesh.root = node_count++;
+        auto const destination = node_count;
+        if (mesh.mode == Mode::Group)
+            node_count += group_slots;
+        jobs.push_back({mesh.root, destination, 0, 0});
+        sources.push_back(mesh.source);
+    }
+    for (unsigned index = 0; index < jobs.size();) {
+        auto const end = static_cast<unsigned>(jobs.size());
+        levels.push_back(end);
+        for (; index < end; ++index) {
+            std::array<std::uint32_t, compressed_width> group{};
+            std::uint32_t                               count = 0;
+            collect_children(nodes, sources[index], 3U, group, count);
+            jobs[index].first = static_cast<unsigned>(children.size());
+            jobs[index].count = count;
+            for (auto source : std::span(group).first(count)) {
+                if (leaf(nodes[source])) {
+                    auto const reference = compressed_leaf(nodes[source]);
+                    if (!reference)
+                        throw std::length_error("Compressed GPU leaf exceeds the packed address range.");
+                    children.push_back(reference);
+                } else {
+                    children.push_back(static_cast<unsigned>(jobs.size()));
+                    jobs.push_back({ray_bvh_leaf_flag, node_count, 0, 0});
+                    node_count += group_slots;
+                    sources.push_back(source);
+                }
+            }
+        }
+    }
+}
+
+bool CompressedPartitions::accepts_bounds(PackedRayGeometry const& atlas) const {
+    return std::ranges::equal(meshes, atlas.meshes(), [](Mesh const& layout, auto const& mesh) {
+        return (layout.mode != Mode::BinaryRange) == compressed_range(*mesh);
+    });
+}
+
+std::vector<RayBvhNode> CompressedPartitions::fallback(PackedRayGeometry const& atlas) const {
+    std::vector<RayBvhNode> result;
+    result.reserve(fallback_nodes);
+    for (unsigned i = 0; i < meshes.size(); ++i) {
+        auto const& layout = meshes[i];
+        if (layout.gpu())
+            continue;
+        for (auto node : atlas.nodes().subspan(layout.source, atlas.meshes()[i]->nodes().size())) {
+            if (!leaf(node)) {
+                node.left_or_first -= layout.source - layout.root;
+                node.right_or_count -= layout.source - layout.root;
+            }
+            result.push_back(node);
+        }
+    }
+    return result;
+}
 
 scene::RayTraversalMethod gpu_ray_traversal(RayBvhNode const& root) {
     if ((root.left_or_first & alternate_root) == 0U) {

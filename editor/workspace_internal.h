@@ -318,6 +318,7 @@ struct Workspace::State {
     std::bitset<5>                                                floating_panels;
     ui::PointerDrag                                               document_drag;
     std::shared_ptr<DiagnosticsView>                              diagnostics_view;
+    std::optional<renderer::FrameAvailability>                    quality_preview;
     std::shared_ptr<renderer::CompletedRenderFrame const>         completed_frame;
     bool                                                          diagnostics_hud = true;
     bool                                                          diagnostics_gpu = true;

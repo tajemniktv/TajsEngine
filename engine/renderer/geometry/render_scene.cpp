@@ -1052,7 +1052,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const casters = changes_.since(previous, scene::ChangeConsumer::ShadowCasters);
     bool const reset_atlas = local_views_changed || (lights_changed && local_storage_changed);
     shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters.full || casters.count, reset_atlas,
-                    casters.bounds());
+                    casters.bounds(), lights_, source_lights_);
     return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
 }
 

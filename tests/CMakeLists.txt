@@ -89,6 +89,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/photon_caustics.cpp
     native/renderer/ray_traversal.cpp
     native/renderer/ray_update_comparison.cpp
+    native/renderer/ray_layout_comparison.cpp
     native/renderer/reconstruction.cpp
     native/renderer/reference_path.cpp
     native/renderer/scattering_transport.cpp

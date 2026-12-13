@@ -15,6 +15,8 @@ namespace tajs::scene {
 enum class PrimaryVisibility { Raster, VisibilityBuffer, SoftwareRay };
 enum class DescriptorBinding { Automatic, Bounded };
 enum class RayGeometryMode { Rebuild, Refit, SplitDeformations };
+enum class RenderQuality { Custom, Low, Balanced, High };
+inline constexpr std::array<std::string_view, 4> render_quality_names{"custom", "low", "balanced", "high"};
 enum class LightingTransport { Composable, Path };
 enum class DirectLightSampling { Exhaustive, Reservoir, ReservoirReuse };
 inline constexpr std::array<std::string_view, 3> direct_light_sampling_names{"exhaustive", "reservoir", "reservoir_reuse"};
@@ -63,6 +65,13 @@ struct RenderSettings {
     static constexpr float    min_probe_strength = 0;
     static constexpr float    max_probe_strength = 4;
     static constexpr unsigned max_probe_updates_per_frame = 512;
+    static constexpr unsigned max_shadow_updates_per_frame = 2048;
+
+    RenderQuality geometry_detail = RenderQuality::Custom;
+    RenderQuality shadow_updates = RenderQuality::Custom;
+    RenderQuality indirect_work = RenderQuality::Custom;
+    unsigned      shadow_update_budget = 0;
+    bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
     DescriptorBinding      descriptor_binding = DescriptorBinding::Automatic;
@@ -144,7 +153,8 @@ enum class RenderSettingGroup {
     Presentation,
     Display,
     Implementation,
-    Camera
+    Camera,
+    Quality
 };
 
 struct RenderSettingDefinition : core::SettingDefinition {

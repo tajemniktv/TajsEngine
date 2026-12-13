@@ -6,6 +6,7 @@ import frame.frame_data;
 import frame.atmosphere_view;
 import diagnostics.ray_counters;
 import frame.primary_surface;
+import reconstruction.temporal_guides;
 import transport.ray_query;
 import transport.ray_surface;
 import transport.path_dielectric;
@@ -504,6 +505,35 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
 }
 
+Texture2D<float4> proposal_motion : register(t127);
+
+// RGBA32F private alpha. Prefix 001 keeps the float finite, positive and
+// below the ordinary row+2 encoding. Remaining bits: 14 reverse-depth,
+// 1 physical face, 7 instance+1, 7 light. A zero instance is never valid.
+uint proposal_surface(uint2 reference, float depth)
+{
+    if (reference.x == 0u || reference.x > 127u || !guide_geometry_depth(depth))
+        return 0u;
+    return 0x20000000u | (f32tof16(1.0 - depth) << 15u) | ((reference.y & 1u) << 14u) | (reference.x << 7u);
+}
+
+uint reproject_light(uint2 pixel, float2 uv, uint2 size)
+{
+    const float4 motion = proposal_motion.Load(int3(pixel, 0));
+    const float2 previous_uv = uv + motion.xy;
+    if (!guide_valid_motion(motion) || any(abs(motion.xy) > 0.125) ||
+            any(previous_uv < 0.0) || any(previous_uv >= 1.0))
+        return invalid_light_index;
+    const uint2 previous = uint2(previous_uv * float2(size));
+    // On a camera move the sample sequence restarts. A same-pixel lookup
+    // would condition on the very RNG stream used by the fresh candidates.
+    if (all(previous == pixel) || any(previous >= size))
+        return invalid_light_index;
+    const uint expected = proposal_surface(primary_reference.Load(int3(pixel, 0)), motion.z);
+    const uint stored = asuint(pass_input.Load(int3(previous, 0)).a);
+    return expected != 0u && (stored & ~127u) == expected ? stored & 127u : invalid_light_index;
+}
+
 float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(float4 position, float2 uv)
 {
     const uint first_sample = path_options.x;
@@ -529,7 +559,13 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     {
         const float stored = pass_input.Load(int3(pixel, 0)).a;
         winner = stored >= 2.0 ? uint(stored) - 2u : invalid_light_index;
+        if ((asuint(stored) & 0xe0000000u) == 0x20000000u && (asuint(stored) & (127u << 7u)) != 0u)
+            winner = asuint(stored) & 127u;
     }
+    const bool tag = reuse && raster_primary && (path_options.z & 0x10000000u) != 0u;
+    if (tag && (path_options.z & 0x20000000u) != 0u)
+        winner = reproject_light(pixel, pixel_uv, uint2(width, height));
+    const bool fresh = winner == invalid_light_index;
     float3 sum = 0.0;
     [loop] for (uint offset = 0u; offset < sample_count; ++offset)
     {
@@ -546,7 +582,15 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
                 bounce_limit, random_state, raster_primary, int2(pixel), winner);
     }
     const float3 batch = sum / float(sample_count);
-    const float metadata = reuse && winner != invalid_light_index ? float(winner + 2u) : 1.0;
+    float metadata = reuse && winner != invalid_light_index ? float(winner + 2u) : 1.0;
+    // Only an independent draw may seed another view. Reused proposals
+    // cannot chain back to their own source when a camera reverses.
+    if (tag && fresh && winner < 128u)
+    {
+        const uint provenance = proposal_surface(primary_reference.Load(int3(pixel, 0)), primary_depth.Load(int3(pixel, 0)));
+        if (provenance != 0u)
+            metadata = asfloat(provenance | winner);
+    }
     if (first_sample == 0u)
     {
         return float4(batch, metadata);

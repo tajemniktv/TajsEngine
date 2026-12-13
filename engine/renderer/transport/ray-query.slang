@@ -213,6 +213,23 @@ uint instance_coverage_seed(RaySegment world, uint instance_slot)
     return coverage_hash(world.coverage_seed ^ coverage_hash(instance_slot + 0x9e3779b9u));
 }
 
+// The reciprocal slab test and the triangle predicate round independently.
+// Keep their broad phase conservative at shared edges and finite endpoints.
+// Only the exact triangle test decides whether t is inside the ray segment.
+static const float barycentric_tolerance = 1.0e-6;
+static const float slab_margin = 2.0 * barycentric_tolerance;
+
+public bool4 ray_parallel_outside(float4 lo, float4 hi, float origin)
+{
+    const float4 margin = (hi - lo) * slab_margin;
+    return (lo - margin > origin) | (hi + margin < origin);
+}
+
+public bool4 ray_overlaps_slabs(float4 entry, float4 end)
+{
+    return entry - abs(entry) * slab_margin <= end + abs(end) * slab_margin;
+}
+
 public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
 {
     ray_counter_add(2u);
@@ -222,7 +239,8 @@ public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum
         const float origin = ray.origin[axis];
         if (ray.direction[axis] == 0.0)
         {
-            if (origin < node.minimum[axis] || origin > node.maximum[axis])
+            const float margin = (node.maximum[axis] - node.minimum[axis]) * slab_margin;
+            if (origin < node.minimum[axis] - margin || origin > node.maximum[axis] + margin)
             {
                 return false;
             }
@@ -235,7 +253,9 @@ public bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum
         entry = max(entry, min(first, last));
         maximum = min(maximum, max(first, last));
     }
-    return entry <= maximum;
+    // The queued entry must also be conservative when an earlier hit shortens the ray.
+    entry = max(ray.minimum, entry - abs(entry) * slab_margin);
+    return entry <= maximum + abs(maximum) * slab_margin;
 }
 
 public void ray_queue_children(RaySegment ray, RayBvhNode parent, RayBvhNode left_node, RayBvhNode right_node,
@@ -332,8 +352,8 @@ public bool ray_triangle_geometry(RaySegment ray, RayTriangleVertices vertices, 
     const float u = dot(relative_origin, perpendicular) * inverse_determinant;
     const float v = dot(ray.direction, origin_cross) * inverse_determinant;
     const float t = dot(edge_ac, origin_cross) * inverse_determinant;
-    const float tolerance = 1.0e-6;
-    if (!(u >= -tolerance && v >= -tolerance && u + v <= 1.0 + tolerance && t >= ray.minimum && t <= maximum))
+    if (!(u >= -barycentric_tolerance && v >= -barycentric_tolerance &&
+            u + v <= 1.0 + barycentric_tolerance && t >= ray.minimum && t <= maximum))
     {
         return false;
     }
@@ -480,7 +500,7 @@ uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 uppe
         const float origin = ray.origin[axis];
         if (ray.direction[axis] == 0.0)
         {
-            exit_t = select((lo > origin) | (hi < origin), -3.402823466e38, exit_t);
+            exit_t = select(ray_parallel_outside(lo, hi, origin), -3.402823466e38, exit_t);
         }
         else
         {
@@ -493,7 +513,7 @@ uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 uppe
         }
     }
     const uint4 slot = start + uint4(0u, 1u, 2u, 3u);
-    const bool4 accepted = (entry <= exit_t) & (slot < box.count);
+    const bool4 accepted = ray_overlaps_slabs(entry, exit_t) & (slot < box.count);
     const uint4 masks = select(accepted, 1u << slot, 0u);
     float4 distance = select(accepted, entry, 3.402823466e38);
     const float minimum = min(min(distance.x, distance.y), min(distance.z, distance.w));
@@ -507,7 +527,18 @@ uint ray_packet(RaySegment ray, RayCompressedBounds box, uint3 lower, uint3 uppe
     return masks.x | masks.y | masks.z | masks.w;
 }
 
-RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layout)
+public uint ray_compressed_mask(RaySegment ray, uint base, uint geometry_layout, float maximum, out uint selected)
+{
+    const RayCompressedBounds bounds = ray_compressed_bounds(base, geometry_layout);
+    ray_counter_add(2u, bounds.count);
+    selected = 8u;
+    float nearest = maximum;
+    uint mask = ray_packet(ray, bounds, bounds.low0, bounds.high0, maximum, 0u, nearest, selected);
+    mask |= ray_packet(ray, bounds, bounds.low1, bounds.high1, maximum, 4u, nearest, selected);
+    return mask;
+}
+
+public RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layout)
 {
     const RayBvhNode refs = ray_blas_node(base + 2u, geometry_layout);
     const uint4 half_group = slot < 4u ? uint4(asuint(refs.minimum), refs.left_or_first) :
@@ -577,17 +608,13 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             uint slot = 0u;
             if ((node.right_or_count & ray_leaf_flag) == 0u)
             {
-                float nearest = candidate.distance;
                 if (compressed)
                 {
-                    const RayCompressedBounds bounds = ray_compressed_bounds(group.x, geometry_layout);
-                    ray_counter_add(2u, bounds.count);
-                    slot = 8u;
-                    group.y = ray_packet(ray, bounds, bounds.low0, bounds.high0, candidate.distance, 0u, nearest, slot);
-                    group.y |= ray_packet(ray, bounds, bounds.low1, bounds.high1, candidate.distance, 4u, nearest, slot);
+                    group.y = ray_compressed_mask(ray, group.x, geometry_layout, candidate.distance, slot);
                 }
                 else
                 {
+                    float nearest = candidate.distance;
                     [loop] for (uint i = 0u; i < node.right_or_count; ++i)
                     {
                         const RayBvhNode child = ray_blas_node(group.x + i, geometry_layout);

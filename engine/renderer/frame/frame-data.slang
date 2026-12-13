@@ -9,7 +9,7 @@ public cbuffer Frame : register(b0)
     public float reflection_distance;
     public uint material_descriptor_base;
     public uint material_sampler_base;
-    public uint composable_controls; // bit 0: shadows off, bit 1: diffuse indirect off
+    public uint composable_controls; // bits 0..3: shadows off, diffuse indirect off, deferred local shadows, fine directional pages
     public float4 environment_controls;
     public uint4 path_options;
     public float4 ambient_controls;
@@ -35,6 +35,8 @@ public cbuffer Frame : register(b0)
     public float4 aerial_controls; // strength, Rayleigh density, Mie density, reference altitude in meters
     public float4 height_fog_controls; // extinction per meter, base height, scale height, distance cap
     public float4 hybrid_shadow_controls; // world camera forward, full map depth in meters (zero outside hybrid)
+    public uint4 local_shadow_deferred[16]; // 2048 local atlas slices, one bit each
+    public uint4 local_shadow_missing[16]; // no admitted map or ray replacement
 };
 
 public float shadow_ray_weight(float3 world, uint trace_shadows)

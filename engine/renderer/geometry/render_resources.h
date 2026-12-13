@@ -6,6 +6,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/renderer/frame/compute_pipeline_cache.h"
 #include "engine/renderer/transport/ray_build_queue.h"
+#include "engine/renderer/transport/gpu_bvh.h"
 
 #include <filesystem>
 #include <map>
@@ -15,7 +16,6 @@
 
 namespace tajs::renderer {
 class FramePipelineWorker;
-class GpuBvhBuilder;
 class PackedRayGeometry;
 class PackedVisibilityGeometry;
 class RayBlas;
@@ -64,13 +64,17 @@ struct RenderEnvironment {
 enum class RayAtlasKind { Unified, Static, Deformed };
 
 struct RenderRayGeometry {
-    RayAtlasKind              kind;
-    scene::RayTraversalMethod traversal;
-    unsigned                  single_leaves;
-    unsigned                  binary_fallbacks;
-    unsigned                  node_count;
-    bool                      gpu_built = false;
-    bool                      gpu_refitted = false;
+    RayAtlasKind                              kind;
+    scene::RayTraversalMethod                 traversal;
+    unsigned                                  single_leaves;
+    unsigned                                  binary_fallbacks;
+    unsigned                                  node_count;
+    bool                                      gpu_built = false;
+    bool                                      gpu_refitted = false;
+    bool                                      gpu_unavailable = false;
+    std::vector<scene::RayTraversalMethod>    cpu_layouts;
+    std::shared_ptr<CompressedTopology const> compressed;
+    GpuBvhWork                                work;
     // Keyed by the original CPU root. Empty for layouts retaining all offsets.
     std::unordered_map<std::uint32_t, std::uint32_t> gpu_roots;
     std::shared_ptr<PackedRayGeometry const>         atlas;

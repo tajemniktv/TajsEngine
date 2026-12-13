@@ -929,6 +929,268 @@ TEST(RendererLightVisibilityHardware, OffCameraCasterCulling) {
     require_receiver_shadow(compare(), shadowed, ids, "Culled off-camera spot shadow");
 }
 
+TEST(RendererShadowPages, BudgetOrdersByAgeAcrossAtlasRepacking) {
+    using namespace renderer;
+    std::array<LocalShadowOwner, 4> owners{{{14, 0}, {11, 0}, {13, 0}, {12, 0}}};
+    LocalShadowScheduler            scheduler;
+    LocalShadowPageStats            stats;
+    for (unsigned frame = 0; frame < 12; ++frame) {
+        SCOPED_TRACE(frame);
+        // All lights change every frame. Even a camera cut on every frame
+        // must leave one unit for progression through the local projections.
+        scheduler.prepare(owners, {}, 5, 1, false, stats);
+        auto const requests = scheduler.requests();
+        ASSERT_EQ(requests.size(), 4U);
+        EXPECT_EQ(requests.front().light, 11U + frame % 4U);
+        EXPECT_EQ(requests.front().source, LocalShadowSource::Updated);
+        EXPECT_EQ(stats.over_budget_views, 5U);
+        EXPECT_EQ(stats.selected_views, 1U);
+        EXPECT_EQ(stats.missing_views, 3U);
+        EXPECT_LE(stats.max_deferred_frames, 3U);
+        auto const sequence = std::vector<LocalShadowRequest>(requests.begin(), requests.end());
+        scheduler.prepare(owners, {}, 5, 1, false, stats);
+        EXPECT_TRUE(std::ranges::equal(sequence, scheduler.requests()));
+        scheduler.finish();
+        std::ranges::rotate(owners, owners.begin() + 1);
+    }
+
+    scheduler.prepare(owners, {}, 1, 0, true, stats);
+    EXPECT_EQ(stats.selected_views, 4U);
+    EXPECT_EQ(stats.deferred_views + stats.over_budget_views, 0U);
+    EXPECT_EQ(scheduler.coverage(), LocalShadowCoverage{});
+    scheduler.finish();
+    std::array<std::uint64_t, 4> clean{};
+    scheduler.prepare(owners, clean, 0, 1, true, stats);
+    EXPECT_TRUE(scheduler.requests().empty());
+    EXPECT_EQ(stats.requested_views, 0U);
+    EXPECT_EQ(stats.selected_views, 0U);
+}
+
+TEST(RendererShadowPages, DeferredCoverageBoundsReplacementWork) {
+    using namespace renderer;
+    std::vector<LocalShadowOwner> owners(LocalShadowMaps::max_layers);
+    for (unsigned i = 0; i < owners.size(); ++i) {
+        owners[i] = {1U + i / 6U, i % 6U};
+    }
+    LocalShadowScheduler scheduler;
+    LocalShadowPageStats stats;
+    scheduler.prepare(owners, {}, 1, 3, true, stats);
+    EXPECT_EQ(stats.requested_views, LocalShadowMaps::max_layers);
+    EXPECT_EQ(stats.selected_views, 2U);
+    EXPECT_EQ(stats.ray_views, LocalShadowScheduler::max_ray_views);
+    EXPECT_EQ(stats.missing_views, stats.deferred_views - stats.ray_views);
+    EXPECT_EQ(stats.over_budget_views, 0U);
+    auto const& coverage = scheduler.coverage();
+    for (auto const& request : scheduler.requests()) {
+        auto const word = request.slice / 32U;
+        auto const bit = 1U << (request.slice % 32U);
+        EXPECT_EQ((coverage.deferred[word] & bit) != 0, request.source != LocalShadowSource::Updated);
+        EXPECT_EQ((coverage.missing[word] & bit) != 0, request.source == LocalShadowSource::Missing);
+    }
+    EXPECT_EQ(coverage.missing.back(), 0xffffffffU);
+}
+
+TEST(RendererLightVisibilityHardware, BudgetedCasterEditsConvergeToCompleteRefresh) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         full(device, test::shader_assets(), resources), budgeted(device, test::shader_assets(), resources);
+    full.resize(width, height);
+    budgeted.resize(width, height);
+    auto world = cascade_world();
+    for (unsigned id : {42U, 40U, 41U}) {
+        scene::EvaluatedLight light;
+        light.entity = id;
+        light.kind = scene::LightKind::Spot;
+        light.properties.direction = {0, -1, 0};
+        light.properties.inner_degrees = 35;
+        light.properties.outer_degrees = 55;
+        light.position = {0, 5, 1};
+        light.properties.intensity = 100;
+        light.properties.range = 15;
+        light.properties.shadows = true;
+        world.lights.push_back(light);
+    }
+    FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
+    auto const   control = frame;
+    frame.shadow_update_budget = 1;
+    auto const settle = [&] {
+        test::publish(full, world, false);
+        full.draw(world.camera, control);
+        for (unsigned step = 0; step < 3 && budgeted.local_shadow_pages().deferred_views; ++step) {
+            budgeted.draw(world.camera, frame);
+        }
+        EXPECT_EQ(budgeted.local_shadow_pages().deferred_views, 0U);
+        require_same_radiance(budgeted.capture_linear(), full.capture_linear(), "Budgeted local updates versus complete refresh");
+        budgeted.draw(world.camera, frame);
+        EXPECT_TRUE(budgeted.local_shadow_schedule().empty());
+        EXPECT_EQ(budgeted.frame_plan().dirty_shadow_views, 0U);
+    };
+    test::publish(budgeted, world, false);
+    budgeted.draw(world.camera, frame);
+    ASSERT_EQ(budgeted.local_shadow_pages().directional_views, 1U + directional_cascade_count);
+    EXPECT_EQ(budgeted.local_shadow_pages().over_budget_views, 1U + directional_cascade_count);
+    ASSERT_EQ(budgeted.local_shadow_schedule().size(), 3U);
+    EXPECT_EQ(budgeted.local_shadow_schedule().front().light, 40U);
+    EXPECT_EQ(budgeted.local_shadow_schedule().front().slice, 1U);
+    settle();
+
+    // Same projections and GPU light bytes, different owners in the atlas.
+    std::swap(world.lights[1], world.lights[2]);
+    test::publish(budgeted, world, false);
+    budgeted.draw(world.camera, frame);
+    ASSERT_EQ(budgeted.local_shadow_schedule().size(), 3U);
+    EXPECT_EQ(budgeted.local_shadow_schedule().front().slice, 0U);
+    EXPECT_EQ(budgeted.local_shadow_schedule().front().light, 40U);
+    settle();
+
+    auto       lights = build_lights(world);
+    auto const projections = plan_local_shadow_matrices(std::span(lights).subspan(1), 3);
+    ASSERT_EQ(projections.size(), 3U);
+    for (unsigned i = 0; i < 6; ++i) {
+        SCOPED_TRACE(i);
+        auto&      caster = world.sections.back();
+        auto const old_bounds = test::bounds(caster);
+        test::set_translation(caster, {i % 2 ? 1.6F : -1.6F, .65F, 1});
+        auto const moved = test::bounds(caster);
+        auto const dirty =
+            LocalShadowMaps::caster_pages(projections.front(), old_bounds) | LocalShadowMaps::caster_pages(projections.front(), moved);
+        test::publish(budgeted, world, false);
+        budgeted.draw(world.camera, frame);
+        auto const requests = budgeted.local_shadow_schedule();
+        ASSERT_EQ(requests.size(), 3U);
+        EXPECT_EQ(requests.front().light, 40U + i % 3U);
+        EXPECT_EQ(budgeted.local_shadow_pages().selected_views, 1U);
+        EXPECT_LE(budgeted.local_shadow_pages().max_deferred_frames, 2U);
+        EXPECT_EQ(budgeted.frame_plan().dirty_shadow_views, budgeted.local_shadow_pages().directional_views + 1U);
+        for (auto const& request : requests) {
+            EXPECT_EQ(request.page_mask & dirty, dirty);
+            EXPECT_NE(request.page_mask, LocalShadowMaps::all_pages);
+        }
+    }
+    settle();
+    world.camera.position.z += 2.F;
+    budgeted.draw(world.camera, frame);
+    EXPECT_GT(budgeted.local_shadow_pages().directional_views, 0U);
+    EXPECT_EQ(budgeted.local_shadow_pages().requested_views, 0U);
+    settle();
+
+    // Reproject all three lights every frame. Unavailable rays leave no
+    // valid substitute, so the first frame must never include stale maps.
+    for (auto limit : {1U, 2U}) {
+        frame.shadow_update_budget = limit;
+        unsigned selected = 0, missing = 0, worst_delay = 0;
+        double   limited_ms = 0, full_ms = 0;
+        unsigned measured = 0;
+        for (unsigned step = 0; step < 6U; ++step) {
+            for (std::size_t index = 1; index < world.lights.size(); ++index) {
+                world.lights[index].position.x = (static_cast<float>(index) - 2.F) * .5F + (step % 2U == 0 ? -.35F : .35F);
+            }
+            test::publish(full, world, false);
+            test::publish(budgeted, world, false);
+            full.draw(world.camera, control);
+            budgeted.draw(world.camera, frame);
+            auto const& work = budgeted.local_shadow_pages();
+            EXPECT_EQ(work.directional_views, 0U);
+            EXPECT_EQ(work.requested_views, 3U);
+            EXPECT_EQ(work.selected_views, limit);
+            EXPECT_EQ(work.missing_views, 3U - limit);
+            EXPECT_EQ(work.ray_views, 0U);
+            EXPECT_LE(work.max_deferred_frames, 3U / limit);
+            for (auto const& request : budgeted.local_shadow_schedule()) {
+                EXPECT_EQ(request.page_mask, LocalShadowMaps::all_pages);
+                EXPECT_TRUE(request.source == LocalShadowSource::Updated || request.source == LocalShadowSource::Missing);
+            }
+            selected += work.selected_views;
+            missing += work.missing_views;
+            worst_delay = std::max(worst_delay, work.max_deferred_frames);
+            auto const updated = budgeted.latest_completed_frame(), all = full.latest_completed_frame();
+            if (updated && all && updated->timings.measured(Stage::Shadow) && all->timings.measured(Stage::Shadow)) {
+                limited_ms += updated->timings.stage(Stage::Shadow);
+                full_ms += all->timings.stage(Stage::Shadow);
+                ++measured;
+            }
+        }
+        settle();
+        std::cout << "Moving spotlights views/frame=" << limit << " selected=" << selected << " missing=" << missing
+                  << " max_delay=" << worst_delay << " measured=" << measured << " shadow_ms_total=" << limited_ms
+                  << " full_ms_total=" << full_ms << '\n';
+    }
+}
+
+TEST(RendererLightVisibilityHardware, DeferredOffCameraCasterUsesRayOrReportsMissingCoverage) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.vertical_fov_degrees = 32.F;
+    world.environment.strength = 0;
+    world.lights.clear();
+    auto receiver = test::section(1);
+    test::set_scale(receiver, {6.F, 5.F, .1F});
+    receiver.casts_shadows = false;
+    auto blocker = test::section(2);
+    test::set_translation(blocker, {-3.3F, 0, -2.75F});
+    test::set_scale(blocker, {.7F, 1.F, .35F});
+    world.sections = {receiver, blocker};
+    scene::EvaluatedLight spot;
+    spot.entity = 40;
+    spot.kind = scene::LightKind::Spot;
+    spot.position = {-6, 0, -5};
+    spot.properties.intensity = 0;
+    spot.properties.shadows = true;
+    spot.properties.inner_degrees = 22;
+    spot.properties.outer_degrees = 36;
+    spot.properties.range = 18;
+    DirectX::XMStoreFloat3(&spot.properties.direction, DirectX::XMVector3Normalize(DirectX::XMVectorSet(6, 0, 5, 0)));
+    world.lights.push_back(spot);
+    spot.entity = 41;
+    spot.properties.intensity = 350;
+    world.lights.push_back(spot);
+
+    FrameOptions frame{.technique = Technique::Hybrid, .ambient_occlusion = false};
+    frame.hybrid_shadow_distance_m = .1F; // Everything in view normally uses maps.
+    frame.shadow_update_budget = 1;
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.local_shadow_pages().missing_views, 1U);
+    ASSERT_EQ(viewer.local_shadow_schedule().size(), 2U);
+    EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Missing);
+    EXPECT_EQ(radiance_sum(viewer.capture_linear()), 0.) << "An invalid projection cannot leak untested direct lighting";
+    viewer.draw(world.camera, frame);
+    auto const completed = viewer.capture_linear();
+    ASSERT_GT(radiance_sum(completed), 1.);
+
+    // Repack the lights with the same projections. The newly deferred light
+    // must use the off-screen blocker from the current ray scene.
+    std::ranges::reverse(world.lights);
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.local_shadow_pages().ray_views, 1U);
+    ASSERT_EQ(viewer.local_shadow_schedule().size(), 2U);
+    EXPECT_EQ(viewer.local_shadow_schedule().back().source, LocalShadowSource::Ray);
+    EXPECT_EQ(viewer.local_shadow_schedule().back().slice, 0U);
+    auto const fallback = viewer.capture_linear();
+    auto const ids = viewer.capture_surface_ids().pixels;
+    EXPECT_EQ(std::ranges::count(ids, scene::EntityId{2}), 0);
+    auto control = frame;
+    control.technique = Technique::RayTraced;
+    viewer.draw(world.camera, control);
+    require_same_radiance(fallback, viewer.capture_linear(), "Deferred local replacement versus full ray visibility");
+    EXPECT_EQ(viewer.local_shadow_pages().requested_views, 0U);
+    EXPECT_TRUE(viewer.local_shadow_schedule().empty());
+    viewer.draw(world.camera, frame);
+    ASSERT_EQ(viewer.local_shadow_schedule().size(), 1U);
+    EXPECT_EQ(viewer.local_shadow_schedule().front().slice, 0U);
+    EXPECT_EQ(viewer.local_shadow_pages().deferred_views, 0U);
+    require_same_radiance(viewer.capture_linear(), completed, "Recovered off-camera map versus initial settled lighting");
+    control.technique = Technique::Off;
+    viewer.draw(world.camera, control);
+    require_receiver_shadow(viewer.capture_linear(), fallback, ids, "Deferred off-camera caster");
+}
+
 TEST(RendererLightVisibilityHardware, LocalShadowPageCache) {
     using namespace renderer;
     graphics::Device device(test::validation());

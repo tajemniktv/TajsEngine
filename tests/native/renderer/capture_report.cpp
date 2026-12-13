@@ -168,6 +168,16 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("gpu_binary_bvh").at("requested"), true);
     EXPECT_EQ(captured.at("gpu_binary_bvh").at("effective"), false);
     EXPECT_EQ(uploads.at("ray_gpu_meshes"), 0U);
+    EXPECT_EQ(uploads.at("ray_gpu_dispatches"), 0U);
+    EXPECT_EQ(uploads.at("ray_node_upload_bytes"), 0U);
+    auto const& limits = captured.at("work_limits");
+    EXPECT_EQ(limits.at("geometry_detail"), "custom");
+    EXPECT_EQ(limits.at("shadow_views_per_frame"), frame.plan.effective.shadow_update_budget);
+    EXPECT_EQ(limits.at("ray_builder_fallback"), "ray_scene_unavailable");
+    auto const& work = captured.at("shadow_work");
+    EXPECT_EQ(work.at("local_deferred"), 0U);
+    EXPECT_EQ(work.at("requests").size(), work.at("local_requested").get<unsigned>());
+    EXPECT_EQ(captured.at("path_phase_target_ms").at("effective"), 0.F);
     EXPECT_EQ(uploads.at("ray_gpu_fallback_meshes"), 0U);
     EXPECT_EQ(captured.at("split_ray_triangles").at("effective"), false);
     EXPECT_EQ(captured.at("ray_traversal").at("effective"), "binary");

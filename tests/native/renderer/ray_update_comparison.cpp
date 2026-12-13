@@ -148,7 +148,7 @@ struct Capture {
     platform::LinearImage motion, normals, lighting;
 };
 
-void check_frame(Renderer& view, scene::EvaluatedStaticMeshSection const& sheet, unsigned f, Capture& reference) {
+void check_frame(Renderer& view, scene::EvaluatedStaticMeshSection const& sheet, unsigned f, Capture& reference, bool motion_valid = true) {
     // The centroid is inside only the chosen triangle. The short segment excludes the wall.
     auto witness = [&](unsigned triangle) {
         float x = sheet.transform._41, y = 0;
@@ -176,7 +176,9 @@ void check_frame(Renderer& view, scene::EvaluatedStaticMeshSection const& sheet,
         if (id == moving) {
             ++moving_pixels;
             // Each vertex advances at least 0.4/24 m to the right, with a fixed camera.
-            ASSERT_TRUE(motion[3] > .5F && motion[0] < 0);
+            ASSERT_EQ(motion[3] > .5F, motion_valid);
+            if (motion_valid)
+                ASSERT_LT(motion[0], 0.F);
             // The one-texel normal map has a positive tangent-space X component.
             ASSERT_GT(current.normals.pixels[4 * i] * tangent_sign(f), .25F);
         } else if (id == stationary) {
@@ -290,6 +292,120 @@ TEST(RendererRayUpdateComparisonGpu, MatchedDeformation) {
                 width, height, name, split, mode == Mode::SplitDeformations, device.diagnostics_status().api_validation, builds, refits,
                 tlas_refits, tlas_builds, static_uploads, pose_uploads, peak_atlas, staged, triangles_uploaded, median(publication),
                 median(primary), median(shadows), median(lighting), median(total), p95(publication), p95(total));
+        }
+    }
+}
+
+// Short correctness sequence. All passes see the same poses, alpha-masked
+// panel, mirrored rigid mesh, camera and point-in-time previous positions.
+TEST(RendererGpuBvhGpu, CompressedRefitMatchesFreshBuildAcrossPoses) {
+    graphics::Device device(test::validation());
+    using Traversal = scene::RayTraversalMethod;
+    struct Variant {
+        Traversal traversal;
+        Mode      mode;
+        bool      gpu;
+    };
+    constexpr std::array variants{
+        Variant{Traversal::Compressed8, Mode::Rebuild, false},          Variant{Traversal::Binary, Mode::Rebuild, true},
+        Variant{Traversal::Compressed8, Mode::Rebuild, true},           Variant{Traversal::Compressed8, Mode::Refit, true},
+        Variant{Traversal::Compressed8, Mode::SplitDeformations, true},
+    };
+    std::array<Mesh, 4> poses;
+    for (unsigned f = 0; f < poses.size(); ++f) {
+        auto mesh = std::make_shared<assets::MeshAsset>(*panel(f, f ? poses[f - 1] : nullptr));
+        for (auto& vertex : mesh->vertices) {
+            // Expand across several group quantization cells as the panel moves.
+            vertex.position.x += .08F * float(f) * (vertex.position.x + 1.6F);
+        }
+        if (f + 1U == poses.size()) {
+            // Preserve the surface but change the index stream. A previous
+            // pose is still available, yet its BLAS must not be refitted.
+            std::rotate(mesh->indices.begin(), mesh->indices.begin() + 1, mesh->indices.begin() + 3);
+            mesh->previous_pose_valid = false;
+        }
+        poses[f] = std::move(mesh);
+    }
+    std::array<Capture, 4>                   baseline;
+    std::array<std::vector<std::uint8_t>, 4> visibility;
+    for (auto const variant : variants) {
+        auto         world = scene_fixture();
+        FrameOptions options;
+        options.software_primary = true;
+        options.technique = Technique::RayTraced;
+        options.ambient_occlusion = false;
+        options.ray_geometry_mode = variant.mode;
+        options.ray_build.traversal = variant.traversal;
+        options.ray_build.gpu_binary = variant.gpu;
+        Renderer view(device, test::shader_assets(), {}, options.descriptor_binding, RendererLifetime::WaitForIdle, variant.mode,
+                      options.ray_build);
+        view.resize(width, height);
+        for (unsigned f = 0; f < poses.size(); ++f) {
+            SCOPED_TRACE(f);
+            options.output = Output::Lighting;
+            world.sections.front().mesh = poses[f];
+            auto const before = device.upload_staging_stats().staged_bytes;
+            auto const start = Clock::now();
+            auto const update = test::publish(view, world, true);
+            auto const publish_ms = elapsed_ms(start);
+            view.draw(world.camera, options);
+            auto const first_trace_ms = elapsed_ms(start);
+            auto const frame = view.latest_completed_frame();
+            ASSERT_TRUE(frame);
+            ASSERT_EQ(frame->plan.primary.effective, FrameProvider::SoftwarePrimary);
+            ASSERT_EQ(frame->plan.visibility.effective, FrameProvider::RayTracedShadows);
+            ASSERT_EQ(frame->plan.effective.ray_build.traversal, variant.traversal);
+            bool const compatible = f != 0 && f + 1U < poses.size();
+            bool const reused = compatible && variant.mode != Mode::Rebuild;
+            EXPECT_EQ(update.ray_gpu_meshes, variant.gpu ? update.ray_atlas_meshes : 0U);
+            EXPECT_EQ(update.ray_gpu_fallback_meshes, 0U);
+            auto const layouts = view.ray_mesh_layouts();
+            EXPECT_EQ(layouts.size(), update.ray_atlas_meshes);
+            auto const animated = std::ranges::find(layouts, moving, &RayMeshLayout::entity);
+            ASSERT_NE(animated, layouts.end());
+            EXPECT_EQ(animated->primitive, world.sections.front().primitive);
+            EXPECT_EQ(animated->placements, 1U);
+            EXPECT_EQ(animated->triangles, 2U * side * side);
+            EXPECT_EQ(animated->traversal, variant.traversal);
+            EXPECT_EQ(animated->gpu_built, variant.gpu);
+            EXPECT_EQ(animated->gpu_refitted, reused);
+            EXPECT_EQ(animated->fallback, RayMeshFallback::None);
+            EXPECT_EQ(update.ray_gpu_refit_meshes != 0U, reused);
+            EXPECT_EQ(update.ray_blas_refits != 0U, reused);
+            EXPECT_EQ(update.ray_gpu_topology_bytes != 0U, variant.gpu && !reused);
+            EXPECT_EQ(update.ray_node_upload_bytes, variant.gpu ? 0U : update.ray_atlas_node_bytes);
+            if (variant.gpu && variant.traversal == Traversal::Compressed8) {
+                EXPECT_GT(update.ray_gpu_scratch_bytes, 0U);
+                EXPECT_GT(update.ray_gpu_dispatches, 0U);
+            }
+            auto const staged = device.upload_staging_stats().staged_bytes - before;
+            std::cout << "BLAS " << scene::ray_traversal_names[static_cast<unsigned>(variant.traversal)] << " gpu=" << variant.gpu
+                      << " geometry=" << static_cast<unsigned>(frame->plan.effective.ray_geometry_mode) << " pose=" << f
+                      << " refit_meshes=" << update.ray_gpu_refit_meshes << " publish_ms=" << publish_ms
+                      << " pose_to_first_trace_ms=" << first_trace_ms << " static_staging_B=" << staged
+                      << " topology_B=" << update.ray_gpu_topology_bytes << " node_upload_B=" << update.ray_node_upload_bytes
+                      << " scratch_B=" << update.ray_gpu_scratch_bytes << " dispatches=" << update.ray_gpu_dispatches << " gpu_primary_ms=";
+            if (frame->timings.measured(Stage::Surface))
+                std::cout << frame->timings.stage(Stage::Surface);
+            else
+                std::cout << "unavailable";
+            std::cout << '\n';
+            ASSERT_NO_FATAL_FAILURE(check_frame(view, world.sections.front(), f, baseline[f], compatible));
+            // Exercise the production masked any-hit path directly, independently
+            // of the lighting comparison and the CPU segment oracle above.
+            options.output = Output::Visibility;
+            view.draw(world.camera, options);
+            ASSERT_EQ(view.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+            auto const mask = view.capture();
+            ASSERT_EQ(mask.size(), 4U * width * height);
+            unsigned shadowed = 0;
+            for (std::size_t p = 0; p < mask.size(); p += 4U)
+                shadowed += mask[p] < 128U;
+            EXPECT_GT(shadowed, 0U);
+            EXPECT_LT(shadowed, width * height);
+            if (visibility[f].empty())
+                visibility[f] = mask;
+            EXPECT_TRUE(mask == visibility[f]);
         }
     }
 }

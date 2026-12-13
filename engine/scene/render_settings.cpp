@@ -40,6 +40,9 @@ template <class T> Choices choices() {
         return {ray_build_names, ray_build_labels};
     } else if constexpr (std::is_same_v<T, RayTraversalMethod>) {
         return {ray_traversal_names, ray_traversal_labels};
+    } else if constexpr (std::is_same_v<T, RenderQuality>) {
+        static constexpr std::array labels{"Custom"sv, "Low"sv, "Balanced"sv, "High"sv};
+        return {render_quality_names, labels};
     } else if constexpr (std::is_same_v<T, LightingTransport>) {
         static constexpr std::array names{"composable"sv, "path"sv};
         static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
@@ -118,6 +121,17 @@ RenderSettingDefinition field(std::string_view key, std::string_view label, std:
 }
 
 std::array const schema{
+    field<&Settings::geometry_detail>(
+        "geometry_detail", "Geometry detail",
+        "Sets the static mesh error and fine page allowance. Custom keeps the Geometry limits. Path Reference uses full detail.",
+        Group::Quality),
+    field<&Settings::shadow_updates>(
+        "shadow_updates", "Shadow updates",
+        "Limits dirty map views per frame. Sun projections and one pending local view take priority. Custom uses the Shadows limit.",
+        Group::Quality),
+    field<&Settings::indirect_work>("indirect_work", "Indirect work",
+                                    "Sets the per-frame probe refresh allowance. Custom uses the Global illumination limit.",
+                                    Group::Quality),
     field<&Settings::primary_visibility>("primary_visibility", "Primary visibility", "Selects how the first visible surface is found.",
                                          Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
@@ -141,6 +155,13 @@ std::array const schema{
                                            Group::Geometry, "KiB", core::SettingRange{0, 1048576}),
     field<&Settings::shadow_method>("shadow_method", "Shadow method",
                                     "Controls shadows for composable lighting. Off leaves all lights unoccluded.", Group::Shadows),
+    field<&Settings::directional_shadow_pages>(
+        "directional_shadow_pages", "Directional detail pages",
+        "Refine visible sun shadow receivers with a small page cache. Cascades supply missing or invalid coverage.", Group::Shadows),
+    field<&Settings::shadow_update_budget>(
+        "shadow_update_budget", "Shadow update limit",
+        "Dirty map views per frame. Zero refreshes all. Required sun coverage and one pending local view can exceed the limit.",
+        Group::Shadows, "views/frame", core::SettingRange{0, Settings::max_shadow_updates_per_frame}),
     field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale",
                                           "Scales filtered, contact-hardening and hybrid directional maps.", Group::Shadows, {},
                                           core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
@@ -258,9 +279,8 @@ std::array const schema{
         "Binary visits nearer nodes first. Stackless uses escape links. Wide groups four children. Compressed groups eight with conservative bounds and binary fallback.",
         Group::Implementation),
     field<&Settings::gpu_binary_bvh>(
-        "gpu_binary_bvh", "Build binary nodes on GPU",
-        "Builds and refits binary mesh nodes on the GPU. Median and binned SAH share partitions with CPU queries. Morton sorts on the GPU.",
-        Group::Implementation),
+        "gpu_binary_bvh", "Build BVH nodes on GPU",
+        "Build and refit Binary or Compressed 8 mesh nodes on the GPU. Unsupported meshes retain a CPU fallback.", Group::Implementation),
     field<&Settings::async_software_blas>(
         "async_software_blas", "Build mesh BVHs in background",
         "Raster views can use fallback lighting during mesh builds and atlas packing. Primary rays, path lighting and captures wait for complete geometry.",
@@ -307,18 +327,33 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
     if (entry == schema.end()) {
         throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
     }
-    bool const                 path = s.lighting_transport == LightingTransport::Path;
-    bool const                 software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
-    bool const                 camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
-    bool const                 shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
-    bool const                 shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
-    bool const                 shadows = s.shadow_method == ShadowMethod::RayTraced || s.shadow_method == ShadowMethod::Hybrid;
-    bool const                 rays = path || software || shadows || s.diffuse_indirect == DiffuseIndirect::Probes ||
-                                      (s.ao_enabled && s.ao_method == AmbientOcclusionMethod::RayTraced) ||
-                                      (s.reflections_enabled && s.reflection_method != ReflectionMethod::ScreenSpace);
+    bool const path = s.lighting_transport == LightingTransport::Path;
+    bool const software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
+    bool const camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
+    bool const shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
+    bool const shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
+    bool const shadows = s.shadow_method == ShadowMethod::RayTraced || s.shadow_method == ShadowMethod::Hybrid;
+    bool const rays =
+        path || software || shadows || s.diffuse_indirect == DiffuseIndirect::Probes ||
+        (s.diffuse_indirect == DiffuseIndirect::Environment && s.ao_enabled && s.ao_method == AmbientOcclusionMethod::RayTraced) ||
+        (s.reflections_enabled && s.reflection_method != ReflectionMethod::ScreenSpace);
     constexpr std::string_view composable = "Requires composable lighting.";
     switch (entry->group) {
+        case Group::Quality:
+            if (path && key != "geometry_detail") {
+                return composable;
+            }
+            if (key == "shadow_updates" && !shadow_maps) {
+                return "Requires shadow maps.";
+            }
+            if (key == "indirect_work" && s.diffuse_indirect != DiffuseIndirect::Probes) {
+                return "Select diffuse probes.";
+            }
+            break;
         case Group::Geometry:
+            if ((key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib") && s.geometry_detail != RenderQuality::Custom) {
+                return "Set Geometry detail to Custom to use these limits.";
+            }
             if (key == "terrain_cell_proxies" && path)
                 return composable;
             if (software && (key == "gpu_frustum_culling" || key == "gpu_occlusion_culling" || key == "mesh_cluster_culling"))
@@ -331,17 +366,28 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
         case Group::Shadows:
             if (path)
                 return composable;
+            if (key == "shadow_update_budget" && s.shadow_updates != RenderQuality::Custom) {
+                return "Set Shadow updates to Custom to use this limit.";
+            }
+            if (key == "paged_local_shadows" && shadow_maps && (s.shadow_updates != RenderQuality::Custom || s.shadow_update_budget != 0)) {
+                return "A shadow update limit requires local page caching.";
+            }
             if (key == "hybrid_shadow_distance_m" && s.shadow_method != ShadowMethod::Hybrid)
                 return "Requires hybrid shadows.";
             if (key == "shadow_filter_scale" && s.shadow_method != ShadowMethod::Filtered &&
                 s.shadow_method != ShadowMethod::ContactHardening && s.shadow_method != ShadowMethod::Hybrid)
                 return "Requires filtered, soft or hybrid maps.";
-            if ((key == "paged_local_shadows" || key == "gpu_shadow_culling") && !shadow_maps)
+            if ((key == "paged_local_shadows" || key == "gpu_shadow_culling" || key == "directional_shadow_pages" ||
+                 key == "shadow_update_budget") &&
+                !shadow_maps)
                 return "Requires shadow maps.";
             break;
         case Group::GlobalIllumination:
             if (path)
                 return composable;
+            if (key == "probe_updates_per_frame" && s.indirect_work != RenderQuality::Custom) {
+                return "Set Indirect work to Custom to use this limit.";
+            }
             if (key.starts_with("ssil_") && s.diffuse_indirect != DiffuseIndirect::ScreenSpace)
                 return "Select screen-space diffuse lighting.";
             if (key.starts_with("probe_") && s.diffuse_indirect != DiffuseIndirect::Probes)
@@ -356,6 +402,9 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
         case Group::AmbientOcclusion:
             if (path)
                 return composable;
+            if (s.diffuse_indirect != DiffuseIndirect::Environment) {
+                return "Applies to environment diffuse, including probe fallback.";
+            }
             if (key != "ao_enabled" && !s.ao_enabled)
                 return "Enable ambient occlusion.";
             break;
@@ -383,8 +432,9 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))
                 return "Primary and path rays need complete geometry.";
-            if (key == "gpu_binary_bvh" && s.ray_traversal != RayTraversalMethod::Binary)
-                return "Select Binary traversal to build nodes on the GPU.";
+            if (key == "gpu_binary_bvh" && !supports_gpu_build(s.ray_traversal)) {
+                return "Select Binary or Compressed 8 traversal to build nodes on the GPU.";
+            }
             if (key == "split_ray_triangles" && s.descriptor_binding == DescriptorBinding::Bounded)
                 return "Select automatic descriptor binding.";
             break;

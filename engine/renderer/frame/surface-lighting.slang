@@ -109,10 +109,17 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             if (light.shadows != 0u)
             {
                 bool covered = false;
+                bool missing = false;
                 if (raster_local_shadows != 0u && ray_weight < 1.0)
                 {
                     local_visibility = raster_local_visibility(light, input.world, side * geometric_normal,
-                            filter_local_shadows, covered);
+                            filter_local_shadows, covered, missing);
+                }
+                // A denied replacement cannot reuse stale depth or leak direct
+                // light. Existing near-field rays need no extra fallback work.
+                if (missing && ray_weight == 0.0)
+                {
+                    continue;
                 }
                 // A light without atlas space still needs full visibility coverage.
                 if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))

@@ -2050,6 +2050,16 @@ void Workspace::set_frame_interval(double seconds) {
     }
 }
 
+void Workspace::set_quality_preview(std::optional<renderer::FrameAvailability> const& availability) {
+    auto& s = *state_;
+    if (s.quality_preview != availability) {
+        s.quality_preview = availability;
+        if (s.tree.find("project.quality.providers")) {
+            s.request(true);
+        }
+    }
+}
+
 void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFrame const> completed) {
     auto& s = *state_;
     if (s.completed_frame == completed) {

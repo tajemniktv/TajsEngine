@@ -197,3 +197,61 @@ started = snapshots["Probe refinement started"]
 assert started["probes_pending"] > 0 and started["temporal_pending"] and started["scene_frames"] > 0, started
 assert viewport_bounds(snapshots["Settled probes and TAA before popup"]) == viewport_bounds(snapshots["Settled probes and TAA with popup"])
 print("PASS refinement: bounded probe updates and temporal phases complete, then the viewport keeps rendering with and without a popup.", flush=True)
+
+# The editor and capture host must resolve the same project against real view capabilities.
+configure(lighting_transport="composable", reconstruction_method="none", shadow_method="hybrid",
+          diffuse_indirect="probes", ray_traversal="compressed8", path_sample_limit=3, path_max_bounces=2,
+          static_mesh_lod_error_pixels=0.25, mesh_page_budget_kib=128, shadow_update_budget=7,
+          probe_updates_per_frame=32, path_phase_target_ms=4)
+quality = [*menu_command(646), perform("project.settings.group.11")]
+controls = ["geometry_detail", "shadow_updates", "indirect_work"]
+edits = [op for key in controls for op in (perform(f"project.render.{key}.value"),
+                                           perform(f"project.render.{key}.choice.low"))]
+execute("quality-save", ["wait-state\tscene_frames\tge\t2", *quality, *edits, *menu_command(101)])
+saved = json.loads(project.read_bytes())["render_settings"]
+assert [saved[key] for key in controls] == ["low"] * 3 and saved["ray_traversal"] == "compressed8", saved
+snapshots = execute("quality-open", [
+    "wait-state\tscene_frames\tge\t2", *quality,
+    "assert\tproject.render.geometry_detail.value\tlabel\tLow",
+    "snapshot\tEffective quality",
+])
+labels = {node["id"]: node.get("label") for node in snapshots["Effective quality"]["nodes"]}
+limits = labels["project.quality.limits"]
+assert all(token in limits for token in ("4 px", "8192 KiB", "2 shadow views/frame", "16 probes/frame")), limits
+assert "Compressed" in labels["project.quality.layout"], labels.get("project.quality.layout")
+
+
+def capture_settings(label, *options):
+    output = run / label
+    report = output / "report.json"
+    proc = subprocess.run([args.exe, "--open", project, "--capture-dir", output, "--capture-report", report,
+                           "--size", "96x64", *options], env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")),
+                          capture_output=True, text=True, encoding="utf-8", timeout=90)
+    if proc.returncode:
+        raise RuntimeError(proc.stdout + proc.stderr)
+    return json.loads(report.read_bytes())["scenes"][0]["captures"][0]
+
+
+hybrid = capture_settings("quality-hybrid", "--output", "lighting", "--technique", "hybrid")
+effective = hybrid["work_limits"]
+assert (effective["lod_error_px"], effective["page_kib"], effective["shadow_views_per_frame"],
+        effective["probe_updates_per_frame"]) == (4, 8192, 2, 16), effective
+for role, provider, label in (("primary", "camera_surfaces", "Camera surfaces"),
+                              ("visibility", "hybrid_shadows", "Hybrid shadows"),
+                              ("diffuse", "diffuse_probes", "Diffuse probes")):
+    assert hybrid["providers"][role]["effective"] == provider and label in labels["project.quality.providers"], (role, hybrid)
+assert hybrid["ray_traversal"]["effective"] == "compressed8", hybrid
+raw = capture_settings("quality-raw", "--path-samples", "3")
+assert raw["samples_per_pixel"] == 3 and raw["reference_bounces"] == 2, raw
+assert raw["path_phase_target_ms"] == {"requested": 4, "effective": 0}, raw
+assert not any(raw["work_limits"][key] for key in
+               ("lod_error_px", "page_kib", "shadow_views_per_frame", "probe_updates_per_frame")), raw
+execute("quality-reset", [
+    "wait-state\tscene_frames\tge\t2", *quality,
+    *(perform(f"project.render.{key}.reset") for key in controls), *menu_command(101),
+])
+reset = json.loads(project.read_bytes())["render_settings"]
+assert all(reset[key] == "custom" for key in controls), reset
+for key in ("ray_traversal", "static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"):
+    assert reset[key] == saved[key], (key, reset)
+print("PASS quality limits, provider parity, reference isolation and custom settings reset.", flush=True)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/shadows/shadow_stats.h"
 
 #include <cstdint>
 #include <string_view>
@@ -9,6 +10,8 @@ namespace tajs::renderer {
 enum class RaySceneStatus { Unavailable, Empty, Populated };
 
 struct FrameAvailability {
+    bool operator==(FrameAvailability const&) const = default;
+
     RaySceneStatus          ray_scene = RaySceneStatus::Unavailable;
     bool                    has_instances = false;
     bool                    has_local_shadow_views = false;
@@ -125,7 +128,10 @@ enum class FrameFallback {
     NonTriangleMediumTransport,
     NativeOutput,
     PresentationUnavailable,
-    RayBuildPending
+    RayBuildPending,
+    PublishedRayLayout,
+    UnsupportedGpuLayout,
+    CpuNodeBuild
 };
 
 struct ProviderChoice {
@@ -144,32 +150,37 @@ struct FramePass {
 };
 
 struct FramePlan {
+    FrameAvailability                                          availability;
     FrameOptions                                               requested;
     FrameOptions                                               effective;
     std::array<FramePass, static_cast<unsigned>(Stage::Count)> passes{};
     // Logical inputs supplied by scene publication and persistent products retained by the renderer.
-    FrameProduct   published = FrameProduct::None;
-    FrameProduct   output_product = FrameProduct::None;
-    ProviderChoice output_producer;
-    ProviderChoice visibility;
-    ProviderChoice occlusion;
-    ProviderChoice reflections;
-    ProviderChoice diffuse;
-    ProviderChoice primary;
-    ProviderChoice reconstruction;
-    FrameFallback  generation_fallback = FrameFallback::None;
-    bool           uses_probes = false;
-    bool           update_directional_shadow = false;
-    bool           update_local_shadows = false;
-    unsigned       dirty_shadow_views = 0;
-    unsigned       gpu_shadow_views = 0;
-    bool           composite_reflections = false;
-    bool           composite_radiance = false;
-    bool           path_transport = false;
-    bool           complex_path_transport = false;
-    bool           thin_path_transport = false;
-    bool           shared_surfaces = false;
-    bool           raster_path_primary = false;
+    FrameProduct         published = FrameProduct::None;
+    FrameProduct         output_product = FrameProduct::None;
+    ProviderChoice       output_producer;
+    ProviderChoice       visibility;
+    ProviderChoice       occlusion;
+    ProviderChoice       reflections;
+    ProviderChoice       diffuse;
+    ProviderChoice       primary;
+    ProviderChoice       reconstruction;
+    FrameFallback        generation_fallback = FrameFallback::None;
+    FrameFallback        ray_layout_fallback = FrameFallback::None;
+    FrameFallback        ray_builder_fallback = FrameFallback::None;
+    bool                 uses_probes = false;
+    bool                 update_directional_shadow = false;
+    bool                 update_local_shadows = false;
+    unsigned             dirty_shadow_views = 0;
+    unsigned             gpu_shadow_views = 0;
+    LocalShadowPageStats shadow_work;
+    DirectionalPageStats directional_pages;
+    bool                 composite_reflections = false;
+    bool                 composite_radiance = false;
+    bool                 path_transport = false;
+    bool                 complex_path_transport = false;
+    bool                 thin_path_transport = false;
+    bool                 shared_surfaces = false;
+    bool                 raster_path_primary = false;
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
@@ -181,6 +192,8 @@ struct FramePlan {
     void set_reference_cached(bool cached);
 };
 
+// Geometry publication and planning need identical numeric limits before provider admission.
+[[nodiscard]] FrameOptions resolve_work_limits(FrameOptions requested);
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
 bool frame_needs_ray_scene(FrameOptions requested);
 bool frame_allows_background_rays(FrameOptions const& requested);
