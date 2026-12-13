@@ -38,6 +38,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/texture_product.cpp
     native/assets/tga_image.cpp
     native/core/exr_image.cpp
+    native/core/frame_worker.cpp
     native/core/log_history.cpp
     native/diagnostics/diagnostics_core.cpp
     native/diagnostics/diagnostics_platform.cpp

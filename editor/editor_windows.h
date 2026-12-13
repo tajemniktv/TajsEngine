@@ -8,6 +8,7 @@
 #include "engine/ui/windows_automation.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
+#include <atomic>
 #include <chrono>
 
 namespace tajs::graphics {
@@ -44,9 +45,9 @@ public:
     void set_file_import_handler(std::function<void(core::Point, std::vector<std::filesystem::path>)> handler);
     void update_dirty();
     void set_frame_limit(unsigned limit);
-    void present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,
-                 ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync,
-                 bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation = nullptr);
+    void present(graphics::Device& device, ui::D3D12Compositor& compositor, ui::DrawList const& draw, ID3D12GraphicsCommandList& commands,
+                 WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync, bool rendered_scene,
+                 Clock::time_point start, FrameGenerationPresentation const* generation = nullptr);
 
     WindowRole const                  role;
     HostId const                      host;
@@ -55,8 +56,9 @@ public:
     Clock::time_point                 next_frame{}, last_present{};
     HANDLE                            ready_event = nullptr;
     bool                              viewport_pending = false;
+    bool                              retry_present = false;
     bool                              dirty = true;
-    bool                              closing = false;
+    std::atomic<bool>                 closing{false};
     std::optional<DockPanel>          panel;
     HostId                            panel_source = main_document_host;
     renderer::RenderDiagnosticContext diagnostic_context;

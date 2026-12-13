@@ -5,7 +5,9 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/ui/d3d12_compositor.h"
 
+#include <functional>
 #include <future>
+#include <utility>
 
 namespace tajs::editor {
 class AssetDocumentPreview {
@@ -23,7 +25,16 @@ public:
     bool input(ui::InputEvent const& event);
     bool frame();
     [[nodiscard]] LiveAssetPreview state() const;
-    void record(std::vector<ui::ImageBinding>& images);
+    using Recording = std::function<void(std::vector<ui::ImageBinding>&)>;
+    Recording snapshot();
+    void accept_recording() {
+        if (std::exchange(recorded_, false))
+            has_frame_ = true;
+        else if (record_requested_)
+            dirty_ = true;
+        record_requested_ = false;
+    }
+
     void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
         if (publication_.active().request_id && !drag_revision_) {
             context.publication = publication_.active();
@@ -67,6 +78,8 @@ private:
     bool                                         dirty_ = false;
     bool                                         has_frame_ = false;
     std::string                                  diagnostic_;
+    bool                                         recorded_ = false, record_requested_ = false;
+    std::optional<scene::RenderWorldSnapshot>    drag_world_;
     bool                                         pipelines_ready_ = false;
 };
 } // namespace tajs::editor

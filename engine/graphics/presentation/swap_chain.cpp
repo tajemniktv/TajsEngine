@@ -32,14 +32,20 @@ SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12Command
                                .Scaling = DXGI_SCALING_STRETCH,
                                .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
                                .AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED,
-                               .Flags = flags_ | waitable};
+                               .Flags = flags_};
     // The SDK proxy needs explicit dimensions; DXGI's zero-size HWND inference
     // happens too late for its replacement buffers and pacing resources.
     RECT client{};
     check(GetClientRect(window, &client) ? S_OK : HRESULT_FROM_WIN32(GetLastError()), "Read presentation window dimensions");
     desc.Width = static_cast<UINT>(std::max(1L, client.right - client.left));
     desc.Height = static_cast<UINT>(std::max(1L, client.bottom - client.top));
+    // The FSR proxy's waitable-object tracker can spin a core per HWND
+    // even when idle. Let its Present pace the render owner. Request the
+    // latency event only for a native DXGI swap chain.
     proxy_presentation_ = frame_generation_->create_swap_chain(factory, queue, window, desc, swap_chain_);
+    if (!proxy_presentation_) {
+        desc.Flags = flags_ | waitable;
+    }
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
     HRESULT result = proxy_presentation_ ? S_OK : factory.CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, &swap_chain);
     if (result == DXGI_ERROR_UNSUPPORTED || result == DXGI_ERROR_INVALID_CALL || result == E_INVALIDARG) {

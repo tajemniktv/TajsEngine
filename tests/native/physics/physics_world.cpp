@@ -332,3 +332,32 @@ TEST(PhysicsWorld, StreamingLoadsUnloadsAndReloadsTerrainCollision) {
     }
     EXPECT_LT(disabled.character_position(falling).y, -1.F);
 }
+
+TEST(PhysicsWorld, IndependentIslandsMatchSerialSensorWorldAtEveryTick) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {24, 1, 24});
+    physics::PhysicsWorld            parallel(level, database), serial(level, database);
+    std::array<physics::BodyId, 128> bodies{};
+    for (unsigned i = 0; i < bodies.size(); ++i) {
+        XMFLOAT3 const center{static_cast<float>(i % 8) * 2.F - 7.F, 2.F + static_cast<float>(i / 64),
+                              static_cast<float>(i / 8 % 8) * 2.F - 7.F};
+        bodies[i] = parallel.create_dynamic_box(center, {.8F, .8F, .8F});
+        ASSERT_EQ(serial.create_dynamic_box(center, {.8F, .8F, .8F}), bodies[i]);
+    }
+    // A distant sensor selects ordered contact delivery without touching any island.
+    serial.create_trigger_box({100, 100, 100}, {1, 1, 1});
+    for (int tick = 0; tick < 90; ++tick) {
+        parallel.step(.02F);
+        serial.step(.02F);
+        for (auto id : bodies) {
+            auto const actual = parallel.body_position(id);
+            auto const expected = serial.body_position(id);
+            ASSERT_EQ(actual.x, expected.x);
+            ASSERT_EQ(actual.y, expected.y);
+            ASSERT_EQ(actual.z, expected.z);
+        }
+    }
+    EXPECT_NEAR(parallel.body_position(bodies.front()).y, .4F, .05F);
+    EXPECT_TRUE(serial.take_trigger_events().empty());
+}

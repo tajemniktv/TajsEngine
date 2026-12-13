@@ -294,6 +294,35 @@ The workspace gives controls their editor meaning. A reusable control should
 work in the Gallery without a project, a viewport or a command dispatcher
 specific to the editor.
 
+### Interactive frame ownership
+
+The HWND thread pumps input, applies authoring transactions, extracts the
+visible Scene and builds UI draw lists and overlays. A [frame worker](../engine/core/frame_worker.h)
+accepts one batch at a time, with at most one frame per visible host and one
+converged export step. Its render thread serializes the shared device's
+command list, including viewport publication, resize, composition and Present.
+Native DXGI surfaces use a nonblocking latency-event check when available.
+The FSR proxy paces through Present because its optional waitable-object
+tracker can keep a CPU busy per window even with frame generation disabled.
+The UI continues processing edits and camera input during recording. New
+edits replace the pending publication for that view. No frame queue grows
+behind a slow GPU.
+
+The worker receives owned draw commands, thumbnail IDs, camera, selection,
+overlay and immutable Scene data. A replacement render view has its own
+feedback and history. The UI collects results between batches and matches
+completed frames by view and renderer identity. Even an image reused for a
+UI redraw stays alive through its submission fence. Close hides a detached
+window immediately and retires it after recording and GPU use. Canceling an
+export removes the only UI handle allowed to publish its readback.
+
+Asset document preparation, diagnostics collection and resource retirement
+still run between batches. An explicit synchronous snapshot, project teardown
+or transfer to Play can drain the worker. [Window shutdown](../engine/platform/window_worker.h)
+services synchronous window messages while draining because DXGI may send
+them during resize or Present. Driver and pipeline calls already in progress
+can still delay shutdown.
+
 ### How edits become durable
 
 1. The host resolves the edit target. In a linked placement this can be the
@@ -468,6 +497,15 @@ can publish a new image under the same ID while a preview, render snapshot
 or Play session still holds the old image. Each reader releases its own
 reference. Clearing derived data leaves the project's source bulk intact.
 
+Play uses separate simulation and recording workers. The window owner
+forwards ordered input batches, coalescing adjacent pointer motion and
+resetting held controls on overflow at 512 events. The simulation owner
+applies HUD commands and checkpoints, advances fixed ticks and publishes a
+camera and immutable world. A restore starts a new simulation ID even if
+revision numbers repeat. Rendering takes the latest completed publication
+and may skip intermediate poses. A minimized window can still simulate.
+The UI schedules updates, so an OS modal loop can interrupt dispatch.
+
 The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
 language selection. Opening it clears held movement and pointer input.
 Lighting controls edit the live World and skip lights driven by the sky clock.
@@ -600,6 +638,14 @@ shapes and cell residency. `LevelSimulation::enable_physics` creates a world
 from the resolved Scene. It uses metres, seconds and kilograms. Body and
 character handles belong to that simulation and never modify authored data.
 Recreate the simulation after editing its source collision geometry.
+
+Jolt can use two process-wide helpers plus the simulation caller for cloth
+or at least 64 dynamic bodies on hosts with eight or more logical CPUs.
+The fixed tick ends at Jolt's update barrier. Worlds with trigger callbacks
+stay serial to preserve ordered contact aggregation. Small rigid worlds
+and concurrent callers that cannot immediately lease the pool also use the
+serial job system. This keeps physics independent of the pipeline, ray
+build, sky and import workers.
 
 Explicit boxes retain orientation and axis scale. Spheres use their scaled
 diameter. Shear and unequal sphere diameters fall back to enclosing world

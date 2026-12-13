@@ -75,7 +75,7 @@ void EditorWindow::set_frame_limit(unsigned limit) {
     }
 }
 
-void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,
+void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compositor, ui::DrawList const& draw,
                            ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images,
                            bool vsync, bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Host composition and presentation", diagnostics::Category::Editor);
@@ -97,12 +97,7 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         frame.begin = diagnostics::now();
         return frame;
     };
-    auto        composition = make_summary(diagnostics::FrameKind::Composition);
-    auto const& draw = workspace.draw_list();
-    auto        thumbnail_context = diagnostic_context;
-    thumbnail_context.view_id = 0;
-    thumbnails.set_diagnostic_context(thumbnail_context);
-    thumbnails.append(device, commands, draw, workspace, images);
+    auto composition = make_summary(diagnostics::FrameKind::Composition);
     bool generate = false;
     if (rendered_scene && generation && generation->scene) {
         auto const image = std::ranges::find_if(draw.commands(), [](ui::DrawCommand const& command) {
@@ -248,8 +243,6 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         next_frame = start + period;
     }
     ready_event = nullptr;
-    workspace.consume_present_dirty();
-    dirty = false;
 }
 
 EditorWindows::EditorWindows(graphics::Device& device) : device_(device), main_(device, WindowRole::Main, main_document_host) {}

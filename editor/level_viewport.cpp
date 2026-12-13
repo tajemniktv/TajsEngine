@@ -59,33 +59,31 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
-    bool const                          camera_cut = world.camera_entity != world_.camera_entity;
-    std::unique_ptr<renderer::Renderer> replacement;
-    if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding ||
-        renderer_->ray_geometry_mode() != frame.ray_geometry_mode || renderer_->ray_build() != frame.ray_build) {
-        replacement =
-            std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding,
-                                                 renderer::RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+    bool const                  camera_cut = world.camera_entity != world_.camera_entity;
+    std::shared_ptr<RenderView> replacement;
+    if (!renderer_ || frame_.descriptor_binding != frame.descriptor_binding || frame_.ray_geometry_mode != frame.ray_geometry_mode ||
+        frame_.ray_build != frame.ray_build) {
+        replacement = std::make_shared<RenderView>();
+        replacement->resources = resources;
+        replacement->shaders = shaders;
     }
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
     frame_ = frame;
     if (failed_ || camera_cut) {
-        renderer_->reset_surface_history();
+        reset_ = true;
     }
     failed_ = false;
 }
 
 void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                            std::unique_ptr<renderer::Renderer> replacement) {
+                            std::shared_ptr<RenderView> replacement) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = terrain_proxies(frame);
     scene::stream_render_cells(world, world.camera.position);
-    auto& renderer = replacement ? *replacement : *renderer_;
-    renderer.set_interactive_world(world, frame);
+    publication_ = std::make_shared<scene::RenderWorldSnapshot const>(world);
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
-        submission_ = 0;
     }
     world_ = std::move(world);
     drag_revision_ = 0;
@@ -159,7 +157,7 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
     }
-    renderer_->set_interactive_world(preview ? *preview : world_, frame_);
+    publication_ = std::make_shared<scene::RenderWorldSnapshot const>(preview ? *preview : world_);
     drag_revision_ = revision;
     dirty_ = true;
 }
@@ -211,7 +209,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
                 staged.bounds = world_.bounds;
             }
             staged.camera = next;
-            renderer_->set_interactive_world(staged, frame_);
+            publication_ = std::make_shared<scene::RenderWorldSnapshot const>(staged);
             world_ = std::move(staged);
             drag_revision_ = 0;
         }
@@ -219,7 +217,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     view.camera = next;
     world_.camera = next;
     if (camera_cut) {
-        renderer_->reset_surface_history();
+        reset_ = true;
     }
     camera_moved();
 }
@@ -243,7 +241,7 @@ void LevelViewport::tick_animation(graphics::Device const& device, scene::SceneD
         }
     }
     animation_pending_ |= sky_bake_->ready();
-    if (animation_pending_ && device.submission_complete(submission_)) {
+    if (animation_pending_ && device.submission_complete(renderer_->submission)) {
         stage(document, database, view, frame_);
     }
 }
@@ -257,7 +255,7 @@ void LevelViewport::animation_seek(scene::EntityId player, float seconds) {
     animation_.seek(player, seconds);
     animation_pending_ = true;
     if (renderer_) {
-        renderer_->reset_surface_history();
+        reset_ = true;
     }
 }
 
@@ -265,7 +263,7 @@ void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
     animation_.select_clip(player, clip);
     animation_pending_ = true;
     if (renderer_) {
-        renderer_->reset_surface_history();
+        reset_ = true;
     }
 }
 
@@ -296,29 +294,21 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     if (moving || viewport.cx != extent_.cx || viewport.cy != extent_.cy) {
         dirty_ = true;
     }
-    bool const     ready = renderer_->preview_texture().resource != nullptr;
-    bool const     changed = dirty_;
-    bool const     available = renderer_->frame_plan().available();
-    bool const     path = renderer::frame_uses_path_transport(frame_);
-    unsigned const limit = renderer::path_sample_limit(frame_);
-    // Temporal history and probe convergence don't end interactive rendering.
-    // Only a finite path budget can settle an available output.
-    bool const live = available && (!path || renderer_->path_samples() < limit);
-    bool const scene_pending = !ready || changed || live || renderer_->probes_pending() != 0U || renderer_->shadows_pending() != 0U ||
-                               renderer_->ray_build_pending();
+    auto const* gpu = renderer_->renderer.get();
+    bool const  ready = gpu && gpu->preview_texture().resource;
+    bool const  changed = dirty_ || renderer_->retry_frame;
+    bool const  live = gpu && gpu->frame_plan().available() &&
+                       (!renderer::frame_uses_path_transport(frame_) || gpu->path_samples() < renderer::path_sample_limit(frame_));
+    bool const  scene_pending =
+        !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
+    overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
     bool const live_updates =
         animation_.playing() || animation_pending_ || sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();
-    bool const can_record = device.submission_complete(submission_);
-    auto       pipelines = renderer::PipelinePreparation{};
-    if (can_record && scene_pending) {
-        resize(viewport);
-        pipelines = renderer_->poll_pipelines(world_.camera, frame_);
-        if (pipelines.state != renderer::PipelinePreparation::State::Ready) {
-            return {.pipelines = pipelines,
-                    .pending = live_updates || pipelines.state == renderer::PipelinePreparation::State::Pending,
-                    .live_updates = live_updates};
-        }
+    bool const                    can_record = device.submission_complete(renderer_->submission);
+    renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
+    if (pipelines.state == renderer::PipelinePreparation::State::Failed && !dirty_) {
+        return {.pipelines = pipelines, .pending = live_updates, .live_updates = live_updates};
     }
     return {.render = can_record && scene_pending,
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
@@ -328,37 +318,84 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
             .live_updates = live_updates};
 }
 
-void LevelViewport::resize(SIZE viewport) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Viewport resize", diagnostics::Category::Render);
-    renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy));
-    renderer_->prepare(world_.camera, frame_);
+LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& work, scene::Camera camera,
+                                              std::optional<scene::Bounds> selection, std::span<renderer::OverlayTriangle const> overlay) {
+    Request result;
+    result.target = renderer_;
+    result.frame = frame_;
+    result.camera = camera;
+    if (work.render || work.refresh_overlay) {
+        result.selection = selection;
+        result.overlay.assign(overlay.begin(), overlay.end());
+        overlay_dirty_ = false;
+    }
+    if (work.render) {
+        result.world = std::exchange(publication_, {});
+        result.reset = std::exchange(reset_, false);
+        result.moved = std::exchange(moved_, false);
+        result.retry = std::exchange(retry_, false);
+        extent_ = size;
+        dirty_ = false;
+    }
+    return result;
 }
 
-void LevelViewport::record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
-                           std::span<renderer::OverlayTriangle const> overlay) {
+void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) const {
+    if (!target || (!work.render && !work.refresh_overlay))
+        return;
+    if (!target->renderer) {
+        target->renderer =
+            std::make_unique<renderer::Renderer>(target->resources->device(), target->shaders, target->resources, frame.descriptor_binding,
+                                                 renderer::RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
+    }
+    auto& gpu = *target->renderer;
+    target->id = gpu.diagnostics_id();
+    gpu.set_diagnostic_context(context);
+    if (!work.render)
+        return;
+    target->retry_frame = true;
+    if (retry)
+        gpu.retry_pipelines();
+    if (world)
+        gpu.set_interactive_world(*world, frame);
+    if (reset)
+        gpu.reset_surface_history();
+    if (moved)
+        gpu.camera_moved();
+    gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+    gpu.prepare(camera, frame);
+    auto const status = gpu.poll_pipelines(camera, frame);
+    target->pipelines = status.state;
+    target->detail = status.detail;
+    if (status.state != renderer::PipelinePreparation::State::Ready) {
+        work.render = false;
+        work.refresh_overlay = false;
+    }
+}
+
+void LevelViewport::Request::record(ViewportWork const& work) const {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport record", diagnostics::Category::Render);
     if (work.render) {
-        renderer_->record(camera, frame_, selection, overlay);
-        extent_ = viewport;
-        dirty_ = false;
+        target->renderer->record(camera, frame, selection ? &*selection : nullptr, overlay);
+        target->retry_frame = false;
     } else if (work.refresh_overlay) {
-        renderer_->record_preview_overlay(selection, overlay);
+        target->renderer->record_preview_overlay(selection ? &*selection : nullptr, overlay);
     }
-    overlay_dirty_ = false;
+    if (target)
+        target->retry_overlay = false;
 }
 
-void LevelViewport::camera_moved() {
-    renderer_->camera_moved();
-    dirty_ = true;
-}
+void LevelViewport::camera_moved() { moved_ = dirty_ = true; }
 
 std::vector<std::uint8_t> LevelViewport::capture(SIZE extent, scene::Camera const& camera) {
-    resize(extent);
+    auto work = ViewportWork{.render = true, .pipelines = {}};
+    auto snapshot = request(extent, work, camera, {}, {});
+    snapshot.prepare(extent, work, {});
     auto capture = frame_;
     capture.ray_build.asynchronous = false;
     capture.material_mip_upload_kib = 0U;
-    renderer_->draw(camera, capture);
+    renderer_->renderer->draw(camera, capture);
     invalidate_overlay();
-    return renderer_->capture();
+    return renderer_->renderer->capture();
 }
 } // namespace tajs::editor

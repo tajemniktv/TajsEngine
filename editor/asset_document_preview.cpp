@@ -48,6 +48,7 @@ void AssetDocumentPreview::release_inactive_resources() {
     publication_.abandon();
     release_image();
     renderer_.reset();
+    drag_world_.reset();
     world_ = {};
     drag_revision_ = 0;
     database_.reset();
@@ -66,6 +67,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                               return preview_input_changed(database_->find(dependency), database->find(dependency));
                           }));
     if (changed) {
+        drag_world_.reset();
         if (renderer_) {
             renderer_->retry_pipelines();
         }
@@ -98,6 +100,10 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                                   [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
         }
         if (renderer_ && renderer_->descriptor_binding() == descriptor_binding_ && interactive_ && width != 0 && height != 0) {
+            if (drag_world_) {
+                renderer_->set_world(std::move(*drag_world_), false);
+                drag_world_.reset();
+            }
             auto const size = ui::Size{static_cast<float>(width), static_cast<float>(height)};
             if (size != image_extent_) {
                 renderer_->resize(width, height);
@@ -127,6 +133,7 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview publication", diagnostics::Category::Asset);
     auto& device = resources_->device();
     drag_revision_ = 0;
+    drag_world_.reset();
     if (auto* pixels = std::get_if<platform::RgbaImage>(&source)) {
         auto const product = assets::build_texture_product(*pixels, {.generate_mips = false});
         auto const upload = renderer::texture_product_upload(product, L"Asset document image", graphics::MemorySubsystem::UserInterface);
@@ -199,7 +206,7 @@ void AssetDocumentPreview::set_drag_world(scene::RenderWorldSnapshot const* prev
     if (!renderer_ || !interactive_ || drag_revision_ == revision) {
         return;
     }
-    renderer_->set_world(preview ? *preview : world_, false);
+    drag_world_ = preview ? *preview : world_;
     drag_revision_ = revision;
     dirty_ = true;
 }
@@ -235,22 +242,27 @@ LiveAssetPreview AssetDocumentPreview::state() const {
             .viewport = interactive_};
 }
 
-void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
-    TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
+AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        if (pipelines_ready_ && dirty_ && renderer_->descriptor_binding() == descriptor_binding_) {
-            renderer_->record(camera(),
-                              {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
+        record_requested_ = pipelines_ready_ && dirty_ && renderer_->descriptor_binding() == descriptor_binding_;
+        if (record_requested_)
             dirty_ = false;
-            has_frame_ = true;
-        }
-
-        if (auto const preview = renderer_->preview_texture(); preview.resource != nullptr) {
-            images.push_back(
-                {.id = Workspace::asset_document_texture, .resource = preview.resource, .format = renderer::PreviewTexture::format});
-        }
-    } else if (image_.resource) {
-        images.push_back({.id = Workspace::asset_document_texture, .resource = image_.resource.Get(), .format = image_.srv_format});
+        return [this, gpu = renderer_.get(), pose = camera(), binding = descriptor_binding_,
+                fresh = record_requested_](std::vector<ui::ImageBinding>& images) {
+            TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
+            if (fresh) {
+                gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = binding});
+                recorded_ = true;
+            }
+            if (auto const preview = gpu->preview_texture(); preview.resource) {
+                images.push_back(
+                    {.id = Workspace::asset_document_texture, .resource = preview.resource, .format = renderer::PreviewTexture::format});
+            }
+        };
     }
+    return [image = image_](std::vector<ui::ImageBinding>& images) {
+        if (image.resource)
+            images.push_back({.id = Workspace::asset_document_texture, .resource = image.resource.Get(), .format = image.srv_format});
+    };
 }
 } // namespace tajs::editor

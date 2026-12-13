@@ -1,6 +1,7 @@
 #include "engine/physics/physics_world.h"
 
 #include "engine/assets/asset_database.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/scene/world_cells.h"
 
@@ -8,6 +9,7 @@
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -29,6 +31,7 @@
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -595,7 +598,27 @@ void PhysicsWorld::step(float seconds) {
         // The free vertices each have unit mass.
         p.system.GetBodyInterface().AddForce(panel.body, vector(panel.wind_mps2) * static_cast<float>(scene::cloth_vertices));
     }
-    if (p.system.Update(seconds, 1, &p.allocator, &p.jobs) != EPhysicsUpdateError::None)
+    // Contact callbacks aggregate transitions in order. Keep sensor worlds
+    // serial, as well as tiny worlds where dispatch costs more than the step.
+    JobSystem*        jobs = &p.jobs;
+    static std::mutex pool_mutex;
+    std::unique_lock  lease(pool_mutex, std::defer_lock);
+    if (p.triggers.empty() && (!p.panels.empty() || p.bodies.size() >= 64) && std::thread::hardware_concurrency() >= 8 &&
+        lease.try_lock()) {
+        // One process budget, even with multiple live worlds. The caller
+        // participates at the barrier. A competing world never waits here.
+        struct Pool {
+            JobSystemThreadPool workers;
+            Pool() {
+                workers.SetThreadInitFunction([](int) { diagnostics::name_thread("Jolt physics"); });
+                workers.Init(cMaxPhysicsJobs, cMaxPhysicsBarriers, 2);
+            }
+        };
+        static Pool pool;
+        jobs = &pool.workers;
+    }
+    TAJS_PROFILE_SCOPE_CATEGORY("Physics step", diagnostics::Category::Scene);
+    if (p.system.Update(seconds, 1, &p.allocator, jobs) != EPhysicsUpdateError::None)
         throw std::runtime_error("Physics update capacity exceeded.");
 }
 } // namespace tajs::physics

@@ -228,7 +228,7 @@ void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList
 }
 
 void AssetThumbnails::append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw,
-                             Workspace const& workspace, std::vector<ui::ImageBinding>& images) {
+                             std::unordered_map<ui::TextureId, assets::AssetId> const& tokens, std::vector<ui::ImageBinding>& images) {
     render(device, list);
     ++frame_;
     assets::AssetId missing{};
@@ -236,7 +236,10 @@ void AssetThumbnails::append(graphics::Device& device, ID3D12GraphicsCommandList
         if (item.type != ui::DrawType::Image || std::ranges::find(images, item.texture, &ui::ImageBinding::id) != images.end()) {
             continue;
         }
-        auto const id = workspace.native_asset_for_thumbnail(item.texture);
+        auto const token = tokens.find(item.texture);
+        if (token == tokens.end())
+            continue;
+        auto const id = token->second;
         if (!id) {
             continue;
         }

@@ -6,6 +6,8 @@
 #include "engine/scene/animation.h"
 #include "engine/scene/sky_bake_queue.h"
 
+#include <atomic>
+
 namespace tajs::editor {
 struct ViewportWork {
     bool                          render = false;
@@ -61,71 +63,75 @@ public:
         return world_.camera_entity ? world_.camera : view.camera;
     }
     [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
-    [[nodiscard]] unsigned path_samples() const { return renderer_ ? renderer_->path_samples() : 0U; }
-    [[nodiscard]] unsigned probes_pending() const { return renderer_ ? renderer_->probes_pending() : 0U; }
-    [[nodiscard]] bool temporal_pending() const {
-        return renderer_ && renderer_->frame_plan().effective.temporal_antialiasing && renderer_->temporal_pending();
-    }
 
+    // Only the recording owner touches GPU state during a batch. The UI
+    // consumes feedback between batches and can replace the handle at any time.
+    struct RenderView {
+        std::shared_ptr<renderer::RenderResources> resources;
+        std::filesystem::path                      shaders;
+        std::unique_ptr<renderer::Renderer>        renderer;
+        std::atomic<std::uint64_t>                 id{0};
+        std::uint64_t                              submission = 0;
+        renderer::PipelinePreparation::State       pipelines{};
+        std::string                                detail;
+        bool                                       retry_frame = false;
+        bool                                       retry_overlay = false;
+    };
+    struct Request {
+        std::shared_ptr<RenderView>                       target;
+        std::shared_ptr<scene::RenderWorldSnapshot const> world;
+        renderer::FrameOptions                            frame;
+        scene::Camera                                     camera;
+        std::optional<scene::Bounds>                      selection;
+        std::vector<renderer::OverlayTriangle>            overlay;
+        bool                                              reset = false, moved = false, retry = false;
+        void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) const;
+        void record(ViewportWork const& work) const;
+    };
+    Request request(SIZE size, ViewportWork const& work, scene::Camera camera, std::optional<scene::Bounds> selection,
+                    std::span<renderer::OverlayTriangle const> overlay);
+    [[nodiscard]] auto const& render_view() const { return renderer_; }
+    [[nodiscard]] unsigned path_samples() const { return renderer_ && renderer_->renderer ? renderer_->renderer->path_samples() : 0U; }
+    [[nodiscard]] unsigned probes_pending() const { return renderer_ && renderer_->renderer ? renderer_->renderer->probes_pending() : 0U; }
+    [[nodiscard]] bool temporal_pending() const {
+        return renderer_ && renderer_->renderer && renderer_->renderer->frame_plan().effective.temporal_antialiasing &&
+               renderer_->renderer->temporal_pending();
+    }
     [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving);
-    void resize(SIZE viewport);
-    void record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
-                std::span<renderer::OverlayTriangle const> overlay);
-    [[nodiscard]] renderer::PreviewTexture preview() const { return renderer_ ? renderer_->preview_texture() : renderer::PreviewTexture{}; }
-    [[nodiscard]] renderer::PreviewTexture hudless_preview() const {
-        return renderer_ ? renderer_->hudless_texture() : renderer::PreviewTexture{};
-    }
-    [[nodiscard]] renderer::PreviewTexture overlay_preview() const {
-        return renderer_ ? renderer_->overlay_texture() : renderer::PreviewTexture{};
-    }
-    [[nodiscard]] std::optional<graphics::FrameGenerationInput> frame_generation_inputs() const {
-        return renderer_ ? renderer_->frame_generation_inputs() : std::nullopt;
-    }
-    [[nodiscard]] renderer::PassTimings const& timings() const { return renderer_->timings(); }
-    void set_diagnostic_context(renderer::RenderDiagnosticContext context) {
-        if (renderer_)
-            renderer_->set_diagnostic_context(context);
-    }
-    [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->diagnostics_id() : 0; }
-    [[nodiscard]] std::uint64_t scene_image_id() const { return renderer_ ? renderer_->last_recorded_frame_id() : 0; }
-    [[nodiscard]] renderer::FramePlan const& frame_plan() const { return renderer_->frame_plan(); }
-    void submitted(std::uint64_t submission) { submission_ = submission; }
+    [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->id.load() : 0; }
     void invalidate_overlay() { overlay_dirty_ = true; }
-    void retry_pipelines() {
-        if (renderer_) {
-            renderer_->retry_pipelines();
-            dirty_ = true;
-        }
-    }
+    void retry_pipelines() { retry_ = dirty_ = true; }
     void camera_moved();
     [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
 
 private:
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                 std::unique_ptr<renderer::Renderer> replacement = {});
+                 std::shared_ptr<RenderView> replacement = {});
     void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);
     [[nodiscard]] bool sky_clock_playing() const;
     scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                                   SceneDocumentViewState const& view);
 
-    std::unique_ptr<renderer::Renderer>  renderer_;
-    ViewportScene                        visibility_;
-    scene::RenderWorldSnapshot           world_;
-    renderer::FrameOptions               frame_;
-    scene::AnimationSystem               animation_;
-    std::unique_ptr<scene::SkyBakeQueue> sky_bake_ = std::make_unique<scene::SkyBakeQueue>();
-    std::unique_ptr<scene::SkyBakeQueue> sky_preview_bake_ = std::make_unique<scene::SkyBakeQueue>();
-    scene::EntityId                      clock_entity_ = 0;
-    std::optional<scene::SkyClock>       authored_clock_, playback_clock_;
-    double                               playback_minutes_ = 0.0;
-    float                                playback_sample_elapsed_ = 0.F;
-    bool                                 animation_pending_ = false;
-    bool                                 dirty_ = true;
-    SIZE                                 extent_{};
-    std::uint64_t                        submission_ = 0;
-    std::uint64_t                        drag_revision_ = 0;
-    bool                                 overlay_dirty_ = true;
-    bool                                 failed_ = false;
-    bool                                 publication_pending_ = true;
+    std::shared_ptr<RenderView>                       renderer_;
+    std::shared_ptr<scene::RenderWorldSnapshot const> publication_;
+    bool                                              reset_ = false, moved_ = false, retry_ = false;
+    ViewportScene                                     visibility_;
+    scene::RenderWorldSnapshot                        world_;
+    renderer::FrameOptions                            frame_;
+    scene::AnimationSystem                            animation_;
+    std::unique_ptr<scene::SkyBakeQueue>              sky_bake_ = std::make_unique<scene::SkyBakeQueue>();
+    std::unique_ptr<scene::SkyBakeQueue>              sky_preview_bake_ = std::make_unique<scene::SkyBakeQueue>();
+    scene::EntityId                                   clock_entity_ = 0;
+    std::optional<scene::SkyClock>                    authored_clock_, playback_clock_;
+    double                                            playback_minutes_ = 0.0;
+    float                                             playback_sample_elapsed_ = 0.F;
+    bool                                              animation_pending_ = false;
+    bool                                              dirty_ = true;
+    SIZE                                              extent_{};
+
+    std::uint64_t drag_revision_ = 0;
+    bool          overlay_dirty_ = true;
+    bool          failed_ = false;
+    bool          publication_pending_ = true;
 };
 } // namespace tajs::editor

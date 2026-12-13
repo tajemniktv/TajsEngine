@@ -230,20 +230,25 @@ def workflow(args, root):
     # A capture boundary can split a lifetime. Require a complete chain for
     # both views and check every chain whose events survived the capture.
     accepted, recorded, retired = {}, {}, {}
+    ui_threads = set()
     with (capture / "events.csv").open(newline="", encoding="utf-8") as file:
         for event in csv.DictReader(file):
-            if event["label"] == "Publication.Accepted":
+            if event["label"] == "Editor input poll":
+                ui_threads.add(event["thread"])
+            elif event["label"] == "Publication.Accepted":
                 accepted[event["related_id"]] = event
             elif event["label"] == "Publication.Recorded":
                 recorded[event["frame_id"]] = event
             elif event["label"] == "Publication.Retired":
                 retired[event["frame_id"]] = event
     linked_views = set()
+    render_threads = set()
     for frame in scene:
         image = frame["scene_image_id"]
         if image not in recorded or image not in retired:
             continue
         start, end = recorded[image], retired[image]
+        render_threads.add(start["thread"])
         assert start["related_id"] == end["related_id"]
         assert start["parent_id"] == end["parent_id"] == frame["recording_id"]
         assert start["payload1"] == frame["renderer_id"]
@@ -255,6 +260,7 @@ def workflow(args, root):
                 assert int(frame["submission_id"]) and int(frame["fence_value"])
                 linked_views.add(frame["view_id"])
     assert linked_views == set(view_ids.values())
+    assert len(ui_threads) == len(render_threads) == 1 and ui_threads.isdisjoint(render_threads)
 
     def between(rows, start, end):
         return [row for row in rows if start <= int(row["begin_ticks"]) < end]

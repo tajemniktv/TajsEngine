@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/assets/asset_database.h"
+#include "editor/workspace.h"
 #include "engine/platform/image.h"
 #include "engine/scene/render_world.h"
 #include "engine/scene/render_settings.h"
@@ -21,8 +21,6 @@ class RenderResources;
 }
 
 namespace tajs::editor {
-class Workspace;
-struct AssetPreviewStatus;
 
 class AssetThumbnails {
 public:
@@ -31,13 +29,17 @@ public:
 
     void set_database(std::shared_ptr<assets::AssetDatabase const> database);
     [[nodiscard]] AssetPreviewStatus status(assets::AssetId id) const;
+    template <class Publish> void publish_status(Publish publish) const {
+        for (auto const& [id, entry] : entries_)
+            publish(id, status(id));
+    }
     // Finish worker requests and publish a preview scene between command lists.
     bool prepare(graphics::Device& device, scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
     [[nodiscard]] bool pending() const;
     void clear();
     void set_diagnostic_context(renderer::RenderDiagnosticContext context) { diagnostic_context_ = context; }
-    void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, Workspace const& workspace,
-                std::vector<ui::ImageBinding>& images);
+    void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw,
+                std::unordered_map<ui::TextureId, assets::AssetId> const& tokens, std::vector<ui::ImageBinding>& images);
 
 private:
     using Product = std::variant<platform::RgbaImage, scene::RenderWorldSnapshot>;

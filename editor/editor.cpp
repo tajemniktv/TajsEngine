@@ -28,6 +28,8 @@
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
 #include "engine/platform/window.h"
+#include "engine/platform/window_worker.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/runtime/play_preview.h"
@@ -164,6 +166,7 @@ public:
 
     ~Editor() {
         try {
+            recording_.drain();
             graphics_.wait_idle();
         } catch (...) {
             // Device removal can leave the graphics queue unavailable during shutdown.
@@ -190,22 +193,57 @@ public:
         diagnostics::instant("Editor window shown", diagnostics::Category::Startup);
         platform::MessageTimer timer;
         auto                   previous_tick = Clock::now();
+        auto                   previous_animation = previous_tick;
         Clock::time_point      next_load_update{};
         while (!closed_ && main_window().window.poll()) {
             auto const tick = Clock::now();
             update_id_ = diagnostics::next_id();
             UpdateMeasurement update_measurement(update_id_, project_.generation());
+            diagnostics::instant("Editor input poll", diagnostics::Category::Editor);
+            if (!recording_.poll()) {
+                raw_delta_seconds_ = std::chrono::duration<double>(tick - previous_tick).count();
+                previous_tick = tick;
+                auto const elapsed = std::min(.05F, static_cast<float>(raw_delta_seconds_));
+                main_window().workspace.poll();
+                process_editor_actions();
+                if (closed_)
+                    break;
+                finish_navigation_job();
+                update_asset_drag_preview();
+                for (auto& tool : windows_.secondary()) {
+                    if (tool->closing || !tool->window.presentable())
+                        continue;
+                    HostScope const scope(context_host_, tool->host);
+                    tool->workspace.poll();
+                    measure_host(*tool, elapsed);
+                }
+                measure_host(main_window(), elapsed);
+                update_measurement.finish();
+                timer.wait_until(tick + std::chrono::milliseconds(3));
+                continue;
+            }
+            retained_views_.clear();
+            retained_previews_.clear();
+            for (auto& [id, preview] : document_previews_)
+                preview->accept_recording();
+            if (main_presented_) {
+                ++script_state.presented;
+                if (main_rendered_)
+                    ++script_state.scene_frames;
+                main_presented_ = false;
+            }
             configure_diagnostics();
             collect_diagnostics();
             main_window().workspace.poll();
-            if (thumbnails_.prepare(graphics_, native_project() ? project_.session().settings().values.descriptor_binding
-                                                                : scene::DescriptorBinding::Automatic)) {
+            if (std::exchange(thumbnails_changed_, false)) {
                 main_window().workspace.refresh_asset_previews();
                 for (auto& tool : windows_.secondary()) {
                     tool->workspace.refresh_asset_previews();
                 }
                 main_window().dirty = true;
             }
+            thumbnail_status_.clear();
+            thumbnails_.publish_status([this](auto id, auto status) { thumbnail_status_.emplace(id, std::move(status)); });
             if (tick >= next_load_update) {
                 auto const load = utilization_.latest();
                 main_window().workspace.set_system_load(load);
@@ -223,14 +261,17 @@ public:
             finish_navigation_job();
             update_asset_drag_preview();
             configure_diagnostics();
+            thumbnails_.set_database(project_.session().database());
             if (closed_ || (script && script->done())) {
                 break;
             }
-            tick_capture(tick);
+
             reclaim_inactive_render_views(tick);
-            record_secondary_frames(elapsed);
+
+            auto const animation_elapsed = std::min(.05F, std::chrono::duration<float>(tick - previous_animation).count());
+            previous_animation = tick;
             auto const input = update_frame_input(elapsed);
-            tick_level_animation(input.extent, elapsed);
+            tick_level_animation(input.extent, animation_elapsed);
             auto* const preview = prepare_asset_document(main_window().workspace, {}, input.extent.dpi);
 
             main_window().dirty |= preview && preview->wants_frame();
@@ -239,18 +280,36 @@ public:
                 // Apply scripted actions through the normal editor event loop before advancing.
                 continue;
             }
+            tick_capture(tick);
+            record_secondary_frames(elapsed, animation_elapsed);
             auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
                             ? level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera)
                             : ViewportWork{};
             update_pipeline_status(main_window(), work);
             update_measurement.finish();
             auto const frame_start = Clock::now();
-            if (auto* commands = try_begin_main_frame(input, work, timer, tick, frame_start, script_delay)) {
-                record_host_frame(main_window(), *commands, input.extent, work, preview, frame_start);
-                script_state.scene_frames += work.render ? 1 : 0;
-                ++script_state.presented;
+            if (main_frame_due(input, work, timer, tick, frame_start, script_delay)) {
+                queue_host_frame(main_window(), input.extent, work, preview, frame_start);
+            }
+            if (!batch_.empty() || thumbnails_.pending()) {
+                auto const binding =
+                    native_project() ? project_.session().settings().values.descriptor_binding : scene::DescriptorBinding::Automatic;
+                // A close, replacement or project edit may detach a view while
+                // recording. Retire its resources only at the next idle boundary.
+                for (auto const& [id, level] : level_runtimes_)
+                    if (auto view = level.viewport.render_view())
+                        retained_views_.push_back(view);
+                for (auto const& [id, asset] : document_previews_)
+                    retained_previews_.push_back(asset);
+                recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
+                    thumbnails_changed_ = thumbnails_.prepare(graphics_, binding);
+                    for (auto const& frame : frames)
+                        frame();
+                });
             }
         }
+        recording_.drain();
+        recording_.poll();
         if (closed_) {
             main_window().window.hide();
             for (auto& tool : windows_.secondary())
@@ -277,16 +336,18 @@ private:
     using Clock = platform::MessageTimer::Clock;
 
     struct ViewportCapture {
-        std::filesystem::path                    path;
-        std::shared_ptr<Renderer>                renderer;
-        CaptureRefinement                        refinement;
-        Camera                                   camera;
-        SIZE                                     extent;
-        HostId                                   host;
-        Clock::time_point                        last_progress;
-        std::uint64_t                            submission = 0;
-        bool                                     refined = false;
-        std::optional<graphics::TextureReadback> readback{};
+        std::filesystem::path                     path;
+        std::shared_ptr<Renderer>                 renderer;
+        CaptureRefinement                         refinement;
+        Camera                                    camera;
+        SIZE                                      extent;
+        HostId                                    host;
+        Clock::time_point                         last_progress;
+        std::uint64_t                             submission = 0;
+        bool                                      refined = false;
+        std::optional<graphics::TextureReadback>  readback{};
+        std::exception_ptr                        error{};
+        std::optional<scene::RenderWorldSnapshot> world{};
     };
 
     struct FrameInput {
@@ -616,7 +677,7 @@ private:
         }
         auto& preview = document_previews_[view->id];
         if (!preview) {
-            preview = std::make_unique<AssetDocumentPreview>(shader_assets_, render_resources_, view->id);
+            preview = std::make_shared<AssetDocumentPreview>(shader_assets_, render_resources_, view->id);
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
@@ -633,7 +694,7 @@ private:
     }
 
     void bind_commands(Workspace& workspace, HostId host) {
-        workspace.set_capture_pending(viewport_capture_.has_value());
+        workspace.set_capture_pending(static_cast<bool>(viewport_capture_));
         workspace.set_terrain_input([this, host](ui::InputEvent const& event, ui::Rect bounds) {
             HostScope const scope(context_host_, host);
             return terrain_pointer(event, bounds);
@@ -1022,12 +1083,12 @@ private:
         return false;
     }
 
-    ID3D12GraphicsCommandList* try_begin_main_frame(FrameInput const& input, ViewportWork& work, platform::MessageTimer& timer,
-                                                    Clock::time_point tick, Clock::time_point start,
-                                                    std::chrono::milliseconds script_delay) {
+    bool main_frame_due(FrameInput const& input, ViewportWork& work, platform::MessageTimer& timer, Clock::time_point tick,
+                        Clock::time_point start, std::chrono::milliseconds script_delay) {
         using namespace std::chrono_literals;
         auto&      host = main_window();
         auto const client = input.extent.client;
+        host.dirty |= std::exchange(host.retry_present, false);
         bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
             return !window->closing && window->viewport_pending && window->window.presentable();
         });
@@ -1048,12 +1109,9 @@ private:
                                                                                              : 1000ms;
             auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
             TAJS_PROFILE_WAIT("Editor idle event wait");
-            timer.wait_until(start + delay);
-            return nullptr;
-        }
-        if (!resize_surface(host, client)) {
-            platform::Window::wait_for_events(8UL);
-            return nullptr;
+            if (batch_.empty())
+                timer.wait_until(start + delay);
+            return false;
         }
         host.set_frame_limit(preferences_.frame_limit);
         if (start < host.next_frame) {
@@ -1062,27 +1120,11 @@ private:
                 deadline = std::min(deadline, tick + script_delay);
             }
             TAJS_PROFILE_WAIT("Editor frame-limit pacing");
-            timer.wait_until(deadline);
-            return nullptr;
+            if (batch_.empty())
+                timer.wait_until(deadline);
+            return false;
         }
-        if (auto const event = host.surface->frame_ready_event(); event && event != host.ready_event) {
-            TAJS_PROFILE_WAIT("Swap-chain readiness wait");
-            auto const result = platform::wait_for_messages_or_event(event, input.moving_camera || background_work              ? 16U
-                                                                            : project_.session().settings().diagnostics.enabled ? 200U
-                                                                                                                                : INFINITE);
-            if (result != WAIT_FAILED) {
-                if (result == WAIT_OBJECT_0) {
-                    host.ready_event = event;
-                }
-                // Poll and apply input again when the presentation queue makes room.
-                return nullptr;
-            }
-        }
-        auto* commands = graphics_.try_begin_frame();
-        if (!commands) {
-            platform::Window::wait_for_events(4UL);
-        }
-        return commands;
+        return true;
     }
 
     bool resize_surface(EditorWindow& host, SIZE client) {
@@ -1106,11 +1148,11 @@ private:
         host.dirty |= host.workspace.consume_present_dirty();
     }
 
-    void record_level_frame(SIZE size, ViewportWork const& work, std::vector<ui::ImageBinding>& images) {
+    LevelViewport::Request snapshot_level(SIZE size, ViewportWork const& work) {
         auto& runtime = level_runtime();
         auto& viewport = runtime.viewport;
         if (!viewport.available()) {
-            return;
+            return {};
         }
         if (work.render || work.refresh_overlay) {
             XMFLOAT2 const extent{static_cast<float>(size.cx), static_cast<float>(size.cy)};
@@ -1144,66 +1186,127 @@ private:
                 draw_terrain_brush(*source, cursor.target.transform, cursor.position, brush.radius_m, stroke.has_value(),
                                    cursor.includes_cutouts, level_view().camera, extent, overlay);
             }
-            auto const* selection = !previewing_camera && runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
-            viewport.set_diagnostic_context(diagnostics_.context(context_host_, views_.active(context_host_), update_id_));
-            viewport.record(size, work, viewport.display_camera(level_view()), selection, overlay);
+
+            return viewport.request(size, work, viewport.display_camera(level_view()),
+                                    previewing_camera ? std::nullopt : runtime.selection_bounds, overlay);
         }
-        if (auto const preview = viewport.preview(); preview.resource != nullptr) {
-            images.push_back({.id = Workspace::viewport_texture, .resource = preview.resource, .format = PreviewTexture::format});
-        }
+        return viewport.request(size, work, viewport.display_camera(level_view()), {}, {});
     }
 
-    void record_host_frame(EditorWindow& host, ID3D12GraphicsCommandList& commands, WindowExtent const& extent, ViewportWork const& work,
-                           AssetDocumentPreview* preview, Clock::time_point start) {
-        try {
-            TAJS_PROFILE_SCOPE_CATEGORY("Host frame recording", diagnostics::Category::Editor);
-            std::vector<ui::ImageBinding> images;
-            host.diagnostic_context = diagnostics_.context(host.host, views_.active(host.host), update_id_);
-            if (auto const* view = views_.find(views_.active(host.host))) {
-                diagnostics_.register_view(
-                    view->id, std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
-                                          static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
-            }
-            auto& runtime = level_runtime();
-            // Count fresh scenes only. Keep the last reading across finite
-            // accumulation pauses without including idle time in the next sample.
-            if (work.render) {
-                if (runtime.last_scene_start != Clock::time_point{}) {
-                    auto const interval = std::chrono::duration<double>(start - runtime.last_scene_start).count();
-                    runtime.scene_seconds = runtime.scene_seconds > 0.0 ? std::lerp(runtime.scene_seconds, interval, 0.15) : interval;
-                }
-                runtime.last_scene_start = start;
-            }
-            host.workspace.set_frame_interval(runtime.scene_seconds);
-            host.scene_renderer_id = runtime.viewport.diagnostics_id();
-            record_level_frame(extent.viewport, work, images);
-            host.scene_image_id = runtime.viewport.scene_image_id();
-            if (preview) {
-                preview->set_diagnostic_context(host.diagnostic_context);
-                preview->record(images);
-                host.scene_renderer_id = preview->diagnostics_id();
-                host.scene_image_id = preview->scene_image_id();
-                host.workspace.set_live_asset_preview(preview->state());
-            }
-            std::optional<FrameGenerationPresentation> generation;
-            if (work.render) {
-                auto const& viewport = level_runtime().viewport;
-                if (auto input = viewport.frame_generation_inputs()) {
-                    generation = FrameGenerationPresentation{
-                        .input = *input, .scene = viewport.hudless_preview().resource, .overlay = viewport.overlay_preview().resource};
-                }
-            }
-            host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start,
-                         generation ? &*generation : nullptr);
-            if (work.render || work.refresh_overlay) {
-                level_runtime().viewport.submitted(host.submission);
-            }
-
-        } catch (...) {
-            if (graphics_.is_recording())
-                graphics_.cancel_recording();
-            throw;
+    void queue_host_frame(EditorWindow& host, WindowExtent extent, ViewportWork work, AssetDocumentPreview* preview,
+                          Clock::time_point start) {
+        host.diagnostic_context = diagnostics_.context(host.host, views_.active(host.host), update_id_);
+        if (auto const* view = views_.find(views_.active(host.host))) {
+            diagnostics_.register_view(view->id,
+                                       std::format("{}#{}:{}", native_project() ? utf8(native_project()->path().wstring()) : "unsaved",
+                                                   static_cast<unsigned>(view->document.kind), assets::asset_id_string(view->document.id)));
         }
+        auto& runtime = level_runtime();
+        // Count fresh scenes only. Keep the last reading across finite
+        // accumulation pauses without including idle time in the next sample.
+        if (work.render) {
+            if (runtime.last_scene_start != Clock::time_point{}) {
+                auto const interval = std::chrono::duration<double>(start - runtime.last_scene_start).count();
+                runtime.scene_seconds = runtime.scene_seconds > 0.0 ? std::lerp(runtime.scene_seconds, interval, 0.15) : interval;
+            }
+            runtime.last_scene_start = start;
+        }
+        host.workspace.set_frame_interval(runtime.scene_seconds);
+
+        auto                            level = snapshot_level(extent.viewport, work);
+        AssetDocumentPreview::Recording asset;
+        if (preview) {
+            preview->set_diagnostic_context(host.diagnostic_context);
+            asset = preview->snapshot();
+        }
+        auto                                               draw = host.workspace.draw_list();
+        std::unordered_map<ui::TextureId, assets::AssetId> tokens;
+        for (auto const& item : draw.commands()) {
+            if (item.type == ui::DrawType::Image) {
+                if (auto id = host.workspace.native_asset_for_thumbnail(item.texture))
+                    tokens.emplace(item.texture, id);
+            }
+        }
+        host.workspace.consume_present_dirty();
+        host.dirty = false;
+        work.pipelines.detail = {};
+        batch_.emplace_back([this, &host, extent, work, start, level = std::move(level), preview, asset = std::move(asset),
+                             draw = std::move(draw), tokens = std::move(tokens), vsync = preferences_.vsync]() mutable {
+            TAJS_PROFILE_SCOPE_CATEGORY("Host frame recording", diagnostics::Category::Editor);
+            host.retry_present = true;
+            if (host.closing.load())
+                return;
+            try {
+                level.prepare(extent.viewport, work, host.diagnostic_context);
+            } catch (graphics::DeviceRemovedError const&) {
+                throw;
+            } catch (std::exception const& error) {
+                if (!level.target)
+                    throw;
+                level.target->pipelines = PipelinePreparation::State::Failed;
+                level.target->detail = error.what();
+                core::log_format(core::LogLevel::Warning, "editor", "Viewport preparation failed: {}", error.what());
+                work.render = work.refresh_overlay = false;
+                level.target.reset();
+            }
+            if (level.target && work.refresh_overlay)
+                level.target->retry_overlay = true;
+            if (!resize_surface(host, extent.client))
+                return;
+            if (auto event = host.surface->frame_ready_event(); event && event != host.ready_event) {
+                if (WaitForSingleObject(event, 0U) == WAIT_TIMEOUT)
+                    return;
+                host.ready_event = event;
+            }
+            auto* commands = graphics_.try_begin_frame();
+            if (!commands)
+                return;
+            try {
+                std::vector<ui::ImageBinding> images;
+                host.scene_renderer_id = host.scene_image_id = 0;
+                // Composition can still sample a settled image after its last
+                // scene fence. Pin the view for every use, including reuse.
+                if (level.target)
+                    graphics_.observe_recording([keep = level.target](auto const&) { static_cast<void>(keep); });
+                level.record(work);
+                std::optional<FrameGenerationPresentation> generation;
+                if (level.target && level.target->renderer) {
+                    auto& gpu = *level.target->renderer;
+                    host.scene_renderer_id = gpu.diagnostics_id();
+                    host.scene_image_id = gpu.last_recorded_frame_id();
+                    if (auto image = gpu.preview_texture(); image.resource)
+                        images.push_back({.id = Workspace::viewport_texture, .resource = image.resource, .format = PreviewTexture::format});
+                    if (work.render) {
+                        if (auto input = gpu.frame_generation_inputs()) {
+                            generation = FrameGenerationPresentation{
+                                .input = *input, .scene = gpu.hudless_texture().resource, .overlay = gpu.overlay_texture().resource};
+                        }
+                    }
+                }
+                if (asset) {
+                    asset(images);
+                    host.scene_renderer_id = preview->diagnostics_id();
+                    host.scene_image_id = preview->scene_image_id();
+                }
+                auto context = host.diagnostic_context;
+                context.view_id = 0;
+                thumbnails_.set_diagnostic_context(context);
+                thumbnails_.append(graphics_, *commands, draw, tokens, images);
+                host.present(graphics_, compositor_, draw, *commands, extent, images, vsync, work.render, start,
+                             generation ? &*generation : nullptr);
+                host.retry_present = false;
+                if (work.render || work.refresh_overlay)
+                    level.target->submission = host.submission;
+                if (host.role == WindowRole::Main) {
+                    main_presented_ = true;
+                    main_rendered_ = work.render;
+                }
+            } catch (...) {
+                if (graphics_.is_recording())
+                    graphics_.cancel_recording();
+                throw;
+            }
+        });
     }
 
     void bind_host(EditorWindow& host) {
@@ -1233,7 +1336,10 @@ private:
             },
             [this](std::optional<AssetEvent> edit) { asset_drag_hover_ = std::move(edit); });
         host.workspace.set_property_preview([this](std::optional<AssetEvent> edit) { property_drag_hover_ = std::move(edit); });
-        host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
+        host.workspace.set_asset_preview_lookup([this](assets::AssetId id) {
+            auto found = thumbnail_status_.find(id);
+            return found == thumbnail_status_.end() ? AssetPreviewStatus{AssetPreviewState::Loading, {}} : found->second;
+        });
         if (host.role != WindowRole::Panel || host.panel == DockPanel::Content) {
             host.set_file_import_handler([this, &host](ui::Point const point, std::vector<std::filesystem::path> paths) {
                 static_cast<void>(queue_file_import(host, std::move(paths), point));
@@ -1403,7 +1509,7 @@ private:
         close_document(id);
     }
 
-    void record_secondary_frames(float elapsed) {
+    void record_secondary_frames(float elapsed, float animation_elapsed) {
         windows_.collect();
         for (auto& host : windows_.secondary()) {
             if (host->closing || !host->window.presentable()) {
@@ -1412,7 +1518,7 @@ private:
             HostScope const scope(context_host_, host->host);
             host->workspace.poll();
             auto const input = measure_host(*host, elapsed);
-            tick_level_animation(input.extent, elapsed);
+            tick_level_animation(input.extent, animation_elapsed);
             auto const [client, viewport, dpi] = input.extent;
             if (client.cx <= 0 || client.cy <= 0) {
                 continue;
@@ -1426,19 +1532,11 @@ private:
             host->viewport_pending = work.pending;
             host->set_frame_limit(preferences_.frame_limit);
             auto const start = Clock::now();
+            host->dirty |= std::exchange(host->retry_present, false);
             if (start < host->next_frame || (!host->dirty && !work.render && !work.refresh_overlay) ||
-                !graphics_.submission_complete(host->submission) || !resize_surface(*host, client)) {
+                !graphics_.submission_complete(host->submission))
                 continue;
-            }
-            if (auto const event = host->surface->frame_ready_event(); event && event != host->ready_event) {
-                if (WaitForSingleObject(event, 0U) != WAIT_OBJECT_0) {
-                    continue;
-                }
-                host->ready_event = event;
-            }
-            if (auto* commands = graphics_.try_begin_frame()) {
-                record_host_frame(*host, *commands, input.extent, work, preview, start);
-            }
+            queue_host_frame(*host, input.extent, work, preview, start);
         }
     }
 
@@ -1462,7 +1560,7 @@ private:
     }
 
     void set_asset_catalog(assets::AssetId selected = {}, bool const reset_selection = false) {
-        thumbnails_.set_database(project_.session().database());
+        thumbnail_status_.clear();
         main_window().workspace.set_native_assets(project_.session().database(), selected, reset_selection);
         for (auto& tool : windows_.secondary()) {
             if (reset_selection && tool->role == WindowRole::Document) {
@@ -1577,7 +1675,9 @@ private:
         inactive_views_.clear();
         content_imports_.clear();
         import_batch_.reset();
+        recording_.drain();
         thumbnails_.clear();
+        thumbnail_status_.clear();
         list_project_scenes();
         set_asset_catalog({}, true);
     }
@@ -3788,22 +3888,31 @@ private:
             return;
         }
         if (!converged) {
-            platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), viewport.capture(size, camera));
+            // The explicit snapshot command is synchronous. Keep all recording
+            // on the device owner, including a capture of a just-edited view.
+            recording_.drain();
+            std::vector<std::uint8_t> pixels;
+            recording_.submit([&] { pixels = viewport.capture(size, camera); });
+            recording_.drain();
+            recording_.poll();
+            platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), pixels);
             context_workspace().set_status(L"Saved " + path.filename().wstring());
             return;
         }
 
-        auto renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
-                                                   RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
-        renderer->set_world(viewport.world(), frame_needs_ray_scene(frame));
-        renderer->resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
-        viewport_capture_.emplace(
-            ViewportCapture{std::move(path), std::move(renderer), CaptureRefinement(frame), camera, size, context_host_, Clock::now()});
+        viewport_capture_ = std::make_shared<ViewportCapture>(ViewportCapture{.path = std::move(path),
+                                                                              .renderer = {},
+                                                                              .refinement = CaptureRefinement(frame),
+                                                                              .camera = camera,
+                                                                              .extent = size,
+                                                                              .host = context_host_,
+                                                                              .last_progress = Clock::now(),
+                                                                              .world = viewport.world()});
         update_capture_status(context_host_, L"Rendering converged PNG…");
     }
 
     void update_capture_status(HostId origin, std::wstring status) {
-        bool const pending = viewport_capture_.has_value();
+        bool const pending = static_cast<bool>(viewport_capture_);
         main_window().workspace.set_capture_pending(pending);
         main_window().workspace.set_status(status);
         for (auto const& window : windows_.secondary()) {
@@ -3822,76 +3931,100 @@ private:
     }
 
     void tick_capture(Clock::time_point now) {
-        if (!viewport_capture_) {
+        if (!viewport_capture_)
             return;
-        }
         auto&      job = *viewport_capture_;
         auto const origin = job.host;
         try {
-            auto& renderer = *job.renderer;
-            if (job.submission) {
-                if (!graphics_.submission_complete(job.submission)) {
-                    if (now - job.last_progress >= std::chrono::seconds(30)) {
-                        throw std::runtime_error(job.readback ? "The PNG readback did not finish within 30 seconds."
-                                                              : "The converged PNG frame did not finish within 30 seconds.");
-                    }
-                    return;
+            if (job.error)
+                std::rethrow_exception(job.error);
+            if (job.readback && graphics_.submission_complete(job.submission)) {
+                platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
+                                    job.readback->pixels());
+                auto status = L"Saved " + job.path.filename().wstring();
+                if (auto const samples = job.renderer->path_samples()) {
+                    status += std::format(L" ({} samples/pixel)", samples);
                 }
-                if (job.readback) {
-                    platform::write_png(job.path, static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy),
-                                        job.readback->pixels());
-                    auto status = L"Saved " + job.path.filename().wstring();
-                    if (auto const samples = renderer.path_samples()) {
-                        status += std::format(L" ({} samples/pixel)", samples);
-                    }
-                    finish_capture(origin, std::move(status));
-                    return;
-                }
-                job.submission = 0;
-                job.last_progress = now;
-                job.refined = job.refinement.complete(renderer);
-            }
-            if (now - job.last_progress >= std::chrono::seconds(30)) {
-                throw std::runtime_error("The converged PNG export could not submit work within 30 seconds.");
-            }
-            auto const& frame = job.refinement.options();
-            if (!job.refined) {
-                renderer.prepare(job.camera, frame);
-                auto const pipelines = renderer.poll_pipelines(job.camera, frame);
-                if (pipelines.state == PipelinePreparation::State::Failed) {
-                    throw std::runtime_error(std::string(pipelines.detail));
-                }
-                if (pipelines.state == PipelinePreparation::State::Pending) {
-                    return;
-                }
-            }
-            if (!graphics_.try_begin_frame()) {
+                finish_capture(origin, std::move(status));
+
                 return;
             }
-            try {
-                graphics_.retain_recording_owner(job.renderer);
-                if (job.refined) {
-                    auto const preview = renderer.preview_texture();
-                    if (!preview.resource) {
-                        throw std::logic_error("The converged PNG frame has no preview to read back.");
-                    }
-                    job.readback.emplace(graphics_.record_texture_readback(*preview.resource, PreviewTexture::state));
-                } else {
-                    renderer.record(job.camera, frame);
+            // Cancel drops the UI reference. Only this identity can publish a file.
+            batch_.emplace_back([this, capture = viewport_capture_, now] {
+                try {
+                    record_capture(*capture, now);
+                } catch (...) {
+                    capture->error = std::current_exception();
                 }
-                graphics_.submit(false);
-            } catch (...) {
-                if (graphics_.is_recording()) {
-                    graphics_.cancel_recording();
-                }
-                throw;
-            }
-            job.submission = graphics_.last_submission();
-            job.last_progress = Clock::now();
+            });
         } catch (std::exception const& error) {
             finish_capture(origin, L"PNG export failed. " + wide(error.what()));
             core::log_format(core::LogLevel::Warning, "editor", "PNG export failed: {}", error.what());
         }
+    }
+
+    void record_capture(ViewportCapture& job, Clock::time_point now) {
+        if (!job.renderer) {
+            auto const& frame = job.refinement.options();
+            job.renderer = std::make_shared<Renderer>(graphics_, shader_assets_, render_resources_, frame.descriptor_binding,
+                                                      RendererLifetime::SubmissionOwned, frame.ray_geometry_mode, frame.ray_build);
+            job.renderer->set_world(std::move(*job.world), frame_needs_ray_scene(frame));
+            job.world.reset();
+            job.renderer->resize(static_cast<unsigned>(job.extent.cx), static_cast<unsigned>(job.extent.cy));
+        }
+        auto& renderer = *job.renderer;
+        if (job.submission) {
+            if (!graphics_.submission_complete(job.submission)) {
+                if (now - job.last_progress >= std::chrono::seconds(30)) {
+                    throw std::runtime_error(job.readback ? "The PNG readback did not finish within 30 seconds."
+                                                          : "The converged PNG frame did not finish within 30 seconds.");
+                }
+                return;
+            }
+            if (job.readback) {
+                return;
+            }
+            job.submission = 0;
+            job.last_progress = now;
+            job.refined = job.refinement.complete(renderer);
+        }
+        if (now - job.last_progress >= std::chrono::seconds(30)) {
+            throw std::runtime_error("The converged PNG export could not submit work within 30 seconds.");
+        }
+        auto const& frame = job.refinement.options();
+        if (!job.refined) {
+            renderer.prepare(job.camera, frame);
+            auto const pipelines = renderer.poll_pipelines(job.camera, frame);
+            if (pipelines.state == PipelinePreparation::State::Failed) {
+                throw std::runtime_error(std::string(pipelines.detail));
+            }
+            if (pipelines.state == PipelinePreparation::State::Pending) {
+                return;
+            }
+        }
+        if (!graphics_.try_begin_frame()) {
+            return;
+        }
+        try {
+            graphics_.retain_recording_owner(job.renderer);
+            if (job.refined) {
+                auto const preview = renderer.preview_texture();
+                if (!preview.resource) {
+                    throw std::logic_error("The converged PNG frame has no preview to read back.");
+                }
+                job.readback.emplace(graphics_.record_texture_readback(*preview.resource, PreviewTexture::state));
+            } else {
+                renderer.record(job.camera, frame);
+            }
+            graphics_.submit(false);
+        } catch (...) {
+            if (graphics_.is_recording()) {
+                graphics_.cancel_recording();
+            }
+            throw;
+        }
+        job.submission = graphics_.last_submission();
+        job.last_progress = Clock::now();
     }
 
     void choose_document_file() {
@@ -4079,6 +4212,7 @@ private:
     }
 
     void play_scene(bool walking) {
+        recording_.drain();
         auto const& authoring = project_.session();
         auto const* root = authoring.find_scene(active_level_id());
         if (!root || !root->document) {
@@ -4271,7 +4405,7 @@ private:
                 capture(event.action == Action::CaptureConverged);
                 break;
             case Action::CaptureMenu:
-                context_workspace().show_capture_menu(viewport_capture_.has_value());
+                context_workspace().show_capture_menu(static_cast<bool>(viewport_capture_));
                 break;
             case Action::CancelCapture:
                 if (viewport_capture_) {
@@ -4899,7 +5033,7 @@ private:
     EditorWindows                    windows_;
     platform::SystemUtilization      utilization_;
     std::shared_ptr<RenderResources> render_resources_;
-    std::optional<ViewportCapture>   viewport_capture_;
+    std::shared_ptr<ViewportCapture> viewport_capture_;
     ui::D3D12Compositor              compositor_;
     AssetThumbnails                  thumbnails_;
     EditorDiagnostics                diagnostics_;
@@ -4911,7 +5045,7 @@ private:
     bool                                                              activate_tool_windows_ = true;
     EditorActionQueue                                                 actions_;
     EditorProject                                                     project_;
-    std::unordered_map<ViewId, std::unique_ptr<AssetDocumentPreview>> document_previews_;
+    std::unordered_map<ViewId, std::shared_ptr<AssetDocumentPreview>> document_previews_;
     std::unordered_map<ViewId, Clock::time_point>                     inactive_views_;
     std::shared_ptr<Workspace::PreferencesView>                       preferences_view_;
     HostId                                                            context_host_ = main_document_host;
@@ -4939,6 +5073,14 @@ private:
     bool                                                              remember_projects_ = true;
     std::function<void()>                                             launch_gallery_;
     PlayWindow                                                        play_window_;
+
+    bool                                                                         thumbnails_changed_ = false;
+    std::unordered_map<assets::AssetId, AssetPreviewStatus, assets::AssetIdHash> thumbnail_status_;
+    std::vector<std::shared_ptr<LevelViewport::RenderView>>                      retained_views_;
+    std::vector<std::shared_ptr<AssetDocumentPreview>>                           retained_previews_;
+    std::vector<std::function<void()>>                                           batch_;
+    bool                                                                         main_presented_ = false, main_rendered_ = false;
+    platform::WindowWorker                                                       recording_{"Editor render"};
 };
 } // namespace
 
