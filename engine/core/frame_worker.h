@@ -33,11 +33,7 @@ public:
                   state_.notify_one();
               }
           }) {}
-    ~FrameWorker() {
-        state_.wait(State::Running);
-        state_.store(State::Stop);
-        state_.notify_one();
-    }
+    ~FrameWorker() { stop(); }
     [[nodiscard]] bool busy() const noexcept { return state_.load() == State::Running; }
     bool poll() {
         if (busy())
@@ -47,12 +43,25 @@ public:
         return true;
     }
     void submit(std::move_only_function<void()> work) {
+        if (state_.load() == State::Stop) {
+            throw std::logic_error("Frame worker has stopped.");
+        }
         if (!poll())
             throw std::logic_error("Frame worker already has work.");
         work_ = std::move(work);
         queued_ = Clock::now();
         state_.store(State::Running);
         state_.notify_one();
+    }
+
+protected:
+    // Window owners may need to service sent messages until the thread
+    // actually exits. The jthread retains the handle and joins on destruction.
+    std::jthread::native_handle_type stop() noexcept {
+        state_.wait(State::Running);
+        state_.store(State::Stop);
+        state_.notify_one();
+        return thread_.native_handle();
     }
 
 private:

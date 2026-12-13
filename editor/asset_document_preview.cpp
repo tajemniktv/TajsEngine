@@ -148,9 +148,10 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
         return;
     }
     auto                                world = std::get<scene::RenderWorldSnapshot>(std::move(source));
-    std::unique_ptr<renderer::Renderer> replacement;
+    std::shared_ptr<renderer::Renderer> replacement;
     if (!renderer_ || renderer_->descriptor_binding() != descriptor_binding_) {
-        replacement = std::make_unique<renderer::Renderer>(device, assets_, resources_, descriptor_binding_);
+        replacement = std::make_shared<renderer::Renderer>(device, assets_, resources_, descriptor_binding_,
+                                                           renderer::RendererLifetime::SubmissionOwned);
     }
     auto*      target = replacement ? replacement.get() : renderer_.get();
     auto const center = XMLoadFloat3(&world.bounds.min) * .5F + XMLoadFloat3(&world.bounds.max) * .5F;
@@ -247,9 +248,12 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
         record_requested_ = pipelines_ready_ && dirty_ && renderer_->descriptor_binding() == descriptor_binding_;
         if (record_requested_)
             dirty_ = false;
-        return [this, gpu = renderer_.get(), pose = camera(), binding = descriptor_binding_,
+        return [this, gpu = renderer_, pose = camera(), binding = descriptor_binding_,
                 fresh = record_requested_](std::vector<ui::ImageBinding>& images) {
             TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
+            // A settled preview is still sampled by composition. Retain it until
+            // that submission retires so closing a tab never drains the GPU.
+            resources_->device().observe_recording([keep = gpu](auto const&) mutable { keep.reset(); });
             if (fresh) {
                 gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = binding});
                 recorded_ = true;

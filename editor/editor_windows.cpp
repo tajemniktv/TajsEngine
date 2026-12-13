@@ -12,7 +12,11 @@
 
 namespace tajs::editor {
 EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, HostId id, HWND owner)
-    : NativeUiHost(device, owner), role(window_role), host(id), workspace(window) {
+    : NativeUiHost(owner), role(window_role), host(id), workspace(window) {
+    // Secondary windows can open during Present. Create their swap chains
+    // on first recording so DXGI never blocks the HWND thread on that Present.
+    if (role == WindowRole::Main)
+        surface = device.create_presentation_surface(window.handle());
     bind_ui(
         [this]() -> ui::Tree& {
             auto const size = client().dips();

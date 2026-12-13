@@ -62,7 +62,7 @@ private:
     std::future<AssetPreviewSource>              pending_;
     std::uint64_t                                requested_ = 0, running_ = 0;
     diagnostics::PublicationTracker              publication_;
-    std::unique_ptr<renderer::Renderer>          renderer_;
+    std::shared_ptr<renderer::Renderer>          renderer_;
     scene::DescriptorBinding                     descriptor_binding_ = scene::DescriptorBinding::Automatic;
     scene::RenderWorldSnapshot                   world_;
     std::uint64_t                                drag_revision_ = 0;

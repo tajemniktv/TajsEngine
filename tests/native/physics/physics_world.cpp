@@ -9,6 +9,8 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <future>
+#include <latch>
 #include <stdexcept>
 
 namespace {
@@ -360,4 +362,35 @@ TEST(PhysicsWorld, IndependentIslandsMatchSerialSensorWorldAtEveryTick) {
     }
     EXPECT_NEAR(parallel.body_position(bodies.front()).y, .4F, .05F);
     EXPECT_TRUE(serial.take_trigger_events().empty());
+}
+
+TEST(PhysicsWorld, ConcurrentWorldsShareJobBudgetWithoutSharingState) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {24, 1, 24});
+    physics::PhysicsWorld           first(level, database), second(level, database);
+    std::array<physics::BodyId, 64> bodies{};
+    for (unsigned i = 0; i < bodies.size(); ++i) {
+        XMFLOAT3 const center{static_cast<float>(i % 8) * 2.F - 7.F, 2.F, static_cast<float>(i / 8) * 2.F - 7.F};
+        bodies[i] = first.create_dynamic_box(center, {.8F, .8F, .8F});
+        ASSERT_EQ(second.create_dynamic_box(center, {.8F, .8F, .8F}), bodies[i]);
+    }
+
+    // Both worlds qualify for the pool. A competing update falls back to
+    // its local job system and must advance only its own bodies.
+    std::latch start(2);
+    auto       advance = [&](physics::PhysicsWorld& world, int ticks) {
+        start.arrive_and_wait();
+        for (int tick = 0; tick < ticks; ++tick) {
+            world.step(.02F);
+        }
+    };
+    auto background = std::async(std::launch::async, [&] { advance(second, 16); });
+    advance(first, 60);
+    background.get();
+    for (auto id : bodies) {
+        EXPECT_NEAR(first.body_position(id).y, .4F, .05F);
+        EXPECT_GT(second.body_position(id).y, 1.F);
+        EXPECT_LT(second.body_position(id).y, 2.F);
+    }
 }

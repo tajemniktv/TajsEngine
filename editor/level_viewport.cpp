@@ -387,15 +387,13 @@ void LevelViewport::Request::record(ViewportWork const& work) const {
 
 void LevelViewport::camera_moved() { moved_ = dirty_ = true; }
 
-std::vector<std::uint8_t> LevelViewport::capture(SIZE extent, scene::Camera const& camera) {
+std::vector<std::uint8_t> LevelViewport::Request::capture(SIZE extent) const {
     auto work = ViewportWork{.render = true, .pipelines = {}};
-    auto snapshot = request(extent, work, camera, {}, {});
-    snapshot.prepare(extent, work, {});
-    auto capture = frame_;
-    capture.ray_build.asynchronous = false;
-    capture.material_mip_upload_kib = 0U;
-    renderer_->renderer->draw(camera, capture);
-    invalidate_overlay();
-    return renderer_->renderer->capture();
+    prepare(extent, work, {});
+    auto options = frame;
+    options.ray_build.asynchronous = false;
+    options.material_mip_upload_kib = 0U;
+    target->renderer->draw(camera, options);
+    return target->renderer->capture();
 }
 } // namespace tajs::editor

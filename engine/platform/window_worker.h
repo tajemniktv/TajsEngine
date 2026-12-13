@@ -11,7 +11,16 @@ namespace tajs::platform {
 class WindowWorker final : public core::FrameWorker {
 public:
     using FrameWorker::FrameWorker;
-    ~WindowWorker() { drain(); }
+    ~WindowWorker() {
+        drain();
+        // Idle only means the frame returned. Thread-local cleanup can
+        // still synchronously call the owner before the final join.
+        HANDLE const thread = stop();
+        while (MsgWaitForMultipleObjectsEx(1, &thread, INFINITE, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
+            MSG message{};
+            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+    }
     void drain() const noexcept {
         while (busy()) {
             MSG message{};

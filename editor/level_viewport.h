@@ -87,6 +87,7 @@ public:
         bool                                              reset = false, moved = false, retry = false;
         void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) const;
         void record(ViewportWork const& work) const;
+        [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent) const;
     };
     Request request(SIZE size, ViewportWork const& work, scene::Camera camera, std::optional<scene::Bounds> selection,
                     std::span<renderer::OverlayTriangle const> overlay);
@@ -102,7 +103,6 @@ public:
     void invalidate_overlay() { overlay_dirty_ = true; }
     void retry_pipelines() { retry_ = dirty_ = true; }
     void camera_moved();
-    [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
 
 private:
     void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,

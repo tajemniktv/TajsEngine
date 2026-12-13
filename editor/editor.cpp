@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -165,6 +166,7 @@ public:
     }
 
     ~Editor() {
+        closed_ = true;
         try {
             recording_.drain();
             graphics_.wait_idle();
@@ -302,9 +304,14 @@ public:
                 for (auto const& [id, asset] : document_previews_)
                     retained_previews_.push_back(asset);
                 recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
+                    if (closed_)
+                        return;
                     thumbnails_changed_ = thumbnails_.prepare(graphics_, binding);
-                    for (auto const& frame : frames)
+                    for (auto const& frame : frames) {
+                        if (closed_)
+                            break;
                         frame();
+                    }
                 });
             }
         }
@@ -1128,6 +1135,8 @@ private:
     }
 
     bool resize_surface(EditorWindow& host, SIZE client) {
+        if (!host.surface)
+            host.surface = graphics_.create_presentation_surface(host.window.handle());
         auto const width = static_cast<unsigned>(client.cx);
         auto const height = static_cast<unsigned>(client.cy);
         if (!host.surface->needs_resize(width, height)) {
@@ -1234,8 +1243,8 @@ private:
                              draw = std::move(draw), tokens = std::move(tokens), vsync = preferences_.vsync]() mutable {
             TAJS_PROFILE_SCOPE_CATEGORY("Host frame recording", diagnostics::Category::Editor);
             host.retry_present = true;
-            if (host.closing.load())
-                return;
+            // Docking can retire the HWND while this request holds the only
+            // pending world. Apply it to the shared view before skipping presentation.
             try {
                 level.prepare(extent.viewport, work, host.diagnostic_context);
             } catch (graphics::DeviceRemovedError const&) {
@@ -1251,7 +1260,7 @@ private:
             }
             if (level.target && work.refresh_overlay)
                 level.target->retry_overlay = true;
-            if (!resize_surface(host, extent.client))
+            if (closed_ || host.closing || !resize_surface(host, extent.client))
                 return;
             if (auto event = host.surface->frame_ready_event(); event && event != host.ready_event) {
                 if (WaitForSingleObject(event, 0U) == WAIT_TIMEOUT)
@@ -1267,7 +1276,7 @@ private:
                 // Composition can still sample a settled image after its last
                 // scene fence. Pin the view for every use, including reuse.
                 if (level.target)
-                    graphics_.observe_recording([keep = level.target](auto const&) { static_cast<void>(keep); });
+                    graphics_.observe_recording([keep = level.target](auto const&) mutable { keep.reset(); });
                 level.record(work);
                 std::optional<FrameGenerationPresentation> generation;
                 if (level.target && level.target->renderer) {
@@ -3891,8 +3900,11 @@ private:
             // The explicit snapshot command is synchronous. Keep all recording
             // on the device owner, including a capture of a just-edited view.
             recording_.drain();
+            recording_.poll();
+            auto snapshot = viewport.request(size, {.render = true, .pipelines = {}}, camera, {}, {});
+            viewport.invalidate_overlay();
             std::vector<std::uint8_t> pixels;
-            recording_.submit([&] { pixels = viewport.capture(size, camera); });
+            recording_.submit([&pixels, size, snapshot = std::move(snapshot)] { pixels = snapshot.capture(size); });
             recording_.drain();
             recording_.poll();
             platform::write_png(path, static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy), pixels);
@@ -5068,7 +5080,7 @@ private:
     std::optional<AssetEvent>                                         property_drag_hover_;
     std::optional<AssetDragScene>                                     asset_drag_scene_;
     std::uint64_t                                                     asset_drag_revision_ = 0;
-    bool                                                              closed_ = false;
+    std::atomic<bool>                                                 closed_{false};
     bool                                                              no_ao_override_ = false;
     bool                                                              remember_projects_ = true;
     std::function<void()>                                             launch_gallery_;

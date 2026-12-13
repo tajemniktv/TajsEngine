@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/core/frame_worker.h"
+#include "engine/platform/window_worker.h"
 
 #include <future>
 #include <thread>
@@ -57,4 +58,28 @@ TEST(CoreFrameWorker, FailureIsDeliveredOnceAndShutdownDrains) {
         worker.submit([&] { result = 42; });
     }
     EXPECT_EQ(result, 42);
+}
+
+TEST(CoreFrameWorker, WindowOwnerServicesSentMessagesThroughThreadExit) {
+    HWND const target = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(target, nullptr);
+    constexpr UINT posted = WM_APP + 1;
+    EXPECT_TRUE(PostMessageW(target, posted, 0, 0));
+    bool delivered = false;
+    {
+        tajs::platform::WindowWorker worker("Test window owner");
+        worker.submit([&] {
+            struct OnExit {
+                HWND  window;
+                bool& delivered;
+                ~OnExit() { delivered = SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_BLOCK, 2000, nullptr) != 0; }
+            };
+            thread_local OnExit cleanup{target, delivered};
+        });
+        collect(worker);
+    }
+    EXPECT_TRUE(delivered);
+    MSG message{};
+    EXPECT_TRUE(PeekMessageW(&message, target, posted, posted, PM_REMOVE));
+    DestroyWindow(target);
 }
