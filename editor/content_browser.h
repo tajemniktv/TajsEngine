@@ -6,6 +6,7 @@
 #include "engine/ui/controls/collection.h"
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -35,8 +36,19 @@ struct ContentEntry {
     [[nodiscard]] ContentSelection selection() const;
 };
 
+struct ContentView {
+    std::vector<ContentEntry>     entries;
+    std::vector<ContentSelection> order;
+};
+
 class ContentBrowser {
 public:
+    void invalidate_view() {
+        view_.reset();
+        selected_indices_.reset();
+    }
+    [[nodiscard]] std::shared_ptr<std::vector<std::size_t> const> selected_indices();
+    [[nodiscard]] std::shared_ptr<ContentView const> view(assets::AssetDatabase const& database);
     void set_project(std::vector<std::filesystem::path> mounts, std::vector<ContentAssetPath> assets, assets::AssetId startup);
     void set_scenes(std::span<assets::NativeAssetEntry const> levels);
     void remap(std::filesystem::path const& source, std::filesystem::path const& destination);
@@ -77,6 +89,8 @@ public:
     [[nodiscard]] std::vector<ContentEntry> entries(assets::AssetDatabase const& database);
 
 private:
+    std::shared_ptr<ContentView const>              view_;
+    std::shared_ptr<std::vector<std::size_t> const> selected_indices_;
     struct DiskEntry {
         std::filesystem::path path;
         bool                  directory;

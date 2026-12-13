@@ -6,12 +6,23 @@
 
 namespace tajs::ui {
 bool CollectionView::update(std::vector<CollectionItem> items, unsigned columns, float row_height, float viewport, float& offset) {
-    columns = std::max(1U, columns);
-    auto const old_index = static_cast<std::size_t>(std::max(0.F, std::floor(offset / row_height_))) * columns_;
-    auto const old_inset = std::fmod(std::max(0.F, offset), row_height_);
     bool const changed = !std::ranges::equal(items_, items, [](CollectionItem const& first, CollectionItem const& next) {
         return first.id == next.id && first.label == next.label && first.parent == next.parent;
     });
+    arrange(items, changed, columns, row_height, viewport, offset);
+    items_ = std::move(items);
+    return changed;
+}
+
+void CollectionView::layout(unsigned columns, float row_height, float viewport, float& offset) {
+    arrange(items_, false, columns, row_height, viewport, offset);
+}
+
+void CollectionView::arrange(std::span<CollectionItem const> items, bool changed, unsigned columns, float row_height, float viewport,
+                             float& offset) {
+    columns = std::max(1U, columns);
+    auto const old_index = static_cast<std::size_t>(std::max(0.F, std::floor(offset / row_height_))) * columns_;
+    auto const old_inset = std::fmod(std::max(0.F, offset), row_height_);
     if ((changed || columns_ != columns || row_height_ != row_height) && old_index < items_.size()) {
         auto const anchor = std::ranges::find(items, items_[old_index].id, &CollectionItem::id);
         if (anchor != items.end()) {
@@ -19,12 +30,10 @@ bool CollectionView::update(std::vector<CollectionItem> items, unsigned columns,
                      std::min(old_inset, row_height);
         }
     }
-    items_ = std::move(items);
     columns_ = columns;
     row_height_ = std::max(1.F, row_height);
     viewport_ = std::max(0.F, viewport);
-    offset = std::clamp(offset, 0.F, std::max(0.F, extent() - viewport_));
-    return changed;
+    offset = std::clamp(offset, 0.F, std::max(0.F, static_cast<float>((items.size() + columns_ - 1) / columns_) * row_height_ - viewport_));
 }
 
 float CollectionView::extent() const { return static_cast<float>((items_.size() + columns_ - 1) / columns_) * row_height_; }

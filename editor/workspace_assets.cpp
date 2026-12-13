@@ -286,6 +286,9 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
         s.reference_asset = {};
         s.project_references.reset();
     }
+    if (s.asset_catalog != assets) {
+        s.content.invalidate_view();
+    }
     s.asset_catalog = std::move(assets);
     auto const& database = s.native_assets();
     std::erase_if(s.texture_metadata, [&](auto const& entry) { return !database.find(entry.first); });

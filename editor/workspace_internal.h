@@ -261,9 +261,9 @@ struct Workspace::State {
     void navigate_content(std::filesystem::path path);
     void build_content_folders(Item& dock, Box view);
     void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
-    void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries);
-    void bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
-                                      std::shared_ptr<std::vector<ContentSelection> const> order, std::vector<bool> selected);
+    void build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::shared_ptr<ContentView const> snapshot);
+    void bind_virtual_content_entries(Item& list, ui::IndexRange range, std::shared_ptr<ContentView const> model,
+                                      std::shared_ptr<std::vector<std::size_t> const> selected);
     void open_content_entry(ContentEntry const& entry);
     void open_content_item_actions(ContentEntry const& entry, Box anchor);
     [[nodiscard]] std::vector<ui::MenuItem> content_file_actions(ContentEntry const& entry);
@@ -390,6 +390,7 @@ struct Workspace::State {
     std::unordered_set<scene::EntityId>                       local_source_entities;
     scene::MaterialVariantOptions                             material_variants;
     std::shared_ptr<scene::ComponentValues const>             copied_values;
+    std::weak_ptr<ContentView const>                          content_model;
     ContentBrowser                                            content;
     bool                                                      content_action_available = false;
     KeyBindings                                               keybindings;

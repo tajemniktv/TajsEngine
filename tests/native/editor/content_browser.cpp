@@ -91,6 +91,38 @@ void content_entries(fs::path const& root) {
 }
 } // namespace
 
+TEST(EditorContentBrowser, ReusesRowsUntilCatalogOrQueryChanges) {
+    assets::AssetDatabase  database;
+    auto const             a = database.create("First", assets::MaterialAsset{});
+    auto const             b = database.create("Second", assets::MaterialAsset{});
+    editor::ContentBrowser browser;
+    auto const             initial = browser.view(database);
+    ASSERT_EQ(initial->order.size(), 2U);
+    browser.scroll() = 25.F;
+    browser.set_grid(true);
+    browser.set_thumbnail_width(200.F);
+    browser.select(initial->order.front(), initial->order, false, false);
+    EXPECT_EQ(browser.view(database), initial);
+    EXPECT_EQ(*browser.selected_indices(), (std::vector<std::size_t>{0}));
+    browser.reverse_sort();
+    auto const reversed = browser.view(database);
+    EXPECT_EQ(reversed->entries.front().id, b);
+    EXPECT_EQ(*browser.selected_indices(), (std::vector<std::size_t>{1}));
+    browser.set_search(L"Second");
+    EXPECT_EQ(browser.view(database)->order.size(), 1U);
+    EXPECT_TRUE(browser.selected_indices()->empty());
+    browser.set_search({});
+    browser.set_filter(editor::ContentFilter::Meshes);
+    EXPECT_TRUE(browser.view(database)->entries.empty());
+    browser.set_filter(editor::ContentFilter::All);
+    static_cast<void>(database.create("Third", assets::MaterialAsset{}));
+    browser.invalidate_view();
+    EXPECT_EQ(browser.view(database)->entries.size(), 3U);
+    EXPECT_EQ(initial->entries.front().id, a);
+    browser.show_engine_content(true);
+    EXPECT_TRUE(std::ranges::none_of(browser.view(database)->entries, [a](auto const& entry) { return entry.id == a; }));
+}
+
 TEST(EditorContentBrowser, Contracts) {
     tajs::test::TestDirectory temp;
     content_entries(fs::absolute(temp.path()));

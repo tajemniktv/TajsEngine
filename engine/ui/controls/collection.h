@@ -89,6 +89,7 @@ struct CollectionItem {
 class CollectionView {
 public:
     bool update(std::vector<CollectionItem> items, unsigned columns, float row_height, float viewport, float& offset);
+    void layout(unsigned columns, float row_height, float viewport, float& offset);
     [[nodiscard]] IndexRange visible(float offset) const;
     [[nodiscard]] std::optional<std::size_t> index(std::string_view id) const;
     [[nodiscard]] std::optional<std::size_t> navigate(std::string_view id, InputEvent const& event, bool hierarchy = false) const;
@@ -97,6 +98,7 @@ public:
     [[nodiscard]] std::span<CollectionItem const> items() const { return items_; }
 
 private:
+    void arrange(std::span<CollectionItem const> items, bool changed, unsigned columns, float row_height, float viewport, float& offset);
     std::vector<CollectionItem> items_;
     unsigned                    columns_ = 1;
     float                       row_height_ = 1.F;

@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/engine_content.h"
 #include "engine/ui/controls/interactions.h"
 
@@ -153,12 +154,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
                               {.x = start, .y = toolbar_y, .width = sidebar_width, .height = std::max(0.F, b.height - toolbar_y - 7.F)});
         start = sidebar_end;
     }
-    auto const entries = content.entries(native_assets());
-    auto const selected_entry = content.single_selection();
-    auto const action_entry =
-        selected_entry
-            ? std::ranges::find_if(entries, [&selected_entry](ContentEntry const& entry) { return entry.selection() == *selected_entry; })
-            : entries.end();
+    auto const snapshot = content.view(native_assets());
     auto const search_width = std::min(244.F, std::max(0.F, add_x - start - field_gap) * (mount ? mounted_search_share : 1.F));
     auto const search_x = add_x - search_width - field_gap;
     if (content.browsing_engine()) {
@@ -181,7 +177,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             request();
         },
         true, true);
-    content_action_available = action_entry != entries.end();
+    content_action_available = content.single_selection() && !content.selected_indices()->empty();
     style_button(button(
                      dock, "content.add", {add_x, toolbar_y, add_width, 25.F}, L"Add content",
                      [this] {
@@ -209,7 +205,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     build_content_entries(
         dock, b,
         {.x = start, .y = body_y, .width = std::max(0.F, b.width - start - 15.F), .height = std::max(0.F, b.height - body_y - 7.F)}, grid,
-        entries);
+        snapshot);
 }
 
 void Workspace::show_content_actions() {
@@ -217,8 +213,9 @@ void Workspace::show_content_actions() {
     auto const  selected = state.content.single_selection();
     auto const* anchor = state.tree.find("content.actions");
     if (selected && anchor && anchor->enabled) {
-        auto       entries = state.content.entries(state.native_assets());
-        auto const found = std::ranges::find_if(entries, [&](ContentEntry const& entry) { return entry.selection() == *selected; });
+        auto const  snapshot = state.content.view(state.native_assets());
+        auto const& entries = snapshot->entries;
+        auto const  found = std::ranges::find_if(entries, [&](ContentEntry const& entry) { return entry.selection() == *selected; });
         if (found != entries.end()) {
             state.open_content_item_actions(*found, anchor->bounds);
         }
@@ -284,6 +281,7 @@ void Workspace::State::open_content_options(Box anchor, bool grid) {
 }
 
 void Workspace::State::build_content_folders(Item& dock, Box view) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Content folders", diagnostics::Category::Editor);
     struct FolderRow {
         fs::path path;
         unsigned depth;
@@ -515,17 +513,15 @@ void Workspace::State::confirm_content_removal(ContentEntry const& entry, assets
     request();
 }
 
-void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange range, std::span<ContentEntry const> entries,
-                                                    std::shared_ptr<std::vector<ContentSelection> const> order,
-                                                    std::vector<bool>                                    selected) {
-    auto const model = std::make_shared<std::vector<ContentEntry> const>(entries.begin(), entries.end());
+void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange range, std::shared_ptr<ContentView const> model,
+                                                    std::shared_ptr<std::vector<std::size_t> const> selected) {
     auto const role = list.role == Role::Grid ? Role::GridItem : Role::ListItem;
     ui::bind_virtual_items(
         list, content.collection(), range,
         [id = list.id, model, selected = std::move(selected), role](std::size_t index) {
-            auto const&   entry = (*model)[index];
+            auto const&   entry = model->entries[index];
             ui::Semantics capabilities{};
-            capabilities.item = ui::ItemSemantics{id, selected[index]};
+            capabilities.item = ui::ItemSemantics{id, std::ranges::binary_search(*selected, index)};
             return ui::SemanticNode{.id = item_id(entry),
                                     .parent_id = id,
                                     .role = role,
@@ -538,8 +534,8 @@ void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange r
                                                 ui::Action::RemoveFromSelection, ui::Action::ScrollIntoView},
                                     .capabilities = std::move(capabilities)};
         },
-        [this, order = std::move(order), model](std::size_t index, ui::Action action) {
-            auto const& entry = (*model)[index];
+        [this, model](std::size_t index, ui::Action action) {
+            auto const& entry = model->entries[index];
             switch (action) {
                 case ui::Action::Activate:
                     open_content_entry(entry);
@@ -557,7 +553,7 @@ void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange r
                     auto const op = action == ui::Action::Select           ? ui::SelectionChange::Replace
                                     : action == ui::Action::AddToSelection ? ui::SelectionChange::Add
                                                                            : ui::SelectionChange::Remove;
-                    content.select((*order)[index], *order, op);
+                    content.select(model->order[index], model->order, op);
                     request();
                     return true;
                 }
@@ -567,24 +563,27 @@ void Workspace::State::bind_virtual_content_entries(Item& list, ui::IndexRange r
         });
 }
 
-void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::span<ContentEntry const> entries) {
-    bool const                      mounted = content.mount_for(content.folder()) != nullptr;
-    bool const                      search = !content.search().empty();
-    auto const                      thumbnail_width = content.thumbnail_width();
-    auto&                           assets_y = content.scroll();
-    auto const                      columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.F, view.width) / thumbnail_width)) : 1U;
-    float const                     row = grid ? thumbnail_width * .72F : 28.0F;
-    auto&                           model = content.collection();
-    std::vector<ui::CollectionItem> items;
-    items.reserve(entries.size());
-    std::vector<ContentSelection> ordered;
-    ordered.reserve(entries.size());
-    for (auto const& entry : entries) {
-        items.push_back({.id = item_id(entry), .label = entry.name, .parent = {}});
-        ordered.push_back(entry.selection());
+void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid, std::shared_ptr<ContentView const> snapshot) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Content tiles", diagnostics::Category::Editor);
+    auto const& entries = snapshot->entries;
+    bool const  mounted = content.mount_for(content.folder()) != nullptr;
+    bool const  search = !content.search().empty();
+    auto const  thumbnail_width = content.thumbnail_width();
+    auto&       assets_y = content.scroll();
+    auto const  columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.F, view.width) / thumbnail_width)) : 1U;
+    float const row = grid ? thumbnail_width * .72F : 28.0F;
+    auto&       model = content.collection();
+    if (content_model.lock() != snapshot) {
+        std::vector<ui::CollectionItem> items;
+        items.reserve(entries.size());
+        for (auto const& entry : entries) {
+            items.push_back({.id = item_id(entry), .label = entry.name, .parent = {}});
+        }
+        model.update(std::move(items), columns, row, view.height, assets_y);
+        content_model = snapshot;
+    } else {
+        model.layout(columns, row, view.height, assets_y);
     }
-    auto const path_order = std::make_shared<decltype(ordered) const>(std::move(ordered));
-    model.update(std::move(items), columns, row, view.height, assets_y);
     float const       height = model.extent();
     std::string const list_id = mounted                                     ? "content.entries"
                                 : content.filter() == ContentFilter::Scenes ? "content.levels"
@@ -608,32 +607,30 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
               muted);
     }
 
-    auto const selected_entries = content.selected_entries(*path_order);
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (selected_entries[i]) {
-            list.semantics.selection->selected.push_back(model.items()[i].id);
-        }
+    auto const selected_entries = content.selected_indices();
+    for (auto const i : *selected_entries) {
+        list.semantics.selection->selected.push_back(model.items()[i].id);
     }
-    ui::bind_collection_navigation(list, tree, model, [this, path_order](std::size_t index, InputEvent const& event) {
+    ui::bind_collection_navigation(list, tree, model, [this, snapshot](std::size_t index, InputEvent const& event) {
         auto& current = content.collection();
         content.scroll() = current.reveal(index, content.scroll());
         pending_focus = current.items()[index].id;
         if (!event.control || event.shift) {
-            content.select((*path_order)[index], *path_order, event.control, event.shift);
+            content.select(snapshot->order[index], snapshot->order, event.control, event.shift);
         }
         request();
     });
     auto const range = model.visible(assets_y);
-    bind_virtual_content_entries(list, range, entries, path_order, selected_entries);
+    bind_virtual_content_entries(list, range, snapshot, selected_entries);
     auto const cell = view.width / static_cast<float>(columns);
     for (auto index = range.begin; index < range.end; ++index) {
         auto const& entry = entries[index];
         auto const  open = [this, entry] { open_content_entry(entry); };
-        auto        select = [this, entry, path_order](bool control, bool shift) {
-            content.select(entry.selection(), *path_order, control, shift);
+        auto        select = [this, entry, snapshot](bool control, bool shift) {
+            content.select(entry.selection(), snapshot->order, control, shift);
             request();
         };
-        auto const selected_path = selected_entries[index];
+        auto const selected_path = std::ranges::binary_search(*selected_entries, index);
         auto&      tile = button(list, item_id(entry),
                                  {.x = static_cast<float>(index % columns) * cell,
                                   .y = static_cast<float>(index / columns) * row - assets_y,
@@ -675,11 +672,11 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
             L"Right-click or press Shift+F10 for item actions.");
         ui::bind_selection_item(
             tile, list.id, selected_path,
-            [this, entry, path_order](ui::Action action) {
+            [this, entry, snapshot](ui::Action action) {
                 auto const op = action == ui::Action::AddToSelection        ? ui::SelectionChange::Add
                                 : action == ui::Action::RemoveFromSelection ? ui::SelectionChange::Remove
                                                                             : ui::SelectionChange::Replace;
-                content.select(entry.selection(), *path_order, op);
+                content.select(entry.selection(), snapshot->order, op);
                 request();
                 return true;
             },
