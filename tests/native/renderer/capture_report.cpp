@@ -131,12 +131,24 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     auto const&   subsystems = memory.at("subsystems");
     std::uint64_t summed_bytes = 0;
     std::uint64_t summed_live = 0;
+    std::uint64_t summed_pending = 0;
+    auto const&   growth = memory.at("optional_growth");
+    auto const&   observed = report.scenes.at(0).gpu_memory.admission;
+    EXPECT_EQ(growth.at("last_result").get<std::string>(), graphics::admission_name(observed.last));
+    EXPECT_EQ(growth.at("charged_bytes"), observed.charged_bytes);
+    EXPECT_EQ(growth.at("requested_bytes"), observed.requested_bytes);
+    EXPECT_EQ(growth.at("peak_requested_bytes"), observed.peak_requested_bytes);
+    EXPECT_EQ(growth.at("peak_growth_bytes"), observed.peak_growth_bytes);
+    EXPECT_EQ(growth.at("denials"), observed.denials);
     for (auto const& group : subsystems) {
         summed_bytes += group.at("allocated_bytes").get<std::uint64_t>();
         summed_live += group.at("live_allocations").get<std::uint64_t>();
+        summed_pending += group.at("pending_retirement_bytes").get<std::uint64_t>();
     }
     EXPECT_EQ(total.at("allocated_bytes"), summed_bytes);
     EXPECT_EQ(total.at("live_allocations"), summed_live);
+    EXPECT_EQ(total.at("pending_retirement_bytes"), summed_pending);
+    EXPECT_LE(summed_pending, summed_bytes);
     EXPECT_GE(total.at("peak_allocated_bytes").get<std::uint64_t>(), summed_bytes);
     EXPECT_GT(subsystems.at("Geometry").at("allocated_bytes").get<std::uint64_t>(), 0U);
     EXPECT_GT(subsystems.at("Shadows").at("allocated_bytes").get<std::uint64_t>(), 0U);
@@ -175,6 +187,8 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("stages").at("shadow").at("executed"), true);
     EXPECT_EQ(captured.at("stages").at("culling").at("executed"), false);
     EXPECT_EQ(captured.at("stages").at("shadow_culling").at("executed"), false);
+    EXPECT_EQ(captured.at("gpu_occlusion_culling").at("requested"), frame.plan.requested.gpu_occlusion_culling);
+    EXPECT_EQ(captured.at("gpu_occlusion_culling").at("effective"), frame.plan.effective.gpu_occlusion_culling);
     auto const& shadow_draws = captured.at("gpu_shadow_culling");
     EXPECT_EQ(shadow_draws.at("requested"), false);
     EXPECT_EQ(shadow_draws.at("effective"), false);

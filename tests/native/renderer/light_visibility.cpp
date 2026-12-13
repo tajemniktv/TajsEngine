@@ -748,6 +748,73 @@ TEST(RendererShadowPages, ConservativeProjection) {
     EXPECT_EQ(Maps::caster_pages(projection, {{-.5F, -.5F, -1}, {.5F, .5F, 1}}), Maps::all_pages);
 }
 
+TEST(RendererLightVisibilityHardware, ScratchAdmissionPreservesLighting) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(128, 96);
+    auto world = test::world();
+    world.sections = {test::section(1)};
+    world.camera.position = {0, 0, -5};
+    world.lights.clear();
+    scene::EvaluatedLight light;
+    light.entity = 41;
+    light.position = {-3, 1, -3};
+    light.properties.intensity = 250;
+    light.properties.shadows = true;
+    world.lights.push_back(light);
+    FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
+    frame.gpu_occlusion_culling = true;
+    frame.gpu_frustum_culling = false;
+    device.set_optional_growth_limit(0);
+    auto const before = device.gpu_memory_snapshot().admission.denials;
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    auto const& denied = viewer.frame_plan();
+    EXPECT_TRUE(denied.requested.gpu_occlusion_culling);
+    EXPECT_TRUE(denied.requested.gpu_shadow_culling);
+    EXPECT_TRUE(denied.executes(Stage::DepthPrepass));
+    EXPECT_FALSE(denied.executes(Stage::DepthPyramid));
+    EXPECT_FALSE(denied.executes(Stage::OcclusionCulling));
+    EXPECT_FALSE(denied.executes(Stage::ShadowCulling));
+    EXPECT_GT(denied.dirty_shadow_views, 0U);
+    EXPECT_EQ(denied.gpu_shadow_views, 0U);
+    EXPECT_TRUE(viewer.capture_shadow_culling_counts().empty());
+    EXPECT_EQ(device.gpu_memory_snapshot().admission.denials, before + 2);
+    auto const fallback = viewer.capture_linear();
+    EXPECT_GT(radiance_sum(fallback), 0.0);
+    auto const ids = viewer.capture_surface_ids().pixels;
+    device.set_optional_growth_limit(8U * 1024U * 1024U);
+    // Invalidate the cached light through a real scene change before retrying.
+    world.lights[0].position.x += 1;
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    EXPECT_TRUE(viewer.frame_plan().executes(Stage::DepthPyramid));
+    EXPECT_GT(viewer.frame_plan().gpu_shadow_views, 0U);
+    world.lights[0].position.x -= 1;
+    test::publish(viewer, world, false);
+    viewer.draw(world.camera, frame);
+    EXPECT_TRUE(viewer.frame_plan().executes(Stage::OcclusionCulling));
+    EXPECT_TRUE(viewer.frame_plan().executes(Stage::ShadowCulling));
+    require_same_radiance(viewer.capture_linear(), fallback, "Direct draw fallback during optional allocation pressure");
+    EXPECT_EQ(viewer.capture_surface_ids().pixels, ids);
+
+    device.wait_idle();
+    auto const warm = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility);
+    viewer.resize(193, 127);
+    device.set_optional_growth_limit(0);
+    viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.frame_plan().executes(Stage::DepthPyramid));
+    device.wait_idle();
+    auto const cold = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility);
+    EXPECT_LT(cold.allocated_bytes, warm.allocated_bytes);
+    auto const resized = viewer.capture_linear();
+    device.set_optional_growth_limit(8U * 1024U * 1024U);
+    viewer.draw(world.camera, frame);
+    EXPECT_TRUE(viewer.frame_plan().executes(Stage::DepthPyramid));
+    require_same_radiance(viewer.capture_linear(), resized, "Retry occlusion after retiring incompatible depth");
+}
+
 TEST(RendererLightVisibilityHardware, OffCameraCasterCulling) {
     using namespace renderer;
     graphics::Device device(test::validation());

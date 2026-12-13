@@ -186,6 +186,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"split_ray_triangles\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_traversal\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
         "         \"async_software_blas\": {{\"requested\": {}, \"effective\": {}}},\n"
+        "         \"gpu_occlusion_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"gpu_shadow_culling\": {{\"requested\": {}, \"effective\": {}, \"dirty_views\": {}, \"indirect_views\": {}, \"direct_views\": {}}},\n"
         "         \"wave_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
@@ -212,11 +213,11 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         plan.requested.ray_build.gpu_binary, plan.effective.ray_build.gpu_binary, plan.requested.ray_build.split_triangles,
         plan.effective.ray_build.split_triangles, scene::ray_traversal_names.at(static_cast<unsigned>(plan.requested.ray_build.traversal)),
         scene::ray_traversal_names.at(static_cast<unsigned>(plan.effective.ray_build.traversal)), plan.requested.ray_build.asynchronous,
-        plan.effective.ray_build.asynchronous, plan.requested.gpu_shadow_culling, plan.effective.gpu_shadow_culling,
-        plan.dirty_shadow_views, plan.gpu_shadow_views, plan.dirty_shadow_views - plan.gpu_shadow_views, plan.requested.wave_culling,
-        plan.effective.wave_culling, samples ? std::to_string(plan.requested.reference_samples) : "null",
-        samples ? std::to_string(*samples) : "null", samples ? std::to_string(plan.effective.reference_bounces) : "null",
-        plan.effective.exposure_ev, plan.effective.eye_adaptation,
+        plan.effective.ray_build.asynchronous, plan.requested.gpu_occlusion_culling, plan.effective.gpu_occlusion_culling,
+        plan.requested.gpu_shadow_culling, plan.effective.gpu_shadow_culling, plan.dirty_shadow_views, plan.gpu_shadow_views,
+        plan.dirty_shadow_views - plan.gpu_shadow_views, plan.requested.wave_culling, plan.effective.wave_culling,
+        samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
+        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
         plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.effective.spectral_absorption,
@@ -260,9 +261,9 @@ void write_memory_segment(std::ostream& out, std::optional<graphics::VideoMemory
 
 void write_allocations(std::ostream& out, graphics::ResourceMemoryStats const& stats) {
     out << std::format("{{\"live_allocations\": {}, \"allocation_count\": {}, \"allocated_bytes\": {}, \"peak_allocated_bytes\": {}, "
-                       "\"unmeasured_allocations\": {}}}",
+                       "\"pending_retirement_bytes\": {}, \"unmeasured_allocations\": {}}}",
                        stats.live_allocations, stats.allocation_count, stats.allocated_bytes, stats.peak_allocated_bytes,
-                       stats.unmeasured_allocations);
+                       stats.pending_retirement_bytes, stats.unmeasured_allocations);
 }
 
 void write_scene(std::ostream& out, const SceneReport& report) {
@@ -275,6 +276,13 @@ void write_scene(std::ostream& out, const SceneReport& report) {
     write_memory_segment(out, report.gpu_memory.nonlocal);
     out << ",\n     \"gpu_committed_resources\": {\"total\": ";
     write_allocations(out, report.gpu_memory.total);
+    auto const& admission = report.gpu_memory.admission;
+    out << std::format(
+        ",\n      \"optional_growth\": {{\"last_result\": {}, \"requested_bytes\": {}, \"charged_bytes\": {}, "
+        "\"reserved_growth_bytes\": {}, \"peak_requested_bytes\": {}, \"peak_growth_bytes\": {}, \"reductions\": {}, \"denials\": {}}}",
+        json_string(graphics::admission_name(admission.last)), admission.requested_bytes, admission.charged_bytes,
+        admission.reserved_growth_bytes, admission.peak_requested_bytes, admission.peak_growth_bytes, admission.reductions,
+        admission.denials);
     out << ",\n      \"subsystems\": {\n";
     for (std::size_t index = 0; index < report.gpu_memory.subsystems.size(); ++index) {
         out << std::format("       {}: ", json_string(graphics::memory_subsystem_names[index]));

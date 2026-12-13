@@ -4,6 +4,7 @@
 #include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_resources.h"
@@ -103,13 +104,24 @@ PipelinePreparation DepthPyramid::poll_pipelines(RenderResources& resources, boo
         worker ? &resources.compute_pipelines(assets_).depth_pyramid : nullptr);
 }
 
-void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned const height) {
+void DepthPyramid::reset() {
+    if (pyramid_) {
+        ID3D12Resource* retired[]{pyramid_.Get(), depth_.Get()};
+        graphics_.defer_release(retired);
+        pyramid_.Reset();
+        depth_.Reset();
+        width_ = height_ = padded_width_ = padded_height_ = mip_count_ = 0;
+    }
+}
+
+bool DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned const height) {
     if (width == 0U || height == 0U || width > 16384U || height > 16384U) {
         throw std::invalid_argument("A depth pyramid requires a supported nonempty viewport.");
     }
     if (depth_.Get() == &depth && width == width_ && height == height_) {
-        return;
+        return true;
     }
+    reset();
     auto const                padded_width = std::bit_ceil(width);
     auto const                padded_height = std::bit_ceil(height);
     auto const                mip_count = static_cast<unsigned>(std::bit_width(std::max(padded_width, padded_height)));
@@ -124,11 +136,11 @@ void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
                                    .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                                    .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     auto&                     device = graphics_.native();
-    auto next = graphics::create_committed_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, sampled, nullptr,
-                                                    L"Current camera conservative maximum depth", graphics::MemorySubsystem::Visibility,
-                                                    "Create conservative depth pyramid");
-    ID3D12Resource* retired[]{pyramid_.Get(), depth_.Get()};
-    graphics_.defer_release(retired);
+    auto next = graphics::create_optional_resource(graphics_, desc, sampled, L"Current camera conservative maximum depth",
+                                                   graphics::MemorySubsystem::Visibility);
+    if (!next) {
+        return false;
+    }
     D3D12_SHADER_RESOURCE_VIEW_DESC view{
         .Format = DXGI_FORMAT_R32_FLOAT,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -153,6 +165,7 @@ void DepthPyramid::prepare(ID3D12Resource& depth, unsigned const width, unsigned
     padded_width_ = padded_width;
     padded_height_ = padded_height;
     mip_count_ = mip_count;
+    return true;
 }
 
 void DepthPyramid::record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth) {

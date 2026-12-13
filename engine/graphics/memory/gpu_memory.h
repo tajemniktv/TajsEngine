@@ -37,6 +37,8 @@ struct ResourceMemoryStats {
     std::uint64_t allocation_count = 0;
     std::uint64_t allocated_bytes = 0;
     std::uint64_t peak_allocated_bytes = 0;
+    // Subset of allocated_bytes held by explicit deferred-release queue entries.
+    std::uint64_t pending_retirement_bytes = 0;
     // Lifetime registration or the D3D12 allocation-size query failed.
     std::uint64_t unmeasured_allocations = 0;
 };
@@ -58,7 +60,41 @@ struct VideoMemorySample {
     }
 };
 
+enum class AdmissionResult { None, Preferred, Reduced, Unmeasured, Deferred, Impossible, AllocationFailed };
+
+constexpr std::string_view admission_name(AdmissionResult result) {
+    switch (result) {
+        case AdmissionResult::None:
+            return "none";
+        case AdmissionResult::Preferred:
+            return "preferred";
+        case AdmissionResult::Reduced:
+            return "reduced";
+        case AdmissionResult::Unmeasured:
+            return "budget_unknown";
+        case AdmissionResult::Deferred:
+            return "insufficient_headroom";
+        case AdmissionResult::Impossible:
+            return "exceeds_limit";
+        case AdmissionResult::AllocationFailed:
+            return "allocation_failed";
+    }
+    return "unknown";
+}
+
+struct AdmissionStats {
+    AdmissionResult last = AdmissionResult::None;
+    std::uint64_t   requested_bytes = 0;
+    std::uint64_t   charged_bytes = 0;
+    std::uint64_t   reserved_growth_bytes = 0;
+    std::uint64_t   peak_requested_bytes = 0;
+    std::uint64_t   peak_growth_bytes = 0;
+    std::uint64_t   reductions = 0;
+    std::uint64_t   denials = 0;
+};
+
 struct GpuMemorySnapshot {
+    AdmissionStats admission;
     // D3D12 allocation sizes for engine-owned committed resources, including queued releases.
     // DXGI presentation buffers, descriptor heaps, vendor SDK and driver allocations are outside this ledger.
     ResourceMemoryStats                                            total;

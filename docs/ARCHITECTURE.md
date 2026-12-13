@@ -951,6 +951,19 @@ Its usage includes allocations outside the engine ledger, such as swap-chain
 buffers, GPU-visible descriptor heaps, vendor SDK resources and driver overhead.
 Its peak is the highest observed sample, measured at segment granularity.
 
+[Optional GPU allocations](../engine/graphics/memory/admission.h) serialize
+the budget sample and allocation on the native device. Compare incremental
+backing and scratch to available headroom. The DXGI sample already includes
+resident old resources. Pending retirement is a subset of live bytes, counted
+once per resource across submission holds. Canceling a recording keeps
+replacements alive through earlier submissions.
+
+When budget data is missing, attempt allocation within the caller's growth
+limit. A denied depth pyramid disables occlusion for that frame. Shadow
+culling can use a smaller indirect buffer and draw the remaining views
+directly. Both paths retry on demand. Required resources and device failures
+keep their ordinary error handling.
+
 ### Capture and units
 
 Interactive views can accumulate continuously. A frozen export uses

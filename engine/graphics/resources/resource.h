@@ -15,6 +15,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_committed_resource(ID3D12Device& d
                                                                  D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
                                                                  D3D12_CLEAR_VALUE const* clear, wchar_t const* name,
                                                                  MemorySubsystem subsystem, char const* operation);
+D3D12_RESOURCE_DESC buffer_description(std::uint64_t size, D3D12_RESOURCE_FLAGS flags);
 Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device& device, std::uint64_t size, D3D12_HEAP_TYPE heap,
                                                      D3D12_RESOURCE_STATES state, wchar_t const* name = nullptr,
                                                      MemorySubsystem      subsystem = MemorySubsystem::General,

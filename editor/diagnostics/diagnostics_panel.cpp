@@ -381,6 +381,18 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
         };
         heading(rows, L"Engine GPU allocations", L"Committed resources, including deferred releases");
         row(rows, L"Total", allocation(memory->total));
+        row(rows, L"Of which awaiting release", bytes(memory->total.pending_retirement_bytes));
+        auto const& admission = memory->admission;
+        if (admission.last != graphics::AdmissionResult::None) {
+            row(rows, L"Last optional allocation",
+                std::format(L"{} requested · {} charged · {}", bytes(admission.requested_bytes), bytes(admission.charged_bytes),
+                            wide(graphics::admission_name(admission.last))));
+            row(rows, L"Peak optional allocations",
+                std::format(L"{} requested · {} charged", bytes(admission.peak_requested_bytes), bytes(admission.peak_growth_bytes)));
+            row(rows, L"Optional allocation limits",
+                std::format(L"{} reserved · {} reduced · {} denied", bytes(admission.reserved_growth_bytes), admission.reductions,
+                            admission.denials));
+        }
         if (memory->total.unmeasured_allocations != 0U) {
             row(rows, L"Unmeasured allocations", std::to_wstring(memory->total.unmeasured_allocations));
         }

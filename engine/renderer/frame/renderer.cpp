@@ -621,6 +621,7 @@ void Renderer::resize(unsigned const width, unsigned const height) {
     if (width == targets_.display_width_ && height == targets_.display_height_)
         return;
     if (targets_.resize(width, height)) {
+        depth_pyramid_.reset();
         history_.resize(width, height);
         reset_surface_history();
         last_plan_ = {};
@@ -672,6 +673,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     static_cast<void>(fsr_.prepare(targets_.display_width_, targets_.display_height_, camera, requested));
     auto const& status = fsr_.status();
     if (targets_.resize(status.render_width, status.render_height, status.display_width, status.display_height)) {
+        depth_pyramid_.reset();
         history_.resize(status.render_width, status.render_height);
         reset_surface_history();
         last_plan_ = {};
@@ -814,6 +816,19 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         frame_availability.probe_grid_valid = false;
         plan = make_frame_plan(requested, frame_availability);
     }
+    if (plan.executes(Stage::DepthPyramid) && !depth_pyramid_.prepare(*targets_.view_depth_.Get(), targets_.width_, targets_.height_)) {
+        frame_availability.depth_pyramid_supported = false;
+        plan = make_frame_plan(requested, frame_availability);
+    }
+    auto const shadow_views = shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows);
+    auto const dirty = static_cast<unsigned>(shadow_views.size());
+    auto const indirect = plan.effective.gpu_shadow_culling ? scene_.prepare_shadow_culling(dirty) : 0U;
+    if (dirty && !indirect && plan.effective.gpu_shadow_culling) {
+        frame_availability.shadow_culling_supported = false;
+        plan = make_frame_plan(requested, frame_availability);
+    }
+    plan.dirty_shadow_views = dirty;
+    plan.gpu_shadow_views = indirect;
     auto const preparation = prepare_pipelines(plan, resources_->pipeline_worker() == nullptr);
     if (preparation.state != PipelinePreparation::State::Ready)
         throw std::runtime_error(std::string(preparation.detail));
@@ -955,18 +970,12 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         targets_.prepare_visibility();
         scene_.prepare_visibility(list);
     }
-    if (plan.executes(Stage::DepthPyramid)) {
-        depth_pyramid_.prepare(*targets_.view_depth_.Get(), targets_.width_, targets_.height_);
-    }
     surface_instances_address_ = plan.executes(Stage::Surface) ? scene_.surface_instances(graphics_.command_slot()) : 0;
     auto& slot = frame_slots_[graphics_.command_slot()];
     srvs_.begin_frame(graphics_.command_slot(), &list);
     collect_diagnostics();
     slot.timestamps->enabled(graphics::graphics_diagnostics_options().gpu_timestamps);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
-    auto const shadow_views = shadows_.prepare_updates(plan.update_directional_shadow, plan.update_local_shadows);
-    plan.dirty_shadow_views = static_cast<unsigned>(shadow_views.size());
-    plan.gpu_shadow_views = options.gpu_shadow_culling ? std::min(plan.dirty_shadow_views, scene_.shadow_culling_capacity()) : 0U;
     recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = phase.completed_samples();
@@ -1012,7 +1021,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
 
     stamp_stage(Stage::ShadowCulling);
-    scene_.cull_shadows(list, shadow_views, options);
+    scene_.cull_shadows(list, shadow_views.first(indirect), options);
     bind_view(list, slot.constants->GetGPUVirtualAddress());
     stamp_stage(Stage::Shadow);
     if (plan.update_directional_shadow) {

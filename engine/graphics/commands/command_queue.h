@@ -57,17 +57,25 @@ private:
     ID3D12Device&                              device_;
     std::uint64_t                              queue_id_;
 
+    struct QueuedResource {
+        explicit QueuedResource(ID3D12Resource* target, bool retiring = false);
+        QueuedResource(QueuedResource&&) noexcept = default;
+        ~QueuedResource();
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        bool                                   retirement;
+    };
+
     struct SubmissionSlot {
-        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>      allocator;
-        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>   list;
-        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
-        std::uint64_t                                       fence = 0;
-        std::shared_ptr<GpuTimestamps>                      envelope;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>    allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+        std::vector<QueuedResource>                       resources;
+        std::uint64_t                                     fence = 0;
+        std::shared_ptr<GpuTimestamps>                    envelope;
     };
 
     struct RetiredBatch {
-        std::uint64_t                                       fence;
-        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
+        std::uint64_t               fence;
+        std::vector<QueuedResource> resources;
     };
 
     std::array<SubmissionSlot, slot_count> slots_;

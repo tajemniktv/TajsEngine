@@ -443,6 +443,10 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective.gpu_occlusion_culling =
         surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
     bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
+    // Retain the prepared depth-only PSO on admission failure. The camera
+    // can still shade all surviving frustum draws against that prepass.
+    plan.effective.gpu_occlusion_culling &= availability.depth_pyramid_supported;
+    plan.effective.mesh_cluster_culling &= uses_mesh_clusters(plan.effective);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
     plan.effective.gpu_frustum_culling = culling;
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);

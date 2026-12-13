@@ -10,6 +10,18 @@
 #include <stdexcept>
 
 namespace tajs::graphics {
+CommandQueue::QueuedResource::QueuedResource(ID3D12Resource* target, bool retiring) : resource(target), retirement(retiring) {
+    if (retirement) {
+        track_retirement_hold(*target, true);
+    }
+}
+
+CommandQueue::QueuedResource::~QueuedResource() {
+    if (retirement && resource) {
+        track_retirement_hold(*resource.Get(), false);
+    }
+}
+
 CommandQueue::CommandQueue(ID3D12Device& device) : device_(device), queue_id_(diagnostics::next_id()), fence_(device) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Queue.Create", diagnostics::Category::Startup);
     constexpr auto                     type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -76,10 +88,14 @@ void CommandQueue::keep_alive(std::span<ID3D12Resource* const> const resources) 
 void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resources) {
     if (state_ == State::Recording) {
         // The direct queue executes in order. This slot's fence also covers earlier uses.
-        keep_alive(resources);
-        for (auto* resource : resources)
-            if (resource)
+        auto& kept = slots_[slot_].resources;
+        kept.reserve(kept.size() + resources.size());
+        for (auto* resource : resources) {
+            if (resource) {
+                kept.emplace_back(resource, true);
                 record_resource_retirement(*resource, active_->lifecycle.snapshot().recording_id, 0, queue_id_);
+            }
+        }
         return;
     }
     if (state_ != State::Idle) {
@@ -100,7 +116,7 @@ void CommandQueue::defer_release(std::span<ID3D12Resource* const> const resource
     kept.reserve(kept.size() + resources.size());
     for (auto* resource : resources) {
         if (resource != nullptr) {
-            static_cast<void>(kept.emplace_back(resource));
+            kept.emplace_back(resource, true);
         }
     }
 }
@@ -290,6 +306,18 @@ void CommandQueue::cancel_recording() {
         end_gpu_event(*slots_[slot_].list.Get());
     static_cast<void>(slots_[slot_].list->Close());
     active_->lifecycle.cancel(0, diagnostics_nanoseconds());
+    // This recording will never signal a fence, but replacements may still
+    // be used by earlier submissions. Detach the holds before reusing its slot.
+    auto& held = slots_[slot_].resources;
+    if (!held.empty()) {
+        auto const fence = fence_.latest();
+        if (fence && fence_.completed() < fence) {
+            retired_.push_back({.fence = fence, .resources = {}});
+            retired_.back().resources.swap(held);
+        } else {
+            held.clear();
+        }
+    }
     active_.reset();
     state_ = State::Idle;
     prepared_ = false;

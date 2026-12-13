@@ -3,6 +3,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/geometry/render_resources.h"
@@ -196,17 +197,36 @@ void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& v
         dispatch(list, view_projection, options, depth, nullptr);
 }
 
+unsigned FrustumCulling::prepare_shadows(unsigned requested) {
+    auto const count = std::min(requested, layout_.shadow_capacity());
+    if (!count) {
+        return 0;
+    }
+    unsigned const available = shadow_arguments_ ? static_cast<unsigned>(shadow_arguments_->GetDesc().Width / layout_.view_bytes) : 0;
+    if (available >= count) {
+        return count;
+    }
+    auto const describe = [&](unsigned views) {
+        return graphics::buffer_description(layout_.view_bytes * views, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    };
+    auto const smaller = describe(std::max(1U, count / 2));
+    auto       next = graphics::create_optional_resource(device_, describe(count), D3D12_RESOURCE_STATE_COMMON, L"Shadow indirect ranges",
+                                                         graphics::MemorySubsystem::Visibility, count / 2 > available ? &smaller : nullptr);
+    if (!next) {
+        return available;
+    }
+    if (shadow_arguments_) {
+        device_.defer_release(std::array{shadow_arguments_.Get()});
+    }
+    shadow_arguments_ = std::move(next);
+    shadow_recorded_ = false;
+    return static_cast<unsigned>(shadow_arguments_->GetDesc().Width / layout_.view_bytes);
+}
+
 void FrustumCulling::record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
-    shadow_count_ = options.gpu_shadow_culling ? static_cast<unsigned>(std::min<std::size_t>(views.size(), layout_.shadow_capacity())) : 0U;
-    if (!shadow_count_)
+    shadow_count_ = static_cast<unsigned>(views.size());
+    if (!shadow_count_) {
         return;
-    auto const bytes = layout_.view_bytes * shadow_count_;
-    if (!shadow_arguments_ || shadow_arguments_->GetDesc().Width < bytes) {
-        auto next = allocate_arguments(device_, bytes, L"Shadow indirect ranges");
-        if (shadow_arguments_)
-            device_.defer_release(std::array{shadow_arguments_.Get()});
-        shadow_arguments_ = std::move(next);
-        shadow_recorded_ = false;
     }
 
     auto const volumes = device_.upload(std::as_bytes(views.first(shadow_count_)));

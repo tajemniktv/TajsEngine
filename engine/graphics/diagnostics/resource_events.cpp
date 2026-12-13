@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <utility>
 
 namespace tajs::graphics {
@@ -24,6 +25,43 @@ using ComObject = Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags
 
 class DeviceMemory final : public ComObject {
 public:
+    std::mutex admission;
+
+    void record_admission(AdmissionResult result, std::uint64_t requested, std::uint64_t growth, bool complete) {
+        std::scoped_lock lock(mutex_);
+        auto&            stats = stats_.admission;
+        stats.reserved_growth_bytes = complete ? 0 : growth;
+        if (complete) {
+            stats.last = result;
+            stats.requested_bytes = requested;
+            stats.charged_bytes = growth;
+            stats.peak_requested_bytes = std::max(stats.peak_requested_bytes, requested);
+            stats.peak_growth_bytes = std::max(stats.peak_growth_bytes, growth);
+            stats.reductions += result == AdmissionResult::Reduced;
+            stats.denials += growth == 0;
+        }
+    }
+
+    void retirement(MemorySubsystem group, std::uint64_t size, unsigned& holds, bool acquire) {
+        std::scoped_lock lock(mutex_);
+        // The same backing may appear in several views or submission slots.
+        auto const previously_held = holds != 0;
+        if (acquire) {
+            ++holds;
+        } else {
+            --holds;
+        }
+        if (previously_held != (holds != 0)) {
+            for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
+                if (acquire) {
+                    stats->pending_retirement_bytes += size;
+                } else {
+                    stats->pending_retirement_bytes -= size;
+                }
+            }
+        }
+    }
+
     void allocated(MemorySubsystem const group, std::uint64_t const size, bool const retained) {
         std::scoped_lock lock(mutex_);
         for (auto* stats : {&stats_.total, &stats_.subsystems[static_cast<std::size_t>(group)]}) {
@@ -88,6 +126,12 @@ public:
     Lifetime(ComPtr<DeviceMemory> memory, MemorySubsystem const group, std::uint64_t const size)
         : memory_(std::move(memory)), group_(group), size_(size) {}
 
+    void retirement(bool acquire) {
+        if (memory_ && size_ != unknown_size) {
+            memory_->retirement(group_, size_, retirement_holds_, acquire);
+        }
+    }
+
     void attached() {
         if (memory_) {
             memory_->allocated(group_, size_, true);
@@ -139,6 +183,7 @@ public:
     }
 
 private:
+    unsigned                            retirement_holds_ = 0;
     ComPtr<DeviceMemory>                memory_;
     MemorySubsystem                     group_;
     std::uint64_t                       size_;
@@ -162,6 +207,30 @@ GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMem
                                     std::optional<VideoMemoryBudget> const nonlocal) {
     auto const memory = device_memory(device);
     return memory ? memory->sample(local, nonlocal) : GpuMemorySnapshot{};
+}
+
+std::mutex& admission_mutex(ID3D12Device& device) {
+    auto const memory = device_memory(device);
+    if (!memory) {
+        throw std::logic_error("GPU memory accounting is unavailable for admission.");
+    }
+    return memory->admission;
+}
+
+void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_t requested, std::uint64_t growth, bool complete) {
+    if (auto const memory = device_memory(device)) {
+        memory->record_admission(result, requested, growth, complete);
+    }
+}
+
+void track_retirement_hold(ID3D12Resource& resource, bool acquire) noexcept {
+    IUnknown* pointer = nullptr;
+    UINT      bytes = sizeof(pointer);
+    if (SUCCEEDED(resource.GetPrivateData(resource_lifetime_guid, &bytes, &pointer)) && pointer) {
+        ComPtr<Lifetime> lifetime;
+        lifetime.Attach(static_cast<Lifetime*>(pointer));
+        lifetime->retirement(acquire);
+    }
 }
 
 void track_resource(ID3D12Device& device, ID3D12Resource& resource, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap,

@@ -30,6 +30,7 @@ struct FrameAvailability {
     bool                    ray_build_pending = false;
     bool                    wave_operations = false;
     bool                    shadow_culling_supported = true;
+    bool                    depth_pyramid_supported = true;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)

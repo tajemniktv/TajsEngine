@@ -95,6 +95,9 @@ public:
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     [[nodiscard]] GpuMemorySnapshot gpu_memory_snapshot() const;
+    // Per-request cap for optional GPU work. Set on the owning thread before recording.
+    void set_optional_growth_limit(std::uint64_t bytes) { optional_growth_limit_ = bytes; }
+    [[nodiscard]] std::uint64_t optional_growth_limit() const { return optional_growth_limit_; }
     ID3D12GraphicsCommandList& begin();
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();
@@ -155,5 +158,6 @@ private:
     std::optional<CommandQueue>                                                  commands_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;
     UploadStagingStats                                                           staging_stats_;
+    std::uint64_t optional_growth_limit_ = std::numeric_limits<std::uint64_t>::max();
 };
 } // namespace tajs::graphics

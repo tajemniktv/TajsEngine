@@ -45,6 +45,7 @@ public:
                 DepthPyramid const* depth = nullptr, ID3D12CommandSignature* identity = nullptr);
     // The dirty views form a dense prefix independent of the physical atlas
     // slice. Views beyond the scratch budget retain the direct draw path.
+    [[nodiscard]] unsigned prepare_shadows(unsigned requested);
     void record_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options);
     [[nodiscard]] unsigned shadow_capacity() const { return layout_.shadow_capacity(); }
     [[nodiscard]] unsigned shadow_count() const { return shadow_count_; }

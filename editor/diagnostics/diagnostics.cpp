@@ -450,6 +450,10 @@ void EditorDiagnostics::sample_telemetry() {
             memory_counter("DXGI nonlocal sampled peak usage", memory->nonlocal->peak_usage_bytes);
         }
         memory_counter("GPU committed allocation bytes", memory->total.allocated_bytes);
+        memory_counter("GPU pending retirement bytes", memory->total.pending_retirement_bytes);
+        memory_counter("GPU optional growth reserved", memory->admission.reserved_growth_bytes);
+        memory_counter("GPU peak optional request", memory->admission.peak_requested_bytes);
+        memory_counter("GPU peak optional growth", memory->admission.peak_growth_bytes);
         memory_counter("GPU peak committed allocation bytes", memory->total.peak_allocated_bytes);
     }
     if (adlx_) {

@@ -18,7 +18,9 @@ public:
     DepthPyramid(graphics::Device& graphics, std::filesystem::path const& assets);
     PipelinePreparation poll_pipelines(RenderResources& resources, bool required, bool wait);
     void retry_pipelines() { pipelines_.retry(); }
-    void prepare(ID3D12Resource& depth, unsigned width, unsigned height);
+    // Release the previous view's scratch even if the new view disables occlusion.
+    void reset();
+    [[nodiscard]] bool prepare(ID3D12Resource& depth, unsigned width, unsigned height);
     // Input enters/leaves DEPTH_READ | PIXEL_SHADER_RESOURCE. Rebuilt from this
     // frame's coverage; no previous-camera reprojection or temporal holes.
     void record(ID3D12GraphicsCommandList& list, ID3D12Resource& depth);

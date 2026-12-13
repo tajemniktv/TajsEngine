@@ -1,7 +1,9 @@
 #include "tests/support/graphics.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 #include "tests/support/render_fixture.h"
 
@@ -284,6 +286,113 @@ TEST(GraphicsResourceLifetimesGpu, Contracts) {
     run(tajs::test::shader_assets(), validation);
 }
 
+TEST(GraphicsMemoryAdmission, OverlapScratchAndUnavailableBudget) {
+    using namespace tajs::graphics;
+    constexpr auto    unlimited = std::numeric_limits<std::uint64_t>::max();
+    VideoMemoryBudget sample{.budget_bytes = 1000, .usage_bytes = 850, .available_for_reservation_bytes = 0, .reserved_bytes = 0};
+    // The sample already includes 200 bytes of retiring backing. Never subtract
+    // them from usage or charge them again while the old and new copies overlap.
+    EXPECT_EQ(plan_admission(sample, unlimited, {100, 50}).result, AdmissionResult::Preferred);
+    EXPECT_EQ(plan_admission(sample, unlimited, {100, 51}).result, AdmissionResult::Deferred);
+    auto const reduced = plan_admission(sample, unlimited, {500, 1}, MemoryDemand{100, 30});
+    EXPECT_EQ(reduced.result, AdmissionResult::Reduced);
+    EXPECT_EQ(reduced.growth, 130U);
+    EXPECT_EQ(plan_admission(sample, unlimited, {1000, 1}).result, AdmissionResult::Impossible);
+    EXPECT_EQ(plan_admission(sample, 99, {100}).result, AdmissionResult::Impossible);
+    sample.usage_bytes = 1100;
+    EXPECT_EQ(plan_admission(sample, unlimited, {1}).result, AdmissionResult::Deferred);
+    sample.usage_bytes = 650;
+    EXPECT_EQ(plan_admission(sample, unlimited, {100, 51}).result, AdmissionResult::Preferred);
+    EXPECT_EQ(plan_admission({}, unlimited, {80}).result, AdmissionResult::Unmeasured);
+    EXPECT_EQ(plan_admission({}, unlimited, {unlimited - 1, 2}).result, AdmissionResult::Impossible);
+    EXPECT_EQ(plan_admission({}, 0, {1}).result, AdmissionResult::Impossible);
+    EXPECT_EQ(plan_admission({}, unlimited, {0}).growth, 0U);
+}
+
+TEST(GraphicsResourceLifetimesGpu, CanceledRetirementWaitsForPriorSubmission) {
+    using namespace tajs::graphics;
+    Device     device(tajs::test::validation());
+    auto const before = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Visibility);
+    auto       resource = create_buffer(device.native(), 4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Canceled retirement",
+                                        MemorySubsystem::Visibility);
+    auto const allocated = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Visibility).allocated_bytes;
+    run_with_gpu_held(device, [&] {
+        device.begin();
+        device.submit(false);
+        device.begin();
+        device.defer_release(std::array{resource.Get()});
+        resource.Reset();
+        device.cancel_recording();
+        // Reusing the canceled slot must not free a prior frame's backing.
+        device.begin();
+        auto const queued = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Visibility);
+        EXPECT_EQ(queued.allocated_bytes, allocated);
+        EXPECT_EQ(queued.pending_retirement_bytes, allocated - before.allocated_bytes);
+        device.cancel_recording();
+    });
+    device.wait_idle();
+    auto const after = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Visibility);
+    EXPECT_EQ(after.allocated_bytes, before.allocated_bytes);
+    EXPECT_EQ(after.pending_retirement_bytes, before.pending_retirement_bytes);
+}
+
+TEST(GraphicsResourceLifetimesGpu, ConcurrentOptionalAllocations) {
+    using namespace tajs::graphics;
+    Device first(tajs::test::validation()), second(tajs::test::validation());
+    EXPECT_EQ(&admission_mutex(first.native()), &admission_mutex(second.native()));
+    auto const large = buffer_description(1024 * 1024, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto const reduced_desc = buffer_description(4096, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto const cost = first.native().GetResourceAllocationInfo(0, 1, &reduced_desc).SizeInBytes;
+    auto const before = first.gpu_memory_snapshot();
+    first.set_optional_growth_limit(cost);
+    second.set_optional_growth_limit(0);
+    auto allocate = [&](Device& device) {
+        return create_optional_resource(device, large, D3D12_RESOURCE_STATE_COMMON, L"Bounded optional allocation",
+                                        MemorySubsystem::Visibility, &reduced_desc);
+    };
+    auto other = std::async(std::launch::async, [&] { return allocate(second); });
+    auto reduced = allocate(first);
+    ASSERT_TRUE(reduced);
+    EXPECT_EQ(reduced->GetDesc().Width, reduced_desc.Width);
+    EXPECT_FALSE(other.get());
+    auto const during = second.gpu_memory_snapshot();
+    EXPECT_EQ(during.total.allocated_bytes, before.total.allocated_bytes + cost);
+    EXPECT_EQ(during.admission.reductions, before.admission.reductions + 1);
+    EXPECT_EQ(during.admission.denials, before.admission.denials + 1);
+    EXPECT_EQ(during.admission.reserved_growth_bytes, 0U);
+    EXPECT_EQ(during.admission.peak_requested_bytes, std::max(before.admission.peak_requested_bytes, large.Width));
+    EXPECT_EQ(during.admission.peak_growth_bytes, std::max(before.admission.peak_growth_bytes, cost));
+    run_with_gpu_held(first, [&] {
+        first.begin();
+        first.defer_release(std::array{reduced.Get(), reduced.Get()});
+        first.submit(false);
+        auto const sample = second.gpu_memory_snapshot();
+        EXPECT_EQ(sample.total.pending_retirement_bytes, before.total.pending_retirement_bytes + cost);
+        EXPECT_FALSE(allocate(second));
+        EXPECT_EQ(reduced->GetDesc().Width, reduced_desc.Width);
+    });
+    first.wait_idle();
+    // An independent owner still retains the same backing after the queue releases it.
+    auto const retired = first.gpu_memory_snapshot();
+    EXPECT_EQ(retired.total.pending_retirement_bytes, before.total.pending_retirement_bytes);
+    // Recording can lazily allocate the queue's diagnostics timestamp buffer.
+    auto const diagnostics =
+        retired.subsystem(MemorySubsystem::Diagnostics).allocated_bytes - before.subsystem(MemorySubsystem::Diagnostics).allocated_bytes;
+    EXPECT_EQ(retired.total.allocated_bytes, before.total.allocated_bytes + cost + diagnostics);
+    auto const baseline = before.subsystem(MemorySubsystem::Visibility).allocated_bytes;
+    EXPECT_EQ(retired.subsystem(MemorySubsystem::Visibility).allocated_bytes, baseline + cost);
+    reduced.Reset();
+    EXPECT_EQ(first.gpu_memory_snapshot().subsystem(MemorySubsystem::Visibility).allocated_bytes, baseline);
+    second.set_optional_growth_limit(large.Width);
+    auto next = allocate(second);
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->GetDesc().Width, large.Width);
+    auto const final = second.gpu_memory_snapshot();
+    EXPECT_EQ(final.admission.requested_bytes, large.Width);
+    EXPECT_EQ(final.admission.charged_bytes, large.Width);
+    EXPECT_GE(final.admission.peak_growth_bytes, large.Width);
+}
+
 TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     using namespace tajs;
     using graphics::MemorySubsystem;
@@ -344,6 +453,7 @@ TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
         buffers = {};
         auto const queued = device.gpu_memory_snapshot().subsystem(MemorySubsystem::Geometry);
         EXPECT_EQ(queued.allocated_bytes, loaded.allocated_bytes);
+        EXPECT_EQ(queued.pending_retirement_bytes, baseline.pending_retirement_bytes + allocated);
         EXPECT_EQ(queued.live_allocations, loaded.live_allocations);
     });
     device.wait_idle();
@@ -351,6 +461,7 @@ TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     EXPECT_EQ(retired.total.allocated_bytes, initial.total.allocated_bytes);
     EXPECT_EQ(retired.total.live_allocations, initial.total.live_allocations);
     EXPECT_EQ(retired.total.peak_allocated_bytes, peak.total.peak_allocated_bytes);
+    EXPECT_EQ(retired.total.pending_retirement_bytes, initial.total.pending_retirement_bytes);
     EXPECT_EQ(retired.subsystem(MemorySubsystem::Geometry).allocation_count, loaded.allocation_count);
     if (peak.local && retired.local) {
         EXPECT_GE(retired.local->peak_usage_bytes, peak.local->peak_usage_bytes);

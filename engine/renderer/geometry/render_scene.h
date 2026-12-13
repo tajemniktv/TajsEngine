@@ -78,6 +78,7 @@ public:
     [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
     void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
     void draw_shadows(ID3D12GraphicsCommandList& list, unsigned view) const;
+    [[nodiscard]] unsigned prepare_shadow_culling(unsigned requested) { return culling_.prepare_shadows(requested); }
     void cull_shadows(ID3D12GraphicsCommandList& list, std::span<CullingVolume const> views, FrameOptions const& options) {
         culling_.record_shadows(list, views, options);
     }
