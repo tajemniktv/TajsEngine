@@ -129,6 +129,9 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
         mix(o.light_trial);
+        mix(o.secondary.entries);
+        mix(o.secondary.measure);
+        mix(o.secondary.reduce_normals);
         mix(o.gpu_shadow_culling);
         mix(o.wave_culling);
         mix(o.static_mesh_lod_error_pixels);
@@ -754,6 +757,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         last_plan_ = {};
     }
     if (scene_.update_material_mips(camera, targets_.width_, targets_.height_, mip_budget)) {
+        secondary_.reset();
         history_.scene_changed(true);
         fsr_.invalidate(true);
         probes_.invalidate();
@@ -791,7 +795,8 @@ FrameAvailability Renderer::availability(Camera const& camera) const {
             .wave_operations = graphics_.capabilities().wave_operations,
             .shadow_culling_supported = scene_.shadow_culling_capacity() != 0,
             .interactive_materials = interactive_world_ && !lod_ray_queries_,
-            .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity};
+            .receiver_lists_supported = material_capacity_ > MaterialTextures::tier1_capacity,
+            .secondary_supported = !graphics::graphics_diagnostics_options().ray_counters};
 }
 
 std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequest request) const {
@@ -935,6 +940,18 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     if (plan.effective.coordinated_specular && !targets_.prepare_specular_response()) {
         frame_availability.specular_response_supported = false;
+        plan = make_frame_plan(requested, frame_availability);
+    }
+    if (plan.effective.secondary.active() && !secondary_.prepare(graphics_, plan.effective.secondary)) {
+        frame_availability.secondary_supported = false;
+        plan = make_frame_plan(requested, frame_availability);
+    }
+    if (!plan.effective.secondary.active()) {
+        secondary_.reset();
+    }
+    if (plan.effective.secondary.reduce_normals != last_plan_.effective.secondary.reduce_normals) {
+        probes_.invalidate();
+        frame_availability.probes_cached = false;
         plan = make_frame_plan(requested, frame_availability);
     }
     // A view can skip probe work for many publications. Only advance after
@@ -1152,6 +1169,11 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         frame.probe_dimensions = {dimensions[0U], dimensions[1U], dimensions[2U], 1U};
         frame.probe_controls = {probes_.radius(), options.probe_strength, 0.0F, 0.0F};
     }
+    auto const secondary_controls = secondary_.controls(options.secondary, scene_revision_, last_recorded_frame_id_);
+    if (options.secondary.active()) {
+        frame.probe_controls.z = static_cast<float>(options.secondary.entries);
+        frame.probe_controls.w = static_cast<float>(secondary_controls);
+    }
     plan.set_probes_cached(!probes_.needs_update());
     if (plan.executes(Stage::Denoise)) {
         history_.prepare_denoise();
@@ -1290,8 +1312,18 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         draw_occlusion(list, projection, options);
     }
     stamp_stage(Stage::Probes);
+    if (options.secondary.active()) {
+        secondary_.begin(graphics_, list, secondary_controls);
+    }
     if (plan.executes(Stage::Probes)) {
-        probes_.record(list, *pipelines_.probe_pipeline_.Get());
+        if (options.secondary.active()) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+            secondary_.bind(list);
+        }
+        probes_.record(list, *(options.secondary.active() ? pipelines_.secondary_probes_ : pipelines_.probe_pipeline_).Get());
+        if (options.secondary.active()) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress());
+        }
         viewport(list, targets_.width_, targets_.height_);
     }
     stamp_stage(Stage::ReceiverLights);
@@ -1322,11 +1354,23 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
             bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
             list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
         }
-        draw_reflections(list, view_projection, plan.reflections.effective, instrument_rays, plan.indirect.reflection_retained != 0U);
+        bool const use_table = options.secondary.active() && reflection_pass;
+        if (use_table) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
+            secondary_.bind(list, plan.executes(Stage::Probes));
+        }
+        draw_reflections(list, view_projection, plan.reflections.effective, instrument_rays, plan.indirect.reflection_retained != 0U,
+                         use_table);
+        if (use_table) {
+            bind_view(list, slot.constants->GetGPUVirtualAddress());
+        }
         if (counters) {
             counters->resolve(list);
             bind_view(list, slot.constants->GetGPUVirtualAddress());
         }
+    }
+    if (options.secondary.active()) {
+        secondary_.finish(list, scene_revision_, recorded->frame_id);
     }
     stamp_stage(Stage::Materials);
     if (plan.executes(Stage::Materials)) {
@@ -1562,6 +1606,7 @@ void Renderer::reset_surface_history() {
     eye_adaptation_.reset();
     scene_.reset_surface_history();
     previous_surface_valid_ = false;
+    secondary_.reset();
     reflection_history_.reset();
     reflection_cursor_ = 0;
     history_.invalidate_scene();
@@ -1836,7 +1881,7 @@ void Renderer::draw_sky(ID3D12GraphicsCommandList& list, XMMATRIX const& centere
 }
 
 void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const& view_projection, FrameProvider const provider,
-                                bool instrument, bool preserve) const {
+                                bool instrument, bool preserve, bool secondary) const {
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     auto const target = rtvs_.cpu(5U);
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
@@ -1854,11 +1899,16 @@ void Renderer::draw_reflections(ID3D12GraphicsCommandList& list, XMMATRIX const&
     XMFLOAT4X4 inverse_view_projection{};
     XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse_view_projection, 0U);
-    list.SetPipelineState(provider == FrameProvider::RayTracedReflections
-                              ? (instrument ? pipelines_.ray_reflection_counters_.Get() : pipelines_.ray_reflections_pipeline_.Get())
-                          : provider == FrameProvider::HybridReflections
-                              ? (instrument ? pipelines_.hybrid_reflection_counters_.Get() : pipelines_.hybrid_reflections_pipeline_.Get())
-                              : pipelines_.reflections_pipeline_.Get());
+    if (secondary) {
+        list.SetPipelineState(provider == FrameProvider::RayTracedReflections ? pipelines_.secondary_rays_.Get()
+                                                                              : pipelines_.secondary_hybrid_.Get());
+    } else {
+        list.SetPipelineState(provider == FrameProvider::RayTracedReflections
+                                  ? (instrument ? pipelines_.ray_reflection_counters_.Get() : pipelines_.ray_reflections_pipeline_.Get())
+                              : provider == FrameProvider::HybridReflections ? (instrument ? pipelines_.hybrid_reflection_counters_.Get()
+                                                                                           : pipelines_.hybrid_reflections_pipeline_.Get())
+                                                                             : pipelines_.reflections_pipeline_.Get());
+    }
     list.DrawInstanced(3U, 1U, 0U, 0U);
     Device::transition(list, *targets_.reflections_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -2047,6 +2097,15 @@ std::vector<unsigned> Renderer::capture_culling_counts() {
         throw std::logic_error("The current frame did not execute GPU camera culling.");
     }
     return scene_.capture_culling_counts();
+}
+
+SecondaryMeasurements Renderer::capture_secondary() {
+    auto const completed = latest_completed_frame();
+    if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_ ||
+        !last_plan_.effective.secondary.measure) {
+        throw std::logic_error("No secondary measurements for this publication.");
+    }
+    return secondary_.capture(graphics_, last_plan_.indirect.probe_updates);
 }
 
 std::vector<std::uint8_t> Renderer::capture_receiver_lights() {

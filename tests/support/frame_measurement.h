@@ -21,8 +21,8 @@ struct FrameCost {
 [[nodiscard]] inline FrameCost frame_cost(renderer::CompletedRenderFrame const& frame) {
     auto const& gpu = frame.gpu;
     require(frame.status == diagnostics::Status::Valid && gpu.status == diagnostics::Status::Valid, "Invalid frame or GPU timing");
-    require(!frame.ray_counters.instrumented && !frame.plan.effective.shadow_receiver && !frame.shadow_receiver &&
-                frame.plan.effective.depth_prediction != renderer::DepthPrediction::Measure,
+    require(!frame.ray_counters.instrumented && !frame.plan.effective.secondary.measure && !frame.plan.effective.shadow_receiver &&
+                !frame.shadow_receiver && frame.plan.effective.depth_prediction != renderer::DepthPrediction::Measure,
             "Instrumented frame in GPU timing sample");
     require(gpu.frequency != 0, "Missing GPU timestamp frequency");
     require(gpu.ticks.size() == renderer::stages.size() + 1U, "Incomplete GPU timestamp sequence");

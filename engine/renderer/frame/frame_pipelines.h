@@ -147,6 +147,7 @@ private:
     }
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     Pipeline receiver_lights_pipeline_;
+    Pipeline secondary_probes_, secondary_hybrid_, secondary_rays_;
     Pipeline hybrid_reflection_counters_, ray_reflection_counters_;
     [[nodiscard]] std::string path_shader(FramePlan const& plan, bool instrumented);
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);

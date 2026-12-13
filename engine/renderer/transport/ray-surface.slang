@@ -149,7 +149,7 @@ public float3 ray_base_emission(RayHit hit)
     return max(source.emission_cutoff.rgb * ray_surface_texture(source.emissive_sided.x, hit).rgb, 0.0);
 }
 
-public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
+public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omit_detail_normal = false)
 {
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
@@ -166,8 +166,11 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     material.geometric_normal = dot(hit.geometric_normal,
             view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
     const float3 surface_normal = ray_surface_bump(hit, ray_surface_normal(hit, material.geometric_normal), advanced);
-    const float3 base_normal = ray_surface_map(hit, surface_normal, source.textures.z,
-            source.material_factors.z, true);
+    float3 base_normal = surface_normal;
+    [branch] if (!omit_detail_normal)
+    {
+        base_normal = ray_surface_map(hit, surface_normal, source.textures.z, source.material_factors.z, true);
+    }
     float3 lower = surface_normal;
     float3 upper = surface_normal;
     if (advanced.masked_maps.x != 0u)

@@ -105,6 +105,14 @@ static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 enum class AnalyticLightTrial { None, ReceiverClusters, UniformAllHits, WorldAllHits };
 enum class IndirectDebug { None, DiffuseWeights, DiffuseRadiance, SpecularWeights, SpecularRadiance };
 
+struct SecondaryTrial {
+    unsigned entries = 0;
+    bool     measure = false;
+    bool     reduce_normals = false;
+    [[nodiscard]] bool active() const { return entries != 0 || measure || reduce_normals; }
+    bool operator==(SecondaryTrial const&) const = default;
+};
+
 struct FrameOptions {
     Technique                            technique = Technique::Hard;
     Output                               output = Output::Lighting;
@@ -174,6 +182,7 @@ struct FrameOptions {
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
     AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
+    SecondaryTrial                       secondary{};
 };
 
 [[nodiscard]] constexpr bool uses_mesh_clusters(FrameOptions const& options) {

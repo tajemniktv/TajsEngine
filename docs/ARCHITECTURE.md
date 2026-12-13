@@ -922,6 +922,15 @@ pixels as the rotation advances. A changed camera, Scene, settings, shadow
 coverage or probe refresh invalidates that reuse. Temporal reconstruction
 never supplies lighting samples.
 
+The secondary lighting trials are view-local and disabled by default. Both
+still trace every requested hit. The reuse trial can substitute direct
+radiance from the previous frame only when the Scene publication, surface,
+side, position, barycentrics, outgoing direction and visibility policy match.
+A reused result expires immediately. Collisions and allocation failures use
+fresh shading. The separate diffuse trial can omit a detail normal on a
+plain dielectric probe hit. It keeps opacity, emission, layered materials
+and glossy shading on their full paths. Neither trial affects Path Reference.
+
 Screen and ray ambient occlusion estimate visibility for reflected environment
 diffuse only. The frame plan chooses the diffuse provider first. Probe or
 screen gathering supplies its own visibility, so it skips the extra AO pass.

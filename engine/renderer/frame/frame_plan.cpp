@@ -1,5 +1,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace tajs::renderer {
@@ -467,6 +469,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
     plan.thin_path_transport = plan.path_transport && !plan.complex_path_transport && availability.has_thin_path_transport;
     plan.effective.light_trial = AnalyticLightTrial::None;
+    plan.effective.secondary = {};
     bool const all_hits = plan.path_transport && requested.output == Output::Lighting && !plan.complex_path_transport &&
                           !plan.thin_path_transport && !availability.has_nontriangles;
     if (plan.effective.direct_light_sampling == scene::DirectLightSampling::SpatialReservoir) {
@@ -660,6 +663,15 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         }
         schedule(plan, Stage::Reflections, inputs, Product::Reflections);
     }
+    if (!reference && availability.secondary_supported && !requested.shadow_receiver && requested.secondary.active() &&
+        (plan.uses_probes ||
+         (plan.pass(Stage::Reflections).required && (plan.effective.hybrid_reflections || plan.effective.ray_reflections)))) {
+        auto& study = plan.effective.secondary;
+        study = requested.secondary;
+        study.reduce_normals &= plan.uses_probes;
+        // Never mix approximate and exact lighting entries in one table.
+        study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
+    }
     if (plan.output_product == Product::MaterialPreview) {
         auto const source = plan.effective.software_primary ? Product::SurfaceMaterial | Product::RayScene : geometry;
         schedule(plan, Stage::Materials, source | Product::CameraDepth, Product::MaterialPreview);
@@ -740,7 +752,7 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::Hybrid || left.hybrid_shadow_distance_m == right.hybrid_shadow_distance_m) &&
            left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
-           left.ambient_occlusion == right.ambient_occlusion &&
+           left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
            left.coordinated_specular == right.coordinated_specular && left.indirect_ray_budget == right.indirect_ray_budget &&

@@ -66,6 +66,9 @@ add_library(tajs_native_tests OBJECT
     native/renderer/deformation_motion.cpp
     native/renderer/direct_light_comparison.cpp
     native/renderer/receiver_lights.cpp
+    native/renderer/secondary_lighting.cpp
+    native/renderer/material_coverage.cpp
+    native/renderer/material_trial.cpp
     native/renderer/directional_cascades.cpp
     native/renderer/frame_plan.cpp
     native/renderer/fsr_upscaling.cpp

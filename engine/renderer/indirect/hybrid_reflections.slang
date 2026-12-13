@@ -1,4 +1,7 @@
 import frame.frame_data;
+#ifdef TAJS_SECONDARY_TRIAL
+import indirect.secondary_hit;
+#endif
 import frame.atmosphere_view;
 import indirect.screen_reflection_trace;
 import transport.ray_query;
@@ -17,9 +20,12 @@ float3 reflected_surface_radiance(RayHit hit, float3 view)
     {
         return material.emission;
     }
-    return material.emission + ray_surface_direct(hit, material, view, ray_surface_bias(hit.position),
-            0u, composable_shadows_enabled()) +
-            material_environment(material.pbr, view, composable_diffuse_indirect_enabled());
+#ifdef TAJS_SECONDARY_TRIAL
+    const float3 direct = secondary_direct(hit, material, view, ray_surface_bias(hit.position), composable_shadows_enabled(), true);
+#else
+    const float3 direct = ray_surface_direct(hit, material, view, ray_surface_bias(hit.position), 0u, composable_shadows_enabled());
+#endif
+    return material.emission + direct + material_environment(material.pbr, view, composable_diffuse_indirect_enabled());
 }
 
 float4 trace_ray_reflection(float4 position, float4 screen)
@@ -64,12 +70,18 @@ float4 trace_ray_reflection(float4 position, float4 screen)
         }
     }
     ray_counter_add(19u);
+#ifdef TAJS_SECONDARY_TRIAL
+    secondary_query(true);
+#endif
     const float hemisphere = dot(direction, geometric);
     const float bias = ray_surface_bias(receiver);
     const float3 origin = receiver +(geometric + direction) * bias;
     RayHit hit;
     if (!ray_nearest(origin, direction, bias, reflection_distance, hit))
     {
+#ifdef TAJS_SECONDARY_TRIAL
+        secondary_miss(true);
+#endif
         // The base lighting already resolves the environment when neither geometry source hits.
         return screen;
     }

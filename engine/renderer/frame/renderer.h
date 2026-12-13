@@ -16,6 +16,7 @@
 #include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/renderer/geometry/terrain_lod.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
+#include "engine/renderer/indirect/secondary_cache.h"
 #include "engine/renderer/postprocess/eye_adaptation.h"
 #include "engine/renderer/reconstruction/view_history.h"
 #include "engine/renderer/reconstruction/fsr_upscaler.h"
@@ -110,6 +111,7 @@ public:
     // Row-major 8x8 tiles. Each has a byte count and 15 analytic light slots.
     // 255 means evaluate the ordinary complete tree at each receiver.
     [[nodiscard]] std::vector<std::uint8_t> capture_receiver_lights();
+    [[nodiscard]] SecondaryMeasurements capture_secondary();
     // In dirty view order: primary, invalidated cascades, then local atlas slices.
     std::vector<std::vector<unsigned>> capture_shadow_culling_counts();
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
@@ -158,7 +160,7 @@ private:
                        D3D12_GPU_VIRTUAL_ADDRESS constants, DiagnosticBuffer const* receiver);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
-                          bool instrument, bool preserve) const;
+                          bool instrument, bool preserve, bool secondary) const;
     void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
     void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view) const;
@@ -232,6 +234,7 @@ private:
     FrameTargets                   targets_;
     DepthPyramid                   depth_pyramid_;
     DiffuseProbes                  probes_;
+    SecondaryCache                 secondary_;
     ViewHistory                    history_;
     FsrUpscaler                    fsr_;
     EyeAdaptation                  eye_adaptation_;

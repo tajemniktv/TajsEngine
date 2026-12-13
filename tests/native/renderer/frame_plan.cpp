@@ -1256,6 +1256,39 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
     EXPECT_EQ(inactive.direct_sampling_fallback, FrameFallback::None);
 }
 
+TEST(RendererFramePlan, SecondaryTrialsAreOptionalAndIsolated) {
+    FrameOptions frame;
+    frame.secondary = {.entries = 1337U, .measure = true};
+    FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    EXPECT_FALSE(make_frame_plan(frame, ready).effective.secondary.active());
+    frame.diffuse_probes = true;
+    auto plan = make_frame_plan(frame, ready);
+    EXPECT_EQ(plan.effective.secondary.entries, 1024U);
+    EXPECT_TRUE(plan.effective.secondary.measure);
+    frame.secondary.entries = 1000000U;
+    EXPECT_EQ(make_frame_plan(frame, ready).effective.secondary.entries, 65536U);
+    frame.secondary.reduce_normals = true;
+    plan = make_frame_plan(frame, ready);
+    EXPECT_TRUE(plan.effective.secondary.reduce_normals);
+    EXPECT_EQ(plan.effective.secondary.entries, 0U);
+    ready.secondary_supported = false;
+    plan = make_frame_plan(frame, ready);
+    EXPECT_FALSE(plan.effective.secondary.active());
+    EXPECT_TRUE(plan.uses_probes);
+    ready.secondary_supported = true;
+    frame.output = Output::PathReference;
+    EXPECT_FALSE(make_frame_plan(frame, ready).effective.secondary.active());
+    frame.output = Output::Lighting;
+    frame.diffuse_probes = false;
+    frame.screen_reflections = frame.ray_reflections = true;
+    plan = make_frame_plan(frame, ready);
+    EXPECT_FALSE(plan.effective.secondary.reduce_normals);
+    EXPECT_TRUE(plan.effective.secondary.measure);
+    EXPECT_EQ(plan.effective.secondary.entries, 65536U);
+    ready.ray_scene = RaySceneStatus::Unavailable;
+    EXPECT_FALSE(make_frame_plan(frame, ready).effective.secondary.active());
+}
+
 TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
     FrameOptions options;
     options.reference_bounces = 4;

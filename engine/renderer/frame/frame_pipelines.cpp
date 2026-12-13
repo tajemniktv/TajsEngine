@@ -763,6 +763,13 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.vertex = probes_vs;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, probe_pipeline_, "Create diffuse probe pipeline");
+    auto const secondary = [&](Pipeline& destination, char const* file) {
+        auto recipe = desc;
+        recipe.pixel = material_shader(file);
+        create_pipeline(recipe, destination, "Create secondary lighting comparison pipeline");
+        entries_.at(std::addressof(destination)).recipe.instrumented = true;
+    };
+    secondary(secondary_probes_, "UpdateDiffuseProbes-secondary.dxil");
     desc.vertex = preview_vs;
     desc.pixel = reflections_ps;
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
@@ -770,6 +777,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, hybrid_reflections_pipeline_, "Create hybrid reflection pipeline");
     desc.pixel = ray_reflections_ps;
     create_pipeline(desc, ray_reflections_pipeline_, "Create software ray reflection pipeline");
+    secondary(secondary_hybrid_, "HybridReflections-secondary.dxil");
+    secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
     desc.pixel = material_shader("HybridReflectionsCounters.dxil");
     create_pipeline(desc, hybrid_reflection_counters_, "Create instrumented hybrid reflections");
     entries_.at(std::addressof(hybrid_reflection_counters_)).recipe.instrumented = true;
@@ -910,6 +919,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     }
     if (plan.pass(Stage::Probes).required) {
         add(probe_pipeline_);
+        if (frame.secondary.active()) {
+            add(secondary_probes_);
+        }
     }
     if (plan.pass(Stage::ReceiverLights).required) {
         add(receiver_lights_pipeline_);
@@ -943,6 +955,9 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     bool const reflection_counters =
         ray_counters && plan.pass(Stage::Reflections).required && (frame.ray_reflections || frame.hybrid_reflections);
     if (plan.pass(Stage::Reflections).required) {
+        if (frame.secondary.active() && (frame.ray_reflections || frame.hybrid_reflections)) {
+            add(frame.ray_reflections ? secondary_rays_ : secondary_hybrid_);
+        }
         add(frame.ray_reflections      ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
             : frame.hybrid_reflections ? (reflection_counters ? hybrid_reflection_counters_ : hybrid_reflections_pipeline_)
                                        : reflections_pipeline_);
@@ -976,7 +991,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(overlay_pipeline_);
     }
 
-    bool const diagnostic_root = instrument || frame.shadow_receiver.has_value();
+    bool const diagnostic_root = instrument || frame.shadow_receiver.has_value() || frame.secondary.active();
     auto const requested = std::span(needed).first(count);
     if (worker_) {
         for (auto& [destination, entry] : entries_) {

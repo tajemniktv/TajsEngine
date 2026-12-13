@@ -122,6 +122,7 @@ add_library(tajs_engine STATIC
         renderer/diagnostics/ray_counters.cpp
         renderer/indirect/diffuse_probes.cpp
         renderer/indirect/probe_updates.cpp
+        renderer/indirect/secondary_cache.cpp
         renderer/geometry/indexed_mesh.cpp
         renderer/geometry/particle_instances.cpp
         renderer/geometry/render_resources.cpp
