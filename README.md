@@ -30,7 +30,7 @@ open the Cornell box from the [rendering fixture](tests/fixtures/rendering/READM
 Copy the project first if you plan to save changes.
 
 ```powershell
-.\cmake-build-clang-development\TajsEngine.exe --editor --open .\tests\fixtures\rendering\Lab.tproject
+.\cmake-build-clang-development\TajsEngine.exe --editor --open .\cmake-build-clang-development\tests\rendering\Lab.tproject
 ```
 
 1. Select an object in the Outliner and press **F** to frame it.
@@ -127,4 +127,4 @@ Exporting a standalone game from the editor is not yet supported.
 - [Architecture](docs/ARCHITECTURE.md) explains who owns state and how edits reach a frame.
 - [Development](docs/DEVELOPMENT.md) covers builds, tests, diagnostics and benchmarks.
 - [Conventions](docs/CONVENTIONS.md) covers first-party code and tests.
-- [Lab](projects/Lab/README.md) describes the local authoring project.
+- [Project storage](docs/DEVELOPMENT.md#project-storage) covers conversion, verification and compaction.

@@ -302,10 +302,13 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     write_external_model(original, false);
     write_external_model(replacement, true);
     create_native_project(project_path, "Managed source test", {.content_roots = {L"Content", L"Shared"}});
-    auto descriptor = nlohmann::json::parse(std::ifstream(project_path));
+    auto const header = tajs::project::ObjectReader(project_path).snapshot(true);
+    auto       descriptor = nlohmann::json::parse(header.descriptor);
     require(descriptor.at("mesh_import_collision") == "bounds", "New projects must expose the default collision mode.");
     descriptor["mesh_import_collision"] = "sphere";
-    std::ofstream(project_path) << descriptor.dump(2);
+    tajs::project::CatalogWrite settings(project_path, false, header.generation);
+    settings.descriptor(descriptor.dump(2));
+    settings.commit();
     NativeProject project(project_path);
     require(project.descriptor().mesh_import_collision == assets::SharedCollision::Sphere, "Project collision defaults must load.");
     auto       revisions = project_asset_revisions(project);

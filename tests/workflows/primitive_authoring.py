@@ -1,5 +1,6 @@
 """Create primitives, assign and edit materials, duplicate read-only built-ins, and reopen through the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import math
@@ -19,7 +20,7 @@ MASK_CUTOFF = "asset_inspector.material.alpha_cutoff"
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def perform(widget, action="activate", value=None):
@@ -39,7 +40,7 @@ def add_primitive(key):
 
 
 def asset_records():
-    return {item["id"]: (path, item) for path in project.parent.rglob("*.tasset") if (item := read(path))}
+    return {item["id"]: (path, item) for path in fixture_io.paths(project.parent, "*.tasset") if (item := read(path))}
 
 
 def execute(phase, steps):

@@ -1,5 +1,6 @@
 """Exercise path controls, settled viewport reuse, and probe/TAA refinement in the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -87,7 +88,7 @@ initialized = subprocess.run([args.exe, "--project", project, "--init-project", 
                              capture_output=True, text=True, encoding="utf-8", timeout=50)
 if initialized.returncode:
     raise RuntimeError(initialized.stdout + initialized.stderr)
-level = json.loads((project.parent / "Content" / "Scenes" / "Main.tscene").read_bytes())
+level = json.loads(fixture_io.read(project.parent / "Content" / "Scenes" / "Main.tscene"))
 entities = level["payload"]["graph"]["entities"]
 assert len(entities) >= 2, level
 
@@ -149,7 +150,7 @@ for label in ["Path Lighting", "Stopped continuous path", "Independent Path Refe
     assert viewport_bounds(before) == viewport_bounds(opened), (label, viewport_bounds(before), viewport_bounds(opened))
     assert before["scene_frames"] == opened["scene_frames"] and before["path_samples"] == opened["path_samples"], label
     assert opened["presented"] > before["presented"], label
-saved = json.loads(project.read_bytes())["render_settings"]
+saved = json.loads(fixture_io.read(project))["render_settings"]
 assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7, saved
 assert saved["path_samples_per_frame"] == 0.25 and saved["path_max_bounces"] == 24, saved
 assert saved["path_denoise"] and saved["path_continuous"] is False, saved
@@ -208,7 +209,7 @@ controls = ["geometry_detail", "shadow_updates", "indirect_work"]
 edits = [op for key in controls for op in (perform(f"project.render.{key}.value"),
                                            perform(f"project.render.{key}.choice.low"))]
 execute("quality-save", ["wait-state\tscene_frames\tge\t2", *quality, *edits, *menu_command(101)])
-saved = json.loads(project.read_bytes())["render_settings"]
+saved = json.loads(fixture_io.read(project))["render_settings"]
 assert [saved[key] for key in controls] == ["low"] * 3 and saved["ray_traversal"] == "compressed8", saved
 snapshots = execute("quality-open", [
     "wait-state\tscene_frames\tge\t2", *quality,
@@ -277,7 +278,7 @@ execute("quality-reset", [
     "wait-state\tscene_frames\tge\t2", *quality,
     *(perform(f"project.render.{key}.reset") for key in controls), *menu_command(101),
 ])
-reset = json.loads(project.read_bytes())["render_settings"]
+reset = json.loads(fixture_io.read(project))["render_settings"]
 assert all(reset[key] == "custom" for key in controls), reset
 for key in ("ray_traversal", "static_mesh_lod_error_pixels", "mesh_page_budget_kib", "shadow_update_budget", "probe_updates_per_frame"):
     assert reset[key] == saved[key], (key, reset)

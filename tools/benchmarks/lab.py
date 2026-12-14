@@ -9,6 +9,8 @@ import math
 from pathlib import Path
 import re
 import statistics
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def sha256(path):
+    if path.suffix.lower() == ".tscene" and not path.is_file():
+        for root in path.parents:
+            if project := next(root.glob("*.tproject"), None):
+                with closing(sqlite3.connect(project.as_uri() + "?mode=ro", uri=True)) as db:
+                    row = db.execute("select manifest from assets where path=?", (path.relative_to(root).as_posix(),)).fetchone()
+                    if row:
+                        return row[0]
+                break
+        raise FileNotFoundError(path)
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -253,7 +264,7 @@ def main():
                         help="Parent directory for uniquely named runs")
     parser.add_argument("--validate", action="store_true", help="Enable D3D12 validation for correctness runs")
     parser.add_argument("--reference-level", type=Path,
-                        default=ROOT / "tests" / "fixtures" / "rendering" / "Content" / "Levels" / "Cornell.tscene",
+                        default=ROOT / "cmake-build-clang-development" / "tests" / "rendering" / "Content" / "Levels" / "Cornell.tscene",
                         help="Level for the raster and Path Reference comparison")
     parser.add_argument("--cornell-size", type=image_size, default="192x108")
     parser.add_argument("--reference-samples", type=int, default=64)
@@ -272,10 +283,10 @@ def main():
     cornell = args.reference_level.resolve()
     if not exe.is_file() or not assets.is_dir():
         parser.error("Set --exe to a built or installed TajsEngine executable with its runtime assets beside it.")
-    if not cornell.is_file() or cornell.suffix.lower() != ".tscene":
+    if cornell.suffix.lower() != ".tscene":
         parser.error("--reference-level must be an existing .tscene file.")
     scale = args.scale_scene.resolve() if args.scale_scene else None
-    if scale and (not scale.is_file() or scale.suffix.lower() not in (".tscene", ".gltf", ".glb")):
+    if scale and (scale.suffix.lower() not in (".tscene", ".gltf", ".glb")):
         parser.error("--scale-scene must be an existing .tscene, .gltf, or .glb file.")
     flags = ["--validate"] if args.validate else []
     args.out.mkdir(parents=True, exist_ok=True)

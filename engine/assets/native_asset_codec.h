@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/core/object_access.h"
 
 #include "engine/assets/asset_database.h"
 #include "engine/entity_graph/entity_graph.h"
@@ -22,8 +23,8 @@ struct NativeAssetMetadata {
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes);
 constexpr std::wstring_view native_asset_extension(AssetKind kind) { return kind == AssetKind::Scene ? L".tscene" : L".tasset"; }
 std::filesystem::path native_asset_filename(std::string_view name, AssetKind kind);
-NativeAssetMetadata inspect_native_asset(std::string_view json);
-AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root);
-// Publishes any required immutable bulk files before returning the manifest to write.
-std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root);
+NativeAssetMetadata inspect_native_asset(std::string_view json, std::string* summary = nullptr);
+NativeAssetMetadata read_asset_summary(std::string_view text);
+AssetRecord decode_native_asset(std::string_view json, project::ObjectAccess const& project_root);
+std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess const& project_root);
 } // namespace tajs::assets

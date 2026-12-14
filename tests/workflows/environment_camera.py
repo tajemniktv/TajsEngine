@@ -1,5 +1,6 @@
 """Verify Scene-owned environments and reversible camera preview in the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -52,7 +53,7 @@ def main():
     runtime = initial["payload"]["settings"]["active_camera"]
     environment = initial["payload"]["graph"]["next_entity_id"]
     camera = environment + 1
-    before_assets = set(project.parent.rglob("*.tasset"))
+    before_assets = set(fixture_io.paths(project.parent, "*.tasset"))
     save = [perform("status.save"), perform("command.101.menu")]
 
     def create(kind):
@@ -95,7 +96,7 @@ def main():
     assert records[environment]["environment"]["sky_clock"]["hours"] == 15
     assert "texture" not in records[environment]["environment"]
     assert records[camera]["camera"]["inherit_clipping"] and records[camera]["camera"]["projection"] == "orthographic"
-    assert set(project.parent.rglob("*.tasset")) == before_assets
+    assert set(fixture_io.paths(project.parent, "*.tasset")) == before_assets
 
     report = run / "capture.json"
     invoke("capture", "--open", project, "--capture-dir", run / "capture", "--capture-report", report,

@@ -1,3 +1,17 @@
+include(FetchContent)
+FetchContent_Declare(sqlite
+    URL https://www.sqlite.org/2026/sqlite-amalgamation-3530000.zip
+    URL_HASH SHA256=bf3733d7c71b3ab0f6fd8a9ea0052ad87fa037d94333e14ce09878ba3492c3b0)
+FetchContent_Declare(lz4
+    URL https://codeload.github.com/lz4/lz4/zip/refs/tags/v1.10.0
+    URL_HASH SHA256=3224b4c80f351f194984526ef396f6079bd6332dd9825c72ac0d7a37b3cdc565)
+FetchContent_MakeAvailable(sqlite lz4)
+install(FILES "${lz4_SOURCE_DIR}/lib/LICENSE" DESTINATION assets RENAME LZ4.LICENSE.txt)
+add_library(tajs_storage_codecs STATIC "${sqlite_SOURCE_DIR}/sqlite3.c" "${lz4_SOURCE_DIR}/lib/lz4.c")
+target_include_directories(tajs_storage_codecs SYSTEM PUBLIC "${sqlite_SOURCE_DIR}" "${lz4_SOURCE_DIR}/lib")
+target_compile_definitions(tajs_storage_codecs PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
+target_compile_options(tajs_storage_codecs PRIVATE /W0)
+
 # Jolt otherwise exports _HAS_EXCEPTIONS=0 through its public target, changing the
 # MSVC standard library ABI across the engine/application boundary.
 set(CPP_EXCEPTIONS_ENABLED ON)
@@ -208,6 +222,8 @@ add_library(tajs_engine STATIC
         scene/navigation.cpp
         scene/navigation_mesh.cpp
         scene/procedural_authoring.cpp
+        assets/catalog.cpp
+        project/project_identity.cpp
         project/native_project.cpp
         project/content_files.cpp
         project/project_authoring.cpp
@@ -237,7 +253,7 @@ endif()
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)
-target_link_libraries(tajs_engine PRIVATE tajs_foundations Jolt tajs_ufbx tajs_meshoptimizer tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
+target_link_libraries(tajs_engine PRIVATE tajs_storage_codecs tajs_foundations Jolt tajs_ufbx tajs_meshoptimizer tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 # First-party strings and decoded asset paths use UTF-8 on every host.

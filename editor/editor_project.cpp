@@ -24,18 +24,18 @@ using DraftRoots = std::unordered_map<fs::path, fs::path>;
 
 ContentAssetPath content_path(scene::ProjectAuthoringSession const& session, assets::AssetRecord const& record, DraftRoots& roots) {
     auto const& store = session.project()->asset_store();
-    if (auto const* saved = store.find(record.id)) {
+    if (store.find(record.id)) {
         auto const path = store.catalog_path(record);
-        return {record.id, path, path != saved->path};
+        return {record.id, path};
     }
     if (record.kind() == assets::AssetKind::Scene)
-        return {record.id, session.find_scene(record.id)->path, true};
+        return {record.id, session.find_scene(record.id)->path};
     // Many draft assets from one import share the same checked destination.
     auto folder = roots.find(record.folder);
     if (folder == roots.end())
         folder = roots.emplace(record.folder, store.asset_folder_path(record.folder)).first;
     auto name = fs::path(assets::asset_id_string(record.id));
-    return {record.id, folder->second / name.replace_extension(assets::native_asset_extension(record.kind())), true};
+    return {record.id, folder->second / name.replace_extension(assets::native_asset_extension(record.kind()))};
 }
 
 ContentAssetPath display_path(scene::ProjectAuthoringSession const& session, assets::AssetRecord const& record, DraftRoots& roots) {
@@ -49,7 +49,7 @@ ContentAssetPath display_path(scene::ProjectAuthoringSession const& session, ass
             return {record.id, saved->path, false};
         auto name = fs::path(assets::asset_id_string(record.id));
         return {record.id,
-                session.project()->content_mounts().front() / name.replace_extension(assets::native_asset_extension(record.kind())), true};
+                session.project()->content_mounts().front() / name.replace_extension(assets::native_asset_extension(record.kind()))};
     }
 }
 }
@@ -104,7 +104,7 @@ assets::AssetId EditorProject::create_scene(fs::path const& folder) {
         auto const directory = !folder.empty()
                                    ? project->checked_content_path(folder)
                                    : project->path().parent_path() / project->descriptor().layout.content_roots.front() / L"Scenes";
-        if (!folder.empty() && !fs::is_directory(directory)) {
+        if (!folder.empty() && !project->has_folder(directory)) {
             throw std::invalid_argument("Choose an existing Content folder for the new Scene.");
         }
         auto const extension = L".tscene";
@@ -152,6 +152,8 @@ std::vector<ContentAssetPath> EditorProject::content_paths(scene::ProjectAuthori
         if (!drawn.contains(saved.path))
             paths.push_back({.id = {}, .path = saved.path, .missing_dependency = saved.missing_dependency});
     }
+    for (auto const& folder : session.project()->folders())
+        paths.push_back({.id = {}, .path = folder, .folder = true});
     return paths;
 }
 

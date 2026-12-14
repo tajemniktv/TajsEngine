@@ -11,12 +11,15 @@ import hashlib
 import io
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import re
 import subprocess
 
 
 def digest(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -64,13 +67,13 @@ def main():
     if len(players) != 1:
         raise ValueError("The workflow fixture needs exactly one native animation player")
     player = players[0]["id"]
-    assets = [json.loads(path.read_bytes()) for path in project.parent.rglob("*.tasset")]
+    assets = [json.loads(fixture_io.read(path)) for path in fixture_io.paths(project.parent, "*.tasset")]
     sets = [asset["payload"] for asset in assets if asset["kind"] == "animation_set"]
     if len(sets) != 1 or not sets[0]["clips"]:
         raise ValueError("Expected one native animation set with a clip")
     duration = sets[0]["clips"][0]["duration_seconds"]
     seek_ms = max(1, min(500, int(duration * 250)))
-    authored = {path: digest(path) for path in project.parent.rglob("*") if path.suffix in (".tasset", ".tscene", ".tproject")}
+    authored = {path: digest(path) for path in (project, *fixture_io.paths(project.parent))}
 
     commands = []
     def add(*fields):

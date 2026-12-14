@@ -132,13 +132,7 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
             }
         }
     };
-    // Draft records and the editor's index are immutable during this lookup.
-    // Only the disk-backed path reads manifests under the publication lock.
-    if (project != nullptr && !draft_assets) {
-        project->asset_store().with_read_lock(index);
-    } else {
-        index();
-    }
+    index();
     std::ranges::sort(result, [](ProjectReference const& left, ProjectReference const& right) {
         return std::tie(left.kind, left.name, left.owner, left.entity, left.property) <
                std::tie(right.kind, right.name, right.owner, right.entity, right.property);

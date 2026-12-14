@@ -1,6 +1,8 @@
 #include "tests/support/environment.h"
+#include "engine/project/native_project.h"
 #include "engine/core/diagnostics/session.h"
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/project/project_identity.h"
 #include "engine/platform/diagnostics/artifact_identity.h"
 #include "engine/platform/diagnostics/clock.h"
 #include "engine/platform/diagnostics/failure_bundle.h"
@@ -34,7 +36,7 @@ TEST(DiagnosticsPlatform, Contracts) {
     using namespace tajs;
     require(platform::diagnostics::install_native_clock(), "Native clock must install before recording");
     auto root = std::filesystem::path(temp.path()) / std::to_string(diagnostics::now());
-    require(std::filesystem::create_directories(root / "project" / "Bulk"), "Fresh fixture directory required");
+    require(std::filesystem::create_directories(root / "project" / "Packs"), "Fresh fixture directory required");
     std::filesystem::create_directory(root / "shaders");
     write(root / "engine.bin", "abc");
     require(platform::diagnostics::file_sha256(root / "engine.bin") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -51,28 +53,34 @@ TEST(DiagnosticsPlatform, Contracts) {
     CloseHandle(writable);
     require(writable_rejected, "An open writer must prevent a false stable-handle artifact identity");
     write(root / "shaders" / "stage.dxil", "fixture identity only; not executable shader code");
-    write(root / "project" / "scene.tscene", "{}");
-    write(root / "project" / "Bulk" / "payload.bin", "first payload");
+    auto const file = root / "project" / "Study.tproject";
+    scene::create_native_project(file, "Study");
     diagnostics::CaptureManifest manifest;
     manifest.metadata["executable_path"] = path_text(root / "engine.bin");
     manifest.metadata["shader_directory"] = path_text(root / "shaders");
     manifest.metadata["project_directory"] = path_text(root / "project");
-    platform::diagnostics::enrich_manifest(manifest);
+    tajs::project::enrich_manifest(manifest);
     auto before = manifest.metadata.at("project_sha256");
     require(before.size() == 64 && manifest.metadata.at("shader_sha256").size() == 64, "Native artifact identities required");
-    write(root / "project" / "Bulk" / "payload.bin", "different payload");
-    platform::diagnostics::enrich_manifest(manifest);
-    require(manifest.metadata.at("project_sha256") != before, "Bulk content must change project identity");
+    project::compact_catalog(file);
+    {
+        scene::NativeProject live(file);
+        tajs::project::enrich_manifest(manifest);
+        EXPECT_EQ(manifest.metadata.at("project_sha256"), before);
+        live.edit_folder(root / "project" / "Content" / "Added", true);
+        tajs::project::enrich_manifest(manifest);
+        EXPECT_NE(manifest.metadata.at("project_sha256"), before);
+    }
     manifest.metadata["project_directory"] = path_text(root / "missing");
-    platform::diagnostics::enrich_manifest(manifest);
+    tajs::project::enrich_manifest(manifest);
     require(!manifest.metadata.contains("project_sha256") && !manifest.workload.contains("scene_content_sha256"),
             "Failed hashing must not preserve a stale exact identity");
     manifest.metadata["project_directory"] = path_text(root / "project");
-    platform::diagnostics::enrich_manifest(manifest);
+    tajs::project::enrich_manifest(manifest);
     manifest.metadata.erase("project_directory");
     manifest.metadata["shader_directory"].clear();
     manifest.metadata.erase("executable_path");
-    platform::diagnostics::enrich_manifest(manifest);
+    tajs::project::enrich_manifest(manifest);
     require(!manifest.metadata.contains("project_sha256") && !manifest.metadata.contains("project_sha256_error") &&
                 !manifest.metadata.contains("shader_sha256") && !manifest.metadata.contains("executable_sha256") &&
                 !manifest.workload.contains("scene_content_sha256"),

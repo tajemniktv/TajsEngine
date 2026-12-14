@@ -1,5 +1,6 @@
 """Exercise entity keyboard commands, component editing, reveal, and history in the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -9,7 +10,7 @@ import tempfile
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def perform(widget, action="activate", value=None):
@@ -79,8 +80,8 @@ for entity in range(child + 1, child + 53):
 duplicate = child + 53
 duplicate_child = duplicate + 1
 initial["payload"]["graph"]["next_entity_id"] = duplicate
-level.write_text(json.dumps(initial, indent=2) + "\n", encoding="utf-8")
-assets_before = set(project.parent.rglob("*.tasset"))
+fixture_io.seed(level, json.dumps(initial, indent=2) + "\n")
+assets_before = set(fixture_io.paths(project.parent, "*.tasset"))
 
 snapshots = execute("duplicate-and-components", [
     perform(f"outliner.entity.{root}"),
@@ -160,7 +161,7 @@ assert entities[duplicate_child]["position"] == entities[child]["position"] == [
 assert entities[duplicate_child]["components"] == entities[child]["components"], entities
 assert entities[created]["components"]["light"]["kind"] == "point", entities[created]
 assert not entities[created].get("parent"), entities[created]
-assert set(project.parent.rglob("*.tasset")) == assets_before, "Entity authoring must not manufacture assets"
+assert set(fixture_io.paths(project.parent, "*.tasset")) == assets_before, "Entity authoring must not manufacture assets"
 print("PASS duplicate/components: Ctrl+D, one-step undo/redo, F2 selection, pending rename, component attach/remove, and reveal.", flush=True)
 
 execute("delete-parent-and-reopen", [

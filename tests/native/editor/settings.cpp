@@ -224,16 +224,13 @@ void check_render() {
                    "Legacy settings are migrated at the document boundary, not accepted as hidden current controls.");
 }
 
-std::string read_text(std::filesystem::path const& path) {
-    std::ifstream input(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-}
+std::string read_text(std::filesystem::path const& path) { return tajs::project::ObjectReader(path).snapshot(true).descriptor; }
 
 void write_text(std::filesystem::path const& path, std::string const& text) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    output << text;
-    output.close();
-    expect(static_cast<bool>(output), "Could not publish a settings fixture.");
+    auto const                  header = tajs::project::ObjectReader(path).snapshot(true);
+    tajs::project::CatalogWrite write(path, false, header.generation);
+    write.descriptor(text);
+    write.commit();
 }
 
 void check_render_pipeline_settings(std::filesystem::path const& root) {

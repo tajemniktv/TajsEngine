@@ -1,11 +1,11 @@
 """Exercise terrain region and prop anchor authoring in the native editor."""
 
+import project_fixture as fixture_io
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
@@ -37,7 +37,7 @@ def main():
     if cli.returncode:
         print(cli.stdout.decode("utf-8", errors="replace"), cli.stderr.decode("utf-8", errors="replace"))
         cli.check_returncode()
-    initial = json.loads(level.read_text(encoding="utf-8"))
+    initial = json.loads(fixture_io.read(level))
     camera = next(entity["id"] for entity in initial["payload"]["graph"]["entities"] if "camera" in entity.get("components", {}))
     terrain = initial["payload"]["graph"]["next_entity_id"]
     group, region, prop = terrain + 1, terrain + 2, terrain + 3
@@ -55,7 +55,7 @@ def main():
         assert any(line.startswith(b'{"op":"complete"') for line in result.stdout.splitlines())
 
     def entities():
-        return {entity["id"]: entity for entity in json.loads(level.read_text(encoding="utf-8"))["payload"]["graph"]["entities"]}
+        return {entity["id"]: entity for entity in json.loads(fixture_io.read(level))["payload"]["graph"]["entities"]}
 
     execute("local-sculpt", [
         perform("outliner.more"), perform("outliner.action.add"), perform("create.entity.terrain"),
@@ -77,9 +77,9 @@ def main():
     assert "mesh" not in original and "geometry" not in original["data"], original
     assert original["data"]["terrain"]["width_m"] == 40
     height = original["data"]["terrain"]["heights_f32le"]
-    samples = (project.parent / "Bulk" / (height["sha256"] + ".bin")).read_bytes()
+    samples = fixture_io.object_bytes(project, height["sha256"])
     assert len(samples) == height["bytes"] and hashlib.sha256(samples).hexdigest() == height["sha256"] and any(samples)
-    assert not list(project.parent.rglob("*.tasset"))
+    assert not list(fixture_io.paths(project.parent, "*.tasset"))
 
     execute("regions", [
         perform(f"outliner.entity.{terrain}"), "assert\tdetails.terrain.local\tlabel\tTerrain data · Local",
@@ -126,8 +126,8 @@ def main():
         perform(f"outliner.entity.{terrain}"), perform("details.terrain.save_asset"),
         perform("modal.asset_value", "set-value", "Reusable Terrain"), perform("modal.apply"), *menu(659),
     ])
-    [asset_path] = list(project.parent.rglob("*.tasset"))
-    asset = json.loads(asset_path.read_text(encoding="utf-8"))
+    [asset_path] = list(fixture_io.paths(project.parent, "*.tasset"))
+    asset = json.loads(fixture_io.read(asset_path))
     assert asset["kind"] == "terrain" and asset["payload"]["terrain"]["width_m"] == 40
     assert asset["payload"]["terrain"]["heights_f32le"] == height
     execute("place-reusable", [
@@ -138,27 +138,27 @@ def main():
     assert set(scene[prop + 1]["components"]["terrain"]) == {"mesh"}
     assert scene[prop + 1]["components"]["terrain"]["mesh"] == asset["id"]
     assert "data" in scene[terrain]["components"]["terrain"]
-    before_placement = level.read_bytes()
+    before_placement = fixture_io.read(level)
     execute("edit-shared-surface", [
         perform(f"outliner.entity.{prop + 1}"),
         perform("details.terrain.width_m", "set-value", "42"),
         "assert\tdocument.tab.1\tlabel\tMain", *menu(659),
     ])
-    assert json.loads(asset_path.read_bytes())["payload"]["terrain"]["width_m"] == 42
-    assert level.read_bytes() == before_placement, "Editing shared terrain rewrote its placement"
-    # Exercise the native Scene container as well as a standalone Level.
-    sample = Path(__file__).resolve().parents[2] / "projects" / "Hillside"
-    project = run / "Hillside" / "Hillside.tproject"
-    shutil.copytree(sample, project.parent)
+    assert json.loads(fixture_io.read(asset_path))["payload"]["terrain"]["width_m"] == 42
+    assert fixture_io.read(level) == before_placement, "Editing shared terrain rewrote its placement"
+    # Generate the authored terrain and navigation in this run's private directory.
+    subprocess.run([args.exe, "--test", "--test-in-process", "--gtest_filter=SceneOutdoor.PublishedCaveWalkAndReturn",
+                    "--test-artifacts", run / "outdoor"], check=True, timeout=120)
+    project, = (run / "outdoor").rglob("Hillside.tproject")
     level = project.parent / "Content" / "Scenes" / "Main.tscene"
 
     def scene_payload():
-        return json.loads(level.read_text(encoding="utf-8"))["payload"]
+        return json.loads(fixture_io.read(level))["payload"]
 
     initial = scene_payload()
     sparse = initial["graph"]["next_entity_id"]
     east = next(entity["id"] for entity in initial["graph"]["entities"]
-                if entity.get("components", {}).get("static_mesh", {}).get("region") == [1, 0])
+                if entity.get("components", {}).get("terrain", {}).get("region") == [1, 0])
     execute("hillside-add", [
         perform(f"outliner.entity.{east}"), perform("details.region.add"),
         perform("modal.asset_value", "set-value", "2, -2"), perform("modal.apply"),

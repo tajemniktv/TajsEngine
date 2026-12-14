@@ -1,5 +1,6 @@
 """Exercise captured mouse drags and previews across actual editor HWNDs."""
 
+import project_fixture as fixture_io
 import argparse
 import ctypes
 import json
@@ -59,9 +60,9 @@ def workflow(args, run):
             subprocess.run([args.exe, "--project", project, *operation], env=profile, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=50)
     manifest = project.parent / "Content" / source.stem / "DragTriangle.tscene"
-    record = json.loads(manifest.read_bytes())
+    record = json.loads(fixture_io.read(manifest))
     assert record["kind"] == "scene"
-    manifest.rename(project.parent / "Content" / manifest.name)
+    fixture_io.seed(project.parent / "Content" / manifest.name, json.dumps(record))
     tile = "content.level." + record["id"]
 
     cursor = cursor_position()
@@ -153,7 +154,7 @@ def workflow(args, run):
             key(0x11, False)
 
             def saved_instances():
-                entities = json.loads(level.read_bytes())["payload"]["graph"]["entities"]
+                entities = json.loads(fixture_io.read(level))["payload"]["graph"]["entities"]
                 return [entity for entity in entities if entity.get("scene_instance", {}).get("source") == record["id"]]
 
             assert len(wait_for(saved_instances, "saved cross-window asset placement")) == 1

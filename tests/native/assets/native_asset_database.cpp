@@ -199,12 +199,12 @@ void native_assets(const std::filesystem::path& folder) {
     const auto moved = folder / "moved-project";
     std::filesystem::create_directories(moved);
     std::filesystem::copy_file(source, moved / source.filename(), std::filesystem::copy_options::overwrite_existing);
-    std::filesystem::copy(folder / "Content", moved / "Content", std::filesystem::copy_options::recursive);
-    std::filesystem::copy(folder / "Bulk", moved / "Bulk", std::filesystem::copy_options::recursive);
-    const auto portable = NativeAssetStore(moved, {"Content"}).load_catalog();
+    std::filesystem::copy(folder / "Packs", moved / "Packs", std::filesystem::copy_options::recursive);
+    std::filesystem::copy_file(path, moved / path.filename());
+    auto const portable = tajs::scene::NativeProject(moved / path.filename()).asset_store().load_catalog();
     expect(portable.find(moved / source.filename(), "normal")->id == texture, "Moving the project lost its relative source metadata.");
-    std::ofstream(store.find(texture)->path, std::ios::binary | std::ios::app).put('x');
-    rejects([&] { NativeAssetStore reread(folder, {"Content"}); }, "Unexpected trailing asset document bytes were accepted.");
+    rejects([&] { static_cast<void>(decode_native_asset(encode_native_asset(*assets.find(texture), folder) + "x", folder)); },
+            "Unexpected trailing asset document bytes were accepted.");
 }
 }
 

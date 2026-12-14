@@ -1,4 +1,5 @@
 """Exercise pending edits against the actual Windows Editor and reopen saved files."""
+import project_fixture as fixture_io
 import argparse
 import json
 import math
@@ -19,7 +20,7 @@ print(f"Artifacts: {run}", flush=True)
 FIELD = "asset_inspector.material.roughness"
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 def perform(widget, action="activate", value=None):
     return "\t".join(["perform", widget, action] + ([] if value is None else [value]))
@@ -46,17 +47,17 @@ def fixture(case):
     paths = []
     for name in ("Editable surface", "Unchanged surface"):
         path = content / f"{name}.tasset"
-        path.write_text(json.dumps({
+        fixture_io.seed(path, json.dumps({
             "schema_version": 2, "id": str(uuid.uuid4()), "kind": "material", "name": name, "revision": 1,
             "payload": {"shading_model": "pbr", "parameters": {"roughness": 0.5}},
-        }), encoding="utf-8")
+        }))
         paths.append(path)
     return project, content / "Scenes" / "Main.tscene", *paths
 
 for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     case = run / variant
     project, level_path, material_path, sibling_path = fixture(case)
-    sibling_bytes = sibling_path.read_bytes()
+    sibling_bytes = fixture_io.read(sibling_path)
     material = read(material_path)
     entity = read(level_path)["payload"]["graph"]["entities"][0]["id"]
     tile = "content.asset." + material["id"]
@@ -83,15 +84,15 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
     assert math.isclose(after["payload"]["parameters"]["roughness"], float(expected), abs_tol=1e-6), after
     assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == "Unrelated dirty Level"
-    saved_level_bytes = level_path.read_bytes()
-    assert sibling_path.read_bytes() == sibling_bytes, "Save touched an unchanged Material"
+    saved_level_bytes = fixture_io.read(level_path)
+    assert fixture_io.read(sibling_path) == sibling_bytes, "Save touched an unchanged Material"
     execute(case, project, "reopen", [
         *open_material,
         f"assert\t{FIELD}\tvalue\t{expected}",
         "snapshot\tMaterial value after reopening",
     ])
     print(f"PASS {variant}: Save All persisted {expected} and the dirty Level, leaving the unchanged Material alone.", flush=True)
-    initial_saved_bytes = material_path.read_bytes()
+    initial_saved_bytes = fixture_io.read(material_path)
     execute(case, project, "dirty-close", [
         *open_material,
         *(["drag\tdocument.tab.2\tworkspace.status",
@@ -103,7 +104,7 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
         f"assert\t{FIELD}\tvalue\t0.62",
         f"assert\tdocument.tab.3\tlabel\t{material['name']} *",
     ])
-    assert material_path.read_bytes() == initial_saved_bytes, "Closing a Material view wrote to disk"
+    assert fixture_io.read(material_path) == initial_saved_bytes, "Closing a Material view wrote to disk"
     execute(case, project, "save-after-close", [
         *open_material,
         f"edit-activate\t{FIELD}\t0.68\tdocument.close.2",
@@ -116,7 +117,7 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     closed = read(material_path)
     assert closed["id"] == after["id"] and closed["revision"] == after["revision"] + 1, closed
     assert math.isclose(closed["payload"]["parameters"]["roughness"], 0.68, abs_tol=1e-6), closed
-    assert level_path.read_bytes() == saved_level_bytes and sibling_path.read_bytes() == sibling_bytes, "Close touched another document"
+    assert fixture_io.read(level_path) == saved_level_bytes and fixture_io.read(sibling_path) == sibling_bytes, "Close touched another document"
     print(f"PASS {variant}: Closing keeps the Material draft and Save All publishes the closed document.", flush=True)
 
 case = run / "fiber"
@@ -151,7 +152,7 @@ print("PASS fiber: changing models preserves both workflows and saves pending ha
 
 case = run / "cross-window"
 project, level_path, material_path, _ = fixture(case)
-material_bytes = material_path.read_bytes()
+material_bytes = fixture_io.read(material_path)
 material = read(material_path)
 entity = read(level_path)["payload"]["graph"]["entities"][0]["id"]
 tile = "content.asset." + material["id"]
@@ -181,9 +182,9 @@ execute(case, project, "undo-and-save", [
     perform("status.save"),
     perform("command.101.menu"),
 ])
-assert material_path.read_bytes() == material_bytes, "Undo did not consume the pending Material edit before Save All"
+assert fixture_io.read(material_path) == material_bytes, "Undo did not consume the pending Material edit before Save All"
 assert read(level_path)["payload"]["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
-saved_level = level_path.read_bytes()
+saved_level = fixture_io.read(level_path)
 execute(case, project, "cancel-exit", [
     *browse,
     perform(tile),
@@ -193,7 +194,7 @@ execute(case, project, "cancel-exit", [
     perform("modal.cancel"),
     "snapshot\tApplication exit cancelled",
 ])
-assert material_path.read_bytes() == material_bytes, "Cancelling exit published the Material draft"
+assert fixture_io.read(material_path) == material_bytes, "Cancelling exit published the Material draft"
 execute(case, project, "save-all", [
     *browse,
     perform(tile),
@@ -204,7 +205,7 @@ execute(case, project, "save-all", [
 after = read(material_path)
 assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
 assert math.isclose(after["payload"]["parameters"]["roughness"], 0.57, abs_tol=1e-6), after
-assert level_path.read_bytes() == saved_level, "Save All unexpectedly republished the unchanged Level"
+assert fixture_io.read(level_path) == saved_level, "Save All unexpectedly republished the unchanged Level"
 print("PASS cross-window: command availability follows the active document, Undo consumes the detached pending edit first,"
       " application exit protects detached pending text, and Save All publishes it in the same cycle.", flush=True)
 

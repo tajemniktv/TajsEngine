@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import re
 import shutil
@@ -64,6 +65,8 @@ def semantic_obligations(features, extensions):
 
 
 def digest(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -294,8 +297,7 @@ def native_summary(project, imported_id):
     animations, skins, channels = 0, 0, 0
     variant_definitions, variant_mappings, ibl_mips, ibl_sh = 0, 0, 0, 0
     composition = None
-    for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")):
-        asset = json.loads(path.read_text(encoding="utf-8"))
+    for _, asset in fixture_io.documents(project):
         kinds[asset["kind"]] += 1
         if asset["kind"] == "animation_set":
             payload = asset["payload"]

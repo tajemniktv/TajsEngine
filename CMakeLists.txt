@@ -67,6 +67,7 @@ endif()
 
 add_executable(TajsEngine
     application/main.cpp
+    application/storage.cpp
     application/launch.cpp
     application/project_launcher.cpp
     application/ui_gallery.cpp

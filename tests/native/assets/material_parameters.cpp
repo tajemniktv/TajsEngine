@@ -5,9 +5,7 @@
 
 #include <array>
 #include <cmath>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -132,12 +130,7 @@ TEST(AssetsMaterialParameters, TangentPacking) { tangent_packing(); }
 
 TEST(AssetsMaterialParameters, HairAuthoring) {
     using namespace tajs::assets;
-    auto const    fixture = tajs::test::fixtures() / "rendering";
-    std::ifstream existing_material(fixture / "Content" / "Materials" / "Default material.tasset");
-    ASSERT_TRUE(existing_material);
-    std::string const manifest{std::istreambuf_iterator<char>(existing_material), {}};
-    auto const        existing = decode_native_asset(manifest, fixture);
-    EXPECT_FALSE(existing.get<MaterialAsset>()->surface.hair);
+    EXPECT_FALSE(MaterialAsset{}.surface.hair);
 
     AssetDatabase assets;
     auto const    material = assets.create("Surface and hair", MaterialAsset{});

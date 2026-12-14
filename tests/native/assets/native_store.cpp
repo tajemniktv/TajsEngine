@@ -1,3 +1,4 @@
+#include "engine/assets/engine_content.h"
 #include "tests/support/environment.h"
 #include "engine/assets/native_asset_store.h"
 #include "engine/platform/native_file_transaction.h"
@@ -81,10 +82,9 @@ void check_project_slots(const fs::path& base) {
     project.write(writes);
     auto       baseline = project.asset_store().load_catalog();
     auto const saved = project.read_scene(closed_path);
-    auto const saved_contents = read_text(closed_path);
+    auto const saved_contents = project.asset_store().find(closed)->manifest;
     revisions = scene::project_asset_revisions(project);
 
-    fs::rename(root / L"Bulk", root / L"offline-bulk");
     const auto references = scene::find_project_references(&project, mesh);
     require(references.size() == 2 &&
                 std::ranges::any_of(references,
@@ -96,7 +96,6 @@ void check_project_slots(const fs::path& base) {
                 std::ranges::any_of(
                     references, [&](const auto& ref) { return ref.kind == scene::ProjectReferenceKind::Scene && ref.owner == assembly; }),
             "Project reference queries must include closed Levels and compositions without loading bulk.");
-    fs::rename(root / L"offline-bulk", root / L"Bulk");
     auto drafts = baseline;
     drafts.replace(closed, assets::SceneAsset{});
     const auto draft_refs = scene::find_project_references(&project, mesh, &drafts);
@@ -138,7 +137,7 @@ void check_project_slots(const fs::path& base) {
     require(revisions.at(mesh) == 1 && revisions.at(assembly) == 1 &&
                 project.asset_store().find(mesh)->metadata.mesh_slots == std::vector<std::string>{"panel"} &&
                 project.asset_store().find(assembly)->metadata.slot_references.front().slot == "panel" &&
-                read_text(closed_path) == saved_contents,
+                project.asset_store().find(closed)->manifest == saved_contents,
             "A rejected slot transaction must leave the previous assets, Scenes and revisions intact.");
 
     revised.replace(closed, assets::SceneAsset{repaired});
@@ -184,54 +183,15 @@ void run(const fs::path& base) {
     const assets::NativeAssetWrite move_mesh{
         .record = std::move(moved_mesh), .expected_revision = 1, .path = root / L"Content/Moved" / old_path.filename()};
     project.write(std::span(&move_mesh, 1));
-    require(!fs::exists(old_path) && fs::exists(store.find(mesh)->path), "Move only changed index metadata.");
+    require(store.find(mesh)->path != old_path && !fs::exists(store.find(mesh)->path), "Move must change only the virtual path.");
     expect_failure([&] { project.write(std::span(&move_mesh, 1)); }, "revision");
     const assets::NativeAssetDelete delete_material{.id = material, .expected_revision = 1};
     expect_failure([&] { project.write({}, {}, std::span(&delete_material, 1)); }, "refer");
     const assets::NativeAssetDelete delete_mesh{.id = mesh, .expected_revision = 2};
     expect_failure([&] { project.write({}, {}, std::span(&delete_mesh, 1)); }, "refer");
 
-    const auto published = store.find(mesh)->path;
-    const auto journal = root / L".tajs-native-transaction";
-    fs::create_directory(journal);
-    const auto        relative = published.lexically_relative(root).generic_string();
-    const std::string signature = "tajs_native_transaction 1\n";
-    const auto        replacement = "\"" + relative + "\" \"" + relative + "\"";
-    const auto        removed = store.find(copy)->path;
-    const auto        journal_deletion = "\"" + removed.lexically_relative(root).generic_string() + "\" \"\"\n";
-    const std::string addition = "\"\" \"Content/Partial.tasset\"\n";
-    fs::rename(published, journal / L"old-0");
-    fs::rename(removed, journal / L"old-1");
-    write_text(published, "partially published replacement");
-    write_text(root / L"Content/Partial.tasset", "partially published create");
-    write_text(journal / L"old-9.123.456.tmp", "interrupted temporary file");
-
-    const auto             reopen = [&] { scene::NativeProject incomplete(descriptor); };
-    const std::string_view orphan = "backup has no journal operation";
-    expect_failure(reopen, orphan);
-    write_text(journal / L"journal", signature);
-    expect_failure(reopen, "Incomplete native project transaction journal");
-    write_text(journal / L"journal", signature + replacement);
-    expect_failure(reopen, "Invalid native project transaction operation");
-    write_text(journal / L"journal", signature + replacement + "\n");
-    expect_failure(reopen, orphan);
-    write_text(journal / L"journal", signature + replacement + "\n" + addition);
-    expect_failure(reopen, orphan);
-    require(fs::exists(journal / L"old-0") && fs::exists(journal / L"old-1") && fs::exists(journal / L"journal"),
-            "An incomplete transaction journal must preserve the rollback backups.");
-
-    write_text(journal / L"journal", signature + replacement + "\n" + journal_deletion + addition);
-
     scene::NativeProject reopened(descriptor);
-    require(!fs::exists(journal) && !fs::exists(root / L"Content/Partial.tasset") && fs::exists(removed) &&
-                reopened.asset_store().load(mesh).revision == 2,
-            "Reopening did not recover an interrupted multi-file save.");
-
-    fs::create_directory(journal);
-    write_text(journal / L"committed", "committed\n");
-    write_text(journal / L"old-0", "obsolete backup");
-    reopen();
-    require(!fs::exists(journal), "Reopening did not finish cleaning up a committed transaction.");
+    require(reopened.asset_store().load(mesh).revision == 2, "Reopen lost the committed revision.");
     const auto opened = scene::open_scene(descriptor);
     const auto placement = std::ranges::find_if(opened.document.entities(), [&](scene::EntityId id) {
         return opened.document.get<scene::NameComponent>(id).value == "Placed triangle";
@@ -259,14 +219,9 @@ void run(const fs::path& base) {
     require(entity && entity->materials.front().slot == "surface" && final_world.sections.size() == 1,
             "Renaming a material slot label invalidated its placement assignment.");
 
-    fs::rename(root / L"Bulk", root / L"offline-bulk");
-    const auto  index_only = reopened_store.load_catalog();
-    const auto* metadata = index_only.find(mesh);
-    require(metadata && metadata->kind() == assets::AssetKind::StaticMesh && metadata->dependencies() == std::vector{material},
-            "The native catalog opened unrelated authored bulk during metadata discovery.");
-    expect_failure([&] { static_cast<void>(metadata->get<assets::StaticMeshAsset>()); }, "bulk");
-    fs::rename(root / L"offline-bulk", root / L"Bulk");
-
+    auto const  index_only = reopened_store.load_catalog();
+    auto const* metadata = index_only.find(mesh);
+    require(metadata && metadata->is_deferred() && metadata->dependencies() == std::vector{material}, "Discovery forced geometry.");
     const auto saved_assets = reopened_store.load_catalog();
     auto       removed_assets = saved_assets;
     expect_failure([&] { removed_assets.erase(mesh); }, "refer");
@@ -319,7 +274,7 @@ void check_configurable_roots(const fs::path& base) {
     require(reopened.asset_store().find(material)->path == root / L"Library/Art/Secondary.tasset" &&
                 reopened.asset_store().find(copy)->path == root / L"Library/Art/Secondary copy.tasset",
             "A staged move or duplicate lost its secondary root.");
-    expect_failure([&] { scene::create_native_project(root / L"unsafe/X.tproject", "Unsafe", {{L"Bulk"}}); }, "separate");
+    expect_failure([&] { scene::create_native_project(root / L"unsafe/X.tproject", "Unsafe", {{L"Packs"}}); }, "separate");
 }
 
 void check_scene_file_operations(fs::path const& base) {
@@ -329,7 +284,7 @@ void check_scene_file_operations(fs::path const& base) {
     scene::NativeProject project(descriptor);
     auto const           original_path = project.startup_scene();
     auto const           original = project.read_scene(original_path);
-    auto const           original_bytes = read_text(original_path);
+    auto const           original_bytes = project.asset_store().find(original.id)->manifest;
 
     auto const duplicate_id_path = root / L"Content/Reused identity.tscene";
     auto const duplicate_id = assets::NativeAssetWrite{original, {}, duplicate_id_path};
@@ -345,7 +300,8 @@ void check_scene_file_operations(fs::path const& base) {
     auto const copy_path = root / L"Content/Example/Copy.tscene";
     auto const copy_write = assets::NativeAssetWrite{copy, {}, copy_path};
     project.write(std::span(&copy_write, 1));
-    require(graph(project.read_scene(copy_path)).size() == graph(original).size() && read_text(original_path) == original_bytes,
+    require(graph(project.read_scene(copy_path)).size() == graph(original).size() &&
+                project.asset_store().find(original.id)->manifest == original_bytes,
             "Duplicating a Scene must copy its authored graph and leave the source intact.");
     auto another = copy_write;
     another.record.id = assets::new_asset_id();
@@ -364,7 +320,7 @@ void check_scene_file_operations(fs::path const& base) {
             "Moving a Scene must preserve its displayed name, identity, and startup designation.");
     expect_failure([&] { project.write(std::span(&move_write, 1)); }, "revision");
     expect_failure([&] { project.delete_scene(delete_startup, copy.id); }, "revision");
-    require(project.startup_scene() == move_path && fs::exists(copy_path),
+    require(project.startup_scene() == move_path && project.read_scene(copy_path).id == copy.id,
             "A stale operation changed a Scene or its project's startup selection.");
 
     auto const rename_path = move_path.parent_path() / L"stage.tscene";
@@ -390,7 +346,16 @@ void check_content_folder_relocation(fs::path const& base) {
     auto const root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
     auto const descriptor = root / L"Study.tproject";
     scene::create_native_project(descriptor, "Folder organization", {{L"Content", L"Library"}});
-    scene::NativeProject  project(descriptor);
+    scene::NativeProject project(descriptor);
+    auto const           empty = root / L"Content/Empty";
+    auto const           moved = root / L"Library/StillEmpty";
+    project.edit_folder(empty, true);
+    EXPECT_FALSE(fs::exists(empty));
+    EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(empty));
+    project.relocate_content_folder(empty, moved);
+    EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(moved));
+    project.edit_folder(moved, false);
+    EXPECT_FALSE(scene::NativeProject(descriptor).has_folder(moved));
     auto const            source = root / L"Content/Group";
     auto const            destination = root / L"Library/Relocated";
     auto const            initial = project.read_scene(project.startup_scene());
@@ -405,7 +370,8 @@ void check_content_folder_relocation(fs::path const& base) {
                             assets::NativeAssetWrite{edited_scene(initial, std::move(document)), initial.revision, scene_path}};
     auto&            store = project.asset_store();
     project.write(writes);
-    auto const opened = read_text(scene_path);
+    auto const opened = store.find(initial.id)->manifest;
+    fs::create_directories(source / L"Sub");
     write_text(source / L"Sub/notes.txt", "ordinary file");
     static_cast<void>(fs::create_directories(root / L"Library/Occupied"));
 
@@ -413,17 +379,13 @@ void check_content_folder_relocation(fs::path const& base) {
     expect_failure([&] { project.relocate_content_folder(source, source / L"Sub/Recurse"); }, "inside itself");
     expect_failure([&] { project.relocate_content_folder(source, root / L"Maps/Undiscoverable"); }, "inside a project content root");
     expect_failure([&] { project.relocate_content_folder(root / L"Content", root / L"Library/Content"); }, "content root cannot be moved");
-    write_text(scene_path, opened + ' ');
-    expect_failure([&] { project.relocate_content_folder(source, destination); }, "changed since");
-    write_text(scene_path, opened);
-    require(fs::exists(scene_path) && !fs::exists(destination), "A rejected folder relocation changed project files.");
-
+    require(project.read_scene(scene_path).id == initial.id && !fs::exists(destination), "A rejected relocation changed the catalog.");
     auto const revision = store.load(mesh).revision;
     project.relocate_content_folder(source, destination);
     auto const current = project.read_scene(project.startup_scene());
-    require(!fs::exists(source) && project.startup_scene() == destination / L"Main.tscene" &&
-                read_text(project.startup_scene()) == opened && current.id == initial.id &&
-                store.find(mesh)->path == destination / L"Sub/Mesh.tasset" && store.load(mesh).revision == revision,
+    require(!fs::exists(source) && project.startup_scene() == destination / L"Main.tscene" && store.find(initial.id)->manifest == opened &&
+                current.id == initial.id && store.find(mesh)->path == destination / L"Sub/Mesh.tasset" &&
+                store.load(mesh).revision == revision,
             "Moving a mixed folder must preserve Scene bytes, asset revisions and startup identity while rebasing registry paths.");
     require(read_text(destination / L"Sub/notes.txt") == "ordinary file", "Moving a mixed folder must preserve ordinary files.");
 
@@ -452,62 +414,6 @@ TEST(AssetsNativeTransactions, StagingFailure) {
             });
         },
         "staging failed");
-}
-
-TEST(AssetsNativeTransactions, RecoverOutOfOrderCreates) {
-    namespace files = tajs::project::native_files;
-    tajs::test::TestDirectory temp;
-    auto const                root = temp.path();
-    auto const                transaction = root / files::transaction_directory;
-    fs::create_directory(transaction);
-    // Simulate interruption after the last move won the race. A different
-    // writer occupied the middle destination, so its staged file still exists.
-    write_text(transaction / L"journal", "tajs_native_transaction 1\n"
-                                         "\"\" \"first.tasset\"\n"
-                                         "\"\" \"middle.tasset\"\n"
-                                         "\"\" \"last.tasset\"\n");
-    write_text(transaction / L"new-0", "pending");
-    write_text(transaction / L"new-1", "blocked");
-    write_text(root / L"middle.tasset", "external");
-    write_text(root / L"last.tasset", "published");
-    files::with_transaction_lock(root, [] {});
-    EXPECT_FALSE(fs::exists(transaction));
-    EXPECT_FALSE(fs::exists(root / L"first.tasset"));
-    EXPECT_EQ(read_text(root / L"middle.tasset"), "external");
-    EXPECT_FALSE(fs::exists(root / L"last.tasset"));
-}
-
-TEST(AssetsNativeTransactions, BatchRollbackAndRetry) {
-    namespace files = tajs::project::native_files;
-    tajs::test::TestDirectory    temp;
-    auto const                   root = fs::absolute(temp.path());
-    std::vector<files::FileEdit> edits;
-    for (unsigned i = 0; i < 150; ++i) {
-        auto const folder = root / (i % 2 == 0 ? L"A" : L"B");
-        auto const name = std::to_string(i);
-        edits.push_back({{}, folder / (name + ".tasset"), name});
-    }
-    // Fail during commit after moving the staged siblings into place.
-    auto const previous = root / L"old.tasset";
-    edits.push_back({previous, {}, {}});
-    auto const publish = [&] { files::with_transaction_lock(root, [&] { files::publish_files(root, edits); }); };
-    EXPECT_THROW(publish(), fs::filesystem_error);
-    EXPECT_FALSE(fs::exists(root / files::transaction_directory));
-    for (auto const& edit : edits) {
-        if (!edit.destination.empty()) {
-            EXPECT_FALSE(fs::exists(edit.destination));
-        }
-    }
-
-    write_text(previous, "removed");
-    publish();
-    EXPECT_FALSE(fs::exists(previous));
-    EXPECT_FALSE(fs::exists(root / files::transaction_directory));
-    for (auto const& edit : edits) {
-        if (!edit.destination.empty()) {
-            EXPECT_EQ(read_text(edit.destination), edit.contents);
-        }
-    }
 }
 
 TEST(AssetsNativeTransactions, PublishedIndexMatchesRescan) {
@@ -549,14 +455,15 @@ TEST(AssetsNativeTransactions, StartupCatalog) {
     tajs::test::TestDirectory temp;
     auto const                descriptor = temp.path() / L"Startup.tproject";
     scene::create_native_project(descriptor, "Startup");
-    auto const            content = temp.path() / L"Content";
-    assets::AssetDatabase materials;
+    std::vector<assets::NativeAssetWrite> writes;
+    assets::AssetDatabase                 materials;
     for (int i = 0; i < 150; ++i) {
         auto const name = "Material" + std::to_string(i);
         auto const id = materials.create(name, assets::MaterialAsset{});
-        write_text(content / (name + ".tasset"), assets::encode_native_asset(*materials.find(id), temp.path()));
+        writes.push_back({*materials.find(id), {}, {}});
     }
 
+    scene::NativeProject(descriptor).write(writes);
     assets::AssetDatabase      catalog;
     scene::NativeProject const project(descriptor, &catalog);
     auto const                 expected = project.asset_store().load_catalog();
@@ -570,15 +477,9 @@ TEST(AssetsNativeTransactions, StartupCatalog) {
         EXPECT_TRUE(actual.is_deferred());
     }
 
-    // Launcher and diagnostics can read project settings without inspecting a
-    // malformed asset. A full open must still reject it and preserve the snapshot.
-    write_text(content / "Material5.tasset", "{");
     EXPECT_EQ(scene::NativeProject::read_descriptor(descriptor).name, "Startup");
-    expect_failure([&] { static_cast<void>(scene::NativeProject(descriptor, &catalog)); }, "Material5.tasset");
-    auto const* material = materials.find(materials.records()[5].id);
-    ASSERT_NE(catalog.find(material->id), nullptr);
-    EXPECT_NE(catalog.find(material->id)->get<assets::MaterialAsset>(), nullptr);
-    expect_failure([&] { static_cast<void>(project.asset_store().load_catalog()); }, "changed since");
+    EXPECT_FALSE(fs::exists(temp.path() / L"Content/Material5.tasset"));
+    EXPECT_NE(catalog.find(materials.records()[5].id)->get<assets::MaterialAsset>(), nullptr);
 }
 
 TEST(AssetsNativeTransactions, ConfigurableRoots) {
@@ -599,4 +500,69 @@ TEST(AssetsNativeTransactions, ContentFolderRelocation) {
 TEST(AssetsNativeTransactions, Run) {
     tajs::test::TestDirectory temp;
     run(temp.path());
+}
+
+TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
+    tajs::test::TestDirectory temp;
+    auto const                file = temp.path() / L"Range.tproject";
+    scene::create_native_project(file, "Ranges");
+    namespace storage = tajs::project;
+    std::vector<std::uint8_t> data(200000);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<std::uint8_t>((i * i + i / 512) % 251);
+    auto const hash = assets::hash_asset_bytes(data);
+    auto const header = storage::ObjectReader(file).snapshot(true);
+    {
+        storage::CatalogWrite write(file, false, header.generation);
+        EXPECT_THROW(write.put(std::string(64, '0'), data), std::runtime_error);
+        write.put(hash, data);
+        write.put(hash, data);
+        write.commit();
+    }
+    {
+        storage::ObjectReader reader(file);
+        auto                  future = reader.range_async(hash, 65531, 65547);
+        EXPECT_EQ(future.get(), std::vector<std::uint8_t>(data.begin() + 65531, data.begin() + 131078));
+        EXPECT_THROW(reader.range(hash, UINT64_MAX, 1), std::out_of_range);
+        EXPECT_THROW(reader.range(hash, data.size() - 1, 2), std::out_of_range);
+        EXPECT_EQ(reader.read(hash), data);
+        EXPECT_THROW(storage::compact_catalog(file), std::runtime_error);
+    }
+    storage::compact_catalog(file);
+    storage::ObjectReader reader(file);
+    EXPECT_THROW(reader.read(hash), std::runtime_error);
+    reader.verify();
+    EXPECT_NO_THROW(static_cast<void>(scene::open_scene(file)));
+}
+
+TEST(AssetsNativeTransactions, RetainedCatalogAndStaleWriters) {
+    tajs::test::TestDirectory temp;
+    auto const                file = temp.path() / L"Retain.tproject";
+    scene::create_native_project(file, "Retain");
+    namespace storage = tajs::project;
+    {
+        auto const           old = scene::NativeProject(file).asset_store().load_catalog();
+        scene::NativeProject first(file), second(file);
+        auto const           id = first.descriptor().startup_scene;
+        auto                 initial = first.read_scene(first.startup_scene());
+        auto                 changed = graph(initial);
+        auto const           before = changed.size();
+        static_cast<void>(scene::place_mesh(changed, assets::engine_primitive_id(assets::PrimitiveKind::Box), "Added"));
+        assets::NativeAssetWrite edit{edited_scene(initial, std::move(changed)), initial.revision, {}};
+        first.write(std::span(&edit, 1));
+        EXPECT_THROW(second.write(std::span(&edit, 1)), std::runtime_error);
+        EXPECT_EQ(graph(second.read_scene(second.startup_scene())).size(), before);
+        EXPECT_EQ(old.find(id)->get<assets::SceneAsset>()->graph.size(), before);
+        EXPECT_EQ(scene::open_scene(file).document.size(), before + 1);
+        auto const generation = storage::ObjectReader(file).snapshot(true).generation;
+        {
+            storage::CatalogWrite rolled_back(file, false, generation);
+            rolled_back.erase(assets::asset_id_string(id));
+            rolled_back.descriptor("uncommitted");
+        }
+        EXPECT_EQ(storage::ObjectReader(file).snapshot(true).generation, generation);
+        EXPECT_EQ(scene::open_scene(file).document.size(), before + 1);
+    }
+    storage::compact_catalog(file);
+    storage::ObjectReader(file).verify();
 }

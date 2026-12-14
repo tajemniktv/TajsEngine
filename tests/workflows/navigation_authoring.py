@@ -1,5 +1,6 @@
 """Exercise Scene navigation settings, bake persistence and Walk controls."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -59,17 +60,17 @@ def main():
         perform("viewport.mode"),perform("mode.select"),"assert-missing\tviewport.navigation.settings",
         perform("status.save"), perform("command.101.menu"),
     ])
-    saved = json.loads(level.read_text(encoding="utf-8"))["payload"]["settings"]["navigation"]
+    saved = json.loads(fixture_io.read(level))["payload"]["settings"]["navigation"]
     assert saved["cell_m"] == 0.5 and saved["bounds"]["min"] == [-2, -1, -2], saved
     assert len(saved["exclusions"]) == 1, saved
     assert saved["bake"]["column_starts"] and "source_key" in saved["bake"], saved
-    data = json.loads(level.read_text(encoding="utf-8"))
+    data = json.loads(fixture_io.read(level))
     box = next(entity["id"] for entity in data["payload"]["graph"]["entities"] if entity["name"] == "Box")
     execute("reopen", [perform("viewport.mode"), perform("mode.navigation"), perform("viewport.navigation.settings"),
                        perform("navigation.setting.x"), "assert\tmodal.asset_value\tvalue\t-2 2", perform("modal.cancel"),
                        perform(f"outliner.entity.{box}"), perform("details.field.1", "set-value", "1.5"),
                        "assert\tviewport.navigation.status\tlabel\tBake out of date", *walk(), "wait\t200", *walk()])
-    assert json.loads(level.read_text(encoding="utf-8"))["payload"]["settings"]["navigation"] == saved
+    assert json.loads(fixture_io.read(level))["payload"]["settings"]["navigation"] == saved
     print(f"Navigation UI workflow passed; artifacts: {run}", flush=True)
 
 

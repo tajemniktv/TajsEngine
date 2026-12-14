@@ -1,5 +1,6 @@
 """Exercise Play ownership, tick continuity and input during slow GPU frames."""
 
+import project_fixture as fixture_io
 import argparse
 import csv
 import json
@@ -23,10 +24,10 @@ def busy(process):
 def workflow(editor, fixture, root):
     project = root / "Project" / fixture.name
     shutil.copytree(fixture.parent, project.parent)
-    descriptor = json.loads(project.read_bytes())
+    descriptor = json.loads(fixture_io.read(project))
     winter = project.parent / "Content" / "Levels" / "WinterCourtyard.tscene"
-    descriptor["startup_scene"] = json.loads(winter.read_bytes())["id"]
-    project.write_text(json.dumps(descriptor), encoding="utf-8")
+    descriptor["startup_scene"] = json.loads(fixture_io.read(winter))["id"]
+    fixture_io.set_descriptor(project, descriptor)
     script = root / "play.tsv"
     script.write_text("key\tF5\tctrl\n", encoding="utf-8")
     capture = root / "session"

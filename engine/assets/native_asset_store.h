@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/native_asset_codec.h"
+#include "engine/assets/catalog.h"
 #include "engine/platform/native_file_transaction.h"
 
 #include <functional>
@@ -17,7 +18,8 @@ struct NativeAssetEntry {
     NativeAssetMetadata   metadata;
     std::filesystem::path path;
     // First missing manifest in the dependency closure, including indirect references.
-    AssetId missing_dependency{};
+    AssetId     missing_dependency{};
+    std::string manifest{};
 };
 
 struct NativeAssetWrite {
@@ -34,16 +36,15 @@ struct NativeAssetDelete {
 };
 
 // One project-scoped metadata snapshot. Mutations refresh it and serialize across editor and CLI processes.
-// Call rebuild after external changes. An instance and its returned views belong to one authoring thread.
+// Reopen after external changes. An instance and its returned views belong to one authoring thread.
 class NativeAssetStore {
 public:
     // The optional discovery catalog includes only dependency-complete records.
     // entries() retains diagnostics for the rest. load_catalog() remains strict.
-    NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots,
+    NativeAssetStore(std::filesystem::path const& database, std::vector<std::filesystem::path> const& content_roots,
+                     std::optional<project::ObjectReader> reader, project::CatalogSnapshot snapshot,
                      AssetDatabase* initial_catalog = nullptr);
 
-    void rebuild();
-    void with_read_lock(std::function<void()> const& read) const;
     [[nodiscard]] std::span<NativeAssetEntry const> entries() const { return index_.entries; }
     [[nodiscard]] NativeAssetEntry const* find(AssetId id) const;
     [[nodiscard]] AssetDatabase load_catalog() const;
@@ -61,6 +62,7 @@ private:
     friend class scene::NativeProject;
 
     struct StagedAssets {
+        std::vector<std::vector<std::string>>        objects;
         std::vector<AssetRecord>                     records;
         std::vector<project::native_files::FileEdit> files;
     };
@@ -69,13 +71,12 @@ private:
 
     void refresh_for_write(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] StagedAssets stage(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions) const;
-    void encode(StagedAssets& staged) const;
-    void publish(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
+    void encode(StagedAssets& staged, project::CatalogWrite& writer) const;
+    void publish(project::CatalogWrite& writer, StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
     void accept_folder_move(AssetRelocations& locations);
 
-    void rebuild_snapshot(AssetDatabase* initial_catalog);
-    void scan(AssetDatabase* initial_catalog = nullptr);
+    void scan(project::CatalogSnapshot snapshot, AssetDatabase* initial_catalog = nullptr);
     [[nodiscard]] std::filesystem::path asset_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path folder_for(std::filesystem::path const& asset) const;
     [[nodiscard]] NativeAssetEntry const& require(AssetId id) const;
@@ -84,9 +85,11 @@ private:
     [[nodiscard]] std::string read_current_manifest(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord decode_entry(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord defer_entry(NativeAssetEntry const& entry) const;
-    [[nodiscard]] AssetRecord defer_manifest(NativeAssetEntry const& entry, std::string manifest) const;
-    std::filesystem::path              root_;
-    std::vector<std::filesystem::path> content_roots_;
+    std::optional<project::ObjectReader> reader_;
+    std::uint64_t                        generation_{};
+    std::vector<std::filesystem::path>   folders_;
+    std::filesystem::path                root_;
+    std::vector<std::filesystem::path>   content_roots_;
     using Fingerprints = std::unordered_map<AssetId, std::size_t, AssetIdHash>;
     struct Index {
         std::vector<NativeAssetEntry>                                  entries;

@@ -21,7 +21,7 @@ namespace tajs::editor {
 struct ContentAssetPath {
     assets::AssetId       id;
     std::filesystem::path path;
-    bool                  draft_path = false;
+    bool                  folder = false;
     assets::AssetId       missing_dependency{};
 };
 
@@ -110,12 +110,12 @@ private:
         void add_files(std::span<DiskEntry const> children, ContentFilter filter);
         void append_unclaimed_files();
     };
-    void index_draft_folders();
+    void index_catalog_folders();
     void reconcile_folder();
     void discover(Listing& listing);
     void append_scenes(Listing& listing) const;
     void append_mounted_assets(Listing& listing, assets::AssetDatabase const& database) const;
-    bool claim(Listing& listing, std::filesystem::path const& path, bool draft) const;
+    bool claim(Listing& listing, std::filesystem::path const& path) const;
     Directory const& directory(std::filesystem::path const& path);
     bool available(std::filesystem::path const& path) const;
     void enter_folder(std::filesystem::path path);
@@ -128,7 +128,7 @@ private:
     std::filesystem::path                                folder_;
     std::vector<std::filesystem::path>                   back_, forward_;
     std::unordered_set<std::filesystem::path>            expanded_;
-    std::unordered_set<std::filesystem::path>            draft_folders_;
+    std::unordered_set<std::filesystem::path>            catalog_folders_;
     std::unordered_map<std::filesystem::path, Directory> directories_;
     float                                                folder_scroll_ = 0.F;
     ui::Selection<ContentSelection>                      selection_;

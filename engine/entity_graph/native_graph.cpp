@@ -139,7 +139,7 @@ template <typename T> void read_component_field(Json const& value, std::string_v
     }
 }
 
-template <typename T> Json write_component(T const& component, std::filesystem::path const&) {
+template <typename T> Json write_component(T const& component, project::ObjectAccess const&) {
     Json value = Json::object();
     std::apply([&](auto... field) { ((value[field.first] = component.*field.second), ...); }, AuthoredComponent<T>::scalar_fields());
     write_asset_fields(value, component);
@@ -151,7 +151,7 @@ template <typename T> Json write_component(T const& component, std::filesystem::
     return value;
 }
 
-template <typename T> T read_component(std::type_identity<T>, Json const& value, std::filesystem::path const&) {
+template <typename T> T read_component(std::type_identity<T>, Json const& value, project::ObjectAccess const&) {
     T component;
     std::apply(
         [&](auto... field) {
@@ -205,7 +205,7 @@ void read_basis(Json const& object, std::string_view key, XMFLOAT4X4& basis) {
     }
 }
 
-Json write_component(CameraComponent const& camera, std::filesystem::path const&) {
+Json write_component(CameraComponent const& camera, project::ObjectAccess const&) {
     Json result = {
         {"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
     if (camera.inherit_clipping) {
@@ -231,7 +231,7 @@ Json write_component(CameraComponent const& camera, std::filesystem::path const&
     return result;
 }
 
-CameraComponent read_component(std::type_identity<CameraComponent>, Json const& value, std::filesystem::path const&) {
+CameraComponent read_component(std::type_identity<CameraComponent>, Json const& value, project::ObjectAccess const&) {
     require_fields(value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m",
                            "orthographic_height_m", "medium_absorption", "medium_scattering", "medium_anisotropy", "inherit_clipping",
                            "aperture_f_number"});
@@ -258,7 +258,7 @@ CameraComponent read_component(std::type_identity<CameraComponent>, Json const& 
     return camera;
 }
 
-Json write_component(LightComponent const& light, std::filesystem::path const&) {
+Json write_component(LightComponent const& light, project::ObjectAccess const&) {
     auto const& properties = light.properties;
     auto const  kind = light.kind == LightKind::Directional ? "directional" : light.kind == LightKind::Spot ? "spot" : "point";
     return {{"kind", kind},
@@ -270,7 +270,7 @@ Json write_component(LightComponent const& light, std::filesystem::path const&) 
             {"shadows", properties.shadows}};
 }
 
-LightComponent read_component(std::type_identity<LightComponent>, Json const& value, std::filesystem::path const&) {
+LightComponent read_component(std::type_identity<LightComponent>, Json const& value, project::ObjectAccess const&) {
     require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
     auto const     kind = value.at("kind").get<std::string>();
     LightComponent light;
@@ -291,7 +291,7 @@ LightComponent read_component(std::type_identity<LightComponent>, Json const& va
     return light;
 }
 
-Json write_component(Environment const& environment, std::filesystem::path const&) {
+Json write_component(Environment const& environment, project::ObjectAccess const&) {
     Json value = {{"strength", environment.strength}, {"yaw_degrees", environment.yaw_degrees}};
     if (environment.pitch_degrees != 0.0F) {
         value["pitch_degrees"] = environment.pitch_degrees;
@@ -336,7 +336,7 @@ Json write_component(Environment const& environment, std::filesystem::path const
     return value;
 }
 
-Environment read_component(std::type_identity<Environment>, Json const& value, std::filesystem::path const&) {
+Environment read_component(std::type_identity<Environment>, Json const& value, project::ObjectAccess const&) {
     require_component_fields<Environment>(value, {"strength", "yaw_degrees", "pitch_degrees", "roll_degrees", "sky_clock",
                                                   "aerial_strength", "fog", "source", "procedural_sky", "solid_color"});
     Environment environment;
@@ -384,7 +384,7 @@ Environment read_component(std::type_identity<Environment>, Json const& value, s
     return environment;
 }
 
-Json write_component(ColliderComponent const& collider, std::filesystem::path const&) {
+Json write_component(ColliderComponent const& collider, project::ObjectAccess const&) {
     using Kind = ColliderComponent::Kind;
     auto const kind = collider.kind == Kind::Mesh ? "mesh" : collider.kind == Kind::Sphere ? "sphere" : "box";
     Json       value = {{"kind", kind}, {"dimensions_m", write_point(collider.dimensions_m)}};
@@ -392,7 +392,7 @@ Json write_component(ColliderComponent const& collider, std::filesystem::path co
     return value;
 }
 
-ColliderComponent read_component(std::type_identity<ColliderComponent>, Json const& value, std::filesystem::path const&) {
+ColliderComponent read_component(std::type_identity<ColliderComponent>, Json const& value, project::ObjectAccess const&) {
     require_component_fields<ColliderComponent>(value, {"kind", "dimensions_m"});
     using Kind = ColliderComponent::Kind;
     auto const        kind = value.at("kind").get<std::string>();
@@ -409,7 +409,7 @@ ColliderComponent read_component(std::type_identity<ColliderComponent>, Json con
     return collider;
 }
 
-Json write_component(StaticMeshComponent const& component, std::filesystem::path const&) {
+Json write_component(StaticMeshComponent const& component, project::ObjectAccess const&) {
     Json value = Json::object();
     if (component.mesh) {
         value["mesh"] = assets::asset_id_string(component.mesh);
@@ -475,11 +475,11 @@ StaticMeshComponent read_mesh(Json const& value, bool local = false) {
     return component;
 }
 
-StaticMeshComponent read_component(std::type_identity<StaticMeshComponent>, Json const& value, std::filesystem::path const&) {
+StaticMeshComponent read_component(std::type_identity<StaticMeshComponent>, Json const& value, project::ObjectAccess const&) {
     return read_mesh(value);
 }
 
-Json write_component(TerrainComponent const& component, std::filesystem::path const& project_root) {
+Json write_component(TerrainComponent const& component, project::ObjectAccess const& project_root) {
     auto value = write_component(component.surface, project_root);
     if (component.local) {
         value["data"] = assets::encode_local_terrain(*component.local, project_root);
@@ -487,7 +487,7 @@ Json write_component(TerrainComponent const& component, std::filesystem::path co
     return value;
 }
 
-TerrainComponent read_component(std::type_identity<TerrainComponent>, Json const& value, std::filesystem::path const& project_root) {
+TerrainComponent read_component(std::type_identity<TerrainComponent>, Json const& value, project::ObjectAccess const& project_root) {
     TerrainComponent component;
     if (auto const local = value.find("data"); local != value.end()) {
         component.local = assets::decode_local_terrain(*local, project_root);
@@ -496,12 +496,12 @@ TerrainComponent read_component(std::type_identity<TerrainComponent>, Json const
     return component;
 }
 
-Json write_component(ScriptComponent const& component, std::filesystem::path const&) {
+Json write_component(ScriptComponent const& component, project::ObjectAccess const&) {
     auto const source = component.source.generic_u8string();
     return {{"source", std::string(source.begin(), source.end())}};
 }
 
-ScriptComponent read_component(std::type_identity<ScriptComponent>, Json const& value, std::filesystem::path const&) {
+ScriptComponent read_component(std::type_identity<ScriptComponent>, Json const& value, project::ObjectAccess const&) {
     require_fields(value, {"source"});
     auto const& source = value.at("source").get_ref<std::string const&>();
     if (source.find('\0') != std::string::npos) {
@@ -510,7 +510,7 @@ ScriptComponent read_component(std::type_identity<ScriptComponent>, Json const& 
     return {std::filesystem::path(std::u8string(source.begin(), source.end()))};
 }
 
-Json write_component(AnimationPlayerComponent const& player, std::filesystem::path const&) {
+Json write_component(AnimationPlayerComponent const& player, project::ObjectAccess const&) {
     Json value = Json::object();
     write_asset_fields(value, player);
     value["clip"] = player.clip;
@@ -521,7 +521,7 @@ Json write_component(AnimationPlayerComponent const& player, std::filesystem::pa
     return value;
 }
 
-AnimationPlayerComponent read_component(std::type_identity<AnimationPlayerComponent>, Json const& value, std::filesystem::path const&) {
+AnimationPlayerComponent read_component(std::type_identity<AnimationPlayerComponent>, Json const& value, project::ObjectAccess const&) {
     require_component_fields<AnimationPlayerComponent>(value, {"clip", "time_seconds", "speed", "playing", "loop"});
     AnimationPlayerComponent player;
     read_asset_fields(value, player);
@@ -540,7 +540,7 @@ AnimationPlayerComponent read_component(std::type_identity<AnimationPlayerCompon
     return player;
 }
 
-Json write_component(AnimationNodeComponent const& node, std::filesystem::path const&) {
+Json write_component(AnimationNodeComponent const& node, project::ObjectAccess const&) {
     Json value = {{"index", node.index}, {"apply_transform", node.apply_transform}};
     if (node.morph_weights) {
         value["weights"] = *node.morph_weights;
@@ -548,7 +548,7 @@ Json write_component(AnimationNodeComponent const& node, std::filesystem::path c
     return value;
 }
 
-AnimationNodeComponent read_component(std::type_identity<AnimationNodeComponent>, Json const& value, std::filesystem::path const&) {
+AnimationNodeComponent read_component(std::type_identity<AnimationNodeComponent>, Json const& value, project::ObjectAccess const&) {
     require_fields(value, {"index", "apply_transform", "weights"});
     AnimationNodeComponent node;
     auto const             index = read_unsigned(value.at("index"));
@@ -660,7 +660,7 @@ LinkedSceneInstance read_scene_instance(Json const& value) {
     return instance;
 }
 
-Json write_entity(EntityRecord const& entity, std::filesystem::path const& project_root = {}) {
+Json write_entity(EntityRecord const& entity, project::ObjectAccess const& project_root = {}) {
     Json value = {{"id", entity.id}, {"name", entity.name}, {"position", write_point(entity.position)}};
     if (entity.parent != 0U) {
         value["parent"] = entity.parent;
@@ -687,7 +687,7 @@ Json write_entity(EntityRecord const& entity, std::filesystem::path const& proje
     return value;
 }
 
-EntityRecord read_entity(Json const& value, std::filesystem::path const& project_root = {}) {
+EntityRecord read_entity(Json const& value, project::ObjectAccess const& project_root = {}) {
     require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "scale", "components", "scene_instance"});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
@@ -716,7 +716,7 @@ EntityRecord read_entity(Json const& value, std::filesystem::path const& project
     return entity;
 }
 
-Json write_graph(EntityWorld const& document, std::filesystem::path const& project_root) {
+Json write_graph(EntityWorld const& document, project::ObjectAccess const& project_root) {
     Json entities = Json::array();
     for (auto const id : document.entities()) {
         auto const entity = document.record(id);
@@ -736,7 +736,7 @@ Json const& graph_entities(Json const& graph) {
     return entities;
 }
 
-void read_graph(Json const& graph, EntityWorld& document, std::filesystem::path const& project_root) {
+void read_graph(Json const& graph, EntityWorld& document, project::ObjectAccess const& project_root) {
     auto const& entities = graph_entities(graph);
     auto const  next = read_unsigned(graph.at("next_entity_id"));
     document.reserve(entities.size());
@@ -887,7 +887,7 @@ GraphReferences inspect_graph(Json const& graph) {
 } // namespace
 
 namespace native_graph_json {
-document_json::Json encode(EntityWorld const& graph, std::filesystem::path const& project_root) {
+document_json::Json encode(EntityWorld const& graph, project::ObjectAccess const& project_root) {
     if (graph.scene_projection) {
         throw std::invalid_argument("Store Scene edits before saving an expanded graph.");
     }
@@ -895,7 +895,7 @@ document_json::Json encode(EntityWorld const& graph, std::filesystem::path const
     return write_graph(graph, project_root);
 }
 
-EntityWorld decode(document_json::Json const& value, std::filesystem::path const& project_root) {
+EntityWorld decode(document_json::Json const& value, project::ObjectAccess const& project_root) {
     EntityWorld graph;
     read_graph(value, graph, project_root);
     static_cast<void>(validate_graph(graph));

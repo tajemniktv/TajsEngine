@@ -1,4 +1,5 @@
 """Verify keyboard access to item actions through the editor's workspace input route."""
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -37,10 +38,10 @@ def main():
 
     execute("init", "--project", project, "--init-project", "Content keyboard workflow")
     level_file = project.parent / "Content" / "Scenes" / "Main.tscene"
-    before = json.loads(level_file.read_bytes())
+    before = json.loads(fixture_io.read(level_file))
     level_tile = f"content.level.{before['id']}"
     execute("import", "--project", project, "--import-asset", source)
-    record, = (record for file in project.parent.rglob("*.tscene") if (record := json.loads(file.read_bytes())).get("source"))
+    record, = (record for file in fixture_io.paths(project.parent, "*.tscene") if (record := json.loads(fixture_io.read(file))).get("source"))
     asset_tile = f"content.level.{record['id']}"
     script = run / "keyboard.tsv"
     steps = [
@@ -105,8 +106,8 @@ def main():
     output = execute("editor", "--open", project, "--ui-script", script)
     events = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.startswith('{"op":')]
     assert any(event["op"] == "complete" for event in events), output
-    assert not level_file.exists(), "Rename did not relocate the old Level file"
-    after = json.loads(level_file.with_name("Mai.tscene").read_bytes())
+    assert level_file not in fixture_io.paths(level_file.parent), "Rename did not relocate the old Level file"
+    after = json.loads(fixture_io.read(level_file.with_name("Mai.tscene")))
     assert after["id"] == before["id"], "Rename changed the Level ID"
     instances = [entity for entity in after["payload"]["graph"]["entities"]
                  if entity.get("scene_instance", {}).get("source") == record["id"]]

@@ -50,7 +50,7 @@ fs::path content_file_name(std::optional<std::wstring> const& input) {
 }
 
 ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFileEdit const& edit) {
-    auto const* project = session.project();
+    auto* project = session.project();
     if (!project) {
         throw std::invalid_argument("Open a project to organize files.");
     }
@@ -58,17 +58,23 @@ ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFil
     if (edit.action == CreateFolder) {
         auto const destination = ordinary_path(*project, edit.path / content_file_name(edit.input));
         require_new_path(destination);
-        fs::create_directory(destination);
+        project->edit_folder(destination, true);
         return {ContentFileOutcome::Changed};
     }
     auto const source = ordinary_path(*project, edit.path);
     if (edit.action == Open) {
         return {ContentFileOutcome::Open, source};
     }
-    bool const directory = fs::is_directory(source);
+    bool const directory = project->has_folder(source);
+    if (directory && (edit.action == Delete || edit.action == Duplicate) &&
+        std::ranges::any_of(project->asset_store().entries(),
+                            [&](auto const& entry) { return project::native_files::relative_to(entry.path, source).has_value(); }))
+        throw std::invalid_argument("Use individual native document commands to duplicate or delete assets.");
     if (edit.action == Delete) {
         if (directory) {
-            validate_ordinary_tree(source);
+            if (fs::is_directory(source))
+                validate_ordinary_tree(source);
+            project->edit_folder(source, false);
         }
         fs::remove_all(source);
         return {ContentFileOutcome::Changed};
@@ -89,8 +95,13 @@ ContentFileResult edit_content_file(ProjectAuthoringSession& session, ContentFil
         if (!inside.empty() && *inside.begin() != L"..") {
             throw std::invalid_argument("A folder cannot be placed inside itself.");
         }
+        if (!fs::is_directory(source)) {
+            project->edit_folder(destination, true);
+            return {ContentFileOutcome::Changed};
+        }
         validate_ordinary_tree(source);
     }
+    fs::create_directories(destination.parent_path());
     if (edit.action == Duplicate) {
         fs::copy(source, destination, directory ? fs::copy_options::recursive : fs::copy_options::none);
     } else {

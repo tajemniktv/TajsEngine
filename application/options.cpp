@@ -407,6 +407,7 @@ void write_usage() {
     std::cout << "  Saves visible triangles and basic PBR materials as a static snapshot. Never replaces existing files.\n";
     std::cout << "TajsEngine --open FILE.tproject|FILE.tscene --export-caustics NEW_FILE.pfm\n";
     std::cout << "  CPU photon estimate of caustics alone from the first active directional light. Writes linear RGB.\n";
+    std::cout << "TajsEngine --storage verify|compact|paths|documents FILE.tproject | read VIRTUAL_PATH | object FILE.tproject SHA256\n";
     std::cout << "TajsEngine --validate-project --project FILE.tproject\n";
     std::cout << "TajsEngine --open FILE.tscene --revert-instance ENTITY --save-scene FILE.tscene\n";
     std::cout << "TajsEngine --open FILE.tscene --detach-instance ENTITY --save-scene FILE.tscene\n";

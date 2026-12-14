@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import struct
 import subprocess
@@ -38,10 +39,12 @@ def label(widget, expected):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def sha256(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -98,7 +101,7 @@ def main():
         perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(659),
         "snapshot\tNative terrain and sky created",
     ])
-    records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
+    records = [(path, read(path)) for path in fixture_io.paths(project.parent, "*.tasset")]
     terrain_path, terrain = next((path, item) for path, item in records if "terrain" in item["payload"])
     placed = execute("place-shared-terrain", [
         perform("command.126"), perform("content.asset_search", "set-value", "Terrain"),
@@ -114,8 +117,8 @@ def main():
     assert math.isclose(sky["payload"]["sky"]["ozone_density"], 1, abs_tol=1e-6)
     assert sky["payload"]["sky"]["multiple_scattering"] is True
     level_path = project.parent / "Content" / "Scenes" / "Main.tscene"
-    level_before = level_path.read_bytes()
-    unrelated = {path: path.read_bytes() for path, item in records if path not in (terrain_path, sky_path)}
+    level_before = fixture_io.read(level_path)
+    unrelated = {path: fixture_io.read(path) for path, item in records if path not in (terrain_path, sky_path)}
 
     def open_asset(item, show_content=False):
         return [*([perform("command.126")] if show_content else []),
@@ -167,9 +170,9 @@ def main():
     assert math.isclose(source["lod_error_pixels"], 1.25, abs_tol=1e-6)
     # The 12 render chunks are derived on reopen from the authored heightfield.
     assert terrain_saved["kind"] == "terrain" and "sections" not in terrain_saved["payload"], terrain_saved
-    bulk = project.parent / "Bulk" / (source["heights_f32le"]["sha256"] + ".bin")
-    assert sha256(bulk) == source["heights_f32le"]["sha256"] and bulk.stat().st_size == 33 * 25 * 4
-    heights = struct.unpack("<" + "f" * (33 * 25), bulk.read_bytes())
+    bulk = fixture_io.object_bytes(project, source["heights_f32le"]["sha256"])
+    assert hashlib.sha256(bulk).hexdigest() == source["heights_f32le"]["sha256"] and len(bulk) == 33 * 25 * 4
+    heights = struct.unpack("<" + "f" * (33 * 25), bulk)
     assert all(math.isfinite(height) and height >= 0 for height in heights) and sum(height > 0 for height in heights) > 20
     # The captured preview must span separate presented frames, not just an
     # atomic click/drag helper that could hide lost capture after tree rebuilds.
@@ -179,7 +182,7 @@ def main():
         assert math.isclose(sky_saved[key], expected, abs_tol=1e-6), (key, sky_saved[key])
     assert sky_saved["multiple_scattering"] is False
     assert "image" not in read(sky_path)["payload"]
-    saved_bytes = {terrain_path: terrain_path.read_bytes(), sky_path: sky_path.read_bytes()}
+    saved_bytes = {terrain_path: fixture_io.read(terrain_path), sky_path: fixture_io.read(sky_path)}
     execute("reopen-procedural-controls", [
         *open_asset(terrain_saved, show_content=True),
         value("asset_inspector.procedural.columns", "33"), value("asset_inspector.procedural.rows", "25"),
@@ -196,8 +199,8 @@ def main():
         value("asset_inspector.procedural.cloud_coverage", "0.625"), value("asset_inspector.procedural.cloud_drift_mps", "-6"),
         "snapshot\tReopened terrain and sky controls",
     ])
-    assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
-    assert level_path.read_bytes() == level_before, "Asset editing unexpectedly rewrote the placement Scene"
+    assert all(fixture_io.read(path) == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
+    assert fixture_io.read(level_path) == level_before, "Asset editing unexpectedly rewrote the placement Scene"
     viewport = "viewport.image"
     scene_tab = "document.tab.1"
 
@@ -211,7 +214,7 @@ def main():
     def local_surface():
         # A viewport edit makes the placement local. The shared source remains
         # reusable by other Scenes, even while its own asset tab is open.
-        assert terrain_path.read_bytes() == saved_bytes[terrain_path]
+        assert fixture_io.read(terrain_path) == saved_bytes[terrain_path]
         component = terrain_component()
         assert "mesh" not in component
         return component["data"]
@@ -248,19 +251,19 @@ def main():
         "snapshot\tViewport release contributes one Undo step and cancellations leave it clean",
     ])
     viewport_source = local_surface()["terrain"]
-    viewport_bulk = project.parent / "Bulk" / (viewport_source["heights_f32le"]["sha256"] + ".bin")
-    assert sha256(viewport_bulk) == viewport_source["heights_f32le"]["sha256"]
-    viewport_heights = struct.unpack("<" + "f" * (33 * 25), viewport_bulk.read_bytes())
+    viewport_bulk = fixture_io.object_bytes(project, viewport_source["heights_f32le"]["sha256"])
+    assert hashlib.sha256(viewport_bulk).hexdigest() == viewport_source["heights_f32le"]["sha256"]
+    viewport_heights = struct.unpack("<" + "f" * (33 * 25), viewport_bulk)
     assert all(after >= before for before, after in zip(heights, viewport_heights))
     changed = sum(after > before for before, after in zip(heights, viewport_heights))
     assert changed >= 10, "Expected the viewport stroke to raise multiple authored samples"
-    reopened = level_path.read_bytes()
+    reopened = fixture_io.read(level_path)
     execute("reopen-viewport-sculpt", [
         *sculpt_view(), label("details.terrain.local", "Terrain data · Local"), "wait-state\tscene_frames\tge\t1",
         *open_asset(read(terrain_path), show_content=True),
         label(terrain_tab, terrain_saved["name"]), "snapshot\tSculpted terrain and placement reopen",
     ])
-    assert level_path.read_bytes() == reopened and local_surface()["terrain"] == viewport_source
+    assert fixture_io.read(level_path) == reopened and local_surface()["terrain"] == viewport_source
     execute("cut-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.4"), value("viewport.terrain.mode.4", "On"),
@@ -271,13 +274,13 @@ def main():
         perform("modal.asset_value", "set-value", "Cave terrain mesh"), perform("modal.apply"), *menu(659),
     ])
     cutout_source = local_surface()["terrain"]
-    cutout_bulk = project.parent / "Bulk" / (cutout_source["cutout_cells_u8"]["sha256"] + ".bin")
+    cutout_bulk = fixture_io.object_bytes(project, cutout_source["cutout_cells_u8"]["sha256"])
     assert cutout_source["version"] == 3 and cutout_source["heights_f32le"] == viewport_source["heights_f32le"]
-    assert sha256(cutout_bulk) == cutout_source["cutout_cells_u8"]["sha256"]
-    cutouts = cutout_bulk.read_bytes()
+    assert hashlib.sha256(cutout_bulk).hexdigest() == cutout_source["cutout_cells_u8"]["sha256"]
+    cutouts = cutout_bulk
     assert len(cutouts) == 32 * 24 and 10 < sum(cutouts) < len(cutouts) and set(cutouts) == {0, 1}
-    baked_path, baked = next((path, item) for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "Cave terrain mesh")
-    baked_bytes = baked_path.read_bytes()
+    baked_path, baked = next((path, item) for path in fixture_io.paths(project.parent, "*.tasset") if (item := read(path))["name"] == "Cave terrain mesh")
+    baked_bytes = fixture_io.read(baked_path)
     assert "terrain" not in baked["payload"] and baked["id"] != terrain_saved["id"]
     assert baked["payload"]["geometry"]["bytes"] > 0 and "geometry" not in local_surface()
     execute("fill-reopened-cutout", [
@@ -288,7 +291,7 @@ def main():
         *commit_stroke(), label(terrain_tab, terrain_saved["name"]),
     ])
     assert local_surface()["terrain"] == viewport_source, "Fill must restore the surface without modifying heights"
-    assert baked_path.read_bytes() == baked_bytes, "Later terrain editing must preserve the baked Static Mesh"
+    assert fixture_io.read(baked_path) == baked_bytes, "Later terrain editing must preserve the baked Static Mesh"
     execute("grade-viewport-terrain", [
         *open_asset(read(terrain_path), show_content=True), perform("document.tab.1"), *sculpt_view(),
         perform("viewport.terrain.mode.6"), value("viewport.terrain.mode.6", "On"),
@@ -304,7 +307,7 @@ def main():
         "click\tcontent.entries\tright", perform("content.asset_new.material"),
         perform("modal.asset_value", "set-value", "Moss"), perform("modal.apply"), *menu(659),
     ])
-    paint_material = next(item for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "Moss")
+    paint_material = next(item for path in fixture_io.paths(project.parent, "*.tasset") if (item := read(path))["name"] == "Moss")
     cli("--project", project, "--set-asset-property", paint_material["id"], "color", "0.12,0.44,0.16")
     first_layer, second_layer = (f"details.terrain.paint_material.{index}" for index in range(2))
     execute("paint-viewport-terrain", [
@@ -318,12 +321,12 @@ def main():
     ])
     painted = local_surface()
     paint = painted["paint"]
-    weight_bulk = project.parent / "Bulk" / (paint["weights_u8"]["sha256"] + ".bin")
+    weight_bulk = fixture_io.object_bytes(project, paint["weights_u8"]["sha256"])
     assert paint["material"] == paint_material["id"] and (paint["columns"], paint["rows"]) == (33, 25)
-    assert sha256(weight_bulk) == paint["weights_u8"]["sha256"] and sum(bool(weight) for weight in weight_bulk.read_bytes()) > 10
-    assert painted["terrain"] == sloped and baked_path.read_bytes() == baked_bytes
+    assert hashlib.sha256(weight_bulk).hexdigest() == paint["weights_u8"]["sha256"] and sum(bool(weight) for weight in weight_bulk) > 10
+    assert painted["terrain"] == sloped and fixture_io.read(baked_path) == baked_bytes
     second = {"id": painted["material_slots"][0]["material"], "name": "Default Surface"}
-    assert not list(project.parent.rglob("Default Surface.tasset"))
+    assert not list(fixture_io.paths(project.parent, "Default Surface.tasset"))
     execute("blend-and-reorder", [
         perform(terrain_row), value(first_layer, paint_material["name"]),
         perform(second_layer), perform(f"asset.choice.{second['id']}"), value(second_layer, second["name"]),
@@ -334,18 +337,18 @@ def main():
     ])
     painted = local_surface()
     assert painted["paint_layers"] == [paint] and "slope" in painted["paint"]
-    painted_bytes = level_path.read_bytes()
+    painted_bytes = fixture_io.read(level_path)
     execute("reopen-painted-terrain", [
         perform(terrain_row), value(second_layer, paint_material["name"]),
         value(first_layer, second["name"]), label(first_layer + ".slope", "Slope blend · On"),
         *sculpt_view(), "wait-state\tscene_frames\tge\t1",
     ])
-    assert level_path.read_bytes() == painted_bytes and local_surface() == painted
-    assert all(path.read_bytes() == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
+    assert fixture_io.read(level_path) == painted_bytes and local_surface() == painted
+    assert all(fixture_io.read(path) == expected for path, expected in unrelated.items()), "Procedural editing rewrote an unrelated native asset"
     plant_obj = run / "Plant.obj"
     plant_obj.write_text("o Plant\nv -0.3 0 0\nv 0.3 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
     cli("--project", project, "--import-asset", plant_obj)
-    plant = next(item for path in project.parent.rglob("*.tasset")
+    plant = next(item for path in fixture_io.paths(project.parent, "*.tasset")
                  if (item := read(path))["name"] == "Plant" and "geometry" in item["payload"])
     foliage_brush = [
         *sculpt_view(), perform("viewport.terrain.mode.8"), value("viewport.terrain.mode.8", "On"),
@@ -360,7 +363,7 @@ def main():
         perform("command.109"), label("document.tab.1", "Main"),
         perform("command.110"), label("document.tab.1", "Main *"), "key\tS\tctrl", label("document.tab.1", "Main"),
     ])
-    foliage_bytes = level_path.read_bytes()
+    foliage_bytes = fixture_io.read(level_path)
     foliage = read(level_path)["payload"]["settings"]["foliage"]
     assert len(foliage) > 5 and len({placement["id"] for placement in foliage}) == len(foliage)
     assert all(placement["mesh"] == plant["id"] for placement in foliage)
@@ -369,11 +372,11 @@ def main():
         pointer("down", .43, .5, viewport), pointer("move", .55, .5, viewport), pointer("up", .58, .5, viewport),
         label("document.tab.1", "Main"), "snapshot\tRepainting does not duplicate existing foliage",
     ])
-    assert level_path.read_bytes() == foliage_bytes and local_surface() == painted
+    assert fixture_io.read(level_path) == foliage_bytes and local_surface() == painted
     blank_source = run / "BlankBrush.tga"
     blank_source.write_bytes(struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 2, 2, 32, 0x28) + b"\x00\x00\x00\xff" * 4)
     cli("--project", project, "--import-asset", blank_source)
-    blank = next(item for path in project.parent.rglob("*.tasset") if (item := read(path))["name"] == "BlankBrush")
+    blank = next(item for path in fixture_io.paths(project.parent, "*.tasset") if (item := read(path))["name"] == "BlankBrush")
     execute("sculpt-with-brush-mask", [
         *sculpt_view(),
         value("viewport.terrain.brush_mask", "Round brush"), perform("viewport.terrain.brush_mask"),
@@ -384,9 +387,9 @@ def main():
         "wait-state\tterrain_preview\teq\t1", pointer("up", .5, .5, viewport), label(scene_tab, "Main *"),
         perform("command.109"), label(scene_tab, "Main"),
     ])
-    assert level_path.read_bytes() == foliage_bytes and local_surface() == painted
-    assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Scene edits rewrote shared assets"
-    assert baked_path.read_bytes() == baked_bytes
+    assert fixture_io.read(level_path) == foliage_bytes and local_surface() == painted
+    assert all(fixture_io.read(path) == expected for path, expected in saved_bytes.items()), "Scene edits rewrote shared assets"
+    assert fixture_io.read(baked_path) == baked_bytes
     report = {"passed": True, "scope": "native editor authoring, capture, history and persistence; no reference-image agreement claim",
               "exe": str(args.exe), "exe_sha256": sha256(args.exe), "hardware": True,
               "project": str(project), "phases": phases,

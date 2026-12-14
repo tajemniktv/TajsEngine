@@ -1,5 +1,6 @@
 """Verify that the first project save preserves placement history in the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -26,7 +27,7 @@ def snapshot(path, label):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def workflow(exe, run):
@@ -82,7 +83,7 @@ def workflow(exe, run):
     ]) + "\n", encoding="utf-8")
 
     def assets():
-        return {file: file.read_bytes() for file in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")) if file != level}
+        return {file: fixture_io.read(file) for file in (*fixture_io.paths(project.parent, "*.tasset"), *fixture_io.paths(project.parent, "*.tscene")) if file != level}
 
     def saved_placements(asset):
         return [entity for entity in read(level)["payload"]["graph"]["entities"] if entity.get("scene_instance", {}).get("source") == asset]
@@ -102,7 +103,7 @@ def workflow(exe, run):
             placement = observed("Placement before first save")
             submit_fixture_path(process.pid, placement["window_handle"], project, saving=True)
             observed("First project save kept the selected placement")
-            first_descriptor = project.read_bytes()
+            first_descriptor = fixture_io.read(project)
             level_id = read(level)["id"]
             assert read(project)["startup_scene"] == level_id
             first_assets = assets()
@@ -112,7 +113,7 @@ def workflow(exe, run):
 
             observed("Undo removed the placement and saved")
             assert not saved_placements(composition["id"]), "Undo kept the placement"
-            assert read(level)["id"] == level_id and project.read_bytes() == first_descriptor
+            assert read(level)["id"] == level_id and fixture_io.read(project) == first_descriptor
             assert assets() == first_assets, "Undo changed the imported assets on disk"
             undo_ack.touch()
 
@@ -120,7 +121,7 @@ def workflow(exe, run):
             assert any(event["op"] == "complete" for event in events(trace))
             restored, = saved_placements(composition["id"])
             assert restored == placed, "Redo changed the placement or its identity"
-            assert read(level)["id"] == level_id and project.read_bytes() == first_descriptor
+            assert read(level)["id"] == level_id and fixture_io.read(project) == first_descriptor
             assert assets() == first_assets, "Redo changed the imported assets on disk"
         except Exception:
             lines = trace.read_text(encoding="utf-8", errors="replace").splitlines()

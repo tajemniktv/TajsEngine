@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import subprocess
 import time
@@ -51,6 +52,8 @@ def binding_roundtrip(choice, label):
 
 
 def sha(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -218,7 +221,7 @@ def main():
             if any(node["id"].startswith("project.render.") and node["id"].endswith((".scope", ".override"))
                    for node in event["nodes"]):
                 raise RuntimeError("Project Settings still exposes a layer/override row")
-        saved = json.loads(project.read_bytes())
+        saved = json.loads(fixture_io.read(project))
         expected = {"exposure_ev": 1.5, "primary_visibility": "visibility_buffer", "descriptor_binding": "bounded",
                     "ray_build_method": "binned_sah", "ray_traversal": "compressed8", "async_software_blas": True,
                     "ray_instance_builder": "morton", "ray_instance_rebuild_percent": 50, "gpu_binary_bvh": False,

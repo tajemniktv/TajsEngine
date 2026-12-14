@@ -3272,7 +3272,7 @@ private:
             if (!event.destination.empty() || event.property == "folder") {
                 auto const folder = event.destination.empty() ? fs::path(event.value.value_or(L"")) : event.destination;
                 auto const checked = native_project()->checked_content_path(folder);
-                if (!fs::is_directory(checked)) {
+                if (!native_project()->has_folder(checked)) {
                     throw std::invalid_argument("Choose an existing project folder.");
                 }
                 destination = checked / source.filename();

@@ -5,6 +5,7 @@ isolated fixture; existing authoring files and Blender preferences are untouched
 """
 from __future__ import annotations
 
+import project_fixture as fixture_io
 import argparse
 import json
 import math
@@ -113,8 +114,8 @@ def run(command, *, environment, name, root):
 
 
 def catalog(project):
-    return {record["id"]: record for pattern in ("*.tasset", "*.tscene") for file in project.parent.rglob(pattern)
-            if (record := json.loads(file.read_bytes()))}
+    return {record["id"]: record for pattern in ("*.tasset", "*.tscene") for file in fixture_io.paths(project.parent, pattern)
+            if (record := json.loads(fixture_io.read(file)))}
 
 
 def animation_set(records):

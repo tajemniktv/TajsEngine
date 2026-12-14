@@ -22,10 +22,12 @@ using namespace tajs::scene;
 namespace fs = std::filesystem;
 
 std::string bytes(fs::path const& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-        throw std::runtime_error("Missing test Scene.");
-    return std::string(std::istreambuf_iterator<char>(file), {});
+    auto const            file = find_native_project(path).value();
+    project::ObjectReader reader(file);
+    for (auto const& row : reader.snapshot().rows)
+        if (project::native_files::same_path(file.parent_path() / row.path, path))
+            return reader.text(row.manifest);
+    throw std::runtime_error("Missing test Scene.");
 }
 
 void expect(bool condition, char const* message) {
@@ -268,11 +270,11 @@ void shared_save_history(fs::path const& root) {
     expect(!session.find_scene(second) && session.unsaved_actions() == 0, "Undo removes an unsaved Scene draft.");
     session.restore(HistoryDirection::Redo);
     session.save_all();
-    expect(fs::exists(path) && session.unsaved_actions() == 0, "Saving all publishes the restored Scene.");
+    expect(session.project()->read_scene(path).id == second && session.unsaved_actions() == 0, "Saving all publishes the restored Scene.");
     session.restore(HistoryDirection::Undo);
     expect(session.unsaved_actions() == 1 && session.dirty(level(second)), "Undo across a save marks the Scene removal dirty.");
     session.save_all();
-    expect(!fs::exists(path) && !session.dirty(), "Saving an undone Scene creation removes its file.");
+    expect(!session.project()->asset_store().find(second) && !session.dirty(), "Saving an undone Scene creation removes its file.");
     session.restore(HistoryDirection::Redo);
     session.save_all();
     expect(session.project()->read_scene(path).id == second, "Redo after deletion restores the Scene with its original identity.");
@@ -480,7 +482,10 @@ void refresh_external_documents(fs::path const& root) {
                std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
            "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
 
-    fs::remove(moved);
+    auto const            file = local.project()->path();
+    project::CatalogWrite corruption(file, false, project::ObjectReader(file).snapshot(true).generation);
+    corruption.erase(assets::asset_id_string(first));
+    corruption.commit();
     auto const removed_startup = local.refresh();
     expect(removed_startup.documents == std::vector{level(first)} && !local.find_scene(first) && !local.project()->find_startup_scene() &&
                local.project()->descriptor().startup_scene == first,

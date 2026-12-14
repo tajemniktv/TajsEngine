@@ -165,11 +165,12 @@ TEST(EditorContentBrowser, ReconcilesExternalDeletesAndRestoresMissingReferences
     ASSERT_TRUE(std::ranges::contains(browser.child_folders(levels), removed));
     ASSERT_TRUE(browser.navigate(nested));
     ASSERT_EQ(browser.view(*project.session().database())->entries.at(0).id, source);
-    auto const saved = descriptor.parent_path() / L"Backup";
-    auto const parent_path = project.session().project()->asset_store().find(parent)->path;
-    auto const original = tajs::project::native_files::read_text(parent_path);
-    ASSERT_TRUE(fs::remove(project.session().project()->asset_store().find(loose)->path));
-    fs::rename(removed, saved);
+    auto const                  original = project.session().project()->asset_store().find(parent)->manifest;
+    auto const                  source_path = project.session().project()->asset_store().find(source)->path;
+    tajs::project::CatalogWrite damage(descriptor, false, tajs::project::ObjectReader(descriptor).snapshot(true).generation);
+    damage.erase(assets::asset_id_string(loose));
+    damage.erase(assets::asset_id_string(source));
+    damage.commit();
     auto const changed = project.refresh();
     EXPECT_TRUE(std::ranges::contains(changed.documents, startup, &scene::DocumentKey::id));
     publish();
@@ -189,7 +190,7 @@ TEST(EditorContentBrowser, ReconcilesExternalDeletesAndRestoresMissingReferences
         auto const& store = opened.session().project()->asset_store();
         ASSERT_NE(store.find(startup), nullptr);
         EXPECT_EQ(store.find(startup)->missing_dependency, source);
-        EXPECT_EQ(tajs::project::native_files::read_text(parent_path), original);
+        EXPECT_EQ(store.find(parent)->manifest, original);
         EXPECT_THROW(static_cast<void>(store.load_catalog()), std::invalid_argument);
         auto const snapshot = view.view(database);
         EXPECT_EQ(snapshot->entries.size(), 3U);
@@ -211,13 +212,14 @@ TEST(EditorContentBrowser, ReconcilesExternalDeletesAndRestoresMissingReferences
     fresh.set_project({root}, reopened.content_paths(), startup);
     ASSERT_TRUE(fresh.navigate(levels));
     verify(reopened, fresh);
-    fs::rename(saved, removed);
+    auto const restore = assets::NativeAssetWrite{*catalog.find(source), {}, source_path};
+    scene::NativeProject(descriptor).write(std::span(&restore, 1));
     reopened.refresh();
     EXPECT_EQ(reopened.open(descriptor).level, startup);
     EXPECT_NE(reopened.session().database()->find(source), nullptr);
 }
 
-TEST(EditorContentBrowser, StalePathsCannotCreateFoldersButDraftsCan) {
+TEST(EditorContentBrowser, VirtualFoldersWorkWithoutPhysicalDirectories) {
     test::TestDirectory    temp;
     auto const             root = fs::absolute(temp.path());
     auto const             folder = root / L"Missing";
@@ -225,12 +227,10 @@ TEST(EditorContentBrowser, StalePathsCannotCreateFoldersButDraftsCan) {
     auto const             id = catalog.create("Draft", assets::MaterialAsset{});
     editor::ContentBrowser browser;
     browser.set_project({root}, {{id, folder / L"Item.tasset"}}, {});
-    EXPECT_TRUE(browser.view(catalog)->entries.empty());
-    EXPECT_FALSE(browser.navigate(folder));
-    browser.set_search(L"Draft");
-    EXPECT_TRUE(browser.view(catalog)->entries.empty());
-    browser.set_search({});
-    browser.set_project({root}, {{id, folder / L"Item.tasset", true}}, {});
+    EXPECT_TRUE(browser.navigate(folder));
+    EXPECT_EQ(browser.view(catalog)->entries.at(0).id, id);
+    ASSERT_TRUE(browser.navigate(root));
+    browser.set_project({root}, {{id, folder / L"Item.tasset"}}, {});
     EXPECT_TRUE(std::ranges::contains(browser.child_folders(root), folder));
     EXPECT_TRUE(browser.navigate(folder));
     ASSERT_EQ(browser.view(catalog)->entries.at(0).id, id);
@@ -256,7 +256,7 @@ TEST(EditorContentBrowser, DraftMovesClaimTheSavedFileUntilDiscarded) {
 
     editor::ContentBrowser browser;
     browser.set_project({root}, project.content_paths(), scene_id);
-    ASSERT_TRUE(fs::exists(original));
+    ASSERT_FALSE(fs::exists(original));
     ASSERT_TRUE(browser.navigate(original.parent_path()));
     EXPECT_TRUE(browser.view(*session.database())->entries.empty());
     ASSERT_TRUE(browser.navigate(root));

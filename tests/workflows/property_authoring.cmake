@@ -1,3 +1,4 @@
+include("${CMAKE_CURRENT_LIST_DIR}/catalog.cmake")
 file(MAKE_DIRECTORY "${ROOT}")
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
 set(project "${ROOT}/${run_id}/Authoring.tproject")
@@ -28,8 +29,8 @@ endif()
 
 execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Property authoring"
     COMMAND_ERROR_IS_FATAL ANY)
-file(READ "${level}" document)
-file(SHA256 "${level}" original_level_hash)
+catalog_read("${level}" document)
+catalog_sha256("${level}" original_level_hash)
 string(JSON original_level_id GET "${document}" id)
 string(JSON camera GET "${document}" payload settings active_camera)
 
@@ -40,8 +41,8 @@ execute_process(COMMAND "${ENGINE}" --open "${run_id}/Content/Scenes/Main.tscene
     --set-property "${camera}" transform.rotation.z "90"
     --set-property "${camera}" camera.fov "41"
     --save-scene "${run_id}/Content/Scenes/Edited.tscene" WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
-file(READ "${edited}" document)
-file(SHA256 "${level}" source_level_hash)
+catalog_read("${edited}" document)
+catalog_sha256("${level}" source_level_hash)
 string(JSON edited_level_id GET "${document}" id)
 if(NOT source_level_hash STREQUAL original_level_hash OR edited_level_id STREQUAL original_level_id)
     message(FATAL_ERROR "Saving edits to a new path must fork the Scene identity and leave the source intact.")
@@ -68,7 +69,7 @@ if(NOT rotated_x_axis_y GREATER 1.999 OR NOT rotated_x_axis_y LESS 2.001 OR NOT 
     message(FATAL_ERROR "Expected scale and rotation in the same entity basis and FOV in the Camera component.")
 endif()
 
-file(SHA256 "${edited}" before)
+catalog_sha256("${edited}" before)
 execute_process(COMMAND "${ENGINE}" --open "${edited}" --set-property "${camera}" name "Must not persist"
     --set-property "${camera}" transform.position.y "2 widgets" --save-scene "${edited}"
     RESULT_VARIABLE result ERROR_VARIABLE error)
@@ -76,7 +77,7 @@ if(result EQUAL 0)
     message(FATAL_ERROR "The invalid distance was accepted.")
 endif()
 check_output("${error}" "Entity ${camera} property 'transform.position.y'")
-file(SHA256 "${edited}" after)
+catalog_sha256("${edited}" after)
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "A rejected batch changed the destination.")
 endif()

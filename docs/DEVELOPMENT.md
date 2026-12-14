@@ -87,13 +87,13 @@ at position 82, a broken OBJ and generated textures.
 $probe = "tools/validation/import_responsiveness.py"
 python $probe $exe --artifacts .codex/temp/import-control
 python $probe $exe --artifacts .codex/temp/import-catalog --bulk --reference
-python $probe $exe --artifacts .codex/temp/import-edit --bulk --batch 8 --edit
-python $probe $exe --artifacts .codex/temp/import-cancel --bulk --batch 8 --cancel
+python $probe $exe --artifacts .codex/temp/import-edit --bulk --batch 32 --edit
+python $probe $exe --artifacts .codex/temp/import-cancel --node $node --batch 8 --cancel --frame-limit 15 --interval-ms 60
 python $probe $exe --artifacts .codex/temp/import-model --node $node
 python $probe $exe --artifacts .codex/temp/import-batch --node $node --batch 123 --frame-limit 15 --interval-ms 60
 ```
 
-For the long batch, pace presentation and heartbeat sampling to keep
+For Node batches, pace presentation and heartbeat sampling to keep
 the complete trace within the capture and export limits. Compare runs at
 the same frame limit and sample interval. The interval contributes to the
 reported heartbeat gap. Zero FPS leaves presentation unlimited.
@@ -103,13 +103,55 @@ Use a trusted local `TajsEngine.exe`. Compare `report.json`, `heartbeat.csv`
 and `wheel.csv` on the same machine and volume. The probe sends wheel
 messages to the content grid only while its window is enabled. Dispatch
 timing ends at the handler return. The wheel gap includes disabled periods.
-The `disabled_ms` estimate uses sampled window state. For transactions over
-100 ms the disposable profile's engine log splits file preflight, staging,
-journal, moves, commit and recovery. Their total is part of Project publish.
+The `disabled_ms` estimate uses sampled window state.
 Use `--max-gap-ms` for message latency and `--max-elapsed-ms` for throughput.
 The elapsed timer covers confirmation through final status. Reopen validation
 runs afterward. Parallel spans can overlap. A passing message probe does
 not imply that every editor command is available during a write.
+
+## Project storage
+
+Projects can live outside the checkout. Use a separate directory per project
+on a local volume. Back up the entire closed directory, including SQLite
+sidecars, `Packs` and `Sources`. A copied catalog alone is incomplete.
+
+For a loose schema 4 project, close every editor and player. Recover any
+pending loose transaction with the previous engine first. Use Python 3.12+
+and allow room for a second project. Without `--switch` the tool writes a
+fresh sibling for inspection. Use `--target DIR` for another empty destination
+that does not yet exist.
+
+```powershell
+$exe = '.\cmake-build-clang-development\TajsEngine.exe'
+$project = 'E:\MyProjects\Study\Study.tproject'
+python tools/migrate_project.py $exe $project --switch
+& $exe --storage verify $project
+& $exe --storage paths $project
+& $exe --storage read 'E:\MyProjects\Study\Content\Scenes\Main.tscene'
+```
+
+The converter checks exact descriptor and document digests, copies ordinary
+files, decodes assets and verifies object hashes. Switching renames the original
+directory to a verified `.loose-*` sibling and installs the candidate. Keep
+that backup and its JSON inventory. If interrupted between renames, inspect
+the inventory paths, leave any candidate intact and rename the original
+backup back to the missing path. Never merge loose and packed directories.
+
+Close all readers before running `& $exe --storage compact $project`. Allow
+space for a second set of live packs and SQLite vacuum. Failed verification
+requires investigation or a known-good backup. Never discard SQLite's WAL.
+
+Run `python tools/benchmarks/project_storage.py EXE NODE_GLB FRESH_DIR`
+for each Release build on the same volume. It checks the source digest,
+imports the managed model, lists assets, edits a material and validates.
+`python tools/benchmarks/storage.py WORK_DIR NODE_GLB` measures FULL-sync
+catalog configurations and pack access independently. Use `--lz4 DLL` for the
+compression sweep. For matched object reads first run
+`& $exe --storage convert OLD/Nodes.tproject COPY/Nodes.tproject` in a fresh
+destination, then pass `--lz4 DLL --stream OLD COPY/Nodes.tproject` to the
+sweep. Independent imports can allocate different identities.
+`python tools/benchmarks/storage_recovery.py WORK_DIR OLD_EXE NEW_EXE`
+compares interrupted saves in disposable projects.
 
 ## Check a saved project
 
@@ -117,7 +159,7 @@ Use **Play Scene** in the editor to test drafts. To check that the saved startup
 Scene runs without editor services, launch the development host from the build tree.
 
 ```powershell
-.\cmake-build-clang-development\TajsPlayer.exe --open .\tests\fixtures\rendering\Lab.tproject
+.\cmake-build-clang-development\TajsPlayer.exe --open .\cmake-build-clang-development\tests\rendering\Lab.tproject
 ```
 
 `TajsPlayer` reads the project and its assets directly. It shares the editor's
@@ -129,7 +171,7 @@ does not package a project for distribution.
 With `$exe` set to the Development executable above, isolate the failing layer.
 
 ```powershell
-& $exe --open .\tests\fixtures\rendering\Lab.tproject --list-entities
+& $exe --open .\cmake-build-clang-development\tests\rendering\Lab.tproject --list-entities
 & $exe --graphics-info
 & $exe --ui-gallery
 ```
@@ -159,7 +201,7 @@ reference scenes have a native import and replay command in the fixture README.
 To capture the existing native Lab fixture directly, use `$exe` from [Choose a build](#choose-a-build).
 
 ```powershell
-$level = '.\tests\fixtures\rendering\Content\Levels\Cornell.tscene'
+$level = '.\cmake-build-clang-development\tests\rendering\Content\Levels\Cornell.tscene'
 & $exe --open $level --size 320x180 --capture-dir .codex/temp/docs-capture --capture-report .codex/temp/docs-capture/report.json
 ```
 

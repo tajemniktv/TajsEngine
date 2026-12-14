@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import ctypes
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import subprocess
 import time
@@ -219,11 +220,11 @@ class Exploration:
             raise AssertionError(action)
 
     def imported(self):
-        records = [json.loads(path.read_bytes()) for path in (*self.project.parent.rglob("*.tasset"), *self.project.parent.rglob("*.tscene"))]
+        records = [record for _, record in fixture_io.documents(self.project)]
         return one(records, lambda record: record["kind"] == "scene" and record["name"] == MODEL, "imported Composition")
 
     def saved_entity(self, record):
-        entities = json.loads(self.level.read_bytes())["payload"]["graph"]["entities"]
+        entities = json.loads(fixture_io.read(self.level))["payload"]["graph"]["entities"]
         return one(entities, lambda entity: entity.get("scene_instance", {}).get("source") == record["id"], "saved model instance")
 
     def author(self, obs):

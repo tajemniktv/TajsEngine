@@ -87,7 +87,7 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     }
     asset_paths_ = std::move(assets);
     startup_ = startup;
-    index_draft_folders();
+    index_catalog_folders();
     reconcile_folder();
     selection_.reconcile([this](ContentSelection const& entry) {
         if (auto const* doc = std::get_if<scene::DocumentKey>(&entry)) {
@@ -95,20 +95,20 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
                    std::ranges::contains(asset_paths_, doc->id, &ContentAssetPath::id);
         }
         std::error_code error;
-        return fs::exists(std::get<fs::path>(entry), error) || static_cast<bool>(error);
+        return available(std::get<fs::path>(entry)) || fs::exists(std::get<fs::path>(entry), error) || static_cast<bool>(error);
     });
     invalidate_view();
     directories_.clear();
 }
 
-void ContentBrowser::index_draft_folders() {
-    draft_folders_.clear();
+void ContentBrowser::index_catalog_folders() {
+    catalog_folders_.clear();
     for (auto const& asset : asset_paths_) {
-        auto const* mount = asset.draft_path ? mount_for(asset.path) : nullptr;
+        auto const* mount = mount_for(asset.path);
         if (!mount)
             continue;
-        auto path = asset.path.parent_path();
-        while (path != *mount && draft_folders_.insert(path).second)
+        auto path = asset.folder ? asset.path : asset.path.parent_path();
+        while (path != *mount && catalog_folders_.insert(path).second)
             path = path.parent_path();
     }
 }
@@ -189,7 +189,7 @@ fs::path const* ContentBrowser::mount_for(fs::path const& path) const {
 
 bool ContentBrowser::available(fs::path const& path) const {
     std::error_code error;
-    return draft_folders_.contains(path) || std::ranges::contains(mounts_, path) || fs::is_directory(path, error);
+    return catalog_folders_.contains(path) || std::ranges::contains(mounts_, path) || fs::is_directory(path, error);
 }
 
 bool ContentBrowser::navigate(fs::path path) {
@@ -258,7 +258,7 @@ ContentBrowser::Directory const& ContentBrowser::directory(fs::path const& path)
             result.files.push_back({path / name, link});
         }
     });
-    for (auto const& draft : draft_folders_) {
+    for (auto const& draft : catalog_folders_) {
         if (draft.parent_path() == path && !std::ranges::contains(result.folders, draft))
             result.folders.push_back(draft);
     }
@@ -381,11 +381,11 @@ void ContentBrowser::discover(Listing& listing) {
     }
 }
 
-bool ContentBrowser::claim(Listing& listing, fs::path const& path, bool draft) const {
+bool ContentBrowser::claim(Listing& listing, fs::path const& path) const {
     // Consume a native path even when filtered out or hidden by a pending edit.
     if (listing.files.erase(path) || folder_.empty())
         return true;
-    return draft && (path.parent_path() == folder_ || (!search_.empty() && inside_folder(path, folder_)));
+    return (path.parent_path() == folder_ || (!search_.empty() && inside_folder(path, folder_)));
 }
 
 void ContentBrowser::Listing::add_files(std::span<DiskEntry const> children, ContentFilter filter) {
@@ -407,7 +407,7 @@ void ContentBrowser::Listing::append_unclaimed_files() {
 void ContentBrowser::append_scenes(Listing& listing) const {
     bool const show_levels = filter_ == ContentFilter::All || filter_ == ContentFilter::Scenes;
     for (auto const& level : scenes_) {
-        if (!claim(listing, level.path, level.metadata.revision == 0) || !show_levels)
+        if (!claim(listing, level.path) || !show_levels)
             continue;
         listing.entries.push_back({.path = level.path,
                                    .kind = ContentEntryKind::Scene,
@@ -419,7 +419,7 @@ void ContentBrowser::append_scenes(Listing& listing) const {
 
 void ContentBrowser::append_mounted_assets(Listing& listing, assets::AssetDatabase const& database) const {
     for (auto const& entry : asset_paths_) {
-        if (!claim(listing, entry.path, entry.draft_path))
+        if (entry.folder || !claim(listing, entry.path))
             continue;
         if (entry.missing_dependency && filter_ == ContentFilter::All)
             listing.entries.push_back({.path = entry.path,

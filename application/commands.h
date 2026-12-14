@@ -6,6 +6,7 @@
 namespace tajs::application {
 struct Options;
 
+int run_storage(int argc, wchar_t** argv);
 int run_application(int argc, wchar_t** argv);
 int run_ui_gallery_command(int argc, wchar_t** argv);
 void launch_ui_gallery(bool validation);

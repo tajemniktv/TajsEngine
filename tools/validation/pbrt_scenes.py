@@ -8,6 +8,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +17,8 @@ import time
 
 
 def digest(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -34,8 +37,7 @@ def execute(command, folder, name, environment, timeout):
 
 
 def catalog(project, *, exclude=None):
-    return {record["id"]: record for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene"))
-            if path != exclude and (record := json.loads(path.read_bytes()))}
+    return {record["id"]: record for path, record in fixture_io.documents(project) if path != exclude}
 
 
 def run_scene(source, index, args):

@@ -10,8 +10,15 @@ FetchContent_Declare(googletest
 FetchContent_MakeAvailable(googletest)
 
 option(TAJS_INTERACTIVE_EDITOR_TESTS "Run developer workflows requiring a local desktop" OFF)
-set(TAJS_RENDER_TEST_PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/rendering" CACHE PATH
-    "Directory of the native render fixture project")
+set(TAJS_RENDER_TEST_PROJECT "${CMAKE_CURRENT_BINARY_DIR}/rendering")
+set(render_source "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/rendering")
+file(GLOB_RECURSE render_inputs CONFIGURE_DEPENDS "${render_source}/*")
+add_custom_command(OUTPUT "${TAJS_RENDER_TEST_PROJECT}/ready"
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>" "-DSOURCE=${render_source}"
+        "-DTARGET_DIR=${TAJS_RENDER_TEST_PROJECT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/render_fixture.cmake"
+    DEPENDS TajsEngine ${render_inputs} "${CMAKE_CURRENT_SOURCE_DIR}/render_fixture.cmake"
+    VERBATIM)
+add_custom_target(tajs_render_fixture ALL DEPENDS "${TAJS_RENDER_TEST_PROJECT}/ready")
 add_library(tajs_native_tests OBJECT
     support/environment.cpp
     native/assets/asset_codecs.cpp
@@ -179,6 +186,9 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_SOURC
 add_subdirectory(workflows)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME assets.storage_recovery COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/workflows/storage_recovery.py" "$<TARGET_FILE:TajsEngine>" "${CMAKE_CURRENT_BINARY_DIR}/recovery")
+    set_tests_properties(assets.storage_recovery PROPERTIES LABELS "workflow;assets;cpu;small" TIMEOUT 120)
     foreach(tool IN ITEMS diagnostics_tools diagnostics_capture_analysis diagnostics_overhead_study motion_benchmark)
         add_test(NAME python.${tool} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/${tool}.py")
         set_tests_properties(python.${tool} PROPERTIES LABELS "python;diagnostics;cpu;small" TIMEOUT 120)

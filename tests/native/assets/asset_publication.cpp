@@ -187,7 +187,7 @@ template <class Observe> void exercise_publication(Observe observe) {
     EXPECT_TRUE(original.expired());
 
     ASSERT_TRUE(fs::remove(source));
-    assets::DerivedDataOptions const bulk{.directory = project.parent_path() / L"Bulk"};
+    assets::DerivedDataOptions const bulk{.directory = project.parent_path() / L"Packs"};
     ASSERT_TRUE(fs::is_directory(bulk.directory));
     EXPECT_FALSE(assets::derived_data_directory_usable(bulk));
     EXPECT_EQ(assets::clear_derived_data(bulk), 0U);

@@ -16,8 +16,8 @@ from lab import ROOT, build_fingerprint, capture, image_size, read_pfm, rgb_erro
 
 
 FIXTURES = {
-    "hillside": (ROOT / "projects/Hillside/Hillside.tproject", "Content/Scenes/Main.tscene"),
-    "cornell": (ROOT / "tests/fixtures/rendering/Lab.tproject", "Content/Levels/Cornell.tscene"),
+    "hillside": (ROOT / "cmake-build-clang-development/tests/hillside/Hillside.tproject", "Content/Scenes/Main.tscene"),
+    "cornell": (ROOT / "cmake-build-clang-development/tests/rendering/Lab.tproject", "Content/Levels/Cornell.tscene"),
 }
 
 
@@ -74,7 +74,7 @@ def summarize(captures, poses, warmups, technique):
 
 def asset_digest(directory):
     digest = hashlib.sha256()
-    for folder in ("Content", "Bulk", "Sources"):
+    for folder in ("Packs", "Sources"):
         for path in sorted((directory / folder).rglob("*")):
             if path.is_file():
                 digest.update(path.relative_to(directory).as_posix().encode())
@@ -115,7 +115,7 @@ def run_route(args, output, name, project, relative_scene):
     summary.update({
         "route": str(route), "route_sha256": sha256(route), "assets_sha256": digest,
         "project_sha256": settings,
-        "project_render_settings": json.loads(project.read_text(encoding="utf-8"))["render_settings"],
+        "project_render_settings": json.loads(subprocess.check_output([args.exe, "--storage", "read", project]))["render_settings"],
         "final_capture": record, "upscaling": final["upscaling"], "local_memory": report["local_memory"],
         "committed_resources": report["gpu_committed_resources"]["total"],
         "linear_sha256": sha256(pfm), "display_sha256": sha256(Path(final["artifacts"]["display"])),
@@ -138,6 +138,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "cmake-build-clang-development/TajsEngine.exe",
                         help="Override the executable selected by tools/tajs.py benchmark motion --preset")
+    parser.add_argument("--hillside", type=Path, help="Use an existing project instead of generating Hillside")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex/temp/benchmarks")
     parser.add_argument("--size", type=image_size, default="640x360")
     parser.add_argument("--frames", type=int, default=120, help="Measured poses per route")
@@ -171,6 +172,14 @@ def main():
     }
     try:
         for name, (project, scene) in FIXTURES.items():
+            if name == "hillside":
+                if args.hillside:
+                    project = args.hillside.resolve()
+                else:
+                    generator = ROOT / "cmake-build-clang-development/TajsEngine.exe"
+                    subprocess.run([generator, "--test", "--test-in-process", "--gtest_filter=SceneOutdoor.PublishedCaveWalkAndReturn",
+                                    "--test-artifacts", output / "fixture"], check=True, timeout=120)
+                    project, = (output / "fixture").rglob("Hillside.tproject")
             result = run_route(args, output, name, project, scene)
             report["routes"][name] = result
             gpu = result["gpu_ms"]

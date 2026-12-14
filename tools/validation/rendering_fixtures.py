@@ -1,9 +1,11 @@
 """Import and replay the checked-in rendering reference fixtures."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import re
 import struct
@@ -76,7 +78,7 @@ def check_native(project, scene, loaded_entities, camera_id, fixture):
         if not near(actual, expected) or params["double_sided"] != (not emitter):
             raise ValueError(f"Native material {name} has parameters {actual}, expected {expected}")
         reference = mesh["geometry"]["sha256"]
-        if not re.fullmatch(r"[0-9a-f]{64}", reference) or digest(project.parent / "Bulk" / f"{reference}.bin") != reference:
+        if not re.fullmatch(r"[0-9a-f]{64}", reference) or hashlib.sha256(fixture_io.object_bytes(project, reference)).hexdigest() != reference:
             raise ValueError(f"Invalid native mesh geometry digest for {name}")
         geometry.append({"material": name, "geometry_sha256": reference})
     if (any(count for count, *_ in remaining.values()) or
@@ -180,8 +182,8 @@ def imported_scene(project, log):
         raise ValueError("Expected exactly one imported Scene ID")
     # Imports are grouped by source. Reopen the returned asset, independent
     # of display names, folder layout and the project's startup Scene.
-    matches = [(path, scene) for path in (project.parent / "Content").rglob("*.tscene")
-               if (scene := json.loads(path.read_bytes()))["id"] == ids[0]]
+    matches = [(path, scene) for path in fixture_io.paths((project.parent / "Content"), "*.tscene")
+               if (scene := json.loads(fixture_io.read(path)))["id"] == ids[0]]
     if len(matches) != 1:
         raise ValueError(f"Expected one native Scene for {ids[0]}, found {len(matches)}")
     return matches[0]

@@ -13,6 +13,7 @@ from ctypes import wintypes
 import hashlib
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import queue
 import struct
@@ -24,6 +25,8 @@ import zlib
 
 
 def digest(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -508,17 +511,17 @@ def main():
                 "--set-diagnostics-setting", "telemetry_interval_ms", "500")
         level = project.parent / "Content" / "Scenes" / "Main.tscene"
         second = level.with_name("Second.tscene")
-        fixture = json.loads(level.read_bytes())
+        fixture = json.loads(fixture_io.read(level))
         fixture["id"], fixture["name"] = str(uuid.uuid4()), "Second"
-        second.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
+        fixture_io.seed(second, json.dumps(fixture))
         authored = {path: digest(path) for path in (level, second)}
-        before = json.loads(project.read_bytes())
+        before = json.loads(fixture_io.read(project))
         script = root / "workflow.tsv"
         script.write_text(workflow(fixture["id"], args.adlx, screenshot_acks), encoding="utf-8")
         command = [str(executable), "--open", str(project), "--ui-script", str(script)]
         events, images = run_editor(command, environment, root / "editor.log", screenshots, screenshot_acks, args.timeout, report)
         report.update(events=events, screenshots=images, command=command, script_sha256=digest(script))
-        saved = json.loads(project.read_bytes())
+        saved = json.loads(fixture_io.read(project))
         expected = dict(before["diagnostics_settings"], spike_threshold_ms=73.5)
         if saved["diagnostics_settings"] != expected or saved["render_settings"] != before["render_settings"]:
             raise RuntimeError("Saved diagnostics values differ from UI edits or rendering settings changed")
@@ -532,7 +535,7 @@ def main():
             raise RuntimeError("Modified diagnostics setting must show its reset to the left without overlap")
         captures = []
         for path in sorted((root / "Profile").rglob("session.json")):
-            data = json.loads(path.read_bytes())
+            data = json.loads(fixture_io.read(path))
             if not data["complete"] or data["truncated"] or not data["frames"] or (path.parent / "incomplete.json").exists():
                 raise RuntimeError(f"UI capture is incomplete, truncated or empty: {path}")
             if data["dropped_events"] != 0 or data["dropped_frames"] != 0 or any(

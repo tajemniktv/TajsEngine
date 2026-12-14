@@ -6,7 +6,7 @@
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/core/document_json.h"
 #include "editor/scene_tools.h"
-#include "engine/platform/diagnostics/artifact_identity.h"
+#include "engine/project/project_identity.h"
 
 #include <shellapi.h>
 
@@ -658,7 +658,7 @@ void EditorDiagnostics::start_capture(bool triggered, bool next_frame) {
                                     : next_frame ? "frame"
                                                  : "session"),
         .manifest = manifest(),
-        .enrich_manifest = platform::diagnostics::enrich_manifest,
+        .enrich_manifest = tajs::project::enrich_manifest,
         .finalize_manifest = [sources = view_sources_](diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window) {
             finalize_render_manifest(manifest, window, sources);
         }};
@@ -687,7 +687,7 @@ void EditorDiagnostics::export_history(bool startup) {
     worker_ = core::async(core::Priority::Background, [data = std::move(data), directory = std::move(directory), root = std::move(root),
                                                        sources = view_sources_, startup] {
         auto enriched = data;
-        platform::diagnostics::enrich_manifest(enriched.manifest);
+        tajs::project::enrich_manifest(enriched.manifest);
         if (!startup)
             finalize_render_manifest(enriched.manifest, {.begin = data.begin, .end = data.end, .frames = data.frames}, sources);
         diagnostics::export_session(enriched, directory);

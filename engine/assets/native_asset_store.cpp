@@ -24,46 +24,20 @@ std::size_t opened_manifest_fingerprint(std::size_t const contents, NativeAssetE
     return contents ^ (std::hash<std::wstring_view>{}(entry.path.native()) << 1) ^ AssetIdHash {}(entry.missing_dependency);
 }
 
-std::size_t inspect_manifest(NativeAssetEntry& entry, std::string_view manifest, fs::path const& root) {
+void resolve_source(NativeAssetEntry& entry, fs::path const& root) {
     auto& metadata = entry.metadata;
-    metadata = inspect_native_asset(manifest);
     if (!same_path(entry.path.extension(), native_asset_extension(metadata.kind)))
-        throw std::invalid_argument("Scenes use .tscene files and other assets use .tasset files.");
+        throw std::invalid_argument("Invalid virtual asset extension.");
     if (!metadata.source.empty() && metadata.source.is_relative())
         metadata.source = (root / metadata.source).lexically_normal();
-    return std::hash<std::string_view>{}(manifest);
+}
 }
 
-std::vector<NativeAssetEntry> asset_files(fs::path const& project_root, std::span<fs::path const> roots) {
-    std::vector<NativeAssetEntry> entries;
-    for (auto const& root : roots) {
-        static_cast<void>(project_path(project_root, root, true));
-        if (!present(root)) {
-            continue;
-        }
-        for (auto walk = fs::recursive_directory_iterator(root); walk != fs::recursive_directory_iterator{}; ++walk) {
-            auto const& path = walk->path();
-            auto const  attributes = file_attributes(path);
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U ||
-                same_path(path, project_root / native_bulk_directory_name) || same_path(path, project_root / transaction_directory)) {
-                walk.disable_recursion_pending();
-                continue;
-            }
-            auto const extension = path.extension();
-            bool const scene_file = same_path(extension, L".tscene");
-            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || (!scene_file && !same_path(extension, L".tasset"))) {
-                continue;
-            }
-            entries.push_back({.metadata = {}, .path = path});
-        }
-    }
-    std::ranges::sort(entries, PathLess{}, &NativeAssetEntry::path);
-    return entries;
-}
-} // namespace
-
-NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots,
-                                   AssetDatabase* initial_catalog) {
+NativeAssetStore::NativeAssetStore(fs::path const& database, std::vector<fs::path> const& content_roots,
+                                   std::optional<project::ObjectReader> reader, project::CatalogSnapshot snapshot,
+                                   AssetDatabase* initial_catalog)
+    : reader_(std::move(reader)) {
+    auto const project_root = database.parent_path();
     if (project_root.empty()) {
         throw std::invalid_argument("A native asset store needs a project directory.");
     }
@@ -80,53 +54,44 @@ NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs:
         }
         content_roots_.push_back(std::move(root));
     }
-    rebuild_snapshot(initial_catalog);
+    scan(std::move(snapshot), initial_catalog);
+    for (auto const& entry : index_.entries) {
+        opened_fingerprints_[entry.metadata.id] = opened_manifest_fingerprint(index_.fingerprints.at(entry.metadata.id), entry);
+    }
 }
 
-void NativeAssetStore::rebuild() { rebuild_snapshot(nullptr); }
-
-void NativeAssetStore::rebuild_snapshot(AssetDatabase* initial_catalog) {
-    with_read_lock([&] {
-        scan(initial_catalog);
-        opened_fingerprints_.clear();
-        for (auto const& entry : index_.entries) {
-            opened_fingerprints_[entry.metadata.id] = opened_manifest_fingerprint(index_.fingerprints.at(entry.metadata.id), entry);
-        }
-    });
-}
-
-void NativeAssetStore::with_read_lock(std::function<void()> const& read) const { with_transaction_lock(root_, read); }
-
-void NativeAssetStore::scan(AssetDatabase* initial_catalog) {
+void NativeAssetStore::scan(project::CatalogSnapshot source, AssetDatabase* initial_catalog) {
     Index snapshot;
     auto& entries = snapshot.entries;
-    entries = asset_files(root_, content_roots_);
-    std::vector<std::size_t> hashes(entries.size());
+    entries.resize(source.rows.size());
     std::vector<AssetRecord> records(initial_catalog ? entries.size() : 0);
-    // The calling thread holds the transaction lock. Workers read independent files
-    // into disjoint slots and never acquire the lock. Publish in sorted path order.
     platform::parallel_files(entries.size(), [&](std::size_t i) {
+        auto& row = source.rows[i];
         auto& entry = entries[i];
-        try {
-            auto manifest = read_text(initial_catalog ? asset_path(entry.path) : entry.path);
-            hashes[i] = inspect_manifest(entry, manifest, root_);
-            if (initial_catalog)
-                records[i] = defer_manifest(entry, std::move(manifest));
-        } catch (std::exception const& error) {
-            throw std::runtime_error("Invalid native asset " + path_text(entry.path) + ": " + error.what());
-        }
+        entry.path = root_ / row.path;
+        if (std::ranges::none_of(content_roots_, [&](auto const& mount) { return relative_to(entry.path, mount).has_value(); }))
+            throw std::runtime_error("Invalid mounted content path.");
+        entry.manifest = std::move(row.manifest);
+        entry.metadata = read_asset_summary(row.summary);
+        resolve_source(entry, root_);
+        if (initial_catalog)
+            records[i] = defer_entry(entry);
     });
     snapshot.fingerprints.reserve(entries.size());
-    for (std::size_t i = 0U; i < entries.size(); ++i) {
-        auto const& entry = entries[i];
-        snapshot.fingerprints.emplace(entry.metadata.id, hashes[i]);
-    }
+    for (size_t i = 0; i < entries.size(); ++i)
+        snapshot.fingerprints.emplace(entries[i].metadata.id, source.rows[i].generation);
     snapshot.build();
     if (initial_catalog) {
         std::erase_if(records,
                       [&](auto const& record) { return static_cast<bool>(entries[snapshot.indices.at(record.id)].missing_dependency); });
         *initial_catalog = AssetDatabase::from_records(records);
     }
+    for (auto const& path : source.folders) {
+        if (std::ranges::none_of(content_roots_, [&](auto const& mount) { return relative_to(path, mount).has_value(); }))
+            throw std::runtime_error("Virtual folder is outside a content root.");
+    }
+    folders_ = std::move(source.folders);
+    generation_ = source.generation;
     index_ = std::move(snapshot);
 }
 
@@ -211,14 +176,7 @@ NativeAssetEntry const& NativeAssetStore::require(AssetId const id, std::uint64_
     return entry;
 }
 
-std::string NativeAssetStore::read_current_manifest(NativeAssetEntry const& entry) const {
-    auto manifest = read_text(asset_path(entry.path));
-    if (std::hash<std::string_view>{}(manifest) != index_.fingerprints.at(entry.metadata.id)) {
-        throw std::runtime_error(
-            std::format("The native asset file changed since revision {} was opened: {}", entry.metadata.revision, path_text(entry.path)));
-    }
-    return manifest;
-}
+std::string NativeAssetStore::read_current_manifest(NativeAssetEntry const& entry) const { return reader_->text(entry.manifest); }
 
 void NativeAssetStore::check_unchanged(AssetId const id, std::uint64_t const expected_revision) const {
     auto const& entry = require(id, expected_revision);
@@ -226,11 +184,10 @@ void NativeAssetStore::check_unchanged(AssetId const id, std::uint64_t const exp
         opened == opened_fingerprints_.end() || opened->second != opened_manifest_fingerprint(index_.fingerprints.at(id), entry)) {
         throw std::runtime_error("The native asset changed since it was opened. Reload it before editing: " + path_text(entry.path));
     }
-    static_cast<void>(read_current_manifest(entry));
 }
 
 AssetRecord NativeAssetStore::decode_entry(NativeAssetEntry const& entry) const {
-    auto record = decode_native_asset(read_current_manifest(entry), root_);
+    auto record = decode_native_asset(read_current_manifest(entry), reader_->access());
     if (record.id != entry.metadata.id || record.revision != entry.metadata.revision || record.kind() != entry.metadata.kind ||
         record.name != entry.metadata.name || record.dependencies() != entry.metadata.dependencies) {
         throw std::runtime_error("The native asset changed on disk. Rebuild the registry: " + path_text(entry.path));
@@ -239,22 +196,14 @@ AssetRecord NativeAssetStore::decode_entry(NativeAssetEntry const& entry) const 
     return record;
 }
 
-AssetRecord NativeAssetStore::load(AssetId const id) const {
-    AssetRecord result;
-    with_read_lock([&] { result = decode_entry(require(id)); });
-    return result;
-}
+AssetRecord NativeAssetStore::load(AssetId const id) const { return decode_entry(require(id)); }
 
 AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
-    return defer_manifest(entry, read_current_manifest(entry));
-}
-
-AssetRecord NativeAssetStore::defer_manifest(NativeAssetEntry const& entry, std::string manifest) const {
     auto const& metadata = entry.metadata;
     // Capture the descriptor revision so undo snapshots survive later saves and moves.
-    auto load_payload = [manifest = std::move(manifest), root = root_, path = entry.path] {
+    auto load_payload = [manifest = entry.manifest, reader = *reader_, path = entry.path] {
         try {
-            return decode_native_asset(manifest, root).payload;
+            return decode_native_asset(reader.text(manifest), reader.access()).payload;
         } catch (std::exception const& error) {
             throw std::runtime_error("Could not load " + path_text(path) + ": " + error.what());
         }
@@ -275,30 +224,26 @@ AssetRecord NativeAssetStore::defer_manifest(NativeAssetEntry const& entry, std:
 
 AssetDatabase NativeAssetStore::load_catalog() const {
     std::vector<AssetRecord> records;
-    with_read_lock([&] {
-        records.reserve(index_.entries.size());
-        for (auto const& entry : index_.entries) {
-            records.push_back(defer_entry(entry));
-        }
-    });
+    records.reserve(index_.entries.size());
+    for (auto const& entry : index_.entries) {
+        records.push_back(defer_entry(entry));
+    }
     return AssetDatabase::from_records(records);
 }
 
 std::vector<AssetRecord> NativeAssetStore::load_closure(std::span<AssetId const> roots) const {
-    std::vector<AssetRecord> records;
-    with_read_lock([&] {
-        std::vector<AssetId>                     pending(roots.begin(), roots.end());
-        std::unordered_set<AssetId, AssetIdHash> visited;
-        for (std::size_t i = 0U; i < pending.size(); ++i) {
-            auto const id = pending[i];
-            if (!id || engine_asset(id) || !visited.insert(id).second) {
-                continue;
-            }
-            auto const& entry = require(id);
-            records.push_back(defer_entry(entry));
-            static_cast<void>(pending.insert(pending.end(), entry.metadata.dependencies.begin(), entry.metadata.dependencies.end()));
+    std::vector<AssetRecord>                 records;
+    std::vector<AssetId>                     pending(roots.begin(), roots.end());
+    std::unordered_set<AssetId, AssetIdHash> visited;
+    for (std::size_t i = 0U; i < pending.size(); ++i) {
+        auto const id = pending[i];
+        if (!id || engine_asset(id) || !visited.insert(id).second) {
+            continue;
         }
-    });
+        auto const& entry = require(id);
+        records.push_back(defer_entry(entry));
+        static_cast<void>(pending.insert(pending.end(), entry.metadata.dependencies.begin(), entry.metadata.dependencies.end()));
+    }
     return records;
 }
 
@@ -320,19 +265,20 @@ NativeAssetStore::AssetRelocations NativeAssetStore::stage_folder_move(fs::path 
             locations.emplace_back(std::addressof(*asset), std::move(*target));
         }
     }
-    for (auto const& entry : fs::recursive_directory_iterator(from)) {
-        auto const attributes = file_attributes(entry.path());
-        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
-            throw std::invalid_argument("Folder operations cannot traverse links or junctions.");
-        }
-        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
-            auto const extension = entry.path().extension();
-            if (same_path(extension, L".tproject") ||
-                ((same_path(extension, L".tasset") || same_path(extension, L".tscene")) && !moved_assets.contains(entry.path()))) {
-                throw std::invalid_argument("A nested project or an untracked native asset prevents moving this folder.");
+    if (fs::is_directory(from))
+        for (auto const& entry : fs::recursive_directory_iterator(from)) {
+            auto const attributes = file_attributes(entry.path());
+            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+                throw std::invalid_argument("Folder operations cannot traverse links or junctions.");
+            }
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+                auto const extension = entry.path().extension();
+                if (same_path(extension, L".tproject") ||
+                    ((same_path(extension, L".tasset") || same_path(extension, L".tscene")) && !moved_assets.contains(entry.path()))) {
+                    throw std::invalid_argument("A nested project or an untracked native asset prevents moving this folder.");
+                }
             }
         }
-    }
     return locations;
 }
 
@@ -340,6 +286,7 @@ void NativeAssetStore::accept_folder_move(AssetRelocations& locations) {
     for (auto& [entry, path] : locations) {
         entry->path.swap(path);
         auto const id = entry->metadata.id;
+        index_.fingerprints.at(id) = generation_;
         opened_fingerprints_.at(id) = opened_manifest_fingerprint(index_.fingerprints.at(id), *entry);
     }
 }
@@ -412,7 +359,6 @@ void NativeAssetStore::refresh_for_write(std::span<NativeAssetWrite const> asset
     for (auto const& edit : deletions) {
         check_unchanged(edit.id, edit.expected_revision);
     }
-    scan();
 }
 
 NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrite const>  assets,
@@ -485,6 +431,15 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             {.previous = original != nullptr ? original->path : fs::path{}, .destination = std::move(destination), .contents = {}});
     }
 
+    std::set<fs::path, PathLess> paths;
+    for (auto const& item : index_.entries) {
+        if (!removed.contains(item.metadata.id) && !pending.contains(item.metadata.id))
+            paths.insert(item.path);
+    }
+    for (auto const& file : files) {
+        if (!paths.insert(file.destination).second || present(file.destination))
+            throw std::runtime_error("A content item already exists: " + path_text(file.destination));
+    }
     auto const has_slot = [&](AssetId const mesh, std::string_view const slot) {
         if (auto const* builtin = engine_asset(mesh)) {
             auto const* record = builtin->get<StaticMeshAsset>();
@@ -599,24 +554,32 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     return result;
 }
 
-void NativeAssetStore::encode(StagedAssets& staged) const {
+void NativeAssetStore::encode(StagedAssets& staged, project::CatalogWrite& writer) const {
     TAJS_PROFILE_SCOPE_CATEGORY("Project encode", diagnostics::Category::Asset);
-    // The codec writes immutable, content-addressed bulk before its referring descriptor.
-    // Scene graph reads can mutate ECS caches even through const references.
-    // Keep them on the transaction owner. Other descriptors have disjoint slots.
+    staged.objects.resize(staged.records.size());
+    auto encode_one = [&](size_t i) {
+        project::ObjectAccess access(root_);
+        access.write = [&](auto const& hash, auto data) {
+            writer.put(hash, data);
+            staged.objects[i].push_back(hash);
+        };
+        staged.files[i].contents = encode_native_asset(staged.records[i], access);
+    };
+    // Scene graph reads may mutate ECS caches. Keep them on the owner.
     platform::parallel_files(staged.records.size(), [&](std::size_t index) {
         if (staged.records[index].kind() != AssetKind::Scene)
-            staged.files[index].contents = encode_native_asset(staged.records[index], root_);
+            encode_one(index);
     });
     for (std::size_t i = 0; i < staged.records.size(); ++i)
         if (staged.records[i].kind() == AssetKind::Scene)
-            staged.files[i].contents = encode_native_asset(staged.records[i], root_);
+            encode_one(i);
 }
 
-void NativeAssetStore::publish(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions) {
+void NativeAssetStore::publish(project::CatalogWrite& writer, StagedAssets const& staged, std::span<NativeAssetDelete const> deletions) {
     TAJS_PROFILE_SCOPE_CATEGORY("Project publish", diagnostics::Category::Asset);
     if (staged.records.empty() && deletions.empty()) {
-        publish_files(root_, staged.files);
+        writer.commit();
+        ++generation_;
         return;
     }
     // The transaction lock spans refresh_for_write through publication. Derive
@@ -628,28 +591,35 @@ void NativeAssetStore::publish(StagedAssets const& staged, std::span<NativeAsset
     auto                                     opened = opened_fingerprints_;
     std::unordered_set<AssetId, AssetIdHash> replaced;
     for (auto const& deletion : deletions) {
+        writer.erase(asset_id_string(deletion.id));
         replaced.insert(deletion.id);
         opened.erase(deletion.id);
     }
     snapshot.entries.resize(staged.records.size());
-    std::vector<std::size_t> hashes(staged.records.size());
+    std::vector<std::string> summaries(staged.records.size());
     platform::parallel_files(staged.records.size(), [&](std::size_t i) {
         auto& entry = snapshot.entries[i];
         entry.path = staged.files[i].destination;
-        hashes[i] = inspect_manifest(entry, staged.files[i].contents, root_);
+        entry.metadata = inspect_native_asset(staged.files[i].contents, &summaries[i]);
+        resolve_source(entry, root_);
     });
+    // Vacate every old path first so one transaction can exchange two names.
+    for (auto const& record : staged.records)
+        if (find(record.id))
+            writer.erase(asset_id_string(record.id));
     for (std::size_t i = 0; i < staged.records.size(); ++i) {
         auto const& record = staged.records[i];
-        auto const& entry = snapshot.entries[i];
+        auto&       entry = snapshot.entries[i];
         if (entry.metadata.id != record.id || entry.metadata.revision != record.revision || entry.metadata.kind != record.kind())
             throw std::runtime_error("Encoded manifest does not match the staged asset: " + path_text(entry.path));
         replaced.insert(record.id);
-        snapshot.fingerprints.emplace(record.id, hashes[i]);
+        entry.manifest = writer.asset(entry.path.lexically_relative(root_), staged.files[i].contents, summaries[i], staged.objects[i]);
+        snapshot.fingerprints.emplace(record.id, generation_ + 1);
     }
     for (auto const& entry : index_.entries) {
         auto const id = entry.metadata.id;
         if (!replaced.contains(id)) {
-            snapshot.entries.push_back({.metadata = entry.metadata, .path = entry.path});
+            snapshot.entries.push_back({.metadata = entry.metadata, .path = entry.path, .manifest = entry.manifest});
             snapshot.fingerprints.emplace(id, index_.fingerprints.at(id));
         }
     }
@@ -660,7 +630,8 @@ void NativeAssetStore::publish(StagedAssets const& staged, std::span<NativeAsset
         auto const& entry = snapshot.entries[snapshot.indices.at(record.id)];
         opened[record.id] = opened_manifest_fingerprint(snapshot.fingerprints.at(record.id), entry);
     }
-    publish_files(root_, staged.files);
+    writer.commit();
+    ++generation_;
     static_assert(std::is_nothrow_move_assignable_v<Index>);
     index_ = std::move(snapshot);
     opened_fingerprints_.swap(opened);

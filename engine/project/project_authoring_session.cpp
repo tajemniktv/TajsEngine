@@ -465,8 +465,7 @@ AssetId ProjectAuthoringSession::open_scene(fs::path const& path) {
     auto&      store = require_project().asset_store();
     auto const checked = store.checked_project_path(path);
     for (auto const& entry : store.entries()) {
-        if (entry.metadata.kind == assets::AssetKind::Scene && same_path(entry.path, checked) && fs::is_regular_file(entry.path) &&
-            find_scene(entry.metadata.id))
+        if (entry.metadata.kind == assets::AssetKind::Scene && same_path(entry.path, checked) && find_scene(entry.metadata.id))
             return entry.metadata.id;
     }
     throw std::invalid_argument("The requested Scene is missing from the project catalog: " + path.string());
@@ -476,35 +475,29 @@ SessionChange ProjectAuthoringSession::refresh() {
     auto&                   project = require_project();
     ProjectAuthoringSession next;
     SessionChange           change;
-    // Hold the project lock through discovery, reads, and validation. Swap the
-    // session after releasing it so that the lock owner is still alive.
-    project.asset_store().with_read_lock([&] {
-        auto catalog = std::make_shared<AssetDatabase>();
-        auto current = std::make_unique<NativeProject>(project.path(), catalog.get());
-        if (current->descriptor().id != project.descriptor().id) {
-            throw std::runtime_error("The project identity changed on disk. Reopen the project.");
-        }
-        for (auto const id : project.changed_assets(*current)) {
-            auto const* entry = current->asset_store().find(id);
-            change.documents.push_back(
-                {(entry && entry->metadata.kind == assets::AssetKind::Scene) || is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset,
-                 id});
-        }
-        if (!project.same_descriptor(*current)) {
-            change.documents.push_back(*settings_document());
-        }
-        if (change.documents.empty()) {
-            return;
-        }
-        if (dirty()) {
-            throw std::runtime_error("The project changed on disk. Save or discard your drafts before refreshing.");
-        }
-        next.reset(std::move(current), std::move(catalog));
-    });
-    if (!change.documents.empty()) {
-        change.render_inputs = change.documents;
-        *this = std::move(next);
+    // The catalog snapshot retains all objects used during validation.
+    auto catalog = std::make_shared<AssetDatabase>();
+    auto current = std::make_unique<NativeProject>(project.path(), catalog.get());
+    if (current->descriptor().id != project.descriptor().id) {
+        throw std::runtime_error("The project identity changed on disk. Reopen the project.");
     }
+    for (auto const id : project.changed_assets(*current)) {
+        auto const* entry = current->asset_store().find(id);
+        change.documents.push_back(
+            {(entry && entry->metadata.kind == assets::AssetKind::Scene) || is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset, id});
+    }
+    if (!project.same_descriptor(*current) || project.folders() != current->folders()) {
+        change.documents.push_back(*settings_document());
+    }
+    if (change.documents.empty()) {
+        return change;
+    }
+    if (dirty()) {
+        throw std::runtime_error("The project changed on disk. Save or discard your drafts before refreshing.");
+    }
+    next.reset(std::move(current), std::move(catalog));
+    change.render_inputs = change.documents;
+    *this = std::move(next);
     return change;
 }
 

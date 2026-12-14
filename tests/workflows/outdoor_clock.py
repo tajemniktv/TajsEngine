@@ -1,5 +1,6 @@
 """Exercise the outdoor sky clock through the native editor's UI script entry point."""
 
+import project_fixture as fixture_io
 import argparse
 import hashlib
 import json
@@ -23,10 +24,12 @@ def node_value(widget, expected):
 
 
 def load_json(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def sha256(path):
+    if path.suffix in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -86,7 +89,7 @@ def main():
         perform("modal.asset_value", "set-value", "Clock Sky"), perform("modal.apply"),
         perform("status.save"), perform("command.659.menu"),
     ])
-    asset = next(load_json(path) for path in project.parent.rglob("*.tasset") if load_json(path)["name"] == "Clock Sky")
+    asset = next(load_json(path) for path in fixture_io.paths(project.parent, "*.tasset") if load_json(path)["name"] == "Clock Sky")
     sky_tile = f"content.asset.{asset['id']}"
     execute("assign-sky", [
         perform("command.126"), perform("content.asset_search", "set-value", "Clock Sky"), perform(sky_tile),
@@ -98,7 +101,7 @@ def main():
         "key\tS\tctrl", perform("document.tab.1"),
         f"click\t{sky_tile}\tright", perform("asset.environment"), *save,
     ])
-    assigned = next(load_json(path) for path in project.parent.rglob("*.tasset") if load_json(path)["name"] == "Clock Sky")
+    assigned = next(load_json(path) for path in fixture_io.paths(project.parent, "*.tasset") if load_json(path)["name"] == "Clock Sky")
     assert "image" not in assigned["payload"]
     for key, expected in [("cloud_coverage", .37), ("cloud_drift_mps", -6), ("mie_density", 1.7)]:
         assert abs(assigned["payload"]["sky"][key] - expected) < 1e-5
@@ -145,7 +148,7 @@ def main():
         test_state(editor_clock, "eq", 75, True), node_value(day_field, "2026-04-03"), *save,
         "assert\tdocument.tab.1\tlabel\tMain", "snapshot\tStep crossed midnight and saved the new date",
     ])
-    saved = level.read_bytes()
+    saved = fixture_io.read(level)
 
     def saved_clock():
         return next(entity["components"]["environment"]["sky_clock"] for entity in load_json(level)["payload"]["graph"]["entities"]
@@ -160,7 +163,7 @@ def main():
         test_state(editor_clock, "eq", 75, True), "assert\tdocument.tab.1\tlabel\tMain",
         "snapshot\tReopened authoring state and scene match the saved clock",
     ])
-    assert level.read_bytes() == saved
+    assert fixture_io.read(level) == saved
     at_end = [f"wait-for\t{clock}playing\tlabel\tUse final clock time", test_state(editor_clock, "eq", 86400, True)]
     execute("stop-at-calendar-end", [
         *active, perform(day_field, "set-value", "2100-12-31"), perform(field, "set-value", "23.99"),

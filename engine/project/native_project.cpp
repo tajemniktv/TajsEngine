@@ -49,7 +49,7 @@ fs::path content_path(std::string const& text) {
         throw std::invalid_argument("Content roots must be relative project directories.");
     }
     auto const first = *path.begin();
-    if (same_path(first, L"Bulk") || same_path(first, L"Sources") || _wcsnicmp(first.c_str(), L".tajs", 5U) == 0) {
+    if (same_path(first, L"Packs") || same_path(first, L"Sources") || _wcsnicmp(first.c_str(), L".tajs", 5U) == 0) {
         throw std::invalid_argument("Content roots must be separate from project storage and source management.");
     }
     return path.make_preferred();
@@ -153,26 +153,27 @@ std::optional<fs::path> find_native_project(fs::path const& scene) {
     }
 }
 
-NativeProject::OpenDescriptor NativeProject::open_descriptor(fs::path const& descriptor_path) {
+NativeProject::OpenDescriptor NativeProject::open_descriptor(fs::path const& descriptor_path, bool metadata_only) {
     OpenDescriptor opened{};
     opened.path = fs::weakly_canonical(fs::absolute(descriptor_path));
     if (!is_native_project(opened.path)) {
         throw std::invalid_argument("Expected a .tproject descriptor.");
     }
-    with_transaction_lock(opened.path.parent_path(), [&] {
-        opened.contents = read_text(opened.path);
-        opened.descriptor = decode_project(Json::parse(opened.contents));
-    });
+    opened.reader.emplace(opened.path);
+    opened.snapshot = opened.reader->snapshot(metadata_only);
+    opened.contents = std::move(opened.snapshot.descriptor);
+    opened.descriptor = decode_project(Json::parse(opened.contents));
     return opened;
 }
 
-NativeProjectDescriptor NativeProject::read_descriptor(fs::path const& path) { return open_descriptor(path).descriptor; }
+NativeProjectDescriptor NativeProject::read_descriptor(fs::path const& path) { return open_descriptor(path, true).descriptor; }
 
 NativeProject::NativeProject(fs::path const& descriptor_path, assets::AssetDatabase* initial_catalog)
     : NativeProject(open_descriptor(descriptor_path), initial_catalog) {}
 
 NativeProject::NativeProject(OpenDescriptor opened, assets::AssetDatabase* initial_catalog)
-    : path_(std::move(opened.path)), assets_(path_.parent_path(), opened.descriptor.layout.content_roots, initial_catalog),
+    : path_(std::move(opened.path)),
+      assets_(path_, opened.descriptor.layout.content_roots, std::move(opened.reader), std::move(opened.snapshot), initial_catalog),
       descriptor_(std::move(opened.descriptor)), descriptor_contents_(std::move(opened.contents)) {}
 
 std::vector<assets::AssetId> NativeProject::changed_assets(NativeProject const& other) const {
@@ -203,6 +204,13 @@ fs::path NativeProject::checked_content_path(fs::path const& path) const {
     return absolute;
 }
 
+bool NativeProject::has_folder(fs::path const& path) const {
+    return fs::is_directory(path) || std::ranges::contains(assets_.content_roots_, path) ||
+           std::ranges::any_of(folders(), [&](auto const& folder) { return relative_to(folder, path).has_value(); }) ||
+           std::ranges::any_of(assets_.entries(),
+                               [&](auto const& entry) { return relative_to(entry.path.parent_path(), path).has_value(); });
+}
+
 std::vector<assets::NativeAssetEntry> NativeProject::scenes() const {
     std::vector<assets::NativeAssetEntry> result;
     std::ranges::copy_if(assets_.entries(), std::back_inserter(result),
@@ -212,9 +220,7 @@ std::vector<assets::NativeAssetEntry> NativeProject::scenes() const {
 
 std::optional<fs::path> NativeProject::find_startup_scene() const {
     auto const* entry = assets_.find(descriptor_.startup_scene);
-    return entry != nullptr && entry->metadata.kind == assets::AssetKind::Scene && fs::is_regular_file(entry->path)
-               ? std::optional(entry->path)
-               : std::nullopt;
+    return entry != nullptr && entry->metadata.kind == assets::AssetKind::Scene ? std::optional(entry->path) : std::nullopt;
 }
 
 fs::path NativeProject::startup_scene() const {
@@ -247,8 +253,30 @@ assets::AssetRecord NativeProject::read_scene(fs::path const& source) const {
     return assets_.load(entry->metadata.id);
 }
 
+void NativeProject::edit_folder(fs::path const& folder, bool create) {
+    auto const path = checked_content_path(folder);
+    with_transaction_lock(path_.parent_path(), [&] {
+        auto next = folders();
+        if (create) {
+            if (has_folder(path) || present(path))
+                throw std::invalid_argument("A folder or file already exists.");
+            next.push_back(path);
+        } else {
+            if (std::ranges::any_of(assets_.entries(), [&](auto const& item) { return relative_to(item.path, path).has_value(); }))
+                throw std::invalid_argument("Remove the assets before deleting a folder.");
+            std::erase_if(next, [&](auto const& item) { return relative_to(item, path).has_value(); });
+        }
+        std::ranges::sort(next);
+        project::CatalogWrite writer(path_, false, assets_.generation_);
+        writer.folders(next);
+        writer.commit();
+        ++assets_.generation_;
+        assets_.folders_ = std::move(next);
+    });
+}
+
 void NativeProject::relocate_content_folder(fs::path const& source, fs::path const& destination) {
-    assets_.with_read_lock([&] {
+    with_transaction_lock(path_.parent_path(), [&] {
         auto const from = checked_content_path(source);
         auto const to = checked_content_path(destination);
         if (from == to) {
@@ -261,14 +289,36 @@ void NativeProject::relocate_content_folder(fs::path const& source, fs::path con
         if (!case_only && relative_to(to, from)) {
             throw std::invalid_argument("A folder cannot be placed inside itself.");
         }
-        if (!fs::is_directory(from) || !fs::is_directory(to.parent_path()) || (!case_only && present(to))) {
+        if (!has_folder(from) || (!case_only && (present(to) || has_folder(to)))) {
             throw std::invalid_argument("Choose an existing source folder and an unused name in an existing destination folder.");
         }
-        if (read_text(path_) != descriptor_contents_) {
+        if (assets_.reader_->snapshot(true).descriptor != descriptor_contents_) {
             throw std::invalid_argument("The project descriptor changed on disk. Reopen it before moving folders.");
         }
-        auto locations = assets_.stage_folder_move(from, to);
-        move_file(from, to);
+        auto                  locations = assets_.stage_folder_move(from, to);
+        project::CatalogWrite writer(path_, false, assets_.generation_);
+        auto                  folders_next = folders();
+        for (auto& path : folders_next)
+            if (auto next = path_after_folder_move(path, from, to))
+                path = std::move(*next);
+        std::ranges::sort(folders_next);
+        writer.folders(folders_next);
+        for (auto const& [entry, target] : locations)
+            writer.move(assets::asset_id_string(entry->metadata.id), target.lexically_relative(path_.parent_path()));
+        bool const ordinary = fs::is_directory(from);
+        if (ordinary) {
+            fs::create_directories(to.parent_path());
+            move_file(from, to);
+        }
+        try {
+            writer.commit();
+        } catch (...) {
+            if (ordinary)
+                move_file(to, from);
+            throw;
+        }
+        ++assets_.generation_;
+        assets_.folders_ = std::move(folders_next);
         assets_.accept_folder_move(locations);
     });
 }
@@ -342,18 +392,20 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
     if (documents.size() > 1U) {
         throw std::invalid_argument("A project transaction can only update its descriptor once.");
     }
-    assets_.with_read_lock([&] {
+    with_transaction_lock(path_.parent_path(), [&] {
         auto const root = path_.parent_path();
         bool const creating = descriptor_contents_.empty();
         if (creating && descriptor_in(root)) {
             throw std::runtime_error("The directory already contains a native project.");
         }
-        auto const contents = creating ? std::string{} : read_text(path_);
-        auto const on_disk = creating ? descriptor_ : decode_project(Json::parse(contents));
+        auto const  header = creating ? project::CatalogSnapshot{} : assets_.reader_->snapshot(true);
+        auto const& contents = header.descriptor;
+        auto const  on_disk = creating ? descriptor_ : decode_project(Json::parse(contents));
         if (on_disk.id != descriptor_.id || on_disk.layout.content_roots != descriptor_.layout.content_roots) {
             throw std::runtime_error("The project identity or content roots changed on disk. Reopen the project before editing.");
         }
         auto next = on_disk;
+        auto next_contents = documents.empty() ? std::string{} : documents.front().contents;
         if (!documents.empty()) {
             auto const& edit = documents.front();
             if (!same_path(assets_.checked_project_path(edit.path), path_) ||
@@ -368,31 +420,48 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
                 throw std::invalid_argument("Project publication must preserve the project identity and mounted roots.");
             }
         }
-        assets_.refresh_for_write(writes, deletions);
-        auto staged = assets_.stage(writes, deletions);
-        validate_scenes(staged.records, deletions);
-        if (next.startup_scene) {
-            auto const* existing = assets_.find(next.startup_scene);
-            auto const  pending = std::ranges::find(staged.records, next.startup_scene, &assets::AssetRecord::id);
-            bool const  saved = existing && existing->metadata.kind == assets::AssetKind::Scene &&
-                                !std::ranges::contains(deletions, next.startup_scene, &assets::NativeAssetDelete::id);
-            // An already missing startup stays designated during recovery. Never
-            // allow a new dangling designation or remove a present startup.
-            bool const recovering = !creating && !existing && on_disk.startup_scene == next.startup_scene;
-            if (!recovering && !saved && (pending == staged.records.end() || pending->kind() != assets::AssetKind::Scene)) {
-                throw std::invalid_argument("Choose a saved Scene as the startup Scene.");
+        project::CatalogWrite writer(path_, creating, header.generation);
+        // Preserve the opened snapshot on conflicts and failed publications.
+        std::optional<assets::NativeAssetStore> previous;
+        if (header.generation != assets_.generation_) {
+            previous.emplace(assets_);
+            assets_.scan(assets_.reader_->snapshot());
+        }
+        try {
+            assets_.refresh_for_write(writes, deletions);
+            auto staged = assets_.stage(writes, deletions);
+            validate_scenes(staged.records, deletions);
+            if (next.startup_scene) {
+                auto const* existing = assets_.find(next.startup_scene);
+                auto const  pending = std::ranges::find(staged.records, next.startup_scene, &assets::AssetRecord::id);
+                bool const  saved = existing && existing->metadata.kind == assets::AssetKind::Scene &&
+                                    !std::ranges::contains(deletions, next.startup_scene, &assets::NativeAssetDelete::id);
+                // An already missing startup stays designated during recovery. Never
+                // allow a new dangling designation or remove a present startup.
+                bool const recovering = !creating && !existing && on_disk.startup_scene == next.startup_scene;
+                if (!recovering && !saved && (pending == staged.records.end() || pending->kind() != assets::AssetKind::Scene)) {
+                    throw std::invalid_argument("Choose a saved Scene as the startup Scene.");
+                }
             }
+            if (!documents.empty()) {
+                staged.files.push_back({creating ? fs::path{} : path_, path_, documents.front().contents});
+            }
+            check_edits(staged.files);
+            if (!documents.empty())
+                writer.descriptor(documents.front().contents);
+            assets_.encode(staged, writer);
+            assets_.publish(writer, staged, deletions);
+        } catch (...) {
+            if (previous)
+                assets_ = std::move(*previous);
+            throw;
         }
-        if (!documents.empty()) {
-            staged.files.push_back({creating ? fs::path{} : path_, path_, documents.front().contents});
-        }
-        check_edits(staged.files);
-        assets_.encode(staged);
-        assets_.publish(staged, deletions);
+        if (creating)
+            assets_.reader_.emplace(path_);
         if (!documents.empty()) {
             static_assert(std::is_nothrow_move_assignable_v<NativeProjectDescriptor>);
             descriptor_ = std::move(next);
-            descriptor_contents_ = std::move(staged.files.back().contents);
+            descriptor_contents_ = std::move(next_contents);
         }
     });
 }
@@ -481,14 +550,12 @@ OpenedScene open_scene(fs::path const& source) {
     }
     NativeProject project(*descriptor);
     OpenedScene   opened;
-    project.asset_store().with_read_lock([&] {
-        auto const record = project.read_scene(is_native_project(source) ? project.startup_scene() : source);
-        auto const references = record.dependencies();
-        opened.document = record.get<assets::SceneAsset>()->graph;
-        opened.assets = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
-        validate_authored_scene(opened.document, opened.assets);
-        opened.render_settings = project.effective_render_settings();
-    });
+    auto const    record = project.read_scene(is_native_project(source) ? project.startup_scene() : source);
+    auto const    references = record.dependencies();
+    opened.document = record.get<assets::SceneAsset>()->graph;
+    opened.assets = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
+    validate_authored_scene(opened.document, opened.assets);
+    opened.render_settings = project.effective_render_settings();
     return opened;
 }
 

@@ -23,6 +23,8 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
 #endif
         }
+        if (command == L"--storage")
+            return run_storage(argc - 1, argv + 1);
         if (command == L"--diagnostics")
             return run_session_tool(argc - 1, argv + 1);
         if (command == L"--diagnostics-probe")

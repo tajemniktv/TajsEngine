@@ -1,5 +1,6 @@
 """Edit an imported clip through a native copy and exercise its Play transition."""
 
+import project_fixture as fixture_io
 import base64
 import csv
 import io
@@ -66,7 +67,7 @@ def main(exe):
             return run([exe, *arguments], environment)
 
         def animation_sets():
-            return {p for p in project.parent.rglob("*.tasset") if load_json(p)["kind"] == "animation_set"}
+            return {p for p in fixture_io.paths(project.parent, "*.tasset") if load_json(p)["kind"] == "animation_set"}
 
         cli("--project", project, "--init-project", "Keys")
         imported = cli("--project", project, "--import-asset", model, "--managed-source")

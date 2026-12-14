@@ -11,12 +11,15 @@ import hashlib
 import io
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import re
 import subprocess
 
 
 def digest(path):
+    if path.suffix.lower() in (".tasset", ".tscene", ".tproject"):
+        return hashlib.sha256(fixture_io.read(path)).hexdigest()
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -62,8 +65,8 @@ def main():
     if len(roots) != 1:
         raise ValueError("Expected one linked assembly")
     root = roots[0]["id"]
-    asset_paths = list(project.parent.rglob("*.tasset"))
-    assets = [json.loads(path.read_bytes()) for path in asset_paths]
+    asset_paths = list(fixture_io.paths(project.parent, "*.tasset"))
+    assets = [json.loads(fixture_io.read(path)) for path in asset_paths]
     meshes = [asset["payload"] for asset in assets if asset["kind"] == "static_mesh"]
     if len(meshes) != 1 or not meshes[0].get("material_variants"):
         raise ValueError("The fixture needs one imported mesh with named material variants")

@@ -49,6 +49,7 @@ public:
     [[nodiscard]] std::filesystem::path checked_content_path(std::filesystem::path const& path) const;
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
 
+    [[nodiscard]] bool has_folder(std::filesystem::path const& path) const;
     [[nodiscard]] std::vector<assets::NativeAssetEntry> scenes() const;
     [[nodiscard]] std::optional<std::filesystem::path> find_startup_scene() const;
     [[nodiscard]] std::filesystem::path startup_scene() const;
@@ -58,6 +59,8 @@ public:
     [[nodiscard]] bool same_descriptor(NativeProject const& other) const { return descriptor_contents_ == other.descriptor_contents_; }
     [[nodiscard]] std::vector<assets::AssetId> changed_assets(NativeProject const& other) const;
 
+    [[nodiscard]] std::vector<std::filesystem::path> const& folders() const { return assets_.folders_; }
+    void edit_folder(std::filesystem::path const& folder, bool create);
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
     void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
                std::span<assets::NativeAssetDelete const> deletions = {});
@@ -66,13 +69,15 @@ public:
 
 private:
     struct OpenDescriptor {
-        std::filesystem::path   path;
-        NativeProjectDescriptor descriptor;
-        std::string             contents;
+        std::filesystem::path                path;
+        NativeProjectDescriptor              descriptor;
+        std::string                          contents;
+        std::optional<project::ObjectReader> reader{};
+        project::CatalogSnapshot             snapshot{};
     };
 
     explicit NativeProject(OpenDescriptor opened, assets::AssetDatabase* initial_catalog = nullptr);
-    static OpenDescriptor open_descriptor(std::filesystem::path const& path);
+    static OpenDescriptor open_descriptor(std::filesystem::path const& path, bool metadata_only = false);
     [[nodiscard]] project::NativeDocumentWrite startup_write(assets::AssetId startup) const;
     void validate_scenes(std::span<assets::AssetRecord const> records, std::span<assets::NativeAssetDelete const> deletions) const;
 

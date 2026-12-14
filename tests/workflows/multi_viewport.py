@@ -1,5 +1,6 @@
 """Verify two finite path viewports through real HWNDs and renderer records."""
 
+import project_fixture as fixture_io
 import argparse
 import base64
 import csv
@@ -63,12 +64,12 @@ def workflow(args, root):
     with (root / "setup.log").open("wb") as setup:
         cli("--project", project, "--init-project", "Two viewports")
         cli("--project", project, "--import-asset", source)
-        manifest = next(project.parent.rglob("Slide.tscene"))
-        composition = json.loads(manifest.read_bytes())
+        manifest = next(fixture_io.paths(project.parent, "Slide.tscene"))
+        composition = json.loads(fixture_io.read(manifest))
         player = next(entity for entity in composition["payload"]["graph"]["entities"]
                       if "animation_player" in entity["components"])
         player["components"]["animation_player"].update(playing=False, loop=True)
-        manifest.write_text(json.dumps(composition), encoding="utf-8")
+        fixture_io.seed(manifest, json.dumps(composition))
         cli("--project", project, "--place-asset", composition["id"], "--open", level, "--save-scene", level)
         cli("--project", project,
             "--set-render-setting", "lighting_transport", "path", "--set-render-setting", "path_sample_limit", samples,
@@ -78,8 +79,8 @@ def workflow(args, root):
         cli("--project", project, "--set-diagnostics-setting", "enabled", "true")
         cli("--project", project, "--set-diagnostics-setting", "cpu_scopes", "false")
 
-    material = next(json.loads(path.read_bytes()) for path in project.parent.rglob("*.tasset") if "Slide surface" in path.stem)
-    saved = level.read_bytes()
+    material = next(json.loads(fixture_io.read(path)) for path in fixture_io.paths(project.parent, "*.tasset") if "Slide surface" in path.stem)
+    saved = fixture_io.read(level)
     entities = json.loads(saved)["payload"]["graph"]["entities"]
     instance = next(entity for entity in entities if entity.get("scene_instance", {}).get("source") == composition["id"])
     regular_entity = next(entity for entity in entities if "light" in entity.get("components", {}))
@@ -205,9 +206,9 @@ def workflow(args, root):
             before_close = ticks()
             assert user32.PostMessageW(detached, 0x0010, 0, 0)
             wait_for(lambda: hosts() == [main], "close only the dirty detached viewport")
-            assert level.read_bytes() == saved
+            assert fixture_io.read(level) == saved
             press_keys(main, 0x11, ord("S"))
-            wait_for(lambda: level.read_bytes() != saved, "save the shared draft from the remaining view")
+            wait_for(lambda: fixture_io.read(level) != saved, "save the shared draft from the remaining view")
             assert user32.PostMessageW(main, 0x0010, 0, 0)
             assert process.wait(timeout=30) == 0
         finally:

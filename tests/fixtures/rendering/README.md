@@ -1,13 +1,13 @@
 # Rendering test project
 
-This is the small native Lab project from revision `8032367`, preserved for
-renderer, asset-storage and capture tests. Its Levels, assets and Bulk files
-define the test inputs. Keep its saved identities and source dependencies
-together. Test code creates writable copies or disposable projects when needed.
+These immutable inputs preserve the authored scenes and identities from
+revision `8032367`. The Development build converts and verifies a disposable
+project in `cmake-build-clang-development/tests/rendering/`. Open that copy.
+Rebuilding the fixture can discard edits. Keep durable work elsewhere.
 
 ## Winter Courtyard
 
-Open [Winter Courtyard](Content/Levels/WinterCourtyard.tscene) in the editor
+Open Winter Courtyard in the generated project
 and press **Ctrl+F5**. The Scene links the original Courtyard. Its own camera
 looks along the walk toward two wind-driven banners. Two warm uplights sit
 beside the steps. Snow starts in flight and passes through the paving without

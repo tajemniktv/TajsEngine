@@ -8,7 +8,7 @@
 #include <string_view>
 
 namespace tajs::project::native_files {
-inline constexpr auto native_bulk_directory_name = L"Bulk";
+inline constexpr auto pack_directory = L"Packs";
 inline constexpr auto transaction_directory = L".tajs-native-transaction";
 
 struct FileEdit {
@@ -37,7 +37,5 @@ std::string read_text(std::filesystem::path const& path);
 // Recovery and all snapshots used for publication are protected by this project-wide lock.
 void with_transaction_lock(std::filesystem::path const& root, std::function<void()> const& action);
 void check_edits(std::span<FileEdit const> edits);
-// The project coordinator must hold the lock for the full validation and publication sequence.
-void publish_files(std::filesystem::path const& root, std::span<FileEdit const> edits);
 void move_file(std::filesystem::path const& from, std::filesystem::path const& to);
 } // namespace tajs::project::native_files

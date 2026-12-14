@@ -136,7 +136,7 @@ nor a stable binary plugin interface.
 
 ### What is saved
 
-A project descriptor (`.tproject`) identifies content roots, settings and an
+The SQLite catalog (`.tproject`) holds a descriptor with content roots, settings and an
 optional startup Scene. A null startup opens the project overview. A dangling
 reference also opens the overview with a recovery warning. Neither case picks a
 replacement or changes the descriptor. Headless rendering requires a resolvable
@@ -172,10 +172,42 @@ A project cannot shadow a reserved ID. Unknown revisions fail resolution.
 Previously saved project meshes and materials keep their original, editable IDs.
 An explicit duplicate receives a new project ID and retains its dependencies.
 
-[Project](../engine/project/) publishes records and the immutable bulk data they
-reference. A saved mesh can depend on geometry in `Bulk/` even when the original
-source file has gone away. Derived products such as prepared textures can be
-regenerated. Deleting native bulk can lose authored content.
+### Project storage
+
+[NativeProject](../engine/project/native_project.cpp) publishes through the
+[catalog](../engine/assets/catalog.cpp). The descriptor, metadata, revisions,
+dependency edges, import provenance, virtual paths and object references share
+one generation. A path ending in `.tasset` or `.tscene` identifies a logical
+record. Moving a folder updates paths and leaves payloads, entity IDs and
+AssetIds intact. Empty folders have their own rows. Ordinary files under a
+mount remain filesystem entries. Their renames are outside SQLite crash recovery.
+
+An open takes a short read transaction for the descriptor and metadata index.
+The authoring session, undo history and PIE can retain old object hashes through
+a shared reader lease. Deferred loads resolve by hash even after a later save.
+A writer serializes publication, refreshes the index when the generation has
+advanced, checks the edited revisions and tests the proposed dependency graph.
+It flushes new packs and publishes their immutable names before committing the
+index. An existing catalog uses WAL with FULL synchronization. A new catalog is
+built privately and renamed only after commit. A crash can leave unreferenced
+packs. Recovery never reconstructs published state by scanning folders.
+
+The index maps SHA-256 object IDs to inline bytes or ordered extents in
+`Packs/<sha256>.pack`. Each extent is raw or independently LZ4-compressed and
+has a decoded checksum. Objects up to 1 KiB are inline. Range reads dispatch
+through the engine task pool, touch only overlapping 64 KiB blocks and retain
+the reader until completion. The mapping cache holds up to eight 64 MiB packs
+plus in-flight reads. These boundaries support future resource streaming. The
+current asset codecs still materialize individual requested payloads, limited
+to less than 4 GiB per object. Metadata scales with catalog entries.
+
+Authored objects, including mesh geometry and terrain edits, need the catalog
+and packs together. Managed import originals stay under `Sources/Imports` for
+reimport. A cancelled import may leave an unused source. Derived data can be
+rebuilt independently. Offline compaction requires exclusive access, repacks
+live references, commits the new index, then retires unreferenced packs.
+External versioning or sparse hydration can use immutable object identities
+and a consistent catalog snapshot. Neither Lore nor Git participates in a save.
 
 ### Blender interchange
 
@@ -364,11 +396,11 @@ specific to the editor.
    to the target or source policy require a retry.
 3. Persistence runs on a frozen snapshot excluding placement edits to the
    target Scene. The project lock covers disk conflict checks, staging and
-   publication. The journal orders renames and recovery. The owner advances
+   publication. SQLite commits the references together. The owner advances
    the saved baseline without clearing later edits. Save and Save All queue
    behind the transaction. Save As and conflicting file operations wait for
    exclusive access. An error leaves committed drafts dirty. Cancellation
-   cannot interrupt journal publication or remove an already copied source.
+   cannot interrupt catalog publication or remove an already copied source.
 
 The [Windows probe](../tools/validation/import_responsiveness.py) measures
 message service separately from elapsed throughput, checks persisted identities

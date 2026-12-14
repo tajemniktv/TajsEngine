@@ -9,5 +9,3 @@
 __pycache__/
 *.py[cod]
 projects/
-!projects/Lab/Lab.tproject
-!projects/Lab/README.md

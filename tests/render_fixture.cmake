@@ -1,0 +1,15 @@
+# Only generated test data belongs here. Refuse to replace an unknown project.
+file(GLOB existing "${TARGET_DIR}/*")
+if(existing)
+    if(NOT EXISTS "${TARGET_DIR}/generated")
+        message(FATAL_ERROR "Unexpected test project at ${TARGET_DIR}")
+    endif()
+    file(REMOVE_RECURSE "${TARGET_DIR}")
+endif()
+file(MAKE_DIRECTORY "${TARGET_DIR}")
+file(TOUCH "${TARGET_DIR}/generated")
+file(COPY "${SOURCE}/Sources" "${SOURCE}/reference" DESTINATION "${TARGET_DIR}")
+execute_process(COMMAND "${ENGINE}" --storage convert "${SOURCE}/Lab.tproject" "${TARGET_DIR}/Lab.tproject"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${ENGINE}" --storage verify "${TARGET_DIR}/Lab.tproject" COMMAND_ERROR_IS_FATAL ANY)
+file(TOUCH "${TARGET_DIR}/ready")

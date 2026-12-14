@@ -4,7 +4,6 @@
 
 #include "engine/platform/native_file_transaction.h"
 
-#include "engine/platform/atomic_file.h"
 #include "engine/platform/image.h"
 #include "engine/assets/material_edit.h"
 #include "engine/assets/animation_codec.h"
@@ -201,39 +200,8 @@ std::string digest(std::span<std::uint8_t const> bytes) {
     return result;
 }
 
-std::optional<DWORD> attributes(std::filesystem::path const& path) {
-    if (auto const result = GetFileAttributesW(path.c_str()); result != INVALID_FILE_ATTRIBUTES) {
-        if ((result & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
-            throw std::runtime_error("Native asset bulk cannot use a filesystem link or junction.");
-        }
-        return result;
-    }
-    auto const error = GetLastError();
-    if (error == static_cast<DWORD>(ERROR_FILE_NOT_FOUND) || error == static_cast<DWORD>(ERROR_PATH_NOT_FOUND)) {
-        return std::nullopt;
-    }
-    throw std::filesystem::filesystem_error("Could not check native asset bulk", path,
-                                            std::error_code(static_cast<int>(error), std::system_category()));
-}
-
-std::filesystem::path bulk_path(std::filesystem::path const& project_root, std::string_view const hash, bool create_directory) {
-    if (project_root.empty() || hash.size() != 64U || hash.find_first_not_of(hex_digits) != std::string_view::npos) {
-        throw std::runtime_error("Invalid native asset bulk location or digest.");
-    }
-    auto const directory = project_root / project::native_files::native_bulk_directory_name;
-    auto       type = attributes(directory);
-    if (!type.has_value() && create_directory) {
-        static_cast<void>(std::filesystem::create_directory(directory));
-        type = attributes(directory);
-    }
-    if (!type.has_value() || (*type & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
-        throw std::runtime_error("The project native asset bulk directory is missing or invalid.");
-    }
-    return directory / (std::string(hash) + ".bin");
-}
-
-std::vector<std::uint8_t> load_bulk(std::filesystem::path const& project_root, Json const& reference) {
-    if (project_root.empty()) {
+std::vector<std::uint8_t> load_bulk(project::ObjectAccess const& project_root, Json const& reference) {
+    if (!project_root.read) {
         auto const& encoded = reference.at("inline").get_ref<std::string const&>();
         if (encoded.size() % 2U != 0U || encoded.find_first_not_of(hex_digits) != std::string::npos) {
             throw std::invalid_argument("Invalid in-memory terrain data.");
@@ -246,44 +214,14 @@ std::vector<std::uint8_t> load_bulk(std::filesystem::path const& project_root, J
     }
     auto const hash = reference.at("sha256").get<std::string>();
     auto const size = read_unsigned(reference.at("bytes"), (std::numeric_limits<ULONG>::max)());
-    auto const path = bulk_path(project_root, hash, false);
-    if (auto const type = attributes(path); !type.has_value() || (*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || size == 0U) {
-        throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
-    }
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (input.fail() || input.tellg() != static_cast<std::streamoff>(size) || input.seekg(0).fail()) {
-        throw std::runtime_error("Native asset bulk has the wrong size '" + hash + "'.");
-    }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    if (input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)).fail() ||
-        input.peek() != std::char_traits<char>::eof() || input.bad() || digest(bytes) != hash) {
-        throw std::runtime_error("Native asset bulk is damaged '" + hash + "'.");
-    }
-    return bytes;
+    return project_root.read(hash, size);
 }
 
-bool matching_bulk(std::filesystem::path const& path, std::span<std::uint8_t const> bytes) {
-    std::ifstream source(path, std::ios::binary | std::ios::ate);
-    if (source.fail() || source.tellg() != static_cast<std::streamoff>(bytes.size()) || source.seekg(0).fail()) {
-        return false;
-    }
-    std::array<std::uint8_t, 64U * 1024U> buffer{};
-    while (!bytes.empty()) {
-        auto const count = (std::min)(bytes.size(), buffer.size());
-        if (source.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(count)).fail() ||
-            !std::ranges::equal(std::span(buffer).first(count), bytes.first(count))) {
-            return false;
-        }
-        bytes = bytes.subspan(count);
-    }
-    return source.peek() == std::char_traits<char>::eof() && !source.bad();
-}
-
-Json publish_bulk(std::filesystem::path const& project_root, std::span<std::uint8_t const> bytes) {
+Json publish_bulk(project::ObjectAccess const& project_root, std::span<std::uint8_t const> bytes) {
     if (bytes.empty()) {
         throw std::runtime_error("A native asset bulk payload cannot be empty.");
     }
-    if (project_root.empty()) {
+    if (!project_root.write) {
         std::string inline_data;
         inline_data.reserve(bytes.size() * 2U);
         for (auto const byte : bytes) {
@@ -293,20 +231,7 @@ Json publish_bulk(std::filesystem::path const& project_root, std::span<std::uint
         return {{"inline", std::move(inline_data)}};
     }
     auto const hash = digest(bytes);
-    // Different descriptors can reference identical bytes. Serialize the
-    // existence check and publication for a digest, including first creation.
-    static std::array<std::mutex, 256> locks;
-    std::lock_guard                    guard(locks[std::hash<std::string_view>{}(hash) % locks.size()]);
-    auto const                         path = bulk_path(project_root, hash, true);
-    if (auto const type = attributes(path)) {
-        if ((*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || !matching_bulk(path, bytes)) {
-            throw std::runtime_error("Existing native asset bulk is damaged '" + hash + "'.");
-        }
-    } else {
-        platform::write_atomic_file(path, [&](std::ostream& output) {
-            static_cast<void>(output.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
-        });
-    }
+    project_root.write(hash, bytes);
     return {{"sha256", hash}, {"bytes", bytes.size()}};
 }
 
@@ -520,7 +445,7 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
     static_cast<void>(dependencies.erase(duplicate.begin(), duplicate.end()));
 }
 
-Json write_terrain(TerrainSource const& source, std::filesystem::path const& project_root) {
+Json write_terrain(TerrainSource const& source, project::ObjectAccess const& project_root) {
     validate_terrain(source);
     Json result{{"version", source.cutout_cells.empty() ? 2U : 3U},
                 {"columns", source.columns},
@@ -551,7 +476,7 @@ Json write_terrain(TerrainSource const& source, std::filesystem::path const& pro
     return result;
 }
 
-TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& project_root) {
+TerrainSource read_terrain(Json const& recipe, project::ObjectAccess const& project_root) {
     auto const version = read_unsigned(recipe.at("version"), 3U);
     if (version == 0U) {
         throw std::runtime_error("Unsupported native terrain recipe version.");
@@ -607,7 +532,7 @@ TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& proj
     return source;
 }
 
-Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& project_root, bool recipe_only = false) {
+Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& project_root, bool recipe_only = false) {
     auto slots = Json::array();
     for (auto const& slot : asset.slots) {
         Json authored{{"id", slot.identifier()}, {"name", slot.name}, {"material", write_optional_id(slot.material)}};
@@ -694,7 +619,7 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
     return payload;
 }
 
-StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& project_root, bool recipe_only = false) {
+StaticMeshAsset read_mesh(Json const& payload, project::ObjectAccess const& project_root, bool recipe_only = false) {
     StaticMeshAsset asset;
     if (auto const entry = payload.find("collision"); entry != payload.end()) {
         asset.collision = read_enum<SharedCollision>(*entry, shared_collision_names);
@@ -803,7 +728,7 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
     return asset;
 }
 
-Json write_image_based_environment(ImageBasedEnvironment const& environment, std::filesystem::path const& root) {
+Json write_image_based_environment(ImageBasedEnvironment const& environment, project::ObjectAccess const& root) {
     validate_image_based_environment(environment);
     Json result{{"version", 1U},
                 {"source_face_size", environment.source_face_size},
@@ -825,7 +750,7 @@ Json write_image_based_environment(ImageBasedEnvironment const& environment, std
     return result;
 }
 
-std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json const& value, std::filesystem::path const& root) {
+std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json const& value, project::ObjectAccess const& root) {
     if (read_unsigned(value.at("version"), 1U) != 1U) {
         throw std::runtime_error("Unsupported native image-based lighting layout.");
     }
@@ -872,7 +797,7 @@ std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json c
     return result;
 }
 
-Json write_medium_samples(std::span<float const> samples, std::filesystem::path const& root) {
+Json write_medium_samples(std::span<float const> samples, project::ObjectAccess const& root) {
     std::vector<std::uint8_t> bytes(samples.size_bytes());
     for (std::size_t sample = 0; sample < samples.size(); ++sample) {
         auto const bits = std::bit_cast<std::uint32_t>(samples[sample]);
@@ -883,8 +808,8 @@ Json write_medium_samples(std::span<float const> samples, std::filesystem::path 
     return publish_bulk(root, bytes);
 }
 
-void read_medium_samples(Json const& reference, std::filesystem::path const& root, std::span<float> samples) {
-    if (samples.empty() || (!root.empty() && read_unsigned(reference.at("bytes")) != samples.size_bytes())) {
+void read_medium_samples(Json const& reference, project::ObjectAccess const& root, std::span<float> samples) {
+    if (samples.empty() || (root.read && read_unsigned(reference.at("bytes")) != samples.size_bytes())) {
         throw std::invalid_argument("Native medium dimensions disagree with sample storage.");
     }
     auto const bytes = load_bulk(root, reference);
@@ -900,13 +825,13 @@ void read_medium_samples(Json const& reference, std::filesystem::path const& roo
     }
 }
 
-std::shared_ptr<AbsorptionSpectrum const> read_absorption(Json const& data, std::filesystem::path const& root) {
+std::shared_ptr<AbsorptionSpectrum const> read_absorption(Json const& data, project::ObjectAccess const& root) {
     AbsorptionSpectrum::Samples samples;
     read_medium_samples(data, root, samples);
     return std::make_shared<AbsorptionSpectrum const>(samples);
 }
 
-Json write_density(DensityField const& field, std::filesystem::path const& root) {
+Json write_density(DensityField const& field, project::ObjectAccess const& root) {
     validate_density_field(field);
     auto matrix = Json::array();
     for (auto const& row : field.local_to_unit.m) {
@@ -917,7 +842,7 @@ Json write_density(DensityField const& field, std::filesystem::path const& root)
             {"density_f32le", write_medium_samples(field.grid->density(), root)}};
 }
 
-std::shared_ptr<DensityField const> read_density(Json const& data, std::filesystem::path const& root) {
+std::shared_ptr<DensityField const> read_density(Json const& data, project::ObjectAccess const& root) {
     auto const& dimensions = read_array(data.at("dimensions"));
     auto const& matrix = read_array(data.at("local_to_unit"));
     if (dimensions.size() != 3 || matrix.size() != 4) {
@@ -948,7 +873,7 @@ std::shared_ptr<DensityField const> read_density(Json const& data, std::filesyst
     return field;
 }
 
-AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metadata, std::filesystem::path const& root) {
+AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metadata, project::ObjectAccess const& root) {
     switch (metadata.kind) {
         case AssetKind::StaticMesh:
             return read_mesh(payload, root);
@@ -1020,7 +945,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
     throw std::runtime_error("Unknown native asset kind.");
 }
 
-Json write_environment(EnvironmentTextureAsset const& asset, std::filesystem::path const& project_root) {
+Json write_environment(EnvironmentTextureAsset const& asset, project::ObjectAccess const& project_root) {
     if (asset.sky) {
         if (asset.image_based || !asset.encoded.empty())
             throw std::invalid_argument("A procedural sky cannot also contain image data.");
@@ -1033,7 +958,7 @@ Json write_environment(EnvironmentTextureAsset const& asset, std::filesystem::pa
     return result;
 }
 
-Json write_payload(AssetPayload const& payload, std::filesystem::path const& project_root) {
+Json write_payload(AssetPayload const& payload, project::ObjectAccess const& project_root) {
     return std::visit(
         [&]<class T>(T const& asset) -> Json {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
@@ -1084,12 +1009,12 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
         payload);
 }
 
-AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, std::filesystem::path const& project_root) {
+AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, project::ObjectAccess const& project_root) {
     return {
         .id = metadata.id,
         .name = std::move(metadata.name),
         .folder = {},
-        .source = metadata.source.empty() ? metadata.source : (project_root / metadata.source).lexically_normal(),
+        .source = metadata.source.empty() ? metadata.source : (project_root.root / metadata.source).lexically_normal(),
         .source_key = std::move(metadata.source_key),
         .revision = metadata.revision,
         .payload = std::make_shared<AssetPayload const>(std::move(payload)),
@@ -1100,11 +1025,11 @@ AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, std:
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes) { return digest(bytes); }
 
-document_json::Json encode_local_terrain(StaticMeshAsset const& terrain, std::filesystem::path const& project_root) {
+document_json::Json encode_local_terrain(StaticMeshAsset const& terrain, project::ObjectAccess const& project_root) {
     return write_mesh(terrain, project_root, true);
 }
 
-std::shared_ptr<StaticMeshAsset const> decode_local_terrain(document_json::Json const& payload, std::filesystem::path const& project_root) {
+std::shared_ptr<StaticMeshAsset const> decode_local_terrain(document_json::Json const& payload, project::ObjectAccess const& project_root) {
     return std::make_shared<StaticMeshAsset const>(read_mesh(payload, project_root, true));
 }
 
@@ -1154,21 +1079,53 @@ std::filesystem::path native_asset_filename(std::string_view const name, AssetKi
     return filename;
 }
 
-NativeAssetMetadata inspect_native_asset(std::string_view json) {
-    auto const document = Json::parse(json);
-    auto       metadata = read_metadata(document);
+NativeAssetMetadata inspect_native_asset(std::string_view json, std::string* summary) {
+    auto document = Json::parse(json);
+    auto metadata = read_metadata(document);
     inspect_dependencies(metadata, read_object(document.at("payload")));
+    if (summary) {
+        auto& payload = document["payload"];
+        if (metadata.kind == AssetKind::Texture2D) {
+            Json reduced{{"compression", payload.at("compression")}};
+            if (payload.contains("extent"))
+                reduced["extent"] = payload.at("extent");
+            payload = std::move(reduced);
+        } else {
+            document.erase("payload");
+        }
+        document["kind"] = asset_kinds.at(static_cast<size_t>(metadata.kind));
+        document["slots"] = metadata.mesh_slots;
+        auto& refs = document["refs"] = Json::array();
+        for (auto const& ref : metadata.slot_references)
+            refs.push_back({asset_id_string(ref.mesh), ref.slot, ref.entity, asset_id_string(ref.material)});
+        auto& deps = document["deps"] = Json::array();
+        for (auto id : metadata.dependencies)
+            deps.push_back(asset_id_string(id));
+        *summary = document.dump();
+    }
     return metadata;
 }
 
-AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root) {
+NativeAssetMetadata read_asset_summary(std::string_view text) {
+    auto const doc = Json::parse(text);
+    auto       metadata = read_metadata(doc);
+    metadata.mesh_slots = doc.at("slots").get<std::vector<std::string>>();
+    for (auto const& ref : doc.at("refs"))
+        metadata.slot_references.push_back(
+            {read_id(ref.at(0)), ref.at(1).get<std::string>(), read_unsigned(ref.at(2)), read_id(ref.at(3))});
+    for (auto const& id : doc.at("deps"))
+        metadata.dependencies.push_back(read_id(id));
+    return metadata;
+}
+
+AssetRecord decode_native_asset(std::string_view json, project::ObjectAccess const& project_root) {
     auto const document = Json::parse(json);
     auto       metadata = read_metadata(document);
     auto       payload = read_payload(document.at("payload"), metadata, project_root);
     return make_record(std::move(metadata), std::move(payload), project_root);
 }
 
-std::string encode_native_asset(AssetRecord const& record, std::filesystem::path const& project_root) {
+std::string encode_native_asset(AssetRecord const& record, project::ObjectAccess const& project_root) {
     if (!record.id || !record.has_payload() || record.revision == 0U) {
         throw std::invalid_argument("Invalid native asset record identity.");
     }
@@ -1180,7 +1137,7 @@ std::string encode_native_asset(AssetRecord const& record, std::filesystem::path
         {"revision", record.revision},
     };
     if (!record.source.empty()) {
-        auto const  relative = record.source.lexically_relative(project_root);
+        auto const  relative = record.source.lexically_relative(project_root.root);
         auto const& source_path = relative.empty() || *relative.begin() == L".." ? record.source : relative;
         document["source"] = {{"path", path_string(source_path)}, {"object", record.source_key}};
         if (auto const& provenance = record.import_provenance) {

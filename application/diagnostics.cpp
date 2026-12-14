@@ -8,7 +8,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/diagnostics/gpu_counters.h"
 #include "engine/graphics/diagnostics/vendor_telemetry.h"
-#include "engine/platform/diagnostics/artifact_identity.h"
+#include "engine/project/project_identity.h"
 #include "engine/platform/diagnostics/clock.h"
 #include "engine/project/native_project.h"
 #include "tajs_build_identity.h"
@@ -117,7 +117,7 @@ void DiagnosticsSession::begin(Options const& options, std::filesystem::path con
         .manifest = diagnostics_session_manifest(options, settings, shaders),
         .duration_ms = options.diagnostics_duration_ms,
         .include_pre_trigger = true,
-        .enrich_manifest = platform::diagnostics::enrich_manifest,
+        .enrich_manifest = tajs::project::enrich_manifest,
         .finalize_manifest = [](diagnostics::CaptureManifest& manifest, diagnostics::CaptureWindow const& window) {
             editor::finalize_render_manifest(manifest, window);
         }};

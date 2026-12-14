@@ -1,4 +1,5 @@
 """Verify editor shortcut persistence and transactional transform scrubbing."""
+import project_fixture as fixture_io
 import argparse
 import json
 import math
@@ -25,8 +26,8 @@ def main():
     project = run / "Project" / "Toolkit.tproject"
     subprocess.run([args.exe, "--project", project, "--init-project", "Toolkit workflow"], env=env, check=True, timeout=30)
     level = project.parent / "Content" / "Scenes" / "Main.tscene"
-    descriptor = project.read_bytes()
-    before_bytes = level.read_bytes()
+    descriptor = fixture_io.read(project)
+    before_bytes = fixture_io.read(level)
     before = json.loads(before_bytes)
     entity = before["payload"]["graph"]["entities"][0]
     number = "details.field.1"
@@ -154,7 +155,7 @@ def main():
         assert math.isclose(transform(report, f"{name}-undone", field), typed, abs_tol=.0001), name
     assert observed(report, "updated-file-menu", "command.101.menu")["label"] == "Save Scene"
     assert observed(report, "updated-file-menu", "command.659.menu")["label"] == "Save All"
-    saved = level.read_bytes()
+    saved = fixture_io.read(level)
     assert saved != before_bytes
 
     reopened = execute("reopen", [
@@ -176,7 +177,7 @@ def main():
     for label in ("detached-settings-focus", "redocked-settings-focus"):
         snapshot = next(event for event in reopened if event.get("label") == label)
         assert any(node["id"].startswith("document.tab.") and node["focused"] for node in snapshot["nodes"]), label
-    assert level.read_bytes() != saved, "The new shortcut did not save from the detached Settings host"
+    assert fixture_io.read(level) != saved, "The new shortcut did not save from the detached Settings host"
     validation = execute("clear-reset-and-text-priority", [
         step("perform", row, "activate"),
         step("assert", number, "value", "-3"),
@@ -258,7 +259,7 @@ def main():
         step("assert", "status.save", "label", "Saved"),
     ])
     assert transform(distance_units, "centimeter-scrub") > -25
-    before_unit_edit = level.read_bytes()
+    before_unit_edit = fixture_io.read(level)
     execute("distance-units-after-restart", [
         step("perform", row, "activate"),
         step("assert", number, "value", "-25"),
@@ -269,8 +270,8 @@ def main():
         step("perform", number, "set-value", "-25"),
         step("assert", "status.save", "label", "Saved"),
     ])
-    assert level.read_bytes() == before_unit_edit
-    assert project.read_bytes() == descriptor, "Personal shortcut changes modified the project descriptor"
+    assert fixture_io.read(level) == before_unit_edit
+    assert fixture_io.read(project) == descriptor, "Personal shortcut changes modified the project descriptor"
     exposure = "project.render.exposure_ev.value"
     execute("settings-draft-lifetime", [
         step("assert-missing", "command.100"),

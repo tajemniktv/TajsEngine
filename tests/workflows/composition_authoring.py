@@ -1,5 +1,6 @@
 """Exercise linked Scene editing through the real Windows editor and persisted documents."""
 
+import project_fixture as fixture_io
 import argparse
 import csv
 import io
@@ -17,7 +18,7 @@ from native_editor import user32, wait_for
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def perform(widget, action="activate", value=None):
@@ -92,7 +93,7 @@ source_id = str(uuid.uuid4())
 source_path = scene_folder / "Lamp.tscene"
 scene_manifest = read(campus)
 # A light-only source exercises linking and in-context editing without external files.
-source_path.write_text(json.dumps({
+fixture_io.seed(source_path, json.dumps({
     "schema_version": scene_manifest["schema_version"],
     "id": source_id,
     "kind": "scene",
@@ -110,7 +111,7 @@ source_path.write_text(json.dumps({
         },
         "settings": {},
     },
-}, indent=2) + "\n", encoding="utf-8")
+}, indent=2) + "\n")
 for _ in range(2):
     cli("--project", project, "--place-asset", source_id, "--open", campus, "--save-scene", campus)
 assert read(project)["startup_scene"] == read(campus)["id"]
@@ -124,7 +125,7 @@ assert len(linked) == 2, rows
 first_entity_row, second_entity_row = [f"outliner.entity.{row['id']}" for row in linked]
 placements = [int(row["instance"]) for row in linked]
 before_placement = {entity["id"]: entity for entity in read(campus)["payload"]["graph"]["entities"]}
-source_before_placement = source_path.read_bytes()
+source_before_placement = fixture_io.read(source_path)
 execute("placement-ownership", [
     perform(first_entity_row),
     f"click\t{first_entity_row}\tright",
@@ -145,8 +146,8 @@ execute("placement-ownership", [
 after_placement = {entity["id"]: entity for entity in read(campus)["payload"]["graph"]["entities"]}
 assert after_placement[placements[0]]["position"][0] == 4
 assert after_placement[placements[1]] == before_placement[placements[1]]
-assert source_path.read_bytes() == source_before_placement
-campus_before = campus.read_bytes()
+assert fixture_io.read(source_path) == source_before_placement
+campus_before = fixture_io.read(campus)
 initial_scale = read(source_path)["payload"]["graph"]["entities"][1].get("basis", [[1]])[0][0]
 gizmo_finished = run / "source-gizmo-finished"
 
@@ -175,7 +176,7 @@ execute("in-context-source", [
     "assert-missing\tdocument.tab.2",
     "snapshot\tSource saved in the containing viewport",
 ], gizmo=gizmo_finished)
-assert campus.read_bytes() == campus_before
+assert fixture_io.read(campus) == campus_before
 source = read(source_path)
 assert source["payload"]["graph"]["entities"][1]["components"]["light"]["intensity"] == 330
 assert source["payload"]["graph"]["entities"][1]["basis"][0][0] > initial_scale

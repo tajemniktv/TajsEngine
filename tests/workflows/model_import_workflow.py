@@ -1,5 +1,6 @@
 """Exercise import recovery, asset organization and linked chair authoring in the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import csv
 import hashlib
@@ -16,7 +17,7 @@ TEXTURE_FIELD = "asset_inspector.material.base_color_texture"
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def perform(widget, action="activate", value=None):
@@ -42,7 +43,7 @@ def drop_import(source):
 
 
 def records():
-    return {record["id"]: record for path in (*project.parent.rglob("*.tasset"), *project.parent.rglob("*.tscene")) if (record := read(path))}
+    return {record["id"]: record for _, record in fixture_io.documents(project)}
 
 
 def source_member(catalog, key):
@@ -225,8 +226,8 @@ assert all(value["source"]["group"] == composition["source"]["group"] for value 
 assert all(len(value["source"]["fingerprint"]) == 64 for value in members.values()), members
 model_folder = destination / source.stem
 assert read(model_folder / "Recovery.tscene")["id"] == composition["id"]
-assert {read(path)["id"] for path in model_folder.rglob("*.tasset")} == set(members) - {composition["id"]}
-assert {folder.name for folder in model_folder.iterdir() if folder.is_dir()} == {"Materials", "Meshes", "Textures"}
+assert {read(path)["id"] for path in fixture_io.paths(model_folder, "*.tasset")} == set(members) - {composition["id"]}
+assert {path.parent.name for path in fixture_io.paths(model_folder, "*.tasset")} == {"Materials", "Meshes", "Textures"}
 assert any(value.get("components", {}).get("static_mesh", {}).get("mesh") == mesh["id"]
            for value in composition["payload"]["graph"]["entities"]), composition
 assert all(not (value["kind"] == "texture_2d" and value["name"] == "Restored") for value in members.values()), members
@@ -248,7 +249,7 @@ refreshed = records()
 assert set(recovered).issubset(refreshed), "Reimport lost an existing native asset identity"
 restored = source_member(refreshed, "texture:path:textures/Restored.tga")
 assert set(refreshed) - set(recovered) == {restored["id"]}, (set(refreshed) - set(recovered), restored)
-assert any(read(path)["id"] == restored["id"] for path in (model_folder / "Textures").glob("*.tasset")), restored
+assert any(read(path)["id"] == restored["id"] for path in fixture_io.paths(model_folder / "Textures", "*.tasset", False)), restored
 assert texture_binding(refreshed[found["id"]]) == texture_binding(found), "Reimport replaced an authored texture binding"
 assert texture_binding(refreshed[missing["id"]]) is None, "Reimport silently filled an authored empty material slot"
 assert refreshed[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"], "Reimport changed an unchanged hierarchy"
@@ -341,7 +342,7 @@ execute("create-and-move-in-content", [
     "snapshot\tCreated a Scene and material and moved a referenced mesh to Characters",
 ])
 assert read(characters / "Untitled.tscene")["name"] == "Untitled"
-assert {record["name"] for path in characters.glob("*.tasset") if (record := read(path))} == {"Knight Armor", mesh["name"]}
+assert {record["name"] for path in fixture_io.paths(characters, "*.tasset", False) if (record := read(path))} == {"Knight Armor", mesh["name"]}
 assert records()[mesh["id"]]["id"] == mesh["id"]
 assert records()[composition["id"]]["payload"]["graph"] == composition["payload"]["graph"]
 print("PASS author folders: created a Scene and material, and moved a mesh without changing its linked Scene.", flush=True)
@@ -359,7 +360,7 @@ execute("mixed-batch", [
     wait_for("status.message", "label-prefix", "Imported 2 of 3 files · 1 failed · Broken.obj"),
     "assert-missing\tmodal",
 ])
-assert {read(path)["name"] for path in batch_folder.rglob("*.tasset")} == {"First", "Last"}
+assert {read(path)["name"] for path in fixture_io.paths(batch_folder, "*.tasset")} == {"First", "Last"}
 print("PASS batch import: one dialog, nested destination created, failed model did not prevent either image.", flush=True)
 
 project = run / "ChairProject" / "Chairs.tproject"
@@ -376,7 +377,7 @@ def cli(*arguments):
 cli("--project", project, "--init-project", "Chair authoring")
 main = project.parent / "Content" / "Scenes" / "Main.tscene"
 furniture = project.parent / "Content" / "Furniture"
-furniture.mkdir()
+furniture.mkdir(parents=True)
 chair = run / "Chair.obj"
 write_chair(chair)
 execute("chair-import-and-first-placement", [
@@ -393,7 +394,7 @@ execute("chair-import-and-first-placement", [
 ])
 chair_scene_path = furniture / "Chair" / "Chair.tscene"
 chair_scene = read(chair_scene_path)
-chair_source_bytes = chair_scene_path.read_bytes()
+chair_source_bytes = fixture_io.read(chair_scene_path)
 chair_id = chair_scene["id"]
 
 
@@ -446,7 +447,7 @@ override, = left["scene_instance"]["overrides"]
 assignment, = override["properties"]
 assert assignment["property"].startswith("/components/static_mesh/materials/") and assignment["value"] == finish["id"], left
 assert not right["scene_instance"].get("overrides"), right
-assert chair_scene_path.read_bytes() == chair_source_bytes, "Saving the instance override rewrote its shared source"
+assert fixture_io.read(chair_scene_path) == chair_source_bytes, "Saving the instance override rewrote its shared source"
 
 
 def project_files():

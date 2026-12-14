@@ -1,5 +1,6 @@
 """Exercise startup Level selection, recovery and strict explicit Level opens."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -14,7 +15,7 @@ from native_editor import submit_fixture_path, wait_for
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def execute(phase, steps, intervene=None):
@@ -60,10 +61,10 @@ first_path = project.parent / "Content" / "Scenes" / "Main.tscene"
 second_path = first_path.with_name("Second.tscene")
 first = read(first_path)
 second = {**first, "id": str(uuid.uuid4()), "name": "Second"}
-second_path.write_text(json.dumps(second), encoding="utf-8")
+fixture_io.seed(second_path, json.dumps(second))
 first_tile = f"content.level.{first['id']}"
 second_tile = f"content.level.{second['id']}"
-saved_contents = [path.read_bytes() for path in (first_path, second_path)]
+saved_contents = [fixture_io.read(path) for path in (first_path, second_path)]
 initial_descriptor = read(project)
 browse = "perform\tcommand.126\tactivate"
 
@@ -95,7 +96,7 @@ execute("choose-startup", [
     "snapshot\tStartup designation changed without opening a different Level",
 ])
 assert read(project) == {**initial_descriptor, "startup_scene": second["id"]}
-assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
+assert [fixture_io.read(path) for path in (first_path, second_path)] == saved_contents
 
 execute("reopen", [
     "assert\tdocument.tab.1\tlabel\tSecond",
@@ -104,12 +105,12 @@ execute("reopen", [
     f"assert\t{second_tile}\tvalue\tStartup Scene",
     "snapshot\tReopened project opens Second by default",
 ])
-assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
+assert [fixture_io.read(path) for path in (first_path, second_path)] == saved_contents
 print("PASS: Startup selection changed only the descriptor; the real editor reopened the selected Level.", flush=True)
 
 warning = "assert\tstatus.message\tlabel\tStartup Scene unavailable. Check Content for missing dependencies."
 
-missing_descriptor = project.read_bytes()
+missing_descriptor = fixture_io.read(project)
 
 
 def remove_startup_during_open_project(process, output):
@@ -124,7 +125,7 @@ def remove_startup_during_open_project(process, output):
         return None
 
     owner = wait_for(observed, "the current editor with its saved startup Level")
-    second_path.unlink()
+    fixture_io.simulate_loss(second_path)
     (run / (output.stem + ".deleted")).touch()
     submit_fixture_path(process.pid, owner, project, saving=False)
 
@@ -141,9 +142,9 @@ execute("reopen-same-project-after-external-delete", [
     search("Main"),
     f"assert\t{first_tile}\tvalue\tScene",
 ], remove_startup_during_open_project)
-assert project.read_bytes() == missing_descriptor
+assert fixture_io.read(project) == missing_descriptor
 
-second_path.write_bytes(saved_contents[1])
+fixture_io.seed(second_path, saved_contents[1])
 camera = second["payload"]["graph"]["entities"][0]["id"]
 execute("reopen-same-project-with-draft", [
     f"perform\toutliner.entity.{camera}\tactivate",
@@ -157,7 +158,7 @@ execute("reopen-same-project-with-draft", [
     "assert\tdocument.tab.1\tlabel\tSecond *",
     "assert\tdetails.field.0\tvalue\tUnsaved camera",
 ], remove_startup_during_open_project)
-assert project.read_bytes() == missing_descriptor and not second_path.exists()
+assert fixture_io.read(project) == missing_descriptor and second_path not in fixture_io.paths(second_path.parent)
 
 execute("missing-with-survivor", [
     warning,
@@ -174,8 +175,8 @@ execute("missing-with-survivor", [
     f"perform\t{first_tile}\tactivate",
     "assert\tdocument.tab.1\tlabel\tMain",
 ])
-assert project.read_bytes() == missing_descriptor
-assert first_path.read_bytes() == saved_contents[0]
+assert fixture_io.read(project) == missing_descriptor
+assert fixture_io.read(first_path) == saved_contents[0]
 
 environment = dict(os.environ, LOCALAPPDATA=str(run / "profile-cli"))
 for case, options in [
@@ -186,7 +187,7 @@ for case, options in [
     (run / (case + ".log")).write_bytes(result.stdout + result.stderr)
     assert result.returncode != 0 and b"Second.tscene" in result.stdout + result.stderr, (case, result)
 
-first_path.unlink()
+fixture_io.simulate_loss(first_path)
 execute("missing-without-levels", [
     warning,
     "assert-missing\tdocument.tab.1",
@@ -208,7 +209,7 @@ execute("missing-without-levels", [
 ])
 untitled = first_path.with_name("Untitled.tscene")
 replacement = read(untitled)
-assert project.read_bytes() == missing_descriptor
+assert fixture_io.read(project) == missing_descriptor
 replacement_tile = f"content.level.{replacement['id']}"
 execute("recover-with-replacement", [
     warning,

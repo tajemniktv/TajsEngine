@@ -2,7 +2,7 @@
 
 Run with TajsEngine.exe --artifacts <new directory> for a tiny control. Add --node
 <pinned GLB> for a heavy model, --batch 123 to put it at file 82 of a mixed batch.
-Use --bulk --batch 8 --edit to move the active camera, undo, redo and save
+Use --bulk --batch 32 --edit to move the active camera, undo, redo and save
 while the import progress window is visible.
 """
 
@@ -15,6 +15,7 @@ import filecmp
 import hashlib
 import json
 import os
+import project_catalog as fixture_io
 from pathlib import Path
 import struct
 import subprocess
@@ -79,14 +80,10 @@ def seed_catalog(exe, project, env):
     triangle.write_text("o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
     subprocess.run([exe, "--project", project, "--import-asset", triangle], env=env, shell=False, check=True, timeout=60)
     content = project.parent / "Content"
+    content.mkdir(exist_ok=True)
     for index in range(120):
         (content / f"Folder{index:03}").mkdir()
-    fixture = Path(__file__).resolve().parents[2] / "projects/Hillside/Content/Materials/Default Surface.tasset"
-    material = json.loads(fixture.read_bytes())
-    for index in range(12000):
-        name = f"Material{index:05}"
-        material.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL, name)), name=name)
-        (content / f"{name}.tasset").write_text(json.dumps(material), encoding="utf-8")
+    subprocess.run([exe, "--storage", "seed", project, "12000"], env=env, check=True, timeout=120)
 
 
 def bulk_model(root):
@@ -126,29 +123,29 @@ def verify_reopen(exe, project, paths, env, mode):
     for path in paths:
         folder = project.parent / "Content" / path.stem
         if path.name == "Broken.obj":
-            assert not folder.exists(), folder
+            assert not any(fixture_io.paths(folder)), folder
             continue
         scene = path.suffix != ".tga"
         file = folder / (path.stem + ".tscene") if scene else folder / "Textures" / (path.stem + ".tasset")
-        record = json.loads(file.read_text(encoding="utf-8"))
+        record = json.loads(fixture_io.read(file, exe))
         source = record["source"]
         verify_source(project.parent, source, path, mode)
         assert catalog[record["id"]] == (record["name"], str(record["revision"])), file
         if path.name == "Bulk.obj":
-            assert len(list((folder / "Materials").glob("*.tasset"))) == 512
+            assert len(list(fixture_io.paths(folder / "Materials", "*.tasset"))) == 512
 
 
 def prepare_workload(args, root, project, env):
     subprocess.run([args.exe, "--project", project, "--init-project", "Import"], env=env, shell=False, check=True, timeout=60)
     # Live rendering can wrap the default 8K event history while the initial
     # diagnostics manifest is being prepared on a busy machine.
-    descriptor = json.loads(project.read_text(encoding="utf-8"))
+    descriptor = json.loads(fixture_io.read(project))
     descriptor["diagnostics_settings"].update(event_capacity=65536, frame_capacity=8192)
     if args.batch > 32:
         # Keep room for late save groups without exceeding the session
         # exporter's byte budget on the documented paced workload.
         descriptor["diagnostics_settings"]["capture_event_limit"] = 350000
-    project.write_text(json.dumps(descriptor, indent=2), encoding="utf-8")
+    fixture_io.set_descriptor(project, descriptor)
     paths = []
     for i in range(args.batch):
         source = root / f"Sample{i:03}.tga"
@@ -403,13 +400,13 @@ def main():
         processed = int(status.split()[1]) + 1
         assert 1 < processed < len(paths), status
         for path in paths[processed:]:
-            assert not (project.parent / "Content" / path.stem).exists(), path
+            assert not any(fixture_io.paths(project.parent / "Content" / path.stem)), path
         paths = paths[:processed]
     verify_reopen(args.exe, project, paths, env, "standalone" if args.reference else "managed")
     if args.edit:
         assert probe.edit_ms is not None
         scene = project.parent / "Content" / "Scenes" / "Main.tscene"
-        entities = json.loads(scene.read_text(encoding="utf-8"))["payload"]["graph"]["entities"]
+        entities = json.loads(fixture_io.read(scene, args.exe))["payload"]["graph"]["entities"]
         camera = next(entity for entity in entities if entity["id"] == 1)
         assert camera["position"][0] == 2, camera
     assert report["disabled_ms"] == 0, "Import disabled the editor"

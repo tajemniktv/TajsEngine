@@ -200,7 +200,7 @@ bool contains_bulk_directory(std::filesystem::path const& path) {
         auto const same = [&](wchar_t const* reserved) {
             return name.size() == std::wstring_view(reserved).size() && _wcsnicmp(component.c_str(), reserved, name.size()) == 0;
         };
-        return same(L"Bulk") || same(L".tajs-bulk");
+        return same(L"Packs") || same(L"Sources");
     });
 }
 

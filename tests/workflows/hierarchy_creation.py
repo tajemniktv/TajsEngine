@@ -1,5 +1,6 @@
 """Exercise native entity creation, parenting, undo, and persistence through the Windows editor."""
 
+import project_fixture as fixture_io
 import argparse
 import json
 import os
@@ -9,7 +10,7 @@ import tempfile
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return json.loads(fixture_io.read(path))
 
 
 def perform(widget, action="activate", value=None):
@@ -57,7 +58,7 @@ level = project.parent / "Content" / "Scenes" / "Main.tscene"
 initial = read(level)
 parent = initial["payload"]["graph"]["next_entity_id"]
 child = parent + 1
-assets_before = set(project.parent.rglob("*.tasset"))
+assets_before = set(fixture_io.paths(project.parent, "*.tasset"))
 
 execute("create-and-history", [
     perform("outliner.root", "collapse"),
@@ -92,7 +93,7 @@ assert entities[parent]["position"] == [2, 3, 4], entities[parent]
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
 assert entities[child]["components"]["light"]["kind"] == "point", entities[child]
 assert not entities[parent].get("scene_instance") and not entities[child].get("scene_instance"), entities
-assert set(project.parent.rglob("*.tasset")) == assets_before, "Creating an entity or light must not create an asset"
+assert set(fixture_io.paths(project.parent, "*.tasset")) == assets_before, "Creating an entity or light must not create an asset"
 print("PASS creation: blank hierarchy Add, Add child at the parent's origin, selection, undo/redo, and save.", flush=True)
 
 root_light = authored["payload"]["graph"]["next_entity_id"]
@@ -131,5 +132,5 @@ assert entities[parent]["components"]["layer_membership"]["layer"] == layer, ent
 assert not entities[root_light].get("parent"), "Blank hierarchy creation must not inherit the current selection"
 assert entities[root_light]["components"]["light"]["kind"] == "point", entities[root_light]
 assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
-assert set(project.parent.rglob("*.tasset")) == assets_before, "A root light must remain a native entity"
+assert set(fixture_io.paths(project.parent, "*.tasset")) == assets_before, "A root light must remain a native entity"
 print("PASS reopen: saved ECS hierarchy and components survived reopening; blank Add ignored the selected parent.", flush=True)

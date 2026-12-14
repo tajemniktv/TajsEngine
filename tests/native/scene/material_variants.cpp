@@ -174,7 +174,6 @@ void run(std::filesystem::path const& root) {
     require(reopened_level.get<LinkedSceneInstance>(instance).source == composition &&
                 material_variant_options(reopened_graph, reopened_database, named(reopened_graph, "Assembly")).selected_key == "name:Warm",
             "Redo, save and native reopen must retain the selected variant as ordinary local overrides.");
-    std::filesystem::remove_all(directory);
 }
 } // namespace
 

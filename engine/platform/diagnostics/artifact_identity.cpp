@@ -143,7 +143,7 @@ bool reparse_point(std::filesystem::path const& path) {
     return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
-std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool shaders) {
+std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root) {
     if (reparse_point(root)) {
         throw std::runtime_error("Artifact identity root cannot be a filesystem link or junction");
     }
@@ -153,8 +153,6 @@ std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool sha
         if (++entries > 100000) {
             throw std::runtime_error("Artifact identity traversal exceeds its 100000-entry bound");
         }
-        // Silently omitting linked assets could make distinct render content
-        // receive the same project digest. Leave the identity unavailable.
         if (reparse_point(entry.path())) {
             throw std::runtime_error("Artifact identity tree contains a filesystem link or junction");
         }
@@ -164,12 +162,7 @@ std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool sha
         auto extension = entry.path().extension().wstring();
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-        auto parent = entry.path().parent_path().filename().wstring();
-        std::transform(parent.begin(), parent.end(), parent.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-        bool include = shaders ? extension == L".dxil"
-                               : extension == L".tproject" || extension == L".tscene" || extension == L".tasset" ||
-                                     extension == L".tbulk" || (extension == L".bin" && parent == L"bulk");
-        if (include) {
+        if (extension == L".dxil") {
             files.push_back({entry.path(), entry.file_size(), entry.last_write_time()});
         }
     }
@@ -180,8 +173,8 @@ std::vector<FileStamp> tree_snapshot(std::filesystem::path const& root, bool sha
     return files;
 }
 
-std::string tree_hash(std::filesystem::path const& root, bool shaders) {
-    auto const before = tree_snapshot(root, shaders);
+std::string shader_hash(std::filesystem::path const& root) {
+    auto const before = tree_snapshot(root);
     // Keep every selected file open without write sharing for the full tree
     // observation. Atomic replacement remains allowed, but identity rechecks
     // reject it instead of mistaking same-size/timestamp replacement for a match.
@@ -206,7 +199,7 @@ std::string tree_hash(std::filesystem::path const& root, bool shaders) {
     }
     // A later edit of an already-hashed file, or insertion/removal elsewhere in
     // the tree, must invalidate the tree-level identity as well as local reads.
-    if (tree_snapshot(root, shaders) != before) {
+    if (tree_snapshot(root) != before) {
         throw std::runtime_error("Artifact tree changed during hashing");
     }
     for (std::size_t index = 0; index != before.size(); ++index) {
@@ -227,34 +220,5 @@ std::string file_sha256(std::filesystem::path const& path) {
     return digest;
 }
 
-void enrich_manifest(tajs::diagnostics::CaptureManifest& manifest) {
-    auto before = tajs::diagnostics::now();
-    auto enrich = [&](char const* input, char const* output, int kind) {
-        manifest.metadata.erase(output);
-        manifest.metadata.erase(std::string(output) + "_error");
-        if (kind == 2) {
-            manifest.workload.erase("scene_content_sha256");
-        }
-        auto found = manifest.metadata.find(input);
-        if (found == manifest.metadata.end() || found->second.empty()) {
-            return;
-        }
-        try {
-            auto path = std::filesystem::path(std::u8string(found->second.begin(), found->second.end()));
-            manifest.metadata[output] = kind == 0 ? file_sha256(path) : tree_hash(path, kind == 1);
-        } catch (std::exception const& error) {
-            manifest.metadata[std::string(output) + "_error"] = error.what();
-        }
-    };
-    enrich("executable_path", "executable_sha256", 0);
-    enrich("shader_directory", "shader_sha256", 1);
-    enrich("project_directory", "project_sha256", 2);
-    if (auto content = manifest.metadata.find("project_sha256"); content != manifest.metadata.end()) {
-        manifest.workload["scene_content_sha256"] = content->second;
-    }
-    manifest.metadata["identity_begin_ticks"] = std::to_string(before);
-    manifest.metadata["identity_end_ticks"] = std::to_string(tajs::diagnostics::now());
-    manifest.metadata["identity_scope"] =
-        "on-disk binaries and native project assets observed by capture worker; scene revisions remain separate";
-}
+std::string shader_sha256(std::filesystem::path const& path) { return shader_hash(path); }
 } // namespace tajs::platform::diagnostics
