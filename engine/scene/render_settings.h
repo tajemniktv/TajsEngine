@@ -23,8 +23,29 @@ inline constexpr std::array<std::string_view, 4> direct_light_sampling_names{"ex
                                                                              "spatial_reservoir"};
 enum class ShadowMethod { Hard, Filtered, ContactHardening, RayTraced, Off, Hybrid };
 enum class AmbientOcclusionMethod { ScreenSpace, RayTraced };
-enum class ReflectionMethod { ScreenSpace, ScreenSpaceWithRayFallback, RayTraced };
+enum class SpecularIndirect { Environment, ScreenSpace, Hybrid, RayTraced };
+inline constexpr std::array<std::string_view, 4> specular_indirect_names{"environment", "screen_space", "hybrid", "ray_traced"};
+[[nodiscard]] constexpr bool traces_specular(SpecularIndirect method) {
+    return method == SpecularIndirect::Hybrid || method == SpecularIndirect::RayTraced;
+}
 enum class DiffuseIndirect { Environment, Probes, Off, ScreenSpace, Coordinated };
+inline constexpr std::array<std::string_view, 5> diffuse_indirect_names{"environment", "probes", "off", "screen_space", "coordinated"};
+[[nodiscard]] constexpr bool uses_diffuse_probes(DiffuseIndirect method) {
+    return method == DiffuseIndirect::Probes || method == DiffuseIndirect::Coordinated;
+}
+[[nodiscard]] constexpr bool uses_screen_diffuse(DiffuseIndirect method) {
+    return method == DiffuseIndirect::ScreenSpace || method == DiffuseIndirect::Coordinated;
+}
+// Shared by Play extraction, project dependency hints and Final publication.
+// A nonzero budget smaller than a whole probe cannot admit any probe queries.
+inline constexpr unsigned rays_per_probe_update = 6U * 8U;
+[[nodiscard]] constexpr bool admits_probe_update(unsigned ray_budget) { return !ray_budget || ray_budget >= rays_per_probe_update; }
+[[nodiscard]] constexpr bool lighting_uses_rays(ShadowMethod shadows, DiffuseIndirect diffuse, SpecularIndirect specular,
+                                                bool ray_occlusion, unsigned ray_budget) {
+    bool const admitted = uses_diffuse_probes(diffuse) && admits_probe_update(ray_budget);
+    return shadows == ShadowMethod::RayTraced || shadows == ShadowMethod::Hybrid || admitted || traces_specular(specular) ||
+           (ray_occlusion && diffuse != DiffuseIndirect::Off && !uses_screen_diffuse(diffuse));
+}
 enum class ReconstructionMethod { None, TemporalAA, Fsr };
 enum class FsrQuality : unsigned { NativeAA = 1, Quality, Balanced, Performance, UltraPerformance };
 enum class FsrFallback { None, TemporalAA };
@@ -40,8 +61,6 @@ struct RenderSettings {
     static constexpr float    max_ssil_radius = 100;
     static constexpr float    min_reflection_range = 0.001F;
     static constexpr float    max_reflection_range = 100;
-    static constexpr float    min_reflection_strength = 0;
-    static constexpr float    max_reflection_strength = 1;
     static constexpr float    min_shadow_filter_scale = 0.25F;
     static constexpr float    max_shadow_filter_scale = 4;
     static constexpr float    min_hybrid_shadow_distance_m = 0.01F;
@@ -73,7 +92,6 @@ struct RenderSettings {
     RenderQuality indirect_work = RenderQuality::Custom;
     unsigned      shadow_update_budget = 0;
     unsigned      indirect_ray_budget = 0;
-    bool          coordinated_specular = false;
     bool          directional_shadow_pages = false;
 
     PrimaryVisibility      primary_visibility = PrimaryVisibility::Raster;
@@ -112,10 +130,8 @@ struct RenderSettings {
     float                  probe_radius = 12;
     float                  probe_strength = 1;
     unsigned               probe_updates_per_frame = 64;
-    bool                   reflections_enabled = false;
-    ReflectionMethod       reflection_method = ReflectionMethod::ScreenSpace;
+    SpecularIndirect       specular_indirect = SpecularIndirect::Environment;
     float                  reflection_range = 28;
-    float                  reflection_strength = 0.35F;
     unsigned               path_sample_limit = default_path_samples;
     unsigned               path_max_bounces = default_path_bounces;
     float                  path_samples_per_frame = 1;
@@ -141,10 +157,9 @@ struct RenderSettings {
     [[nodiscard]] CameraClipping camera_clipping() const { return {camera_near_m, camera_far_m}; }
     [[nodiscard]] bool final_uses_rays() const {
         return lighting_transport == LightingTransport::Path || primary_visibility == PrimaryVisibility::SoftwareRay ||
-               shadow_method == ShadowMethod::RayTraced || shadow_method == ShadowMethod::Hybrid ||
-               diffuse_indirect == DiffuseIndirect::Probes || diffuse_indirect == DiffuseIndirect::Coordinated ||
-               (diffuse_indirect == DiffuseIndirect::Environment && ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced) ||
-               (reflections_enabled && reflection_method != ReflectionMethod::ScreenSpace);
+               lighting_uses_rays(shadow_method, diffuse_indirect, specular_indirect,
+                                  ao_enabled && ao_method == AmbientOcclusionMethod::RayTraced,
+                                  indirect_work == RenderQuality::Custom ? indirect_ray_budget : 0U);
     }
     [[nodiscard]] RayBuildSettings ray_build() const {
         return {ray_build_method,    ray_traversal, async_software_blas, ray_instance_builder, ray_instance_rebuild_percent,
@@ -166,6 +181,7 @@ enum class RenderSettingGroup {
     Display,
     Implementation,
     Camera,
+    Lighting,
     Quality
 };
 

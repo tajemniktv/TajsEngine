@@ -24,8 +24,8 @@ constexpr unsigned budget = width * height + refresh * probe_ray_count;
 FrameOptions lighting(bool diffuse = true, bool glossy = true) {
     FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
     frame.visibility_buffer = true;
-    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = glossy;
-    frame.diffuse_probes = diffuse;
+    frame.specular_indirect = glossy ? scene::SpecularIndirect::RayTraced : scene::SpecularIndirect::Environment;
+    frame.diffuse_indirect = diffuse ? scene::DiffuseIndirect::Probes : scene::DiffuseIndirect::Environment;
     frame.probe_spacing = 2.F;
     frame.probe_radius = 12.F;
     frame.probe_updates_per_frame = refresh;
@@ -81,12 +81,11 @@ Snapshot compare(Pair& views, scene::Camera const& camera, FrameOptions frame, u
         frame.secondary = {.entries = slots, .measure = true};
         view.draw(camera, frame);
         auto const& plan = view.frame_plan();
-        require(plan.available() && plan.effective.secondary == frame.secondary && plan.uses_probes == frame.diffuse_probes &&
-                    plan.effective.ray_reflections == frame.ray_reflections &&
-                    plan.effective.coordinated_specular == frame.coordinated_specular,
+        require(plan.available() && plan.effective.secondary == frame.secondary && plan.uses_probes == frame.uses_probes() &&
+                    plan.effective.specular_indirect == frame.specular_indirect,
                 "Secondary comparison requires the selected providers");
         Snapshot result{view.capture_secondary(), view.capture_linear(), {}};
-        if (frame.ray_reflections) {
+        if (frame.has_reflections()) {
             result.reflections = view.capture_linear(Output::Reflections);
         }
         auto const& counts = result.events;
@@ -211,7 +210,7 @@ TEST(RendererSecondaryLightingHardware, ExactHitsExpireAcrossChangesAndPressure)
     views.table.draw(camera, pressure);
     device.set_optional_resources_enabled(true);
     EXPECT_FALSE(views.table.frame_plan().effective.secondary.active());
-    EXPECT_TRUE(views.table.frame_plan().effective.ray_reflections);
+    EXPECT_EQ(views.table.frame_plan().effective.specular_indirect, scene::SpecularIndirect::RayTraced);
     EXPECT_EQ(mae(views.table.capture_linear(), one.lighting), 0.);
     EXPECT_FALSE(compare(views, camera, glossy).events.previous_valid);
 }

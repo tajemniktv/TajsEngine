@@ -152,17 +152,18 @@ FrameOptions options(Mode mode) {
     frame.shadow_update_budget = low ? 2U : high ? 16U : 8U;
     frame.directional_shadow_pages = true;
     frame.hybrid_shadow_distance_m = high ? 12.F : mode == Mode::Near || sparse ? 2.F : 4.F;
-    frame.diffuse_indirect_off = mode == Mode::Specular;
-    frame.diffuse_probes = !cheap && mode != Mode::ScreenDiffuse && !frame.diffuse_indirect_off;
-    frame.screen_space_diffuse = !cheap && mode != Mode::Probes && !frame.diffuse_indirect_off;
+    frame.diffuse_indirect = mode == Mode::Specular        ? scene::DiffuseIndirect::Off
+                             : cheap                       ? scene::DiffuseIndirect::Environment
+                             : mode == Mode::ScreenDiffuse ? scene::DiffuseIndirect::ScreenSpace
+                             : mode == Mode::Probes        ? scene::DiffuseIndirect::Probes
+                                                           : scene::DiffuseIndirect::Coordinated;
     frame.probe_updates_per_frame = sparse ? 4U : low ? 32U : high ? 512U : 128U;
     frame.probe_spacing = 1.5F;
     frame.indirect_ray_budget = sparse ? 512U : low ? 4096U : high ? 49152U : 16384U;
-    frame.screen_reflections = !cheap && mode != Mode::NoGlossy;
-    frame.hybrid_reflections = frame.screen_reflections && mode != Mode::ScreenGlossy && !sparse;
-    frame.ray_reflections = sparse;
-    frame.coordinated_specular = frame.screen_reflections;
-    frame.reflection_strength = 1;
+    frame.specular_indirect = cheap || mode == Mode::NoGlossy ? scene::SpecularIndirect::Environment
+                              : sparse                        ? scene::SpecularIndirect::RayTraced
+                              : mode == Mode::ScreenGlossy    ? scene::SpecularIndirect::ScreenSpace
+                                                              : scene::SpecularIndirect::Hybrid;
     return frame;
 }
 
@@ -302,13 +303,15 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     } else {
         require(frame.render_width == width && frame.render_height == height, "Non-native timing in native route");
     }
-    require(
-        plan.primary.effective == (options.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
-            actual.gpu_occlusion_culling == options.gpu_occlusion_culling && actual.mesh_cluster_culling &&
-            actual.mesh_page_budget_kib == options.mesh_page_budget_kib && actual.shadow_update_budget == options.shadow_update_budget &&
-            actual.light_trial == options.light_trial && plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
-            actual.coordinated_specular == options.coordinated_specular && plan.executes(Stage::Reflections) == options.screen_reflections,
-        "Unqualified geometry, direct or glossy provider");
+    require(plan.primary.effective == (options.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
+                actual.gpu_occlusion_culling == options.gpu_occlusion_culling && actual.mesh_cluster_culling &&
+                actual.mesh_page_budget_kib == options.mesh_page_budget_kib &&
+                actual.shadow_update_budget == options.shadow_update_budget && actual.light_trial == options.light_trial &&
+                plan.executes(Stage::ReceiverLights) == (mode == Mode::Lists) &&
+                plan.executes(Stage::Reflections) == options.has_reflections() &&
+                includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) == options.has_reflections() &&
+                includes(plan.pass(Stage::Composition).reads, FrameProduct::SpecularResponse) == options.has_reflections(),
+            "Unqualified geometry, direct or glossy provider");
     auto const& work = plan.indirect;
     require(work.probe_queries + work.reflection_slots <= actual.indirect_ray_budget, "Exceeded indirect budget");
     if (mode == Mode::NoRays) {
@@ -318,11 +321,9 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
                     plan.reflections.effective == Provider::ScreenSpaceReflections && !actual.indirect_ray_budget,
                 "Missing software scene did not fall back to maps and screen space");
     } else {
-        require(actual.technique == options.technique && actual.diffuse_probes == options.diffuse_probes &&
-                    actual.screen_space_diffuse == options.screen_space_diffuse &&
-                    actual.hybrid_reflections == options.hybrid_reflections && actual.ray_reflections == options.ray_reflections &&
-                    plan.visibility.fallback == FrameFallback::None && plan.diffuse.fallback == FrameFallback::None &&
-                    plan.reflections.fallback == FrameFallback::None,
+        require(actual.technique == options.technique && actual.diffuse_indirect == options.diffuse_indirect &&
+                    actual.specular_indirect == options.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
+                    plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
                 "Unexpected provider fallback");
     }
     // All three spot maps fit alongside the sun and four base cascades.
@@ -332,7 +333,7 @@ void check(CompletedRenderFrame const& frame, FrameOptions const& options, Mode 
     }
     if (mode == Mode::Specular) {
         require(plan.diffuse.effective == Provider::DiffuseIndirectOff && !plan.uses_probes && !plan.pass(Stage::Probes).required &&
-                    !work.probe_queries && !actual.screen_space_diffuse && !plan.executes(Stage::Occlusion) && work.reflection_slots,
+                    !work.probe_queries && !actual.uses_screen_diffuse() && !plan.executes(Stage::Occlusion) && work.reflection_slots,
                 "Specular-only scheduled diffuse work or lost its glossy allocation");
     }
 }
@@ -651,8 +652,8 @@ platform::LinearImage capture_static(graphics::Device& device, scene::RenderWorl
                 "Expected raw exhaustive path transport with mesh lights");
     } else {
         require(plan.primary.effective == (frame.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces) &&
-                    actual.technique == frame.technique && actual.diffuse_probes == frame.diffuse_probes &&
-                    actual.hybrid_reflections == frame.hybrid_reflections && plan.visibility.fallback == FrameFallback::None &&
+                    actual.technique == frame.technique && actual.diffuse_indirect == frame.diffuse_indirect &&
+                    actual.specular_indirect == frame.specular_indirect && plan.visibility.fallback == FrameFallback::None &&
                     plan.diffuse.fallback == FrameFallback::None && plan.reflections.fallback == FrameFallback::None,
                 "Unexpected static lighting fallback");
     }

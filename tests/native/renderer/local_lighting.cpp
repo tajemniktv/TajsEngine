@@ -61,7 +61,7 @@ void check_probe_grid_validation(graphics::Device& device) {
 void check_probe_grid_fallback(renderer::Renderer& viewer, const scene::RenderWorldSnapshot& world, const scene::RenderSettings& settings) {
     using namespace renderer;
     auto frame = frame_options(settings);
-    frame.diffuse_probes = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.technique = Technique::RayTraced;
     frame.probe_spacing = std::numeric_limits<float>::quiet_NaN();
     test::publish(viewer, world, true);
@@ -107,6 +107,8 @@ void check_local_shadow_budget(graphics::Device& device) {
     require(grown.size() == 37 && lights[5].shadow_slice == 30 && spot.shadow_slice == 36,
             "Larger budgets should admit local shadow views past the old layer 32 ceiling.");
     renderer::LocalShadowMaps atlas(device, std::move(grown));
+    require(atlas.layers() == 0 && atlas.matrices().size() == 37, "Publishing lights alone must not allocate shadow maps.");
+    atlas.prepare();
     require(atlas.layers() == 37 && atlas.resource().GetDesc().DepthOrArraySize == atlas.layers(),
             "The shadow resource must be sized to the published layers.");
     auto& list = device.begin();
@@ -116,7 +118,7 @@ void check_local_shadow_budget(graphics::Device& device) {
     device.submit();
 
     atlas.publish({});
-    require(atlas.layers() == 1 && atlas.matrices().empty(),
+    require(atlas.layers() == 0 && atlas.matrices().empty(),
             "Removing all shadow lights must release the large atlas and leave a valid empty view.");
     spot.range = 0;
     spot.outer_cosine = -4.37114e-8F; // Float cosine of the valid 90-degree half cone.

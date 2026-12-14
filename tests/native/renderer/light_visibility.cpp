@@ -411,8 +411,8 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
     warm.resize(width, height);
     constexpr std::array names{"hard", "filtered", "soft", "ray"};
     for (bool software : {false, true}) {
-        for (auto technique :
-             {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::Soft, renderer::Technique::RayTraced}) {
+        for (auto technique : {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::ContactHardening,
+                               renderer::Technique::RayTraced}) {
             renderer::FrameOptions frame;
             frame.ambient_occlusion = false;
             frame.software_primary = software;
@@ -445,8 +445,8 @@ void verify_sun_shadow_flag(graphics::Device& device, std::filesystem::path cons
         renderer::FrameOptions frame;
         frame.ambient_occlusion = false;
         frame.software_primary = software;
-        for (auto const technique :
-             {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::Soft, renderer::Technique::RayTraced}) {
+        for (auto const technique : {renderer::Technique::Hard, renderer::Technique::Filtered, renderer::Technique::ContactHardening,
+                                     renderer::Technique::RayTraced}) {
             frame.technique = technique;
             auto const context =
                 std::string(software ? "Software primary backlit " : "Raster primary backlit ") + names[static_cast<unsigned>(technique)];
@@ -508,7 +508,7 @@ void verify_clear_slope(renderer::Renderer& viewer) {
         FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
         frame.visibility_buffer = provider == 1;
         frame.software_primary = provider == 2;
-        for (auto technique : {Technique::Hard, Technique::Filtered, Technique::Soft, Technique::RayTraced, Technique::Off}) {
+        for (auto technique : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced, Technique::Off}) {
             frame.technique = technique;
             frame.path_transport = technique == Technique::Off;
             world.lights.front().properties.shadows = false;
@@ -549,7 +549,7 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
     auto const no_caster = lighting_image(renderer, world, frame);
     auto const ids = renderer.capture_surface_ids().pixels;
     world.sections.back().casts_shadows = true;
-    for (auto const technique : {Technique::Hard, Technique::Filtered, Technique::Soft, Technique::RayTraced}) {
+    for (auto const technique : {Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
         frame.technique = technique;
         auto const shaded = lighting_image(renderer, world, frame);
         require_receiver_shadow(no_caster, shaded, ids, "Directional shadow on authored heightfield");
@@ -573,13 +573,13 @@ void verify_terrain_shadows_and_global_controls(renderer::Renderer& renderer) {
 
     frame.path_transport = false;
     frame.software_primary = false;
-    frame.diffuse_indirect_off = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     require_same_radiance(lighting_image(renderer, world, frame), no_caster, "Diffuse indirect Off with direct-only light");
     world.environment.strength = 1;
     auto const diffuse_off = lighting_image(renderer, world, frame);
     require(renderer.frame_plan().diffuse.effective == FrameProvider::DiffuseIndirectOff && !renderer.frame_plan().uses_probes,
             "Diffuse indirect Off must omit environment diffuse and probes.");
-    frame.diffuse_indirect_off = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     auto const diffuse_on = lighting_image(renderer, world, frame);
     require_receiver_shadow(diffuse_on, diffuse_off, ids, "Diffuse environment contribution on the terrain");
 }

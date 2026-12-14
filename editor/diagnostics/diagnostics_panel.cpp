@@ -301,11 +301,17 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     selected_frame_rows(rows, *frame);
     heading(rows, L"Requested and effective methods", L"Metadata belongs to this completed frame");
-    std::array const choices{std::pair{L"Output", frame->plan.output_producer},       std::pair{L"Primary visibility", frame->plan.primary},
-                             std::pair{L"Shadows", frame->plan.visibility},           std::pair{L"AO", frame->plan.occlusion},
-                             std::pair{L"Reflections", frame->plan.reflections},      std::pair{L"Diffuse GI", frame->plan.diffuse},
+    std::array const choices{std::pair{L"Output", frame->plan.output_producer},
+                             std::pair{L"Primary visibility", frame->plan.primary},
+                             std::pair{L"Shadows", frame->plan.visibility},
+                             std::pair{L"AO", frame->plan.occlusion},
+                             std::pair{L"Specular indirect", frame->plan.reflections},
+                             std::pair{L"Diffuse indirect", frame->plan.diffuse},
                              std::pair{L"Reconstruction", frame->plan.reconstruction}};
     for (auto const& [name, choice] : choices) {
+        if (choice.requested == renderer::FrameProvider::Unavailable) {
+            continue;
+        }
         row(rows, name,
             std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
                         choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));

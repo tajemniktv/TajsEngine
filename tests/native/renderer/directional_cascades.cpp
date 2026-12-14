@@ -225,7 +225,7 @@ TEST(RendererDirectionalCascadesGpu, FinePagesRecoverSubtexelOffCameraShadow) {
 
     // The occluder spans the horizontal page seam. PCSS blocker search and
     // filtering must see matching depth from both guard bands.
-    frame.technique = Technique::Soft;
+    frame.technique = Technique::ContactHardening;
     viewer.draw(world.camera, frame);
     auto const soft = viewer.capture_linear();
     ASSERT_EQ(soft.width, 320U);

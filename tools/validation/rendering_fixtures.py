@@ -224,6 +224,11 @@ def run_fixture(name, args):
             run("graphics", "--graphics-info")
             record["captures"] = {}
             for attempt in ("capture", "replay"):
+                # Exercise project decoding and isolation on the same imported Scene.
+                # Interactive providers must never affect independent path samples.
+                if attempt == "replay":
+                    run("interactive_settings", "--project", project, "--set-render-setting", "diffuse_indirect",
+                        "coordinated", "--set-render-setting", "specular_indirect", "hybrid")
                 capture_dir = folder / attempt
                 report_path = capture_dir / "capture.json"
                 run(attempt, "--open", scene_path, "--capture-camera", camera_id, "--capture-dir", capture_dir,
@@ -231,6 +236,18 @@ def run_fixture(name, args):
                     "--path-samples", SAMPLES, "--path-bounces", BOUNCES)
                 capture = check_artifacts(report_path, scene_path, fixture["size"], SAMPLES, BOUNCES)
                 check_camera(capture["camera"], camera_id, fixture)
+                scene_report, = json.loads(report_path.read_text(encoding="utf-8"))["scenes"]
+                frame, = scene_report["captures"]
+                for key, method in (("diffuse_indirect", "coordinated"), ("specular_indirect", "hybrid")):
+                    expected = method if attempt == "replay" else "environment"
+                    if frame[key] != {"requested": expected, "effective": None}:
+                        raise ValueError(f"Incorrect reference provider for {key}: {frame[key]}")
+                for stage in ("probes", "reflections", "composition", "ao", "shadow", "local_shadows"):
+                    if frame["stages"][stage]["required"] or frame["stages"][stage]["executed"]:
+                        raise ValueError(f"Path Reference scheduled {stage}")
+                for subsystem in ("Shadows", "Indirect lighting"):
+                    if scene_report["gpu_committed_resources"]["subsystems"][subsystem]["peak_allocated_bytes"]:
+                        raise ValueError(f"Path Reference allocated {subsystem} resources")
                 record["captures"][attempt] = capture
             first, replay = record["captures"].values()
             record["exact_linear_replay"] = first["linear_sha256"] == replay["linear_sha256"]

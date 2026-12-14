@@ -182,7 +182,13 @@ void LocalShadowMaps::publish(std::vector<XMFLOAT4X4> matrices) {
     if (matrices.size() > max_layers) {
         throw std::invalid_argument("The local shadow plan exceeds the atlas layer limit.");
     }
-    resize(std::max(1U, static_cast<unsigned>(matrices.size())));
+    if (depth_ && matrices.size() != layers_) {
+        ID3D12Resource* retired[] = {depth_.Get()};
+        device_.defer_release(retired);
+        depth_.Reset();
+        slices_ = {};
+        layers_ = 0;
+    }
     matrices_ = std::move(matrices);
 }
 
@@ -193,7 +199,8 @@ void LocalShadowMaps::swap_storage(LocalShadowMaps& other) noexcept {
     matrices_.swap(other.matrices_);
 }
 
-void LocalShadowMaps::resize(unsigned const layers) {
+void LocalShadowMaps::prepare() {
+    auto const layers = static_cast<unsigned>(matrices_.size());
     if (layers == layers_) {
         return;
     }
@@ -224,10 +231,6 @@ void LocalShadowMaps::resize(unsigned const layers) {
         };
         native.CreateDepthStencilView(depth.Get(), &view, slices.cpu(slice));
     }
-    if (depth_ != nullptr) {
-        ID3D12Resource* retired[] = {depth_.Get()};
-        device_.defer_release(retired);
-    }
     slices_ = std::move(slices);
     depth_ = std::move(depth);
     layers_ = layers;
@@ -248,7 +251,7 @@ void LocalShadowMaps::write_srv(D3D12_CPU_DESCRIPTOR_HANDLE const destination) c
         .Texture2DArray = {.MostDetailedMip = 0U,
                            .MipLevels = 1U,
                            .FirstArraySlice = 0U,
-                           .ArraySize = layers_,
+                           .ArraySize = std::max(1U, layers_),
                            .PlaneSlice = 0U,
                            .ResourceMinLODClamp = 0.0F},
     };

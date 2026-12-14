@@ -78,7 +78,7 @@ std::uint64_t camera_identity(Camera const& camera) {
 }
 
 constexpr unsigned shadow_filter_mode(Technique technique) {
-    return technique == Technique::Soft ? 2U : technique == Technique::Filtered || technique == Technique::Hybrid ? 1U : 0U;
+    return technique == Technique::ContactHardening ? 2U : technique == Technique::Filtered || technique == Technique::Hybrid ? 1U : 0U;
 }
 
 std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
@@ -100,9 +100,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.output);
         mix(o.ambient_occlusion);
         mix(o.ray_ambient_occlusion);
-        mix(o.screen_reflections);
-        mix(o.hybrid_reflections);
-        mix(o.ray_reflections);
+        mix(o.specular_indirect);
         mix(o.adaptive_reflections);
         if (instrumented)
             mix(o.reflection_allocation_mask);
@@ -115,7 +113,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.ao_radius);
         mix(o.ao_intensity);
         mix(o.reflection_range);
-        mix(o.reflection_strength);
         mix(o.shadow_filter_scale);
         mix(o.hybrid_shadow_distance_m);
         mix(o.paged_local_shadows);
@@ -125,7 +122,6 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.shadow_update_budget);
         mix(o.directional_shadow_pages);
         mix(o.reproject_light_proposals);
-        mix(o.coordinated_specular);
         mix(o.indirect_ray_budget);
         mix(o.indirect_debug);
         mix(o.gpu_frustum_culling);
@@ -151,9 +147,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented) {
         mix(o.mesh_light_sampling);
         mix(o.spectral_absorption);
         mix(static_cast<unsigned>(o.direct_light_sampling));
-        mix(o.diffuse_probes);
-        mix(o.diffuse_indirect_off);
-        mix(o.screen_space_diffuse);
+        mix(o.diffuse_indirect);
         mix(o.ssil_radius);
         mix(o.ssil_strength);
         mix(o.probe_spacing);
@@ -604,76 +598,6 @@ std::vector<std::shared_ptr<CompletedRenderFrame const>> Renderer::diagnostics_h
     return result;
 }
 
-FrameOptions frame_options(scene::RenderSettings const& settings) {
-    return {.technique = static_cast<Technique>(settings.shadow_method),
-            .ambient_occlusion = settings.ao_enabled,
-            .ray_ambient_occlusion = settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
-            .screen_reflections = settings.reflections_enabled,
-            .hybrid_reflections = settings.reflection_method == scene::ReflectionMethod::ScreenSpaceWithRayFallback,
-            .ray_reflections = settings.reflection_method == scene::ReflectionMethod::RayTraced,
-            .temporal_antialiasing = settings.reconstruction_method == scene::ReconstructionMethod::TemporalAA ||
-                                     (settings.reconstruction_method == scene::ReconstructionMethod::Fsr &&
-                                      settings.fsr_fallback == scene::FsrFallback::TemporalAA),
-            .exposure_ev = settings.exposure_ev,
-            .eye_adaptation = settings.eye_adaptation,
-            .light_half_life_s = settings.light_half_life_s,
-            .dark_half_life_s = settings.dark_half_life_s,
-            .low_light_desaturation = settings.low_light_desaturation,
-            .ao_radius = settings.ao_radius,
-            .ao_intensity = settings.ao_intensity,
-            .reflection_range = settings.reflection_range,
-            .reflection_strength = settings.reflection_strength,
-            .shadow_filter_scale = settings.shadow_filter_scale,
-            .hybrid_shadow_distance_m = settings.hybrid_shadow_distance_m,
-            .paged_local_shadows = settings.paged_local_shadows,
-            .gpu_frustum_culling = settings.gpu_frustum_culling,
-            .gpu_occlusion_culling = settings.gpu_occlusion_culling,
-            .gpu_shadow_culling = settings.gpu_shadow_culling,
-            .wave_culling = settings.wave_culling,
-            .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
-            .terrain_cell_proxies = settings.terrain_cell_proxies,
-            .mesh_cluster_culling = settings.mesh_cluster_culling,
-            .mesh_page_budget_kib = settings.mesh_page_budget_kib,
-            .material_mip_upload_kib = settings.material_mip_upload_kib,
-            .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
-            .reference_samples = settings.path_sample_limit,
-            .continuous_reference = settings.path_continuous,
-            .reference_bounces = settings.path_max_bounces,
-            .reference_samples_per_frame = settings.path_samples_per_frame,
-            .path_phase_target_ms = settings.path_phase_target_ms,
-            .reference_denoise = settings.path_denoise,
-            .mesh_light_sampling = settings.mesh_light_sampling,
-            .spectral_absorption = settings.spectral_absorption,
-            .direct_light_sampling = settings.direct_light_sampling,
-            .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes ||
-                              settings.diffuse_indirect == scene::DiffuseIndirect::Coordinated,
-            .diffuse_indirect_off = settings.diffuse_indirect == scene::DiffuseIndirect::Off,
-            .screen_space_diffuse = settings.diffuse_indirect == scene::DiffuseIndirect::ScreenSpace ||
-                                    settings.diffuse_indirect == scene::DiffuseIndirect::Coordinated,
-            .ssil_radius = settings.ssil_radius,
-            .ssil_strength = settings.ssil_strength,
-            .probe_spacing = settings.probe_spacing,
-            .probe_radius = settings.probe_radius,
-            .probe_strength = settings.probe_strength,
-            .software_primary = settings.primary_visibility == scene::PrimaryVisibility::SoftwareRay,
-            .path_transport = settings.lighting_transport == scene::LightingTransport::Path,
-            .probe_updates_per_frame = settings.probe_updates_per_frame,
-            .fsr_quality =
-                settings.reconstruction_method == scene::ReconstructionMethod::Fsr ? static_cast<unsigned>(settings.fsr_quality) : 0U,
-            .fsr_sharpness = settings.fsr_sharpness,
-            .frame_generation = settings.frame_generation,
-            .descriptor_binding = settings.descriptor_binding,
-            .ray_geometry_mode = settings.ray_geometry_mode,
-            .ray_build = settings.ray_build(),
-            .geometry_detail = settings.geometry_detail,
-            .shadow_updates = settings.shadow_updates,
-            .indirect_work = settings.indirect_work,
-            .shadow_update_budget = settings.shadow_update_budget,
-            .directional_shadow_pages = settings.directional_shadow_pages,
-            .coordinated_specular = settings.coordinated_specular,
-            .indirect_ray_budget = settings.indirect_ray_budget};
-}
-
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
     return stage_world(std::move(world), ray_queries, false);
 }
@@ -819,8 +743,6 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
         fsr_.invalidate(true);
         probes_.invalidate();
     }
-    if (requested.frame_generation && fsr_.inputs_ready())
-        targets_.prepare_presentation();
 }
 
 FrameAvailability Renderer::availability(Camera const& camera) const {
@@ -1002,7 +924,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame_availability.screen_diffuse_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
-    if (plan.effective.coordinated_specular && !targets_.prepare_specular_response()) {
+    if (includes(plan.pass(Stage::Lighting).writes, FrameProduct::SpecularResponse) && !targets_.prepare_specular_response()) {
         frame_availability.specular_response_supported = false;
         plan = make_frame_plan(requested, frame_availability);
     }
@@ -1117,7 +1039,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         plan.indirect = probes_.work(scene_.has_ray_geometry());
     }
     std::optional<ReflectionHistoryKey> reflection_key;
-    if (plan.executes(Stage::Reflections) && (options.ray_reflections || options.hybrid_reflections)) {
+    if (plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect)) {
         auto& work = plan.indirect;
         allocate_reflection_slots(work, options.indirect_ray_budget, scene_.has_ray_geometry() ? targets_.width_ * targets_.height_ : 0U,
                                   reflection_cursor_, options.adaptive_reflections, next_reflection_parity(last_plan_.indirect));
@@ -1126,9 +1048,15 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         if (work.reflection_slots && work.reflection_slots < work.reflection_pixels && !temporal && !plan.executes(Stage::Upscaling) &&
             !options.frame_generation && !work.probe_updates && !plan.shadow_work.deferred_views && !plan.directional_pages.pending) {
             work.accumulates_reflections = true;
-            reflection_key = ReflectionHistoryKey{scene_revision_, recorded->context.camera_revision, settings_identity(plan, false)};
+            reflection_key = ReflectionHistoryKey{scene_revision_, recorded->context.camera_revision, options.indirect_debug};
             auto const& previous = last_plan_.indirect;
-            if (reflection_key == reflection_history_ && !coverage_changed && work.reflection_pixels == previous.reflection_pixels &&
+            // The diagnostic fingerprint also contains display controls and inactive
+            // requests. Only effective lighting and traversal affect retained hits.
+            auto const& prior = last_plan_.effective;
+            if (reflection_key == reflection_history_ && !coverage_changed && same_temporal_lighting_inputs(options, prior) &&
+                options.ray_build == prior.ray_build && options.ray_geometry_mode == prior.ray_geometry_mode &&
+                options.light_trial == prior.light_trial && options.secondary == prior.secondary &&
+                options.paged_local_shadows == prior.paged_local_shadows && work.reflection_pixels == previous.reflection_pixels &&
                 work.reflection_slots == previous.reflection_slots) {
                 work.reflection_retained =
                     std::min(work.reflection_pixels - work.reflection_slots, previous.reflection_retained + previous.reflection_slots);
@@ -1141,7 +1069,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.indirect_work = {work.reflection_slots, work.reflection_first, work.reflection_pixels, flags};
     }
     frame.composable_controls =
-        (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect_off ? 2U : 0U) |
+        (options.technique == Technique::Off ? 1U : 0U) | (options.diffuse_indirect == scene::DiffuseIndirect::Off ? 2U : 0U) |
         (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
         (options.indirect_debug == IndirectDebug::SpecularWeights ? 16U : 0U) | (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
         (options.light_trial == AnalyticLightTrial::WorldAllHits ? 64U : 0U) | (captures_probe_diffuse(options) ? 128U : 0U);
@@ -1207,6 +1135,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         history_.prepare_denoise();
     }
 
+    targets_.prepare_passes(plan);
     if (plan.shared_surfaces) {
         targets_.prepare_primary();
     }
@@ -1235,7 +1164,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_timing_generation = phase.timing_generation;
     recorded->path_timing_frame = phase.timing_frame;
     recorded->integrator = plan.path_transport ? plan.path_integrator() : "none";
-    bool const reflection_pass = plan.executes(Stage::Reflections) && (options.ray_reflections || options.hybrid_reflections);
+    bool const reflection_pass = plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect);
     auto const instrument_rays = graphics::graphics_diagnostics_options().ray_counters && (accumulate || reflection_pass);
     recorded->ray_counters.requested = graphics::graphics_diagnostics_options().ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
@@ -1810,7 +1739,7 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         list.DrawInstanced(3U, 1U, 0U, 0U);
     } else {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
-        if (technique == Technique::Filtered || technique == Technique::Soft) {
+        if (technique == Technique::Filtered || technique == Technique::ContactHardening) {
             std::array<float, pass_constant_count> const parameters{options.shadow_filter_scale};
             list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
         }
@@ -1870,7 +1799,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
         list.ClearRenderTargetView(colors[1], empty_background.data(), 0U, nullptr);
         list.ClearRenderTargetView(colors[2], empty_background.data(), 0U, nullptr);
     }
-    if (frame.coordinated_specular) {
+    if (frame.needs_specular_response()) {
         Device::transition(list, *targets_.specular_response_.Get(), sampled, writable);
         colors[count - 1U] = rtvs_.cpu(specular_response_rtv);
         list.ClearRenderTargetView(colors[count - 1U], empty_background.data(), 0U, nullptr);
@@ -1915,7 +1844,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const
         Device::transition(list, *targets_.material_preview_.Get(), writable, sampled);
         Device::transition(list, *targets_.screen_diffuse_response_.Get(), writable, sampled);
     }
-    if (frame.coordinated_specular) {
+    if (frame.needs_specular_response()) {
         Device::transition(list, *targets_.specular_response_.Get(), writable, sampled);
     }
 }
@@ -1996,7 +1925,7 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     list.SetPipelineState(diffuse ? pipelines_.screen_diffuse_composition_pipeline_.Get() : pipelines_.composition_pipeline_.Get());
     // Lighting is always available as the reflection source (t125).
     list.SetGraphicsRootDescriptorTable(
-        1U, srvs_.gpu(frame.coordinated_specular ? specular_response_srv : static_cast<unsigned>(Output::Lighting)));
+        1U, srvs_.gpu(frame.needs_specular_response() ? specular_response_srv : static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
     if (diffuse) {
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(static_cast<unsigned>(Output::BaseColor)));
@@ -2004,12 +1933,13 @@ void Renderer::compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const
     }
     std::array<std::uint32_t, pass_constant_count> const options{
         plan.composite_reflections ? 1U : 0U,
-        std::bit_cast<std::uint32_t>(plan.effective.reflection_strength),
         std::bit_cast<std::uint32_t>(frame.ssil_radius),
-        std::bit_cast<std::uint32_t>(frame.screen_space_diffuse ? frame.ssil_strength : 0.0F),
-        frame.coordinated_specular ? 1U : 0U,
+        std::bit_cast<std::uint32_t>(frame.uses_screen_diffuse() ? frame.ssil_strength : 0.0F),
+        frame.needs_specular_response() ? 1U : 0U,
         static_cast<unsigned>(frame.indirect_debug),
-        frame.ray_reflections ? 1U : (frame.hybrid_reflections ? 2U : 0U)};
+        frame.specular_indirect == scene::SpecularIndirect::RayTraced
+            ? 1U
+            : (frame.specular_indirect == scene::SpecularIndirect::Hybrid ? 2U : 0U)};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     list.DrawInstanced(3U, 1U, 0U, 0U);
     if (!layers) {

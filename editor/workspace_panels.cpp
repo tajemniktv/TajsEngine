@@ -76,15 +76,16 @@ struct RenderCategory {
 constexpr std::array render_categories{
     RenderCategory{RenderGroup::Quality, L"Quality and limits"},
     RenderCategory{RenderGroup::Geometry, L"Geometry"},
-    RenderCategory{RenderGroup::PathTransport, L"Path transport"},
+    RenderCategory{RenderGroup::Lighting, L"Lighting"},
     RenderCategory{RenderGroup::Shadows, L"Shadows"},
-    RenderCategory{RenderGroup::GlobalIllumination, L"Global illumination"},
-    RenderCategory{RenderGroup::Reflections, L"Reflections"},
-    RenderCategory{RenderGroup::AmbientOcclusion, L"Ambient occlusion"},
+    RenderCategory{RenderGroup::GlobalIllumination, L"Diffuse indirect"},
+    RenderCategory{RenderGroup::Reflections, L"Specular indirect"},
+    RenderCategory{RenderGroup::AmbientOcclusion, L"Ambient visibility"},
+    RenderCategory{RenderGroup::PathTransport, L"Progressive path"},
     RenderCategory{RenderGroup::Reconstruction, L"Reconstruction"},
     RenderCategory{RenderGroup::Presentation, L"Presentation"},
     RenderCategory{RenderGroup::Display, L"Display"},
-    RenderCategory{RenderGroup::Implementation, L"Rays and bindings"},
+    RenderCategory{RenderGroup::Implementation, L"Advanced"},
     RenderCategory{RenderGroup::Camera, L"Camera"},
 };
 static_assert(render_categories.size() == static_cast<std::size_t>(RenderGroup::Quality) + 1U);
@@ -2464,7 +2465,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                                      ? L"No map updates"
                                  : limits.shadow_update_budget ? std::format(L"{} shadow views/frame", limits.shadow_update_budget)
                                                                : L"All dirty shadow views";
-            auto const probes = (quality_preview ? preview.uses_probes : request.diffuse_probes && !request.path_transport)
+            auto const probes = (quality_preview ? preview.uses_probes : request.uses_probes() && !request.path_transport)
                                     ? std::format(L"{} probes/frame", limits.probe_updates_per_frame)
                                     : L"Probes off";
             auto       summary = std::format(L"{} · {} · {} · {}", mesh, pages, shadows, probes);
@@ -2477,7 +2478,12 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 for (auto const& choice : {preview.output_producer, preview.primary, preview.visibility, preview.diffuse, preview.occlusion,
                                            preview.reflections, preview.reconstruction}) {
                     if (choice.requested != renderer::FrameProvider::Unavailable) {
-                        line += std::format(L" · {}", renderer::provider_label(choice.effective));
+                        if (choice.requested != choice.effective) {
+                            line += std::format(L" · {} → {}", renderer::provider_label(choice.requested),
+                                                renderer::provider_label(choice.effective));
+                        } else {
+                            line += std::format(L" · {}", renderer::provider_label(choice.effective));
+                        }
                     }
                 }
                 detail_row("providers", line);

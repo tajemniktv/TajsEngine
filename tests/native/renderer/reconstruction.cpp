@@ -21,10 +21,8 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     constexpr auto center = ((height / 2) * width + width / 2) * 4U;
     FrameOptions   frame;
     frame.ambient_occlusion = false;
-    frame.screen_reflections = true;
-    frame.coordinated_specular = true;
-    frame.hybrid_reflections = true;
-    frame.reflection_strength = 1.F;
+    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
+
     auto const capture = [&](FrameOptions request, IndirectDebug debug) {
         request.indirect_debug = debug;
         viewer.draw(world.camera, request);
@@ -54,10 +52,9 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
         auto const hybrid = capture(frame, IndirectDebug::None);
         auto const specular = capture(frame, IndirectDebug::SpecularRadiance);
         auto       control = frame;
-        control.hybrid_reflections = false;
-        control.ray_reflections = true;
+        control.specular_indirect = scene::SpecularIndirect::RayTraced;
         auto const ray = capture(control, IndirectDebug::None);
-        control.ray_reflections = false;
+        control.specular_indirect = scene::SpecularIndirect::ScreenSpace;
         auto const screen = capture(control, IndirectDebug::None);
         auto const environment = capture(control, IndirectDebug::SpecularRadiance);
         EXPECT_GT(environment[0], 0.F);
@@ -68,10 +65,13 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
             EXPECT_NEAR(hybrid[channel] - specular[channel], screen[channel] - environment[channel], .002F)
                 << "The direct and emitted terms must stay independent of the chosen source";
         }
-        control = frame;
-        control.reflection_strength = .5F;
-        auto const half = capture(control, IndirectDebug::None);
-        EXPECT_NEAR(half[0], (hybrid[0] + screen[0]) * .5F, .001F);
+        control.specular_indirect = scene::SpecularIndirect::Environment;
+        auto const base = capture(control, IndirectDebug::None);
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Reflections));
+        for (auto channel : {0U, 1U, 2U}) {
+            EXPECT_NEAR(base[channel], screen[channel], .001F)
+                << "The off-screen emitter is invisible to the screen tracer, so all environment energy must survive";
+        }
         if (roughness >= .8F) {
             EXPECT_NEAR(hybrid[0], screen[0], .001F);
         }
@@ -108,20 +108,22 @@ void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnaps
     // black metal emitting red. No direct lighting or camera fog in this fixture.
     world.sections.front().material.metallic = .5F;
     world.environment.strength = 1.F;
-    FrameOptions hybrid{.ambient_occlusion = false, .screen_reflections = true, .hybrid_reflections = true};
-    hybrid.coordinated_specular = true;
-    hybrid.reflection_strength = 1.F;
+    FrameOptions hybrid{.ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Hybrid};
+
     auto screen = hybrid;
-    screen.hybrid_reflections = false;
+    screen.specular_indirect = scene::SpecularIndirect::ScreenSpace;
     auto ray = screen;
-    ray.ray_reflections = true;
+    ray.specular_indirect = scene::SpecularIndirect::RayTraced;
     auto ibl = screen;
-    ibl.reflection_strength = 0.F;
+    ibl.specular_indirect = scene::SpecularIndirect::Environment;
     auto const capture = [&](FrameOptions frame, IndirectDebug debug) {
         frame.indirect_debug = debug;
         viewer.draw(world.camera, frame);
         EXPECT_EQ(viewer.frame_plan().effective.indirect_debug, debug);
-        EXPECT_TRUE(viewer.frame_plan().effective.coordinated_specular);
+        if (debug != IndirectDebug::DiffuseRadiance) {
+            EXPECT_EQ(viewer.frame_plan().effective.specular_indirect, frame.specular_indirect);
+            EXPECT_EQ(viewer.frame_plan().executes(Stage::Reflections), frame.has_reflections());
+        }
         return viewer.capture_linear().pixels;
     };
     for (auto fov : {world.camera.vertical_fov_degrees, 34.F}) {
@@ -216,10 +218,9 @@ void verify_reflections(renderer::Renderer& renderer) {
         return std::array{unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2])};
     };
     const auto screen = capture();
-    frame.hybrid_reflections = true;
+    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
     const auto hybrid = capture();
-    frame.hybrid_reflections = false;
-    frame.ray_reflections = true;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     const auto rays = capture();
     require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24 && rays == hybrid &&
                 renderer.frame_plan().reflections.effective == renderer::FrameProvider::RayTracedReflections,
@@ -242,10 +243,10 @@ void verify_reflections(renderer::Renderer& renderer) {
     auto const reflection_signal = [&](bool use_hybrid, float fog_density) {
         document.environment.atmosphere.fog_density_per_m = fog_density;
         test::publish(renderer, document, true);
-        renderer::FrameOptions lighting{.ambient_occlusion = false, .hybrid_reflections = use_hybrid};
+        renderer::FrameOptions lighting{.ambient_occlusion = false};
         renderer.draw(document.camera, lighting);
         auto const base = renderer.capture_linear();
-        lighting.screen_reflections = true;
+        lighting.specular_indirect = use_hybrid ? scene::SpecularIndirect::Hybrid : scene::SpecularIndirect::ScreenSpace;
         renderer.draw(document.camera, lighting);
         auto const composited = renderer.capture_linear();
         float      brightest = 0;
@@ -351,7 +352,7 @@ void verify_provider_fallback(renderer::Renderer& renderer) {
     FrameOptions options;
     options.technique = Technique::RayTraced;
     options.ray_ambient_occlusion = true;
-    options.diffuse_probes = true;
+    options.diffuse_indirect = scene::DiffuseIndirect::Probes;
     renderer.draw(document.camera, options);
     const auto plan = renderer.frame_plan();
     require(plan.available() && plan.visibility.fallback == FrameFallback::RaySceneUnavailable &&
@@ -398,6 +399,40 @@ void verify_selection_overlay(renderer::Renderer& renderer) {
     }
 }
 } // namespace
+
+TEST(RendererReconstructionGpu, ReflectionTargetsFollowTheEffectiveProvider) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -5};
+    world.sections = {test::section(1)};
+    test::publish(viewer, world, false);
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    auto const   draw = [&] {
+        viewer.draw(world.camera, frame);
+        device.wait_idle();
+        return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::FrameTargets).allocated_bytes;
+    };
+    auto const environment = draw();
+    auto const base = viewer.capture_linear();
+    frame.specular_indirect = scene::SpecularIndirect::ScreenSpace;
+    device.set_optional_resources_enabled(false);
+    EXPECT_EQ(draw(), environment);
+    EXPECT_EQ(viewer.frame_plan().reflections.fallback, FrameFallback::SpecularResponseUnavailable);
+    EXPECT_FALSE(viewer.frame_plan().executes(Stage::Reflections));
+    EXPECT_EQ(viewer.capture_linear().pixels, base.pixels);
+
+    device.set_optional_resources_enabled(true);
+    EXPECT_GT(draw(), environment);
+    EXPECT_TRUE(viewer.frame_plan().executes(Stage::Reflections));
+    // Switch providers with a queued reflection draw still referencing the old targets.
+    viewer.draw(world.camera, frame, FrameExecution::Queued);
+    frame.specular_indirect = scene::SpecularIndirect::Environment;
+    EXPECT_EQ(draw(), environment);
+    EXPECT_EQ(viewer.capture_linear().pixels, base.pixels);
+}
 
 TEST(RendererReconstructionGpu, Contracts) {
     auto const         validate = tajs::test::validation();

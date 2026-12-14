@@ -256,6 +256,10 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("async_software_blas").at("effective"), false);
     auto const& visibility = captured.at("providers").at("visibility");
     EXPECT_TRUE(captured.at("providers").contains("reconstruction"));
+    EXPECT_EQ(captured.at("specular_indirect").at("requested"), "environment");
+    EXPECT_EQ(captured.at("specular_indirect").at("effective"), "environment");
+    EXPECT_EQ(captured.at("providers").at("reflections").at("effective"), "environment_specular");
+    EXPECT_FALSE(captured.at("stages").at("reflections").at("executed").get<bool>());
     EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);
     EXPECT_EQ(captured.at("frame_generation_inputs").at("effective"), false);
     EXPECT_TRUE(captured.at("frame_generation_inputs").at("fallback").is_null());

@@ -79,18 +79,19 @@ FrameOptions options(Mode mode) {
     frame.static_mesh_lod_error_pixels = .002F;
     frame.shadow_update_budget = low ? 2U : 16U;
     frame.directional_shadow_pages = true;
-    frame.diffuse_indirect_off = mode == Mode::Specular;
-    frame.diffuse_probes = mode != Mode::Environment && mode != Mode::Screen && mode != Mode::Specular;
-    frame.screen_space_diffuse = frame.diffuse_probes ? mode != Mode::World : mode == Mode::Screen;
+    frame.diffuse_indirect = mode == Mode::Specular      ? scene::DiffuseIndirect::Off
+                             : mode == Mode::Environment ? scene::DiffuseIndirect::Environment
+                             : mode == Mode::Screen      ? scene::DiffuseIndirect::ScreenSpace
+                             : mode == Mode::World       ? scene::DiffuseIndirect::Probes
+                                                         : scene::DiffuseIndirect::Coordinated;
     frame.probe_updates_per_frame = low ? 32U : 512U;
     frame.probe_spacing = 1.5F;
     frame.probe_radius = 12.F;
     frame.indirect_ray_budget = low ? 4096U : 49152U;
-    frame.screen_reflections = mode != Mode::Environment;
-    frame.hybrid_reflections = frame.screen_reflections && mode != Mode::Screen && mode != Mode::World;
-    frame.ray_reflections = mode == Mode::World;
-    frame.coordinated_specular = frame.screen_reflections;
-    frame.reflection_strength = 1;
+    frame.specular_indirect = mode == Mode::Environment ? scene::SpecularIndirect::Environment
+                              : mode == Mode::Screen    ? scene::SpecularIndirect::ScreenSpace
+                              : mode == Mode::World     ? scene::SpecularIndirect::RayTraced
+                                                        : scene::SpecularIndirect::Hybrid;
     return frame;
 }
 
@@ -155,7 +156,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         auto const& gi = plan.indirect;
         EXPECT_LE(gi.probe_queries + gi.reflection_slots, frame.indirect_ray_budget);
         if (mode == Mode::Specular) {
-            EXPECT_FALSE(plan.uses_probes || plan.effective.screen_space_diffuse || plan.executes(Stage::Probes));
+            EXPECT_FALSE(plan.uses_probes || plan.effective.uses_screen_diffuse() || plan.executes(Stage::Probes));
             EXPECT_EQ(gi.probe_queries, 0U);
         }
         if (mode == Mode::Unavailable) {
@@ -169,7 +170,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(plan.reflections.effective, FrameProvider::HybridReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::HybridShadows);
             EXPECT_FALSE(plan.executes(Stage::Occlusion));
-            EXPECT_TRUE(plan.effective.coordinated_specular);
+            EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::Hybrid);
         }
         auto const& gpu = completed->gpu;
         ASSERT_TRUE(gpu.status == diagnostics::Status::Valid && gpu.frequency && gpu.ticks.size() == stages.size() + 1U);

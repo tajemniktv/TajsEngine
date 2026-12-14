@@ -1144,10 +1144,20 @@ geometry. Workers own no GPU resources, documents or live transforms.
 
 ### Frame planning
 
-The [frame plan](../engine/renderer/frame/frame_plan.h) turns the requested output,
-settings and available capabilities into effective providers and their inputs.
-Check the effective plan when an image differs between adapters. A fallback
-and an unavailable output need distinct diagnostics.
+Editor, Play, headless and capture hosts submit the same typed frame request.
+Hosts select an output and supply view overrides and capabilities. Project
+settings retain the user's choices. The [frame planner](../engine/renderer/frame/frame_plan.cpp)
+owns resolution. Its publication queries determine geometry, ray and texture
+requirements before upload. Its reconstruction constraints apply before
+backend initialization and during planning. A host without generated-frame
+presentation keeps the request visible and skips presentation products.
+
+The plan records requested and effective providers and a reason for each
+substitution. Admission failures replan from the original request. The
+completed plan drives diagnostics and captures. Settings preview uses the
+last reported capabilities and can differ from a later frame. A pass declares
+the products it reads and writes. Each read must follow a producer or a valid
+published cache entry. A skipped pass cannot make stale data available.
 
 **Quality and limits** in Project Settings resolves three independent presets
 for Final using the last view's capabilities. Custom is the default in each
@@ -1158,33 +1168,72 @@ cells refreshed per frame. Path Reference requests full geometry and ignores
 interactive lighting quotas. The actual frame and capture report remain
 authoritative when availability changes.
 
-Composable lighting separates direct light visibility from indirect diffuse
-and material reflections. Shadows Off leaves analytic lights unoccluded.
-Diffuse Indirect Off removes reflected diffuse from the environment and probes
-while retaining direct light and transmission. The optional reflection
-supplement traces scene geometry in screen space, using software rays, or using
-screen space with ray fallback. The material's direct specular and environment
-specular remain active in all three modes. A miss leaves the base estimate in
-place. If pure software reflection rays are unavailable, the lighting view
-keeps its base estimate and the standalone reflection view reports the missing
-provider.
+### Lighting contributions
 
-**Coordinated diffuse** starts with probe lobes and fills missing coverage
-from the environment. Screen-space hits replace the covered directional
-share. A dark probe with valid coverage stays dark. **Replace environment specular**
-replaces the eligible substrate environment response according to screen
-and ray confidence. Roughness, distance and edge confidence limit replacement.
-Direct lighting, emission, other lobes and the unresolved environment remain
-in the base estimate. Independent providers remain available as controls.
+The evaluated snapshot supplies geometry, material slots, lights, media
+and environment to primary visibility, shadow queries, indirect lighting
+and path transport. Draw and acceleration structures may reorder primitives.
+Each hit must recover the same source instance row and vertex modulation.
+
+Raster surfaces supply texture gradients. Ray hits and reconstructed primary
+guides use explicit base-level samples. These adapters supply the tangent
+frame, geometric normal, UVs and vertex tint. The [material layer evaluator](../engine/renderer/materials/material-layers.slang)
+owns texture channels, paint order, optical boundaries and the conversion to
+a [BSDF](../engine/renderer/materials/pbr.slang). A guide that already carries
+painted roughness supplies it directly. Previews can inspect source emission.
+Shading resolves unlit emission or coat attenuation once for the outgoing
+direction. [Ray queries](../engine/renderer/transport/ray-query.slang) own
+intersection, coverage and visibility. A transport method selects a query
+and weights its result without decoding the authored material again.
+
+Direct lighting owns visibility to analytic
+lights. Shadows Off leaves those lights unoccluded. Disabling diffuse indirect
+removes reflected diffuse from the environment, screen and probes while
+preserving direct lighting and transmission.
+
+**Diffuse indirect** starts with probe lobes and fills missing coverage from
+the environment. Screen-space hits replace the covered directional share.
+A valid black probe keeps its coverage. In a coverage diagnostic the three
+channels describe screen, world and remaining environment. Each eligible
+receiver has unit total coverage before tint and atmospheric attenuation.
+
+**Specular indirect** defaults to Environment. Screen space, software rays
+and screen space with ray fallback estimate the same substrate lobe. The
+material supplies its attenuated receiver response once. Composition replaces
+the covered part of the existing environment term using tracer confidence.
+For response R, hit radiance H, matching environment E and confidence c, the
+change in scene-linear radiance is `R * c * (H - E)`. A black hit can remove
+energy. Misses and skipped samples leave the uncovered share intact. Hybrid
+rays use remaining coverage after screen hits. Direct light, emission, coat,
+sheen and transmission retain their own contributions. Hair, anisotropy and
+retroreflection keep their environment estimates.
+
+Missing ray geometry reduces hybrid to screen space. A software-only request
+or unavailable receiver attachment retains the environment in Final when
+the required resource is missing. Raw hit output needs a tracer and defaults
+to screen space for an environment-only project. An unavailable raw tracer
+cannot present environment lighting as a hit. Environment-only specular
+diagnostics need the response but skip tracing.
+
+[Secondary shading](../engine/renderer/indirect/secondary-radiance.slang)
+owns outgoing radiance at a confirmed probe or reflection hit. It evaluates
+the shared ray material, emission, direct lighting and environment. Probes
+use a diffuse continuation for ordinary surfaces and always test light
+visibility so cached values survive a change of view shadow method. Live
+reflections honor the view's shadow and diffuse policies. Callers own ray
+selection, miss handling, camera attenuation and coverage. Path integration
+owns recursive sampling and never consumes these interactive estimates.
 
 The indirect limit counts closest-hit queries. One probe cell needs 48.
 While both sources compete, probes get half the whole cells, with a minimum
 of one if it fits. Reflection candidates share all remaining slots using a
 rotating pixel order. The limit excludes secondary shadow queries. Zero
 removes this shared limit. Unchanged unjittered views retain reflection
-pixels as the rotation advances. A changed camera, Scene, settings, shadow
-coverage or probe refresh invalidates that reuse. Temporal reconstruction
-never supplies lighting samples.
+pixels as the rotation advances. A changed camera, Scene, effective lighting,
+traversal, diagnostic, slot allocation, shadow coverage or probe refresh
+invalidates that reuse. Display exposure and inactive path or probe controls
+leave retained hits intact. Temporal reconstruction never supplies lighting
+samples.
 
 The optional reflection allocation trial is limited to budgeted software
 reflections with native temporal reconstruction. Vertical pixel pairs can
@@ -1209,6 +1258,13 @@ A fallback to environment diffuse can restore it. Direct light, transmission,
 specular, emission and path transport remain independent. Material AO is a
 separate authored input. The ambient visibility view can inspect either
 estimator independently of the lighting configuration.
+
+The shadow system owns per-view map storage. Scene publication assigns
+local projections and tracks caster changes. Depth arrays and cascade
+metadata are allocated on the first map request. Cached maps survive
+temporary ray and diagnostic views, retaining pending updates. A change
+in layer count retires the old atlas. A cancelled submission invalidates
+the affected cache before reuse.
 
 Hybrid shadows use software visibility near the camera and filtered shadow
 maps at a distance. The last fifth of the configured range blends the two by
@@ -1353,6 +1409,14 @@ diagnostic views and Path Reference independent of the meter.
 [Renderer](../engine/renderer/) owns image production. Views sharing a device
 can share immutable geometry and textures. Each view needs its own targets
 and accumulation history because cameras, sizes and sample counts can differ.
+
+Frame targets belong to one view at its current resolution. Resize creates
+camera depth and the display preview. The plan selects additional color
+targets, surface guides and receiver attachments. Active targets persist
+across compatible frames. Disabling their last producer replaces sampled
+descriptors with typed null views. Earlier submissions retain their own
+descriptor snapshots and resources through fence retirement. A newly
+allocated target cannot inherit history from a disabled provider.
 
 Visible composable views keep rendering after temporal and probe convergence.
 Large path batches span multiple queue submissions. Each submission traces

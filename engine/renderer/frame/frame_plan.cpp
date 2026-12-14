@@ -38,7 +38,7 @@ Provider shadow_provider(Technique const technique) {
             return Provider::HardShadows;
         case Technique::Filtered:
             return Provider::FilteredShadows;
-        case Technique::Soft:
+        case Technique::ContactHardening:
             return Provider::ContactHardeningShadows;
         case Technique::RayTraced:
             return Provider::RayTracedShadows;
@@ -51,7 +51,8 @@ Provider shadow_provider(Technique const technique) {
 }
 
 bool uses_lighting(FrameOptions const& options) {
-    return options.output == Output::Lighting || (options.output == Output::Reflections && !options.ray_reflections);
+    return options.output == Output::Lighting ||
+           (options.output == Output::Reflections && options.specular_indirect != scene::SpecularIndirect::RayTraced);
 }
 
 bool uses_visibility(FrameOptions const& options) { return uses_lighting(options) || options.output == Output::Visibility; }
@@ -62,12 +63,12 @@ bool uses_occlusion(FrameOptions const& options) {
 
 bool uses_probes(FrameOptions const& options) {
     return options.output == Output::ProbeDiffuse ||
-           (!frame_uses_path_transport(options) && uses_lighting(options) && options.diffuse_probes && !options.diffuse_indirect_off);
+           (!frame_uses_path_transport(options) && uses_lighting(options) && options.uses_probes());
 }
 
 bool uses_reflections(FrameOptions const& options) {
-    return options.output == Output::Reflections ||
-           (!frame_uses_path_transport(options) && options.output == Output::Lighting && options.screen_reflections);
+    return options.output == Output::Reflections || (!frame_uses_path_transport(options) && options.output == Output::Lighting &&
+                                                     options.has_reflections() && !options.diffuse_view());
 }
 
 struct FrameNeeds {
@@ -84,35 +85,36 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.ray_geometry_mode = availability.ray_geometry_mode;
     plan.effective.ray_build = availability.ray_build;
     plan.effective.ray_build.asynchronous &= frame_allows_background_rays(requested);
-    plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting && requested.temporal_antialiasing;
+    plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting &&
+                                           requested.indirect_debug == IndirectDebug::None && requested.temporal_antialiasing;
     plan.effective.fsr_quality = 0U;
-    if (plan.requested.fsr_quality && requested.output != Output::Lighting) {
-        plan.reconstruction = {Provider::FsrUpscaling, Provider::Unavailable, FrameFallback::NativeOutput};
-    } else if (requested.fsr_quality != 0U) {
-        auto const fallback_provider = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::RasterLighting;
-        plan.reconstruction = {.requested = Provider::FsrUpscaling, .effective = fallback_provider};
-        if (plan.path_transport) {
-            plan.reconstruction.effective = Provider::Unavailable;
-            plan.reconstruction.fallback = FrameFallback::ProgressiveUpscaling;
-        } else if (!availability.perspective_camera)
-            plan.reconstruction.fallback = FrameFallback::OrthographicUpscaling;
-        else if (!availability.fsr_available)
-            plan.reconstruction.fallback = FrameFallback::UpscalerUnavailable;
-        else {
-            plan.effective.fsr_quality = requested.fsr_quality;
-            plan.effective.temporal_antialiasing = false;
-            plan.reconstruction.effective = Provider::FsrUpscaling;
+    auto const constraint = reconstruction_constraint(plan.requested, availability.perspective_camera);
+    if (plan.requested.fsr_quality) {
+        auto const native = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::RasterLighting;
+        plan.reconstruction = {Provider::FsrUpscaling, Provider::Unavailable, constraint};
+        if (constraint == FrameFallback::OrthographicUpscaling) {
+            plan.reconstruction.effective = native;
+        } else if (constraint == FrameFallback::None) {
+            if (availability.fsr_available) {
+                plan.effective.fsr_quality = requested.fsr_quality;
+                plan.effective.temporal_antialiasing = false;
+                plan.reconstruction.effective = Provider::FsrUpscaling;
+            } else {
+                plan.reconstruction = {Provider::FsrUpscaling, native, FrameFallback::UpscalerUnavailable};
+            }
         }
+    } else if (plan.requested.temporal_antialiasing) {
+        plan.reconstruction = plan.effective.temporal_antialiasing
+                                  ? unchanged(Provider::TemporalLighting)
+                                  : ProviderChoice{Provider::TemporalLighting, Provider::Unavailable, constraint};
     }
     if (plan.requested.frame_generation) {
-        plan.generation_fallback = requested.output != Output::Lighting ? FrameFallback::NativeOutput
-                                   : plan.path_transport                ? FrameFallback::ProgressiveUpscaling
-                                   : !availability.perspective_camera   ? FrameFallback::OrthographicUpscaling
-                                   : !availability.presentation_inputs  ? FrameFallback::PresentationUnavailable
-                                                                        : FrameFallback::None;
+        plan.generation_fallback = constraint;
+        if (constraint == FrameFallback::None && (!requested.presentation_supported || !availability.presentation_inputs)) {
+            plan.generation_fallback = FrameFallback::PresentationUnavailable;
+        }
     }
     plan.effective.frame_generation = requested.frame_generation && plan.generation_fallback == FrameFallback::None;
-    plan.composite_reflections = !plan.path_transport && requested.output == Output::Lighting && requested.screen_reflections;
     plan.primary = unchanged(requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces);
     if (requested.software_primary || (plan.path_transport && requested.reference_denoise && !plan.raster_path_primary)) {
         plan.primary = ray_ready ? unchanged(Provider::SoftwarePrimary) : fallback(Provider::SoftwarePrimary, Provider::CameraSurfaces);
@@ -151,28 +153,39 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
                                         : Limits::default_hybrid_shadow_distance_m;
         }
     }
+    using enum scene::SpecularIndirect;
+    auto& specular = plan.effective.specular_indirect;
+    specular = Environment;
+    bool const final_lighting = needs.lighting && requested.output == Output::Lighting;
     if (needs.reflections) {
-        plan.reflections = unchanged(requested.ray_reflections      ? Provider::RayTracedReflections
-                                     : requested.hybrid_reflections ? Provider::HybridReflections
-                                                                    : Provider::ScreenSpaceReflections);
-        if (requested.ray_reflections && !ray_ready) {
-            plan.reflections = fallback(Provider::RayTracedReflections);
-            plan.composite_reflections = false;
-        } else if (requested.hybrid_reflections && !ray_ready) {
+        // A raw hits view is a tracer request, even with environment-only Final.
+        specular = requested.has_reflections() ? requested.specular_indirect : ScreenSpace;
+        plan.reflections = unchanged(specular == RayTraced ? Provider::RayTracedReflections
+                                     : specular == Hybrid  ? Provider::HybridReflections
+                                                           : Provider::ScreenSpaceReflections);
+        if (final_lighting && !availability.specular_response_supported) {
+            plan.reflections.effective = Provider::EnvironmentSpecular;
+            plan.reflections.fallback = FrameFallback::SpecularResponseUnavailable;
+            specular = Environment;
+        } else if (specular == RayTraced && !ray_ready) {
+            plan.reflections =
+                fallback(Provider::RayTracedReflections, final_lighting ? Provider::EnvironmentSpecular : Provider::Unavailable);
+            specular = Environment;
+        } else if (specular == Hybrid && !ray_ready) {
             plan.reflections = fallback(Provider::HybridReflections, Provider::ScreenSpaceReflections);
+            specular = ScreenSpace;
         }
+    } else if (final_lighting && !requested.diffuse_view()) {
+        plan.reflections = unchanged(Provider::EnvironmentSpecular);
     }
-    if (plan.composite_reflections && requested.coordinated_specular && !availability.specular_response_supported) {
-        plan.reflections.effective = Provider::Unavailable;
-        plan.reflections.fallback = FrameFallback::SpecularResponseUnavailable;
-        plan.composite_reflections = false;
-    }
-    plan.effective.coordinated_specular = plan.composite_reflections && requested.coordinated_specular;
-    bool const screen =
-        needs.lighting && requested.output == Output::Lighting && requested.screen_space_diffuse && !requested.diffuse_indirect_off;
+    plan.composite_reflections = final_lighting && plan.effective.has_reflections();
+    // Screen diffuse is applied after tracing. Specular views consume the
+    // uncomposited source and never read that gather or its receivers.
+    bool const omit_gather = requested.specular_view() && requested.uses_screen_diffuse();
+    bool const screen = needs.lighting && requested.output == Output::Lighting && requested.uses_screen_diffuse() && !omit_gather;
     if (needs.probes || screen) {
         bool const use_screen = screen && availability.screen_diffuse_supported;
-        bool const enough_budget = !requested.indirect_ray_budget || requested.indirect_ray_budget >= probe_ray_count;
+        bool const enough_budget = scene::admits_probe_update(requested.indirect_ray_budget);
         bool const use_probes = needs.probes && ray_ready && availability.probe_grid_valid && enough_budget;
         auto const provider = [](bool surface, bool world) {
             if (surface && world) {
@@ -183,20 +196,21 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
         plan.diffuse = {provider(screen, needs.probes),
                         !use_probes && !needs.lighting ? Provider::Unavailable : provider(use_screen, use_probes)};
         if (needs.probes && !use_probes) {
-            plan.diffuse.fallback = !ray_ready                       ? FrameFallback::RaySceneUnavailable
-                                    : !availability.probe_grid_valid ? FrameFallback::InvalidProbeGrid
-                                                                     : FrameFallback::InsufficientProbeBudget;
+            plan.diffuse.fallback = !enough_budget ? FrameFallback::InsufficientProbeBudget
+                                    : !ray_ready   ? FrameFallback::RaySceneUnavailable
+                                                   : FrameFallback::InvalidProbeGrid;
         } else if (screen && !use_screen) {
             plan.diffuse.fallback = FrameFallback::ScreenDiffuseUnavailable;
         }
     } else if (needs.lighting) {
-        plan.diffuse = unchanged(requested.diffuse_indirect_off ? Provider::DiffuseIndirectOff : Provider::EnvironmentDiffuse);
+        plan.diffuse = unchanged(requested.diffuse_indirect == scene::DiffuseIndirect::Off ? Provider::DiffuseIndirectOff
+                                                                                           : Provider::EnvironmentDiffuse);
     }
     plan.uses_probes = plan.diffuse.effective == Provider::DiffuseProbes || plan.diffuse.effective == Provider::CoordinatedDiffuse;
     // Only the untested environment lobe can consume a second visibility estimate.
     // Resolve the diffuse provider first, including its fallback from probes.
     plan.effective.ambient_occlusion =
-        needs.lighting && requested.ambient_occlusion && plan.diffuse.effective == Provider::EnvironmentDiffuse;
+        needs.lighting && !omit_gather && requested.ambient_occlusion && plan.diffuse.effective == Provider::EnvironmentDiffuse;
     if (needs.occlusion) {
         auto const estimator = requested.ray_ambient_occlusion ? Provider::RayTracedOcclusion : Provider::ScreenSpaceOcclusion;
         if (requested.output != Output::Occlusion && !plan.effective.ambient_occlusion) {
@@ -207,14 +221,14 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
         }
     }
     plan.effective.ray_ambient_occlusion = plan.occlusion.effective == Provider::RayTracedOcclusion;
-    plan.effective.hybrid_reflections = plan.reflections.effective == Provider::HybridReflections;
-    plan.effective.ray_reflections = plan.reflections.effective == Provider::RayTracedReflections;
-    if (requested.output == Output::Lighting) {
-        plan.effective.screen_reflections = plan.composite_reflections;
-    }
-    plan.effective.diffuse_probes = needs.lighting && plan.uses_probes;
-    plan.effective.screen_space_diffuse =
-        plan.diffuse.effective == Provider::ScreenSpaceDiffuse || plan.diffuse.effective == Provider::CoordinatedDiffuse;
+    using Diffuse = scene::DiffuseIndirect;
+    plan.effective.diffuse_indirect = plan.diffuse.effective == Provider::CoordinatedDiffuse   ? Diffuse::Coordinated
+                                      : plan.diffuse.effective == Provider::ScreenSpaceDiffuse ? Diffuse::ScreenSpace
+                                      : plan.uses_probes                                       ? Diffuse::Probes
+                                      : (plan.diffuse.effective == Provider::EnvironmentDiffuse ||
+                                         (requested.output == Output::Reflections && requested.diffuse_indirect != Diffuse::Off))
+                                          ? Diffuse::Environment
+                                          : Diffuse::Off;
 }
 
 void describe_output(FramePlan& plan, FrameAvailability const& availability) {
@@ -245,11 +259,14 @@ void describe_output(FramePlan& plan, FrameAvailability const& availability) {
                                   : temporal                       ? Product::ReconstructedLighting
                                   : plan.composite_radiance        ? Product::CompositedRadiance
                                                                    : Product::Lighting;
-            plan.output_producer = plan.reconstruction.requested == Provider::FsrUpscaling
-                                       ? plan.reconstruction
-                                       : unchanged(temporal                           ? Provider::TemporalLighting
-                                                   : plan.effective.visibility_buffer ? Provider::VisibilityLighting
-                                                                                      : Provider::RasterLighting);
+            // An indirect view consumes native lighting directly. Its disabled
+            // upscaler is a reported constraint, not its output producer.
+            plan.output_producer =
+                plan.reconstruction.requested == Provider::FsrUpscaling && plan.requested.indirect_debug == IndirectDebug::None
+                    ? plan.reconstruction
+                    : unchanged(temporal                           ? Provider::TemporalLighting
+                                : plan.effective.visibility_buffer ? Provider::VisibilityLighting
+                                                                   : Provider::RasterLighting);
             break;
         }
         case Output::Occlusion:
@@ -358,23 +375,100 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     if (traces_shadows(plan.effective.technique)) {
         inputs = inputs | Product::RayScene;
     }
-    auto const diffuse = plan.effective.screen_space_diffuse || plan.effective.indirect_debug == IndirectDebug::DiffuseWeights ||
-                         plan.effective.indirect_debug == IndirectDebug::DiffuseRadiance;
+    auto const diffuse = plan.effective.uses_screen_diffuse() || plan.effective.diffuse_view();
     schedule(plan, Stage::Sky, Product::RasterScene, Product::Sky);
     schedule(plan, Stage::Lighting, inputs | Product::Sky,
              Product::Lighting | (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
                  (captures_probe_diffuse(plan.effective) ? Product::ProbeDiffuse : Product::None) |
-                 (plan.effective.coordinated_specular ? Product::SpecularResponse : Product::None));
+                 (plan.effective.needs_specular_response() ? Product::SpecularResponse : Product::None));
 }
 } // namespace
 
+FrameOptions frame_options(scene::RenderSettings const& settings) {
+    return {.technique = settings.shadow_method,
+            .ambient_occlusion = settings.ao_enabled,
+            .ray_ambient_occlusion = settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
+            .specular_indirect = settings.specular_indirect,
+            .temporal_antialiasing = settings.reconstruction_method == scene::ReconstructionMethod::TemporalAA ||
+                                     (settings.reconstruction_method == scene::ReconstructionMethod::Fsr &&
+                                      settings.fsr_fallback == scene::FsrFallback::TemporalAA),
+            .exposure_ev = settings.exposure_ev,
+            .eye_adaptation = settings.eye_adaptation,
+            .light_half_life_s = settings.light_half_life_s,
+            .dark_half_life_s = settings.dark_half_life_s,
+            .low_light_desaturation = settings.low_light_desaturation,
+            .ao_radius = settings.ao_radius,
+            .ao_intensity = settings.ao_intensity,
+            .reflection_range = settings.reflection_range,
+            .shadow_filter_scale = settings.shadow_filter_scale,
+            .hybrid_shadow_distance_m = settings.hybrid_shadow_distance_m,
+            .paged_local_shadows = settings.paged_local_shadows,
+            .gpu_frustum_culling = settings.gpu_frustum_culling,
+            .gpu_occlusion_culling = settings.gpu_occlusion_culling,
+            .gpu_shadow_culling = settings.gpu_shadow_culling,
+            .wave_culling = settings.wave_culling,
+            .static_mesh_lod_error_pixels = settings.static_mesh_lod_error_pixels,
+            .terrain_cell_proxies = settings.terrain_cell_proxies,
+            .mesh_cluster_culling = settings.mesh_cluster_culling,
+            .mesh_page_budget_kib = settings.mesh_page_budget_kib,
+            .material_mip_upload_kib = settings.material_mip_upload_kib,
+            .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
+            .reference_samples = settings.path_sample_limit,
+            .continuous_reference = settings.path_continuous,
+            .reference_bounces = settings.path_max_bounces,
+            .reference_samples_per_frame = settings.path_samples_per_frame,
+            .path_phase_target_ms = settings.path_phase_target_ms,
+            .reference_denoise = settings.path_denoise,
+            .mesh_light_sampling = settings.mesh_light_sampling,
+            .spectral_absorption = settings.spectral_absorption,
+            .direct_light_sampling = settings.direct_light_sampling,
+            .diffuse_indirect = settings.diffuse_indirect,
+            .ssil_radius = settings.ssil_radius,
+            .ssil_strength = settings.ssil_strength,
+            .probe_spacing = settings.probe_spacing,
+            .probe_radius = settings.probe_radius,
+            .probe_strength = settings.probe_strength,
+            .software_primary = settings.primary_visibility == scene::PrimaryVisibility::SoftwareRay,
+            .path_transport = settings.lighting_transport == scene::LightingTransport::Path,
+            .probe_updates_per_frame = settings.probe_updates_per_frame,
+            .fsr_quality =
+                settings.reconstruction_method == scene::ReconstructionMethod::Fsr ? static_cast<unsigned>(settings.fsr_quality) : 0U,
+            .fsr_sharpness = settings.fsr_sharpness,
+            .frame_generation = settings.frame_generation,
+            .descriptor_binding = settings.descriptor_binding,
+            .ray_geometry_mode = settings.ray_geometry_mode,
+            .ray_build = settings.ray_build(),
+            .geometry_detail = settings.geometry_detail,
+            .shadow_updates = settings.shadow_updates,
+            .indirect_work = settings.indirect_work,
+            .shadow_update_budget = settings.shadow_update_budget,
+            .directional_shadow_pages = settings.directional_shadow_pages,
+            .indirect_ray_budget = settings.indirect_ray_budget};
+}
+
+FrameFallback reconstruction_constraint(FrameOptions const& requested, bool perspective) {
+    if (requested.output != Output::Lighting || requested.indirect_debug != IndirectDebug::None) {
+        return FrameFallback::NativeOutput;
+    }
+    if (frame_uses_path_transport(requested)) {
+        return FrameFallback::ProgressiveUpscaling;
+    }
+    return perspective ? FrameFallback::None : FrameFallback::OrthographicUpscaling;
+}
+
 bool frame_needs_ray_scene(FrameOptions requested) {
+    if (requested.output == Output::Lighting) {
+        return requested.path_transport || requested.software_primary ||
+               scene::lighting_uses_rays(requested.technique, requested.diffuse_indirect,
+                                         requested.diffuse_view() ? scene::SpecularIndirect::Environment : requested.specular_indirect,
+                                         requested.ambient_occlusion && requested.ray_ambient_occlusion,
+                                         requested.indirect_work == scene::RenderQuality::Custom ? requested.indirect_ray_budget : 0U);
+    }
     return frame_uses_path_transport(requested) || (requested.software_primary && requested.output != Output::ShadowMap) ||
            uses_probes(requested) || (uses_visibility(requested) && traces_shadows(requested.technique)) ||
            (uses_occlusion(requested) && requested.ray_ambient_occlusion &&
-            (requested.output == Output::Occlusion ||
-             (!requested.diffuse_indirect_off && (requested.output != Output::Lighting || !requested.screen_space_diffuse)))) ||
-           (uses_reflections(requested) && (requested.hybrid_reflections || requested.ray_reflections));
+            (requested.output == Output::Occlusion || requested.diffuse_indirect != scene::DiffuseIndirect::Off)) ||
+           (uses_reflections(requested) && scene::traces_specular(requested.specular_indirect));
 }
 
 bool frame_uses_path_transport(FrameOptions const& requested) {
@@ -510,7 +604,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         .probes = uses_probes(requested),
     };
     choose_providers(plan, needs, availability, ray_ready);
-    bool const reflection_rays = plan.effective.hybrid_reflections || plan.effective.ray_reflections;
+    bool const reflection_rays = scene::traces_specular(plan.effective.specular_indirect);
     if (!plan.uses_probes && !reflection_rays) {
         plan.effective.indirect_ray_budget = 0;
     }
@@ -535,7 +629,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         }
     }
     plan.composite_radiance = !plan.path_transport && output == Output::Lighting &&
-                              (plan.composite_reflections || plan.effective.screen_space_diffuse || plan.effective.temporal_antialiasing ||
+                              (plan.composite_reflections || plan.effective.uses_screen_diffuse() || plan.effective.temporal_antialiasing ||
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
     describe_output(plan, availability);
@@ -561,22 +655,13 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     plan.effective.eye_adaptation = plan.available() && output == Output::Lighting && requested.eye_adaptation;
     if (requested.indirect_debug != IndirectDebug::None) {
-        bool const specular =
-            requested.indirect_debug == IndirectDebug::SpecularWeights || requested.indirect_debug == IndirectDebug::SpecularRadiance;
-        bool const supported = plan.available() && needs.lighting && output == Output::Lighting &&
-                               (specular ? plan.effective.coordinated_specular
-                                         : availability.screen_diffuse_supported && !plan.effective.diffuse_indirect_off);
-        plan.effective.temporal_antialiasing = false;
-        plan.effective.fsr_quality = 0;
-        plan.effective.frame_generation = false;
+        bool const specular = requested.specular_view();
+        bool const supported =
+            plan.available() && needs.lighting && output == Output::Lighting &&
+            (specular ? availability.specular_response_supported
+                      : availability.screen_diffuse_supported && plan.effective.diffuse_indirect != scene::DiffuseIndirect::Off);
         plan.effective.eye_adaptation = false;
         plan.composite_radiance = supported;
-        if (plan.requested.fsr_quality) {
-            plan.reconstruction = {Provider::FsrUpscaling, Provider::Unavailable, FrameFallback::NativeOutput};
-        }
-        if (plan.requested.frame_generation) {
-            plan.generation_fallback = FrameFallback::NativeOutput;
-        }
         plan.output_product = Product::CompositedRadiance;
         plan.output_producer =
             supported ? unchanged(Provider::IndirectDiagnostic)
@@ -587,7 +672,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     // Reprojection uses native temporal surfaces. Hybrid screen confidence changes
     // eligibility and unjittered retention assumes an unmodified uniform interval.
-    bool const bounded_world = plan.available() && plan.composite_reflections && plan.effective.ray_reflections &&
+    bool const bounded_world = plan.available() && plan.composite_reflections &&
+                               plan.effective.specular_indirect == scene::SpecularIndirect::RayTraced &&
                                plan.effective.temporal_antialiasing && plan.effective.indirect_ray_budget != 0U &&
                                availability.ray_scene == RaySceneStatus::Populated;
     plan.effective.adaptive_reflections = bounded_world && requested.adaptive_reflections;
@@ -601,6 +687,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
+        plan.effective.frame_generation = false;
         schedule(plan, Stage::Preview, Product::None, Product::DisplayImage);
         return plan;
     }
@@ -668,12 +755,12 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                                        ? Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene)
                                        : geometry;
     schedule_lighting(plan, availability, lighting_geometry, needs.lighting, local_maps);
-    if (needs.reflections && plan.reflections.effective != Provider::Unavailable) {
+    if (needs.reflections && plan.effective.has_reflections()) {
         auto inputs = Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
-        if (!plan.effective.ray_reflections) {
+        if (plan.effective.specular_indirect != scene::SpecularIndirect::RayTraced) {
             inputs = inputs | Product::Lighting;
         }
-        if (plan.effective.hybrid_reflections || plan.effective.ray_reflections) {
+        if (scene::traces_specular(plan.effective.specular_indirect)) {
             inputs = inputs | Product::RayScene;
         }
         if (plan.effective.adaptive_reflections || plan.effective.reflection_allocation_mask) {
@@ -683,8 +770,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     if (!reference && availability.secondary_supported && !availability.ray_counters && !requested.shadow_receiver &&
         requested.secondary.active() &&
-        (plan.uses_probes ||
-         (plan.pass(Stage::Reflections).required && (plan.effective.hybrid_reflections || plan.effective.ray_reflections)))) {
+        (plan.uses_probes || (plan.pass(Stage::Reflections).required && scene::traces_specular(plan.effective.specular_indirect)))) {
         auto& study = plan.effective.secondary;
         study = requested.secondary;
         study.reduce_normals &= plan.uses_probes;
@@ -710,7 +796,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     if (plan.composite_radiance) {
         auto inputs = Product::Lighting | (plan.composite_reflections ? Product::Reflections : Product::None);
-        if (plan.effective.coordinated_specular) {
+        if (plan.effective.needs_specular_response()) {
             inputs = inputs | Product::SpecularResponse | Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
         }
         if (includes(plan.pass(Stage::Lighting).writes, Product::ScreenDiffuseInputs)) {
@@ -787,7 +873,8 @@ void FramePlan::set_reference_cached(bool const cached, bool const phased) {
 
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
-    bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::Soft || left.technique == Technique::Hybrid;
+    bool const filtered =
+        left.technique == Technique::Filtered || left.technique == Technique::ContactHardening || left.technique == Technique::Hybrid;
     return left.technique == right.technique && left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
            (left.technique != Technique::Hybrid || left.hybrid_shadow_distance_m == right.hybrid_shadow_distance_m) &&
@@ -795,17 +882,13 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
            left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
-           left.coordinated_specular == right.coordinated_specular && left.indirect_ray_budget == right.indirect_ray_budget &&
-           left.screen_reflections == right.screen_reflections &&
-           (!left.screen_reflections ||
-            (left.hybrid_reflections == right.hybrid_reflections && left.ray_reflections == right.ray_reflections &&
-             left.adaptive_reflections == right.adaptive_reflections && left.reflection_range == right.reflection_range &&
-             left.reflection_strength == right.reflection_strength)) &&
-           left.diffuse_indirect_off == right.diffuse_indirect_off && left.diffuse_probes == right.diffuse_probes &&
-           left.screen_space_diffuse == right.screen_space_diffuse &&
-           (!left.screen_space_diffuse || (left.ssil_radius == right.ssil_radius && left.ssil_strength == right.ssil_strength)) &&
-           (!left.diffuse_probes || (left.probe_spacing == right.probe_spacing && left.probe_radius == right.probe_radius &&
-                                     left.probe_strength == right.probe_strength));
+           left.indirect_ray_budget == right.indirect_ray_budget && left.specular_indirect == right.specular_indirect &&
+           (!left.has_reflections() ||
+            (left.adaptive_reflections == right.adaptive_reflections && left.reflection_range == right.reflection_range)) &&
+           left.diffuse_indirect == right.diffuse_indirect &&
+           (!left.uses_screen_diffuse() || (left.ssil_radius == right.ssil_radius && left.ssil_strength == right.ssil_strength)) &&
+           (!left.uses_probes() || (left.probe_spacing == right.probe_spacing && left.probe_radius == right.probe_radius &&
+                                    left.probe_strength == right.probe_strength));
 }
 
 std::wstring_view provider_label(FrameProvider const provider) {
@@ -854,6 +937,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Software ray-traced reflections";
         case Provider::RasterMaterial:
             return L"Raster material";
+        case Provider::EnvironmentSpecular:
+            return L"Environment specular";
         case Provider::EnvironmentDiffuse:
             return L"Environment diffuse";
         case Provider::ScreenSpaceDiffuse:
@@ -893,9 +978,9 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
         case FrameFallback::IneligibleOcclusion:
             return L"Ambient occlusion applies only to environment diffuse lighting";
         case FrameFallback::ProgressiveUpscaling:
-            return L"Path phases lack complete per-frame radiance and reactive coverage for FSR or frame generation";
+            return L"Path phases lack complete per-frame radiance and reactive coverage for temporal reconstruction and frame generation";
         case FrameFallback::NativeOutput:
-            return L"Reference and diagnostic outputs bypass FSR and frame generation";
+            return L"Reference and diagnostic outputs bypass temporal reconstruction and frame generation";
         case FrameFallback::PresentationUnavailable:
             return L"Frame generation inputs are unavailable";
         case FrameFallback::InsufficientProbeBudget:

@@ -114,6 +114,7 @@ enum class FrameProvider {
     ScreenSpaceReflections,
     HybridReflections,
     RasterMaterial,
+    EnvironmentSpecular,
     EnvironmentDiffuse,
     ScreenSpaceDiffuse,
     DiffuseProbes,
@@ -222,6 +223,8 @@ struct FramePlan {
 // Geometry publication and planning need identical numeric limits before provider admission.
 [[nodiscard]] FrameOptions resolve_work_limits(FrameOptions requested);
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
+// Shared admission before backend preparation and after capability discovery.
+[[nodiscard]] FrameFallback reconstruction_constraint(FrameOptions const& requested, bool perspective);
 bool frame_needs_ray_scene(FrameOptions requested);
 [[nodiscard]] unsigned mip_upload_budget(FrameOptions const& frame);
 bool frame_allows_background_rays(FrameOptions const& requested);

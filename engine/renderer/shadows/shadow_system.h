@@ -95,6 +95,7 @@ private:
     std::vector<LocalUpdate>               local_updates_;
     graphics::Device&                      graphics_;
     graphics::DescriptorHeap const&        dsvs_;
+    graphics::DescriptorHeap const&        srvs_;
     LocalShadowMaps                        local_shadows_;
     DirectionalCascades                    cascades_;
     scene::Bounds                          bounds_{};

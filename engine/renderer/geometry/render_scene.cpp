@@ -978,7 +978,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     auto                           buffers = graphics::upload_static_buffers(graphics_, uploads);
     std::optional<LocalShadowMaps> pending_atlas;
-    bool const local_storage_changed = std::max(1U, static_cast<unsigned>(local_shadow_views.size())) != local_shadows.layers();
+    bool const                     local_storage_changed = local_shadow_views.size() != local_shadows.matrices().size();
     if (local_storage_changed) {
         static_cast<void>(pending_atlas.emplace(graphics_, std::exchange(local_shadow_views, {})));
     }
@@ -1032,7 +1032,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         retiring.push_back(light_buffer_.Get());
         retiring.push_back(light_tree_buffer_.Get());
         retiring.push_back(local_shadow_matrices_.Get());
-        if (pending_atlas) {
+        if (pending_atlas && local_shadows.layers()) {
             retiring.push_back(&local_shadows.resource());
         }
     }

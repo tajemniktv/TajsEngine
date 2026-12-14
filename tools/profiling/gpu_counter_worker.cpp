@@ -190,7 +190,6 @@ int wmain(int argc, wchar_t** argv) {
             frame.reference_denoise = false;
             frame.fsr_quality = 0;
             frame.frame_generation = false;
-            frame.diffuse_probes = false;
             report["scene"] = path.string();
             report["render_settings"] = tajs::scene::encode_render_settings(opened.render_settings);
             report["workload"] = {{"output", options.path_lighting ? "path-lighting" : "path-reference"},

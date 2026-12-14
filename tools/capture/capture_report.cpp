@@ -77,6 +77,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "ray_traced_reflections";
         case FrameProvider::RasterMaterial:
             return "raster_material";
+        case FrameProvider::EnvironmentSpecular:
+            return "environment_specular";
         case FrameProvider::EnvironmentDiffuse:
             return "environment_diffuse";
         case FrameProvider::DiffuseIndirectOff:
@@ -404,6 +406,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     }
     out << std::format(
         "\"output\": {}, \"technique\": {},\n"
+        "         \"diffuse_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
+        "         \"specular_indirect\": {{\"requested\": \"{}\", \"effective\": {}}},\n"
         "         \"hybrid_shadow_distance_m\": {},\n"
         "         \"ray_geometry_mode\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"ray_build_method\": {{\"requested\": \"{}\", \"effective\": \"{}\"}},\n"
@@ -432,6 +436,14 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"stages\": {{\n",
         json_path(outputs[static_cast<unsigned>(output)].file_stem),
         output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
+        scene::diffuse_indirect_names.at(static_cast<unsigned>(plan.requested.diffuse_indirect)),
+        plan.diffuse.effective == FrameProvider::Unavailable
+            ? "null"
+            : json_string(scene::diffuse_indirect_names.at(static_cast<unsigned>(plan.effective.diffuse_indirect))),
+        scene::specular_indirect_names.at(static_cast<unsigned>(plan.requested.specular_indirect)),
+        plan.reflections.effective == FrameProvider::Unavailable
+            ? "null"
+            : json_string(scene::specular_indirect_names.at(static_cast<unsigned>(plan.effective.specular_indirect))),
         plan.visibility.effective == FrameProvider::HybridShadows ? std::format("{}", plan.effective.hybrid_shadow_distance_m) : "null",
         json_string(ray_geometry_id(plan.requested.ray_geometry_mode)), json_string(ray_geometry_id(plan.effective.ray_geometry_mode)),
         scene::ray_build_names.at(static_cast<unsigned>(plan.requested.ray_build.build)),

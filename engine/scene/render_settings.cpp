@@ -59,14 +59,12 @@ template <class T> Choices choices() {
         static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
         static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
         return {names, labels};
-    } else if constexpr (std::is_same_v<T, ReflectionMethod>) {
-        static constexpr std::array names{"screen_space"sv, "screen_space_with_ray_fallback"sv, "ray_traced"sv};
-        static constexpr std::array labels{"Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv};
-        return {names, labels};
+    } else if constexpr (std::is_same_v<T, SpecularIndirect>) {
+        static constexpr std::array labels{"Environment"sv, "Screen space"sv, "Screen space with ray fallback"sv, "Software rays"sv};
+        return {specular_indirect_names, labels};
     } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
-        static constexpr std::array names{"environment"sv, "probes"sv, "off"sv, "screen_space"sv, "coordinated"sv};
         static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv, "Off"sv, "Screen space"sv, "Screen and probes"sv};
-        return {names, labels};
+        return {diffuse_indirect_names, labels};
     } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
         static constexpr std::array names{"none"sv, "taa"sv, "fsr"sv};
         static constexpr std::array labels{"None"sv, "TAA"sv, "FSR"sv};
@@ -129,9 +127,9 @@ std::array const schema{
         "shadow_updates", "Shadow updates",
         "Limits dirty map views per frame. Sun projections and one pending local view take priority. Custom uses the Shadows limit.",
         Group::Quality),
-    field<&Settings::indirect_work>("indirect_work", "Indirect work",
-                                    "Sets the probe and reflection ray allowances per frame. Custom uses the Global illumination limits.",
-                                    Group::Quality),
+    field<&Settings::indirect_work>(
+        "indirect_work", "Indirect work",
+        "Sets the probe and reflection ray allowances per frame. Custom uses the individual query and probe limits.", Group::Quality),
     field<&Settings::primary_visibility>("primary_visibility", "Primary visibility", "Selects how the first visible surface is found.",
                                          Group::Geometry),
     field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
@@ -140,7 +138,7 @@ std::array const schema{
                                             "Rejects occluded camera draws against conservative current-frame depth.", Group::Geometry),
     field<&Settings::wave_culling>("wave_culling", "Wave operations for culling",
                                    "Use wave operations to compact visible objects and clusters. Unsupported GPUs use scalar operations.",
-                                   Group::Geometry),
+                                   Group::Implementation),
     field<&Settings::static_mesh_lod_error_pixels>("static_mesh_lod_error_pixels", "Static mesh LOD error",
                                                    "Estimated screen error for simplified static meshes. Zero disables whole-mesh LOD.",
                                                    Group::Geometry, "px", core::SettingRange{0, 64}),
@@ -160,7 +158,7 @@ std::array const schema{
     field<&Settings::gpu_particle_instances>(
         "gpu_particle_instances", "GPU particles in Play",
         "Generate opaque instances for one isolated emitter. Mixed scenes, exact queries and unsupported materials use CPU placement.",
-        Group::Geometry),
+        Group::Implementation),
     field<&Settings::shadow_method>("shadow_method", "Shadow method",
                                     "Controls shadows for composable lighting. Off leaves all lights unoccluded.", Group::Shadows),
     field<&Settings::directional_shadow_pages>(
@@ -183,45 +181,37 @@ std::array const schema{
     field<&Settings::paged_local_shadows>("paged_local_shadows", "Cache local shadow pages",
                                           "Redraws changed regions of local shadow maps when casters move.", Group::Shadows),
     field<&Settings::diffuse_indirect>(
-        "diffuse_indirect", "Diffuse indirect lighting",
-        "Coordinated replaces covered probe directions with visible screen samples. Uncovered directions use probes or environment light.",
+        "diffuse_indirect", "Diffuse indirect method",
+        "Screen samples replace covered probe directions. Uncovered directions use probes or environment light.",
         Group::GlobalIllumination),
     field<&Settings::ssil_radius>("ssil_radius_m", "Screen-space radius", "Maximum distance between a receiver and a visible source.",
                                   Group::GlobalIllumination, "m", core::SettingRange{Settings::min_ssil_radius, Settings::max_ssil_radius}),
-    field<&Settings::ssil_strength>("ssil_strength", "Screen-space strength",
-                                    "Fraction of environment diffuse replaced by confident screen-space samples.",
-                                    Group::GlobalIllumination, {}, core::SettingRange{0, 1}),
+    field<&Settings::ssil_strength>("ssil_strength", "Screen diffuse coverage",
+                                    "Fraction of environment diffuse replaced by confident screen-space samples.", Group::Implementation,
+                                    {}, core::SettingRange{0, 1}),
     field<&Settings::probe_spacing>("probe_spacing_m", "Probe spacing", "Distance between adjacent diffuse probes.",
                                     Group::GlobalIllumination, "m",
                                     core::SettingRange{Settings::min_probe_spacing, Settings::max_probe_spacing}),
     field<&Settings::probe_radius>("probe_radius_m", "Probe trace radius", "Maximum trace distance of a diffuse probe.",
                                    Group::GlobalIllumination, "m",
                                    core::SettingRange{Settings::min_probe_radius, Settings::max_probe_radius}),
-    field<&Settings::probe_strength>("probe_strength", "Probe strength", "Scales the diffuse probe contribution.",
-                                     Group::GlobalIllumination, {},
+    field<&Settings::probe_strength>("probe_strength", "Probe radiance scale", "Scales the diffuse probe contribution.",
+                                     Group::Implementation, {},
                                      core::SettingRange{Settings::min_probe_strength, Settings::max_probe_strength}),
     field<&Settings::indirect_ray_budget>(
         "indirect_ray_budget", "Indirect ray limit",
         "Maximum probe and reflection intersection queries per frame. Zero removes the shared limit. With reflections, probes get half the whole cells, with one cell minimum if 48 rays fit. Visibility queries are separate.",
-        Group::GlobalIllumination, "rays/frame", core::SettingRange{0, 268435456}),
+        Group::Quality, "rays/frame", core::SettingRange{0, 268435456}),
     field<&Settings::probe_updates_per_frame>("probe_updates_per_frame", "Probe updates per frame",
                                               "Maximum camera-near diffuse probes traced in one frame.", Group::GlobalIllumination, {},
                                               core::SettingRange{1, Settings::max_probe_updates_per_frame}),
-    field<&Settings::reflections_enabled>("reflections_enabled", "Reflection supplement",
-                                          "Adds scene reflections to the material's environment specular estimate in composable lighting.",
-                                          Group::Reflections),
-    field<&Settings::coordinated_specular>(
-        "coordinated_specular", "Replace environment specular",
-        "Use confident reflection hits in place of the matching environment lobe. Misses retain the environment.", Group::Reflections),
-    field<&Settings::reflection_method>("reflection_method", "Reflection method",
-                                        "Selects how the reflection supplement traces scene geometry.", Group::Reflections),
-    field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance used by the reflection supplement.",
+    field<&Settings::specular_indirect>(
+        "specular_indirect", "Specular indirect method",
+        "Replace the covered environment response with scene hits. Unresolved directions retain environment lighting.", Group::Reflections),
+    field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance for scene reflections.",
                                        Group::Reflections, "m",
                                        core::SettingRange{Settings::min_reflection_range, Settings::max_reflection_range}),
-    field<&Settings::reflection_strength>("reflection_strength", "Strength", "Scales the reflection supplement in lighting.",
-                                          Group::Reflections, {},
-                                          core::SettingRange{Settings::min_reflection_strength, Settings::max_reflection_strength}),
-    field<&Settings::ao_enabled>("ao_enabled", "Ambient occlusion", "Enables the contact-occlusion approximation in composable lighting.",
+    field<&Settings::ao_enabled>("ao_enabled", "Residual ambient visibility", "Estimate occlusion only for environment diffuse lighting.",
                                  Group::AmbientOcclusion),
     field<&Settings::ao_method>("ao_method", "AO method", "Selects the ambient-occlusion estimate.", Group::AmbientOcclusion),
     field<&Settings::ao_radius>("ao_radius_m", "Radius", "Maximum distance used by ambient occlusion.", Group::AmbientOcclusion, "m",
@@ -230,7 +220,7 @@ std::array const schema{
                                    core::SettingRange{Settings::min_ao_intensity, Settings::max_ao_intensity}),
     field<&Settings::lighting_transport>("lighting_transport", "Lighting transport",
                                          "Selects composable effects or physical path lighting with the chosen primary visibility.",
-                                         Group::PathTransport),
+                                         Group::Lighting),
     field<&Settings::path_sample_limit>("path_sample_limit", "Target samples per pixel",
                                         "Finite accumulation target. Continuous views ignore this target. Captures always use it.",
                                         Group::PathTransport, "SPP", core::SettingRange{1, Settings::max_path_samples}),
@@ -249,16 +239,16 @@ std::array const schema{
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(
         "mesh_light_sampling", "Sample emissive meshes",
-        "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::PathTransport),
+        "Mix direct samples of emitting triangles with reflected paths in vacuum. Uses the same bounce limit.", Group::Lighting),
     field<&Settings::direct_light_sampling>(
         "direct_light_sampling", "Direct light sampling",
         "Reservoir samples eight analytic lights at the first hit. Reuse includes the previous sample's light. "
         "In Final path lighting, Spatial reservoir draws eight candidates from lights in range at each primary and secondary opaque hit "
         "and checks visibility anew. It uses all lights in Path Reference and unsupported optical or volume scenes.",
-        Group::PathTransport),
+        Group::Lighting),
     field<&Settings::spectral_absorption>(
         "spectral_absorption", "Spectral absorption",
-        "Integrates 471 wavelengths for measured, non-scattering PBRT absorption. Other segments use RGB.", Group::PathTransport),
+        "Integrates 471 wavelengths for measured, non-scattering PBRT absorption. Other segments use RGB.", Group::Implementation),
     field<&Settings::path_continuous>(
         "path_continuous", "Continuous accumulation",
         "Keeps interactive path views accumulating up to 1,048,576 samples per pixel. Captures use a finite target.", Group::PathTransport),
@@ -345,15 +335,30 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
     if (entry == schema.end()) {
         throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
     }
-    bool const                 path = s.lighting_transport == LightingTransport::Path;
-    bool const                 software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
-    bool const                 camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
-    bool const                 shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
-    bool const                 shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
-    bool const                 probes = s.diffuse_indirect == DiffuseIndirect::Probes || s.diffuse_indirect == DiffuseIndirect::Coordinated;
-    bool const                 reflection_rays = s.reflections_enabled && s.reflection_method != ReflectionMethod::ScreenSpace;
-    bool const                 rays = s.final_uses_rays();
+    bool const path = s.lighting_transport == LightingTransport::Path;
+    bool const software = s.primary_visibility == PrimaryVisibility::SoftwareRay;
+    bool const camera_culling = !software && (s.gpu_frustum_culling || s.gpu_occlusion_culling);
+    bool const shadow_maps = s.shadow_method != ShadowMethod::Off && s.shadow_method != ShadowMethod::RayTraced;
+    bool const shadow_culling = !path && shadow_maps && s.gpu_shadow_culling;
+    bool const probes = uses_diffuse_probes(s.diffuse_indirect);
+    bool const probe_denied = probes && s.indirect_work == RenderQuality::Custom && !admits_probe_update(s.indirect_ray_budget);
+    bool const reflection_rays = traces_specular(s.specular_indirect);
+    bool const rays = s.final_uses_rays();
     constexpr std::string_view composable = "Requires composable lighting.";
+    // Provider-specific controls share eligibility across basic and advanced groups.
+    if (key.starts_with("probe_")) {
+        if (path)
+            return composable;
+        if (!probes)
+            return "Select diffuse probes.";
+        if (probe_denied)
+            return "The indirect ray budget cannot cover one probe update.";
+        if (key == "probe_updates_per_frame" && s.indirect_work != RenderQuality::Custom)
+            return "Set Indirect work to Custom to use this limit.";
+        return "";
+    }
+    if (key.starts_with("ssil_"))
+        return path ? composable : uses_screen_diffuse(s.diffuse_indirect) ? "" : "Select screen-space diffuse lighting.";
     switch (entry->group) {
         case Group::Quality:
             if (path && key != "geometry_detail") {
@@ -362,12 +367,15 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
             if (key == "shadow_updates" && !shadow_maps) {
                 return "Requires shadow maps.";
             }
-            if (key == "indirect_work" && !probes && !reflection_rays) {
+            if (key == "indirect_ray_budget" && s.indirect_work != RenderQuality::Custom) {
+                return "Set Indirect work to Custom to use this limit.";
+            }
+            if ((key == "indirect_work" || key == "indirect_ray_budget") && !probes && !reflection_rays) {
                 return "Select probes or software reflection rays.";
             }
             break;
         case Group::Geometry:
-            if ((key == "material_mip_upload_kib" || key == "gpu_particle_instances") && rays) {
+            if (key == "material_mip_upload_kib" && rays) {
                 return "Final uses software rays and requires full geometry and textures.";
             }
             if ((key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib") && s.geometry_detail != RenderQuality::Custom) {
@@ -379,8 +387,6 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Requires raster or visibility buffer.";
             if (!camera_culling && key == "mesh_cluster_culling")
                 return "Enable camera frustum or occlusion culling.";
-            if (!camera_culling && !shadow_culling && key == "wave_culling")
-                return "Enable GPU camera or shadow culling.";
             break;
         case Group::Shadows:
             if (path)
@@ -404,33 +410,23 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
         case Group::GlobalIllumination:
             if (path)
                 return composable;
-            if (key == "indirect_ray_budget" && !probes && !reflection_rays) {
-                return "Select probes or software reflection rays.";
-            }
-            if ((key == "probe_updates_per_frame" || key == "indirect_ray_budget") && s.indirect_work != RenderQuality::Custom) {
-                return "Set Indirect work to Custom to use this limit.";
-            }
-            if (key.starts_with("ssil_") && s.diffuse_indirect != DiffuseIndirect::ScreenSpace &&
-                s.diffuse_indirect != DiffuseIndirect::Coordinated)
-                return "Select screen-space diffuse lighting.";
-            if (key.starts_with("probe_") && !probes)
-                return "Select diffuse probes.";
             break;
         case Group::Reflections:
             if (path)
                 return composable;
-            if (key != "reflections_enabled" && !s.reflections_enabled)
-                return "Enable the reflection supplement.";
+            if (key == "reflection_range_m" && s.specular_indirect == SpecularIndirect::Environment)
+                return "Select a scene reflection method.";
             break;
         case Group::AmbientOcclusion:
             if (path)
                 return composable;
-            if (s.diffuse_indirect != DiffuseIndirect::Environment) {
+            if (s.diffuse_indirect != DiffuseIndirect::Environment && !(probe_denied && s.diffuse_indirect == DiffuseIndirect::Probes)) {
                 return "Applies to environment diffuse, including probe fallback.";
             }
             if (key != "ao_enabled" && !s.ao_enabled)
                 return "Enable ambient occlusion.";
             break;
+        case Group::Lighting:
         case Group::PathTransport:
             if (key != "lighting_transport" && !path)
                 return "Requires path lighting.";
@@ -451,6 +447,15 @@ std::string_view render_setting_inactive_reason(RenderSettings const& s, std::st
                 return "Enable eye adaptation.";
             break;
         case Group::Implementation:
+            if (key == "gpu_particle_instances") {
+                return rays ? "Software rays require full particle geometry." : "";
+            }
+            if (key == "wave_culling") {
+                return camera_culling || shadow_culling ? "" : "Enable GPU camera or shadow culling.";
+            }
+            if (key == "spectral_absorption") {
+                return path ? "" : "Requires path lighting.";
+            }
             if (key != "descriptor_binding" && !rays)
                 return "Select a software ray effect or path lighting.";
             if (key == "async_software_blas" && (path || software))

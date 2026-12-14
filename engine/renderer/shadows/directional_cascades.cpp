@@ -223,14 +223,8 @@ void DirectionalPages::prepare(scene::Camera const& camera, float aspect, scene:
 
 DirectionalCascades::DirectionalCascades(Device& graphics, graphics::DescriptorHeap const& srvs) : graphics_(graphics), srvs_(srvs) {
     auto& device = graphics_.native();
-    for (auto& buffer : metadata_) {
-        buffer =
-            graphics::create_buffer(device, sizeof(plan_) + sizeof(pages_.active), D3D12_HEAP_TYPE_UPLOAD,
-                                    D3D12_RESOURCE_STATE_GENERIC_READ, L"Directional cascade metadata", graphics::MemorySubsystem::Shadows);
-    }
     write_depth_view();
-    structured_view(device, metadata_.front().Get(), directional_cascade_count, sizeof(DirectionalCascade),
-                    srvs_.cpu(directional_cascade_data_srv));
+    structured_view(device, nullptr, directional_cascade_count, sizeof(DirectionalCascade), srvs_.cpu(directional_cascade_data_srv));
 }
 
 void DirectionalCascades::allocate(bool detail) {
@@ -324,7 +318,13 @@ void DirectionalCascades::prepare(scene::Camera const& camera, float aspect, sce
         ++coverage_revision_;
     }
     pages_.stats.coverage_revision = pages_.stats.ready ? coverage_revision_ : 0U;
-    auto&                 buffer = *metadata_[graphics_.command_slot()].Get();
+    auto& slot = metadata_[graphics_.command_slot()];
+    if (!slot) {
+        slot =
+            graphics::create_buffer(graphics_.native(), sizeof(plan_) + sizeof(pages_.active), D3D12_HEAP_TYPE_UPLOAD,
+                                    D3D12_RESOURCE_STATE_GENERIC_READ, L"Directional cascade metadata", graphics::MemorySubsystem::Shadows);
+    }
+    auto&                 buffer = *slot.Get();
     void*                 data = nullptr;
     constexpr D3D12_RANGE no_read{0, 0};
     check(buffer.Map(0, &no_read, &data), "Map directional cascade metadata");

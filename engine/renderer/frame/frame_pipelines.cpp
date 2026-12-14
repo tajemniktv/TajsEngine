@@ -942,10 +942,17 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(visibility_pipeline(frame));
     if (plan.pass(Stage::Occlusion).required) {
         add(frame.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
-    } else if ((plan.uses_probes || frame.screen_space_diffuse) && plan.requested.ambient_occlusion &&
+    } else if ((plan.uses_probes || frame.uses_screen_diffuse()) && plan.requested.ambient_occlusion &&
                plan.pass(Stage::Lighting).required) {
-        // Probe admission can fail during recording, reactivating environment AO.
-        add(plan.requested.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+        // Admission can fail during recording. Warm the AO provider the
+        // resolver will actually activate if both diffuse providers fail.
+        auto denied = plan.availability;
+        denied.screen_diffuse_supported = false;
+        denied.probe_grid_valid = false;
+        auto const fallback = make_frame_plan(plan.requested, denied);
+        if (fallback.executes(Stage::Occlusion)) {
+            add(fallback.effective.ray_ambient_occlusion ? ray_ao_pipeline_ : occlusion_pipeline_);
+        }
     }
     if (plan.pass(Stage::Probes).required) {
         add(probe_pipeline_);
@@ -983,14 +990,16 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         }
     }
     bool const reflection_counters =
-        ray_counters && plan.pass(Stage::Reflections).required && (frame.ray_reflections || frame.hybrid_reflections);
+        ray_counters && plan.pass(Stage::Reflections).required && scene::traces_specular(frame.specular_indirect);
     if (plan.pass(Stage::Reflections).required) {
-        if (frame.secondary.active() && (frame.ray_reflections || frame.hybrid_reflections)) {
-            add(frame.ray_reflections ? secondary_rays_ : secondary_hybrid_);
+        if (frame.secondary.active() && scene::traces_specular(frame.specular_indirect)) {
+            add(frame.specular_indirect == scene::SpecularIndirect::RayTraced ? secondary_rays_ : secondary_hybrid_);
         }
-        add(frame.ray_reflections      ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
-            : frame.hybrid_reflections ? (reflection_counters ? hybrid_reflection_counters_ : hybrid_reflections_pipeline_)
-                                       : reflections_pipeline_);
+        add(frame.specular_indirect == scene::SpecularIndirect::RayTraced
+                ? (reflection_counters ? ray_reflection_counters_ : ray_reflections_pipeline_)
+            : frame.specular_indirect == scene::SpecularIndirect::Hybrid
+                ? (reflection_counters ? hybrid_reflection_counters_ : hybrid_reflections_pipeline_)
+                : reflections_pipeline_);
     }
     if (plan.pass(Stage::Materials).required)
         add(frame.software_primary ? primary_material_pipeline_ : material_pipeline_);

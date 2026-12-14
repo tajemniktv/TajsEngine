@@ -38,6 +38,8 @@ public:
 
     // Refresh the CPU SRV after committing a prepared atlas, and retain replaced GPU backing until retirement.
     void publish(std::vector<DirectX::XMFLOAT4X4> matrices);
+    // Publication defines projection identity. Only map consumers need depth storage.
+    void prepare();
     void swap_storage(LocalShadowMaps& other) noexcept;
     unsigned layers() const { return layers_; }
     std::span<DirectX::XMFLOAT4X4 const> matrices() const { return matrices_; }
@@ -50,8 +52,6 @@ public:
     void end_depth(ID3D12GraphicsCommandList& list) const;
 
 private:
-    void resize(unsigned layers);
-
     graphics::Device&                      device_;
     graphics::DescriptorHeap               slices_;
     Microsoft::WRL::ComPtr<ID3D12Resource> depth_;

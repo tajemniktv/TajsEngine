@@ -75,9 +75,9 @@ FrameOptions settings() {
     options.technique = Technique::Off;
     options.ambient_occlusion = false;
     options.temporal_antialiasing = true;
-    options.screen_reflections = options.ray_reflections = options.coordinated_specular = true;
-    options.reflection_strength = 1.F;
-    options.diffuse_probes = true;
+    options.specular_indirect = scene::SpecularIndirect::RayTraced;
+
+    options.diffuse_indirect = scene::DiffuseIndirect::Probes;
     options.probe_spacing = 1.F;
     options.probe_radius = 4.F;
     options.probe_updates_per_frame = 80;
@@ -102,7 +102,7 @@ template <class Visit> void replay(Renderer& view, FrameOptions options, Visit v
                 "Missing completed draw");
         auto const& plan = frame->plan;
         require(frame->render_width == width && frame->render_height == height && plan.available() && plan.uses_probes &&
-                    plan.effective.ray_reflections && plan.effective.coordinated_specular && plan.executes(Stage::Reconstruction) &&
+                    plan.effective.specular_indirect == scene::SpecularIndirect::RayTraced && plan.executes(Stage::Reconstruction) &&
                     plan.indirect.redistributes_reflections == options.adaptive_reflections &&
                     plan.effective.reflection_allocation_mask == options.reflection_allocation_mask,
                 "Unexpected sampling provider, resolution or diagnostic variant");

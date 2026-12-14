@@ -98,7 +98,7 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityOnlyAttenuatesEnvironmentDiffuse
         auto diagnostic = frame;
         diagnostic.output = Output::Occlusion;
         diagnostic.ray_ambient_occlusion = ray;
-        diagnostic.diffuse_indirect_off = true;
+        diagnostic.diffuse_indirect = scene::DiffuseIndirect::Off;
         viewer.draw(world.camera, diagnostic);
         ASSERT_TRUE(viewer.frame_plan().executes(Stage::Occlusion));
         ASSERT_FALSE(viewer.frame_plan().executes(Stage::Lighting));
@@ -145,7 +145,7 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawRe
     viewer.resize(64, 48);
     auto world = corner();
     test::publish(viewer, world, true);
-    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::ScreenSpace};
     auto const   screen = receiver_energy(viewer, world, frame);
     ASSERT_GT(screen[0], 1.);
     for (bool ray : {false, true}) {
@@ -157,9 +157,8 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawRe
 
     world.environment.strength = 1.F;
     test::publish(viewer, world, true);
-    frame.screen_space_diffuse = false;
     frame.ambient_occlusion = false;
-    frame.diffuse_probes = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.probe_updates_per_frame = 512;
     auto const probes = receiver_energy(viewer, world, frame);
     ASSERT_EQ(viewer.probes_pending(), 0U);
@@ -177,7 +176,7 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawRe
         EXPECT_EQ(viewer.frame_plan().diffuse.fallback, FrameFallback::InvalidProbeGrid);
         EXPECT_EQ(viewer.frame_plan().diffuse.effective, FrameProvider::EnvironmentDiffuse);
         EXPECT_TRUE(viewer.frame_plan().executes(Stage::Occlusion));
-        fallback.diffuse_probes = false;
+        fallback.diffuse_indirect = scene::DiffuseIndirect::Environment;
         EXPECT_EQ(receiver_energy(viewer, world, fallback), recovered);
         fallback.ambient_occlusion = false;
         EXPECT_GT(receiver_energy(viewer, world, fallback)[0], recovered[0]);
@@ -193,12 +192,19 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityFollowsProviderAndPreservesRawRe
         viewer.draw(world.camera, frame);
         EXPECT_TRUE(viewer.frame_plan().executes(Stage::Reference));
         EXPECT_FALSE(viewer.frame_plan().executes(Stage::Occlusion));
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Probes));
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Reflections));
+        EXPECT_FALSE(viewer.frame_plan().executes(Stage::Composition));
         return viewer.capture_linear(Output::PathReference);
     };
     auto const raw = reference(false, false);
+    frame.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
+    frame.specular_indirect = scene::SpecularIndirect::Hybrid;
+    frame.indirect_ray_budget = 48;
     for (bool ray : {false, true}) {
         test::require_close_images(
-            reference(true, ray), raw, 3, [](float, float) { return 0.F; }, "AO settings changed raw Path Reference radiance");
+            reference(true, ray), raw, 3, [](float, float) { return 0.F; },
+            "Interactive lighting settings changed raw Path Reference radiance");
     }
 }
 
@@ -219,9 +225,9 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
     test::set_scale(emitter, {6, 6, .1F});
     test::set_translation(emitter, {0, 0, -2});
 
-    FrameOptions screen{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};
+    FrameOptions screen{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::ScreenSpace};
     screen.ssil_radius = 6;
-    FrameOptions probes{.technique = Technique::RayTraced, .ambient_occlusion = false, .diffuse_probes = true};
+    FrameOptions probes{.technique = Technique::RayTraced, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::Probes};
     probes.probe_spacing = 1;
     probes.probe_radius = 6;
     probes.probe_updates_per_frame = 64;
@@ -237,10 +243,10 @@ TEST(RendererScreenDiffuseGpu, MovingEmitterAndOcclusion) {
         }
         EXPECT_EQ(viewer.probes_pending(), 0U);
         auto combined = probes;
-        combined.screen_space_diffuse = true;
+        combined.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
         combined.ssil_radius = screen.ssil_radius;
         auto const coordinated = receiver_energy(viewer, world, combined);
-        EXPECT_TRUE(viewer.frame_plan().uses_probes && viewer.frame_plan().effective.screen_space_diffuse);
+        EXPECT_TRUE(viewer.frame_plan().uses_probes && viewer.frame_plan().effective.uses_screen_diffuse());
         EXPECT_NEAR(coordinated[0], settled[0], 0.0001 * settled[0] + 0.00001)
             << "An off-screen light or blocker must remain owned by probes";
         FrameOptions reference;
@@ -305,7 +311,7 @@ TEST(RendererScreenDiffuseGpu, CoordinatedCoverage) {
         section.material.emission = {1, 1, 1};
         section.material.specular_factor = 0;
     }
-    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_probes = true, .screen_space_diffuse = true};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::Coordinated};
     frame.probe_spacing = 1.F;
     frame.probe_radius = 30.F;
     frame.probe_updates_per_frame = 64;
@@ -334,11 +340,11 @@ TEST(RendererScreenDiffuseGpu, CoordinatedCoverage) {
     auto const diffuse = capture(frame, IndirectDebug::DiffuseRadiance);
     auto const final = capture(frame, IndirectDebug::None);
     auto       control = frame;
-    control.screen_space_diffuse = false;
+    control.diffuse_indirect = scene::DiffuseIndirect::Probes;
     auto const probes = capture(control, IndirectDebug::DiffuseRadiance);
-    control.diffuse_probes = false;
+    control.diffuse_indirect = scene::DiffuseIndirect::Environment;
     auto const environment = capture(control, IndirectDebug::DiffuseRadiance);
-    control.screen_space_diffuse = true;
+    control.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;
     auto const screen = capture(control, IndirectDebug::DiffuseRadiance);
     auto const ids = viewer.capture_surface_ids().pixels;
     unsigned   overlap = 0;
@@ -379,7 +385,7 @@ TEST(RendererScreenDiffuseGpu, CoordinatedCoverage) {
     settle();
     auto const offscreen = capture(frame, IndirectDebug::DiffuseRadiance);
     auto       probe_only = frame;
-    probe_only.screen_space_diffuse = false;
+    probe_only.diffuse_indirect = scene::DiffuseIndirect::Probes;
     auto const offscreen_control = capture(probe_only, IndirectDebug::DiffuseRadiance);
     auto const moved_ids = viewer.capture_surface_ids().pixels;
     for (std::size_t pixel = 0; pixel < moved_ids.size(); ++pixel) {
@@ -402,7 +408,7 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
     graphics::Device device(test::validation());
     Renderer         viewer(device, test::shader_assets());
     viewer.resize(96, 64);
-    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .screen_space_diffuse = true};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .diffuse_indirect = scene::DiffuseIndirect::ScreenSpace};
     for (auto primary :
          {scene::PrimaryVisibility::Raster, scene::PrimaryVisibility::VisibilityBuffer, scene::PrimaryVisibility::SoftwareRay}) {
         SCOPED_TRACE(static_cast<int>(primary));
@@ -460,9 +466,9 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
     world.environment.strength = 1.F;
     world.sections.back().material.emission = {};
     static_cast<void>(test::publish(viewer, world, false));
-    frame.screen_space_diffuse = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     auto const unoccluded = receiver_energy(viewer, world, frame);
-    frame.screen_space_diffuse = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;
     auto const occluded = receiver_energy(viewer, world, frame);
     EXPECT_LT(occluded[0], unoccluded[0]);
     EXPECT_GT(occluded[0], 0.);
@@ -471,10 +477,10 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
     test::set_translation(world.sections.back(), {12, 0, 2});
     viewer.resize(97, 63);
     static_cast<void>(test::publish(viewer, world, false));
-    frame.screen_space_diffuse = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     auto const environment = receiver_energy(viewer, world, frame);
     EXPECT_GT(environment[0], 1.);
-    frame.screen_space_diffuse = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;
     auto const offscreen = receiver_energy(viewer, world, frame);
     for (std::size_t channel = 0; channel < environment.size(); ++channel) {
         // Separate lighting variants may fuse operations differently.

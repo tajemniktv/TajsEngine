@@ -25,8 +25,8 @@ struct Result {
 
 void check_work(Renderer const& viewer, FrameOptions const& frame) {
     auto const& plan = viewer.frame_plan();
-    require(plan.available() && plan.effective.secondary == frame.secondary && plan.effective.coordinated_specular &&
-                plan.effective.ray_reflections && plan.effective.diffuse_probes,
+    require(plan.available() && plan.effective.secondary == frame.secondary &&
+                plan.effective.specular_indirect == scene::SpecularIndirect::RayTraced && plan.effective.uses_probes(),
             "Expected the requested diffuse and glossy material routes");
     require(plan.indirect.probe_updates == cells && plan.indirect.probe_queries == cells * probe_ray_count &&
                 plan.indirect.reflection_slots == width * height && !viewer.probes_pending(),
@@ -169,11 +169,11 @@ TEST(RendererMaterialTrialHardware, DiffuseDetailNormals) {
     FrameOptions frame;
     frame.technique = Technique::RayTraced;
     frame.ambient_occlusion = false;
-    frame.diffuse_probes = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.probe_spacing = 1.F;
     frame.probe_radius = 12.F;
     frame.probe_updates_per_frame = cells;
-    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = true;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
 
     auto const full = capture(viewer, world.camera, frame, false);
     auto const reduced = capture(viewer, world.camera, frame, true);

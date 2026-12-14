@@ -64,6 +64,14 @@ public void record_probe_sample(uint sample, uint4 record)
     }
 }
 
+public void record_probe_hit(uint sample, RayHit hit, RaySurfaceMaterial material, bool reduced)
+{
+    const uint state = (hit.front_face ? 1u : 0u) | (reduced ? 2u : 0u) |
+        (material.pbr.transmission > 0.0 ? 4u : 0u) | (material.pbr.coat > 0.0 ? 8u : 0u) |
+        (any(material.emission > 0.0) ? 16u : 0u) | (ray_materials[hit.instance].emission_cutoff.w > 0.0 ? 32u : 0u);
+    record_probe_sample(sample, uint4(hit.instance + 1u, hit.source_triangle, asuint(hit.distance), state));
+}
+
 public float3 secondary_direct(RayHit hit, RaySurfaceMaterial material, float3 view,
         float bias, bool shadows, bool glossy)
 {

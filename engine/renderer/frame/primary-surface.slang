@@ -24,11 +24,6 @@ public struct PrimarySurface
     public float3 uncoated_emission;
 };
 
-float4 primary_sample(uint binding, float4 uv)
-{
-    return sample_material_texture_base_level(binding, texture_uv(binding, uv));
-}
-
 public bool load_primary(int2 pixel, out PrimarySurface output)
 {
     output = {};
@@ -49,11 +44,13 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     const float3 world = surface_position(float2(pixel) + 0.5, depth, geometry);
     const float3 view = surface_view_direction(world);
     const float4 vertex_modulation = primary_vertex_modulation.Load(int3(pixel, 0));
-    const SurfacePaint paint = sample_surface_paint(advanced_materials[row], uv, true);
-    const float3 modulated = source.color_opacity.rgb * vertex_modulation.rgb * primary_sample(source.textures.x, uv).rgb;
-    const float3 base = painted_color(paint, modulated, vertex_modulation.rgb);
+    const LayerCoordinates coordinates = material_coordinates(uv, true);
+    const GpuAdvancedMaterial advanced = advanced_materials[row];
+    const SurfacePaint paint = sample_surface_paint(advanced, coordinates);
+    const float3 base = material_color(paint, source.color_opacity.rgb * vertex_modulation.rgb,
+            vertex_modulation.rgb, source.textures.x, coordinates);
     // The primary guide already carries painted roughness.
-    const float metallic = painted_factors(paint, saturate(source.material_factors.xy * primary_sample(source.textures.y, uv).gb)).y;
+    const float metallic = material_roughness_metallic(paint, advanced, source.material_factors.xy, source.textures.y, coordinates).y;
     output.hit.position = world;
     output.hit.geometric_normal = geometric;
     output.hit.uv0 = uv.xy;
@@ -63,16 +60,14 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     output.hit.instance = row;
     output.hit.front_face = (reference.y & 1u) != 0u;
     output.material.geometric_normal = dot(geometric, view) >= 0.0 ? geometric : -geometric;
-    const float3 shading = dot(normal.xyz, view) > 0.0 && dot(normal.xyz, output.material.geometric_normal) > 0.0 ? normal.xyz : output.material.geometric_normal;
-    const float3 coat = dot(coat_normal, view) > 0.0 && dot(coat_normal, output.material.geometric_normal) > 0.0 ? coat_normal : output.material.geometric_normal;
+    const float3 shading = pbr_visible_normal(normal.xyz, output.material.geometric_normal, view);
+    const float3 coat = pbr_visible_normal(coat_normal, output.material.geometric_normal, view);
     const float3 tangent = pbr_tangent_from_angle(normal.xyz, coat_frame.w);
-    output.material.pbr = evaluate_layers(source.layers, base, normal.w, metallic, shading, coat, uv, true,
+    output.material.pbr = evaluate_layers(source.layers, base, normal.w, metallic, shading, coat, coordinates,
             row, float4(tangent, 1.0), true);
-    output.uncoated_emission = max(0.0, source.emission_cutoff.rgb * primary_sample(source.emissive_sided.x, uv).rgb);
-    output.material.emission = output.material.pbr.unlit ?
-            base + (output.material.pbr.unlit_add_emission ? output.uncoated_emission : float3(0.0)) : output.uncoated_emission *
-            pbr_coat_transmittance(output.material.pbr.coat, dot(coat, view));
-    output.ao = lerp(1.0, primary_sample(source.textures.w, uv).r, source.material_factors.w);
+    output.uncoated_emission = material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, coordinates);
+    output.material.emission = pbr_emission(output.material.pbr, output.uncoated_emission, view);
+    output.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
     return true;
 }
 

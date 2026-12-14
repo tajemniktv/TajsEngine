@@ -64,7 +64,7 @@ renderer::FrameOptions options() {
     renderer::FrameOptions frame;
     frame.technique = renderer::Technique::RayTraced;
     frame.ambient_occlusion = false;
-    frame.diffuse_probes = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.probe_spacing = 1.0F;
     frame.probe_radius = 4.0F;
     frame.probe_updates_per_frame = 64U;
@@ -167,11 +167,11 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     auto frame = options();
     static_cast<void>(test::publish(viewer, world, true));
 
-    frame.diffuse_probes = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     viewer.draw(world.camera, frame);
     auto const environment_fallback = viewer.capture_linear();
     require(energy(environment_fallback) > 0.01, "The fixture must have visible environment illumination.");
-    frame.diffuse_probes = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
     frame.probe_updates_per_frame = 1U;
     viewer.draw(world.camera, frame);
     require(viewer.probes_pending() == 511U, "The first one-cell GPU batch must leave the other cells pending.");
@@ -223,7 +223,7 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     distant.position.x = 200.0F;
     viewer.draw(distant, frame);
     require(viewer.probes_pending() != 0U, "A new neighborhood must have work before probes are disabled.");
-    frame.diffuse_probes = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     viewer.draw(distant, frame);
     require(viewer.probes_pending() == 0U, "An inactive provider must not keep the host's refinement loop alive.");
     std::cout << "Incremental GPU probes and warm/fresh radiance equivalence passed.\n";
@@ -236,9 +236,9 @@ TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     world.sections[0].material.roughness = .2F;
     world.sections[0].material.metallic = .9F;
     auto frame = options();
-    frame.diffuse_probes = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     frame.temporal_antialiasing = false;
-    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = true;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     frame.indirect_debug = IndirectDebug::SpecularRadiance;
     auto const expected = fresh_image(device, assets, world, world.camera, frame);
     ASSERT_GT(energy(expected), 1.0);
@@ -262,6 +262,11 @@ TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
             same_image(viewer.capture_linear(), expected, "A stationary unjittered mirror must stay settled after one budget cycle.");
         }
     }
+    frame.exposure_ev += 1.F;
+    frame.probe_radius *= .5F;
+    frame.reference_bounces += 1U;
+    EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
+    same_image(viewer.capture_linear(), expected, "Display and inactive provider edits must preserve static reflection samples.");
     world.camera.position.x += .25F;
     EXPECT_EQ(draw().reflection_retained, 0U);
     EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
@@ -318,8 +323,8 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
     };
     auto frame = options();
     frame.probe_updates_per_frame = 512;
-    frame.screen_space_diffuse = true;
-    frame.screen_reflections = frame.ray_reflections = frame.coordinated_specular = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Coordinated;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
     constexpr unsigned                   half = width * height;
     constexpr unsigned                   full = 2U * 512U * probe_ray_count;
     std::array<platform::LinearImage, 4> expected;
@@ -345,7 +350,7 @@ TEST(RendererProbeLightingGpu, BoundedProbeAndReflectionUpdates) {
                             "Expected the completed indirect pass for this draw");
                     auto const& plan = completed->plan;
                     EXPECT_EQ(plan.diffuse.effective, FrameProvider::CoordinatedDiffuse);
-                    EXPECT_TRUE(plan.effective.coordinated_specular);
+                    EXPECT_EQ(plan.effective.specular_indirect, scene::SpecularIndirect::RayTraced);
                     auto const& work = plan.indirect;
                     EXPECT_LE(work.probe_queries + work.reflection_slots, budget);
                     EXPECT_EQ(work.probe_queries, work.probe_updates * probe_ray_count);

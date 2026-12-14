@@ -137,7 +137,7 @@ TEST(RuntimePlayReplayGpu, LinearCapturesFollowRecordedSunEdit) {
     renderer::FrameOptions frame;
     frame.technique = renderer::Technique::Off;
     frame.ambient_occlusion = false;
-    frame.diffuse_indirect_off = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
 
     std::vector<double> red;
     auto const          replay = route.run([&](FixedTick const& tick, scene::RenderWorldSnapshot const& world) {

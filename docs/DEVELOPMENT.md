@@ -216,8 +216,9 @@ display exposure. Keep the report with the output so the workload can be identif
 
 To inspect an indirect term, add `--output lighting --linear` and
 `--indirect-view diffuse-weights`, `diffuse-radiance`, `specular-weights`
-or `specular-radiance`. Use composable lighting. Specular views require
-coordinated specular with an active reflection provider. In a weight image,
+or `specular-radiance`. Use composable lighting. Choose `specular_indirect` from
+`environment`, `screen_space`, `hybrid` or `ray_traced`. Environment alone
+provides a control with no scene tracing. In a weight image,
 RGB identifies screen, world (probes or rays) and remaining environment.
 Check `indirect_work` in the report for the query limit, probe age, reflection
 slots and retention. Actual reflection requests and queries require counters.

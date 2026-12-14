@@ -279,7 +279,8 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
     auto state = std::make_shared<editor::ProjectSettingsViewState>();
     auto settings = std::make_shared<scene::ProjectRenderSettings>();
-    settings->values.reflection_method = scene::ReflectionMethod::ScreenSpaceWithRayFallback;
+    settings->values.specular_indirect = scene::SpecularIndirect::Hybrid;
+    settings->values.lighting_transport = scene::LightingTransport::Path;
     state->project_selected = true;
     workspace.set_document_tabs({{.view = 1,
                                   .document = {scene::DocumentKind::ProjectSettings, {}},
@@ -293,9 +294,9 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.category.3", ui::Action::Activate));
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
     EXPECT_EQ(find("project.render.reflections_enabled.value"), nullptr);
-    auto const* reason = find("project.render.reflection_method.inactive");
-    auto const* method = find("project.render.reflection_method.value");
-    auto const* title = find("project.render.reflection_method.label");
+    auto const* reason = find("project.render.specular_indirect.inactive");
+    auto const* method = find("project.render.specular_indirect.value");
+    auto const* title = find("project.render.specular_indirect.label");
     ASSERT_NE(reason, nullptr);
     ASSERT_NE(method, nullptr);
     ASSERT_NE(title, nullptr);
@@ -306,13 +307,13 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     EXPECT_LE(reason->bounds.bottom(), title->bounds.y);
     EXPECT_LE(title->bounds.bottom(), method->bounds.y);
     EXPECT_EQ(method->visible_bounds.width, method->bounds.width);
-    EXPECT_NE(find("project.render.reflection_method.reset"), nullptr);
+    EXPECT_NE(find("project.render.specular_indirect.reset"), nullptr);
 
-    settings->values.reflections_enabled = true;
+    settings->values.lighting_transport = scene::LightingTransport::Composable;
     workspace.refresh_settings();
-    EXPECT_EQ(find("project.render.reflection_method.inactive"), nullptr);
-    ASSERT_NE(find("project.render.reflection_method.value"), nullptr);
-    EXPECT_EQ(find("project.render.reflection_method.value")->label, L"Screen space with ray fallback");
+    EXPECT_EQ(find("project.render.specular_indirect.inactive"), nullptr);
+    ASSERT_NE(find("project.render.specular_indirect.value"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect.value")->label, L"Screen space with ray fallback");
     workspace.resize(900.F, 330.F);
     EXPECT_EQ(find("project.settings.category"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.group.10", ui::Action::ScrollIntoView));
@@ -322,7 +323,7 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     EXPECT_NE(find("project.settings.empty"), nullptr);
     ASSERT_TRUE(workspace.semantic_tree().perform("project.settings.modified", ui::Action::Toggle));
     EXPECT_NE(find("project.render.camera_near_m.value"), nullptr);
-    EXPECT_EQ(find("project.render.reflection_method.value"), nullptr);
+    EXPECT_EQ(find("project.render.specular_indirect.value"), nullptr);
 }
 
 TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallbacks) {

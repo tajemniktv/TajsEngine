@@ -68,8 +68,7 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
     // Frame generation consumes the same depth/motion conversion even when
     // temporal upscaling is disabled. Its presentation provider is independent.
     auto native_inputs = [&] {
-        if (!requested.frame_generation || requested.output != Output::Lighting || frame_uses_path_transport(requested) ||
-            camera.projection_kind != scene::CameraProjection::Perspective)
+        if (!requested.frame_generation || !requested.presentation_supported)
             return false;
         bool const changed = context_ || !depth_ || depth_->GetDesc().Width != width || depth_->GetDesc().Height != height;
         if (context_) {
@@ -89,24 +88,16 @@ bool FsrUpscaler::prepare(unsigned const width, unsigned const height, scene::Ca
         }
         return false;
     };
-    if (requested.indirect_debug != IndirectDebug::None) {
-        status_.unavailable_reason = "Indirect diagnostics use native resolution.";
+    auto const constraint = reconstruction_constraint(requested, camera.projection_kind == scene::CameraProjection::Perspective);
+    if (constraint != FrameFallback::None) {
+        if (requested.fsr_quality || requested.frame_generation) {
+            auto const reason = fallback_label(constraint);
+            status_.unavailable_reason.assign(reason.begin(), reason.end());
+        }
         return false;
     }
     if (requested.fsr_quality == 0U) {
-        failed_configuration_ = false; // An explicit off/on cycle can retry a failed provider.
-        return native_inputs();
-    }
-    if (requested.output != Output::Lighting) {
-        status_.unavailable_reason = "Reference and diagnostic outputs bypass FSR.";
-        return native_inputs();
-    }
-    if (frame_uses_path_transport(requested)) {
-        status_.unavailable_reason = "Path phases lack complete per-frame radiance and reactive coverage for FSR.";
-        return native_inputs();
-    }
-    if (camera.projection_kind != scene::CameraProjection::Perspective) {
-        status_.unavailable_reason = "FSR requires a perspective camera.";
+        failed_configuration_ = false;
         return native_inputs();
     }
     auto const& api = FsrApi::instance();

@@ -103,10 +103,7 @@ constexpr unsigned atmosphere_srv = specular_response_srv + 1;
 constexpr unsigned material_texture_srv = atmosphere_srv + 3;
 constexpr unsigned pass_constant_count = 16;
 
-constexpr bool diffuse_inputs(FrameOptions const& frame) {
-    return frame.screen_space_diffuse || frame.indirect_debug == IndirectDebug::DiffuseWeights ||
-           frame.indirect_debug == IndirectDebug::DiffuseRadiance;
-}
+constexpr bool diffuse_inputs(FrameOptions const& frame) { return frame.uses_screen_diffuse() || frame.diffuse_view(); }
 
 // The two receiver products can be admitted independently. These bits
 // select both the actual render target slots and their pipeline formats.
@@ -114,7 +111,7 @@ constexpr unsigned diffuse_output = 1U;
 constexpr unsigned specular_output = 2U;
 constexpr unsigned receiver_outputs(FrameOptions const& frame) {
     return (diffuse_inputs(frame) || captures_probe_diffuse(frame) ? diffuse_output : 0U) |
-           (frame.coordinated_specular ? specular_output : 0U);
+           (frame.needs_specular_response() ? specular_output : 0U);
 }
 constexpr unsigned lighting_target_count(unsigned outputs) {
     return 1U + ((outputs & diffuse_output) ? 2U : 0U) + ((outputs & specular_output) ? 1U : 0U);

@@ -15,7 +15,7 @@ enum class FrameExecution { Wait, Queued };
 // Native experiment. Only the diagnostic variant snapshots the first command list.
 enum class DepthPrediction { Off, Enabled, Measure };
 
-enum class Technique { Hard, Filtered, Soft, RayTraced, Off, Hybrid };
+using Technique = scene::ShadowMethod;
 
 [[nodiscard]] constexpr bool traces_shadows(Technique technique) {
     return technique == Technique::RayTraced || technique == Technique::Hybrid;
@@ -122,13 +122,11 @@ struct SecondaryTrial {
 };
 
 struct FrameOptions {
-    Technique technique = Technique::Hard;
-    Output    output = Output::Lighting;
-    bool      ambient_occlusion = true;
-    bool      ray_ambient_occlusion = false;
-    bool      screen_reflections = false;
-    bool      hybrid_reflections = false;
-    bool      ray_reflections = false;
+    Technique               technique = Technique::Hard;
+    Output                  output = Output::Lighting;
+    bool                    ambient_occlusion = true;
+    bool                    ray_ambient_occlusion = false;
+    scene::SpecularIndirect specular_indirect = scene::SpecularIndirect::Environment;
     // Internal fixed-budget world reflection experiment. The mask requires ray counters.
     bool                                 adaptive_reflections = false;
     bool                                 reflection_allocation_mask = false;
@@ -141,7 +139,6 @@ struct FrameOptions {
     float                                ao_radius = 1.15F;
     float                                ao_intensity = 2.4F;
     float                                reflection_range = 28;
-    float                                reflection_strength = 0.35F;
     float                                shadow_filter_scale = 1;
     float                                hybrid_shadow_distance_m = scene::RenderSettings::default_hybrid_shadow_distance_m;
     bool                                 paged_local_shadows = false;
@@ -165,9 +162,7 @@ struct FrameOptions {
     bool                                 mesh_light_sampling = false;
     bool                                 spectral_absorption = false;
     scene::DirectLightSampling           direct_light_sampling = scene::DirectLightSampling::Exhaustive;
-    bool                                 diffuse_probes = false;
-    bool                                 diffuse_indirect_off = false;
-    bool                                 screen_space_diffuse = false;
+    scene::DiffuseIndirect               diffuse_indirect = scene::DiffuseIndirect::Environment;
     float                                ssil_radius = 3;
     float                                ssil_strength = 1;
     float                                probe_spacing = 1.25F;
@@ -188,18 +183,32 @@ struct FrameOptions {
     unsigned                             shadow_update_budget = 0;
     bool                                 directional_shadow_pages = false;
     bool                                 reproject_light_proposals = false;
-    bool                                 coordinated_specular = false;
     unsigned                             indirect_ray_budget = 0;
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     std::optional<ShadowReceiverRequest> shadow_receiver{};
     AnalyticLightTrial                   light_trial = AnalyticLightTrial::None;
     SecondaryTrial                       secondary{};
+    // Host capability, independent of the authored frame generation request.
+    bool presentation_supported = true;
+
+    [[nodiscard]] constexpr bool has_reflections() const { return specular_indirect != scene::SpecularIndirect::Environment; }
+    [[nodiscard]] constexpr bool uses_probes() const { return scene::uses_diffuse_probes(diffuse_indirect); }
+    [[nodiscard]] constexpr bool uses_screen_diffuse() const { return scene::uses_screen_diffuse(diffuse_indirect); }
+    [[nodiscard]] constexpr bool diffuse_view() const {
+        return indirect_debug == IndirectDebug::DiffuseWeights || indirect_debug == IndirectDebug::DiffuseRadiance;
+    }
+    [[nodiscard]] constexpr bool specular_view() const {
+        return indirect_debug == IndirectDebug::SpecularWeights || indirect_debug == IndirectDebug::SpecularRadiance;
+    }
+    [[nodiscard]] constexpr bool needs_specular_response() const {
+        return output == Output::Lighting && !path_transport && (has_reflections() || specular_view());
+    }
 };
 
 // The allocation diagnostic borrows the otherwise unused diffuse-source
 // target. Screen-space diffuse owns the target when that provider is active.
 [[nodiscard]] constexpr bool captures_probe_diffuse(FrameOptions const& options) {
-    return options.reflection_allocation_mask && options.diffuse_probes && !options.screen_space_diffuse &&
+    return options.reflection_allocation_mask && options.diffuse_indirect == scene::DiffuseIndirect::Probes &&
            options.indirect_debug == IndirectDebug::None;
 }
 
@@ -319,7 +328,7 @@ inline constexpr std::array outputs{
                .stage = Stage::Surface},
     PassOutput{.label = L"Reflected radiance and hit confidence",
                .file_stem = L"reflections",
-               .name = L"Screen reflections",
+               .name = L"Scene reflections",
                .preview_mode = 4,
                .stage = Stage::Reflections},
     PassOutput{

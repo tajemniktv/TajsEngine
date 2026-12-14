@@ -74,6 +74,7 @@ struct CaptureScene {
 
 std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const scene::RenderSettings& settings) {
     auto base = frame_options(settings);
+    base.presentation_supported = false;
     if (options.indirect_debug != IndirectDebug::None &&
         (base.path_transport || options.path_samples || options.output != Output::Lighting)) {
         throw std::invalid_argument("Indirect diagnostics require raster lighting.");
@@ -86,7 +87,9 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
     base.shadow_receiver = options.shadow_receiver;
     base.indirect_debug = options.indirect_debug;
     base.ambient_occlusion &= options.ambient_occlusion;
-    base.screen_reflections |= options.screen_reflections;
+    if (options.screen_reflections && !base.has_reflections()) {
+        base.specular_indirect = scene::SpecularIndirect::ScreenSpace;
+    }
     if (!options.gpu_frustum_culling) {
         base.gpu_frustum_culling = false;
         base.gpu_occlusion_culling = false;

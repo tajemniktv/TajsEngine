@@ -71,7 +71,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         {
             return output;
         }
-        const float3 radiance = material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
+        const float3 radiance = pbr_emission(material.pbr, material.emission, view);
         output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
 #ifndef TAJS_SPECULAR_ONLY
         output.diffuse_source.rgb = capture_diffuse ? float3(0.0) : radiance;
@@ -202,16 +202,15 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             }
         }
     }
-    const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(
-                    material.pbr.coat_normal, view));
-    const float3 radiance = ambient * material.ao + direct + material.emission * emission_weight;
+    const float3 emission = pbr_emission(material.pbr, material.emission, view);
+    const float3 radiance = ambient * material.ao + direct + emission;
     output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
 #ifndef TAJS_SPECULAR_ONLY
     // Exclude view-dependent highlights, the environment, haze and previous
     // bounces. The receiver's response also excludes specular and transmission.
     if (!capture_diffuse)
     {
-        output.diffuse_source.rgb = direct_diffuse + material.emission * emission_weight;
+        output.diffuse_source.rgb = direct_diffuse + emission;
     }
     output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
     output.diffuse_response.a = openness * (environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0);

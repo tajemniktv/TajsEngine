@@ -9,10 +9,9 @@ Texture2D<float4> base_lighting : register(t125);
 cbuffer CompositionOptions : register(b1)
 {
     uint include_reflections;
-    float reflection_weight;
     float ssil_radius;
     float ssil_strength;
-    uint coordinated_specular;
+    uint has_specular_response;
     uint indirect_debug;
     uint reflection_source;
 };
@@ -38,11 +37,10 @@ float3 compose_specular(float3 color, float2 position, float4 reflected)
 
     // Both tracers already fade confidence with roughness, range and
     // reliability. Whatever they do not resolve stays in the original IBL.
-    const float strength = saturate(reflection_weight);
-    const float weight = saturate(reflected.a) * strength;
+    const float weight = saturate(reflected.a);
     if (indirect_debug == specular_weights)
     {
-        const float screen = reflection_source == 2u ? clamp(reflected.r * strength, 0.0, weight) :
+        const float screen = reflection_source == 2u ? clamp(reflected.r, 0.0, weight) :
                 (reflection_source == 1u ? 0.0 : weight);
         return float3(screen, weight - screen, 1.0 - weight);
     }
@@ -77,13 +75,9 @@ float4 compose_radiance(float2 position, bool screen_diffuse)
         }
     }
     const float4 reflection = include_reflections != 0u ? reflected_radiance.Load(pixel) : float4(0.0);
-    if (coordinated_specular != 0u)
+    if (has_specular_response != 0u)
     {
         color = compose_specular(color, position, reflection);
-    }
-    else if (include_reflections != 0u)
-    {
-        color += reflection.rgb * (reflection.a * reflection_weight);
     }
     // Alpha carries view-layer reactivity, not background opacity. Ordered blending
     // accumulates it independently of the scene-linear radiance in RGB.

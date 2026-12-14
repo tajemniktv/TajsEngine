@@ -141,17 +141,14 @@ void LocalShadowScheduler::finish() {
 }
 
 ShadowSystem::ShadowSystem(Device& graphics, graphics::DescriptorHeap const& dsvs, graphics::DescriptorHeap const& srvs)
-    : graphics_(graphics), dsvs_(dsvs), local_shadows_(graphics), cascades_(graphics, srvs),
+    : graphics_(graphics), dsvs_(dsvs), srvs_(srvs), local_shadows_(graphics), cascades_(graphics, srvs),
       layer_budget_(LocalShadowMaps::layer_budget(graphics)) {
-    auto&                       device = graphics.native();
-    constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
-    shadow_ = create_texture_2d(device, shadow_size, shadow_size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Shadow depth / Shadow map",
-                                graphics::MemorySubsystem::Shadows);
-    constexpr D3D12_DEPTH_STENCIL_VIEW_DESC view{
-        .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
-    device.CreateDepthStencilView(shadow_.Get(), &view, dsvs_.cpu(0U));
-    shader_view(device, *shadow_.Get(), DXGI_FORMAT_R32_FLOAT, srvs.cpu(static_cast<unsigned>(Output::ShadowMap)));
+    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC empty{
+        .Format = DXGI_FORMAT_R32_FLOAT,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1, .PlaneSlice = 0, .ResourceMinLODClamp = 0}};
+    graphics.native().CreateShaderResourceView(nullptr, &empty, srvs.cpu(static_cast<unsigned>(Output::ShadowMap)));
     local_shadows_.write_srv(srvs.cpu(local_depth_srv));
     local_owners_.reserve(layer_budget_);
 }
@@ -168,13 +165,17 @@ void ShadowSystem::begin_frame(bool paged_local_shadows, bool uses_local_maps) {
     // A ray-only or debug pass has no opinion on map residency. Preserve
     // pending slices so the next map consumer continues the same update.
     if (uses_local_maps) {
+        if (!local_shadows_.layers()) {
+            local_shadows_.prepare();
+            local_shadows_.write_srv(srvs_.cpu(local_depth_srv));
+        }
         if (!paged_local_shadows) {
             dirty_pages_.clear();
         } else if (dirty_pages_.size() != count) {
             dirty_pages_.assign(count, local_ready_ ? 0 : LocalShadowMaps::all_pages);
         }
     }
-    local_page_stats_ = {.resident_pages = static_cast<unsigned>(count) * LocalShadowMaps::pages_per_slice,
+    local_page_stats_ = {.resident_pages = local_shadows_.layers() * LocalShadowMaps::pages_per_slice,
                          .mask_bytes = dirty_pages_.capacity() * sizeof(std::uint64_t)};
 }
 
@@ -252,6 +253,17 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
 
 void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect, RenderScene const& scene, bool detail, unsigned budget,
                                 bool local) {
+    if (!shadow_) {
+        auto&                       device = graphics_.native();
+        constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
+        shadow_ = create_texture_2d(device, shadow_size, shadow_size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Shadow depth / Shadow map",
+                                    graphics::MemorySubsystem::Shadows);
+        constexpr D3D12_DEPTH_STENCIL_VIEW_DESC view{
+            .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
+        device.CreateDepthStencilView(shadow_.Get(), &view, dsvs_.cpu(0U));
+        shader_view(device, *shadow_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(static_cast<unsigned>(Output::ShadowMap)));
+    }
     // A detail page can always fall back to its cascade. A deferred local
     // slice instead forces shadow rays at every receiver or loses coverage.
     // Charge all dirty local projections before optional directional detail.

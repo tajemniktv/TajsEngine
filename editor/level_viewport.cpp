@@ -277,7 +277,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     }
     auto frame = frame_;
     frame.output = selected_output;
-    if ((renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) ||
+    if (renderer::frame_needs_ray_scene(frame) != renderer::frame_needs_ray_scene(frame_) ||
         terrain_proxies(frame) != terrain_proxies(frame_)) {
         stage(document, database, view, frame);
     }

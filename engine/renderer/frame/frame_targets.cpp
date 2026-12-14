@@ -4,6 +4,9 @@
 #include "engine/graphics/memory/admission.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/frame/frame_plan.h"
+
+#include <initializer_list>
 
 namespace tajs::renderer {
 using namespace frame_layout;
@@ -18,45 +21,12 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     }
     auto&                       device = graphics_.native();
     constexpr D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
-    constexpr auto              lighting_clear = color_clear(lighting_format, light_background);
-    constexpr auto              radiance_clear = color_clear(lighting_format, empty_background);
     constexpr auto              preview_clear = color_clear(PreviewTexture::format, preview_background);
-    constexpr auto              occlusion_clear = color_clear(visibility_format, occlusion_background);
-    constexpr auto              surface_clear = color_clear(scene_color_format, empty_background);
     auto                        view_depth =
         create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                           D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Camera depth", graphics::MemorySubsystem::FrameTargets);
-    auto visibility = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Light visibility",
-                                        graphics::MemorySubsystem::FrameTargets);
-    auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting",
-                                      graphics::MemorySubsystem::FrameTargets);
     auto preview = create_texture_2d(device, display_width, display_height, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                      PreviewTexture::state, &preview_clear, L"Display preview", graphics::MemorySubsystem::FrameTargets);
-    auto occlusion = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion",
-                                       graphics::MemorySubsystem::FrameTargets);
-    auto normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"World normals and roughness",
-                                     graphics::MemorySubsystem::FrameTargets);
-    auto geometric_normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"Geometric normals",
-                                               graphics::MemorySubsystem::FrameTargets);
-    auto reflections = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Screen reflection hits",
-                                         graphics::MemorySubsystem::FrameTargets);
-    auto material_preview = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Material diagnostics",
-                                              graphics::MemorySubsystem::FrameTargets);
-    constexpr auto motion_clear = color_clear(motion_format, empty_background);
-    constexpr auto id_clear = color_clear(surface_id_format, empty_background);
-    auto           motion = create_texture_2d(device, width, height, motion_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &motion_clear, L"Surface motion vectors",
-                                              graphics::MemorySubsystem::FrameTargets);
-    auto           surface_id = create_texture_2d(device, width, height, surface_id_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &id_clear, L"Raster surface entity IDs",
-                                                  graphics::MemorySubsystem::FrameTargets);
     if (preview_ != nullptr) {
         // CPU-only RTVs/DSVs are copied during recording. Earlier command lists keep their
         // own shader-visible descriptor versions, plus these backing resources until the fence.
@@ -88,16 +58,16 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
         graphics_.defer_release(retired);
     }
     view_depth_ = std::move(view_depth);
-    visibility_ = std::move(visibility);
-    lighting_ = std::move(lighting);
+    visibility_.Reset();
+    lighting_.Reset();
     preview_ = std::move(preview);
-    occlusion_ = std::move(occlusion);
-    normals_ = std::move(normals);
-    geometric_normals_ = std::move(geometric_normals);
-    reflections_ = std::move(reflections);
-    material_preview_ = std::move(material_preview);
-    motion_ = std::move(motion);
-    surface_id_ = std::move(surface_id);
+    occlusion_.Reset();
+    normals_.Reset();
+    geometric_normals_.Reset();
+    reflections_.Reset();
+    material_preview_.Reset();
+    motion_.Reset();
+    surface_id_.Reset();
     opaque_radiance_.Reset();
     composited_radiance_.Reset();
     visibility_buffer_.Reset();
@@ -136,40 +106,116 @@ bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_widt
     device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(1U));
     depth_view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
     device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(2U));
-    device.CreateRenderTargetView(visibility_.Get(), nullptr, rtvs_.cpu(0U));
-    device.CreateRenderTargetView(lighting_.Get(), nullptr, rtvs_.cpu(1U));
     device.CreateRenderTargetView(preview_.Get(), nullptr, rtvs_.cpu(2U));
-    device.CreateRenderTargetView(occlusion_.Get(), nullptr, rtvs_.cpu(3U));
-    device.CreateRenderTargetView(normals_.Get(), nullptr, rtvs_.cpu(4U));
-    device.CreateRenderTargetView(reflections_.Get(), nullptr, rtvs_.cpu(5U));
-    device.CreateRenderTargetView(material_preview_.Get(), nullptr, rtvs_.cpu(6U));
-    device.CreateRenderTargetView(geometric_normals_.Get(), nullptr, rtvs_.cpu(7U));
-    device.CreateRenderTargetView(motion_.Get(), nullptr, rtvs_.cpu(motion_rtv));
-    device.CreateRenderTargetView(surface_id_.Get(), nullptr, rtvs_.cpu(surface_id_rtv));
-    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(motion_srv));
-    shader_view(device, *surface_id_.Get(), surface_id_format, srvs_.cpu(surface_id_srv));
-    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(static_cast<unsigned>(Output::MotionVectors)));
-    // The common preview's floating t0 stays valid; SurfaceId reads its uint texture through t124.
-    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(static_cast<unsigned>(Output::SurfaceId)));
-    shader_view(device, *geometric_normals_.Get(), scene_color_format, srvs_.cpu(geometric_normal_srv));
-    for (auto index = static_cast<unsigned>(Output::BaseColor); index <= static_cast<unsigned>(Output::Emission); ++index) {
-        shader_view(device, *material_preview_.Get(), lighting_format, srvs_.cpu(index));
-    }
-    shader_view(device, *visibility_.Get(), visibility_format, srvs_.cpu(static_cast<unsigned>(Output::Visibility)));
-    shader_view(device, *lighting_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Lighting)));
-    shader_view(device, *lighting_.Get(), lighting_format, srvs_.cpu(reflection_source_srv));
-    shader_view(device, *material_preview_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::ProbeDiffuse)));
-    shader_view(device, *occlusion_.Get(), visibility_format, srvs_.cpu(static_cast<unsigned>(Output::Occlusion)));
     shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(static_cast<unsigned>(Output::Depth)));
-    shader_view(device, *normals_.Get(), scene_color_format, srvs_.cpu(static_cast<unsigned>(Output::Normals)));
     shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(primary_depth_srv));
-    shader_view(device, *normals_.Get(), scene_color_format, srvs_.cpu(primary_normal_srv));
-    shader_view(device, *reflections_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Reflections)));
+    pass_views_ready_ = false;
     width_ = width;
     height_ = height;
     display_width_ = display_width;
     display_height_ = display_height;
     return true;
+}
+
+void FrameTargets::retire(Microsoft::WRL::ComPtr<ID3D12Resource>& target) {
+    if (target) {
+        ID3D12Resource* const resources[]{target.Get()};
+        graphics_.defer_release(resources);
+        target.Reset();
+    }
+}
+
+void FrameTargets::prepare_passes(FramePlan const& plan) {
+    using Product = FrameProduct;
+    auto writes = Product::None;
+    for (auto const& pass : plan.passes) {
+        if (pass.execute) {
+            writes = writes | pass.writes;
+        }
+    }
+    auto const produces = [writes](Product product) { return includes(writes, product); };
+    auto&      device = graphics_.native();
+    auto const null_view = [&](unsigned slot, DXGI_FORMAT format) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+            .Format = format,
+            .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
+        device.CreateShaderResourceView(nullptr, &view, srvs_.cpu(slot));
+    };
+    // Update every alias before the heap snapshot. Keep active targets intact
+    // across frames, including partially populated reflection histories.
+    auto const color = [&](bool needed, Microsoft::WRL::ComPtr<ID3D12Resource>& target, unsigned rtv, std::initializer_list<unsigned> slots,
+                           D3D12_CLEAR_VALUE clear, wchar_t const* name) {
+        if (pass_views_ready_ && needed == (target != nullptr)) {
+            return;
+        }
+        if (!needed) {
+            retire(target);
+            for (auto slot : slots) {
+                null_view(slot, clear.Format);
+            }
+            return;
+        }
+        if (!target) {
+            target = create_texture_2d(device, width_, height_, clear.Format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, name, graphics::MemorySubsystem::FrameTargets);
+        }
+        device.CreateRenderTargetView(target.Get(), nullptr, rtvs_.cpu(rtv));
+        for (auto slot : slots) {
+            shader_view(device, *target.Get(), clear.Format, srvs_.cpu(slot));
+        }
+    };
+    constexpr auto slot = [](Output output) { return static_cast<unsigned>(output); };
+    constexpr auto occlusion_clear = color_clear(visibility_format, occlusion_background);
+    constexpr auto radiance_clear = color_clear(lighting_format, empty_background);
+    constexpr auto surface_clear = color_clear(scene_color_format, empty_background);
+    color(produces(Product::Visibility), visibility_, 0U, {slot(Output::Visibility)}, occlusion_clear, L"Light visibility");
+    color(produces(Product::Lighting), lighting_, 1U, {slot(Output::Lighting), reflection_source_srv},
+          color_clear(lighting_format, light_background), L"Scene-linear lighting");
+    color(produces(Product::Occlusion), occlusion_, 3U, {slot(Output::Occlusion)}, occlusion_clear, L"Ambient occlusion");
+    color(produces(Product::SurfaceNormals), normals_, 4U, {slot(Output::Normals), primary_normal_srv}, surface_clear,
+          L"World normals and roughness");
+    color(produces(Product::Reflections), reflections_, 5U, {slot(Output::Reflections)}, radiance_clear, L"Reflection hits");
+    bool const diffuse_source = produces(Product::ScreenDiffuseInputs) || produces(Product::ProbeDiffuse);
+    color(diffuse_source || produces(Product::MaterialPreview), material_preview_, 6U,
+          {slot(Output::BaseColor), slot(Output::Roughness), slot(Output::Metallic), slot(Output::Emission), slot(Output::ProbeDiffuse)},
+          radiance_clear, L"Material and diffuse radiance");
+    color(produces(Product::GeometricNormals), geometric_normals_, 7U, {geometric_normal_srv}, surface_clear, L"Geometric normals");
+    // Surface ID preview binds a float texture at t0 and reads its uint data through t124.
+    color(produces(Product::MotionVectors), motion_, motion_rtv, {motion_srv, slot(Output::MotionVectors), slot(Output::SurfaceId)},
+          color_clear(motion_format, empty_background), L"Surface motion vectors");
+    color(produces(Product::SurfaceId), surface_id_, surface_id_rtv, {surface_id_srv}, color_clear(surface_id_format, empty_background),
+          L"Raster surface entity IDs");
+    pass_views_ready_ = true;
+
+    auto const release_unused = [&](bool needed, Microsoft::WRL::ComPtr<ID3D12Resource>& target, unsigned srv) {
+        if (!needed && target) {
+            null_view(srv, target->GetDesc().Format);
+            retire(target);
+        }
+    };
+    release_unused(produces(Product::ReceiverLights), receiver_lights_, receiver_lights_srv);
+    release_unused(produces(Product::SpecularResponse), specular_response_, specular_response_srv);
+    release_unused(produces(Product::ScreenDiffuseInputs) || captures_probe_diffuse(plan.effective), screen_diffuse_response_,
+                   screen_diffuse_response_srv);
+    release_unused(produces(Product::PrimitiveVisibility), visibility_buffer_, visibility_buffer_srv);
+    release_unused(produces(Product::SurfaceMaterial), primary_material_, primary_material_srv);
+    release_unused(produces(Product::SurfaceMaterial), primary_uv_, primary_uv_srv);
+    release_unused(produces(Product::SurfaceMaterial), primary_coat_, primary_coat_srv);
+    release_unused(produces(Product::SurfaceMaterial), primary_vertex_modulation_, primary_vertex_modulation_srv);
+    release_unused(produces(Product::CompositedRadiance), composited_radiance_, composited_radiance_srv);
+    release_unused(produces(Product::OpaqueRadiance), opaque_radiance_, opaque_radiance_srv);
+    if (!plan.executes(Stage::ViewLayers)) {
+        retire(view_layer_depth_);
+        retire(blended_refraction_depth_);
+    }
+    if (plan.effective.frame_generation) {
+        prepare_presentation();
+    } else {
+        retire(hudless_preview_);
+        retire(overlay_preview_);
+    }
 }
 
 void FrameTargets::prepare_presentation() {
@@ -206,7 +252,8 @@ bool FrameTargets::prepare_receiver_lights() {
     if (receiver_lights_) {
         return true;
     }
-    auto description = normals_->GetDesc();
+    auto description = view_depth_->GetDesc();
+    description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     description.Width = (width_ + receiver_tile_size - 1U) / receiver_tile_size;
     description.Height = (height_ + receiver_tile_size - 1U) / receiver_tile_size;
     description.Format = receiver_list_format;
@@ -236,7 +283,10 @@ bool FrameTargets::prepare_response(Microsoft::WRL::ComPtr<ID3D12Resource>& resp
     }
     constexpr auto clear = color_clear(scene_color_format, empty_background);
     auto&          device = graphics_.native();
-    response = graphics::create_optional_resource(graphics_, normals_->GetDesc(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, name,
+    auto           description = view_depth_->GetDesc();
+    description.Format = scene_color_format;
+    description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    response = graphics::create_optional_resource(graphics_, description, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, name,
                                                   graphics::MemorySubsystem::FrameTargets, nullptr, &clear);
     if (!response) {
         return false;
@@ -279,6 +329,12 @@ void FrameTargets::prepare_primary() {
 }
 
 void FrameTargets::prepare_composition(bool const view_layers, bool const refractive_layers, bool const blended_refraction) {
+    if (!refractive_layers) {
+        retire(view_layer_depth_);
+    }
+    if (!blended_refraction) {
+        retire(blended_refraction_depth_);
+    }
     if (composited_radiance_ != nullptr && (!view_layers || opaque_radiance_ != nullptr) &&
         (!refractive_layers || view_layer_depth_ != nullptr) && (!blended_refraction || blended_refraction_depth_ != nullptr)) {
         return;

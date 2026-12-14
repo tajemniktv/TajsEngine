@@ -5,12 +5,10 @@ import indirect.secondary_hit;
 #endif
 import frame.atmosphere_view;
 import indirect.screen_reflection_trace;
+import indirect.secondary_radiance;
 import transport.ray_query;
 import diagnostics.ray_counters;
 import transport.ray_surface;
-import emitters.environment;
-import materials.pbr;
-import materials.environment_lighting;
 
 Texture2D<uint4> reflection_history_surface : register(t1);
 Texture2D<uint2> reflection_entity : register(t124);
@@ -101,21 +99,6 @@ bool select_reflection(int2 pixel, uint width, uint height, bool eligible)
     return issued;
 }
 
-float3 reflected_surface_radiance(RayHit hit, float3 view)
-{
-    const RaySurfaceMaterial material = ray_surface_material(hit, view);
-    if (material.pbr.unlit)
-    {
-        return material.emission;
-    }
-#ifdef TAJS_SECONDARY_TRIAL
-    const float3 direct = secondary_direct(hit, material, view, ray_surface_bias(hit.position), composable_shadows_enabled(), true);
-#else
-    const float3 direct = ray_surface_direct(hit, material, view, ray_surface_bias(hit.position), 0u, composable_shadows_enabled());
-#endif
-    return material.emission + direct + material_environment(material.pbr, view, composable_diffuse_indirect_enabled());
-}
-
 float4 trace_ray_reflection(float4 position, float4 screen)
 {
     if (path_options.z == 0u)
@@ -168,7 +151,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
     {
         return screen;
     }
-    const float3 world = reflected_surface_radiance(hit, -direction);
+    const float3 world = secondary_hit_radiance(hit, -direction, ray_surface_bias(hit.position), secondary_reflection);
     if (!all(isfinite(world)))
     {
         return screen;

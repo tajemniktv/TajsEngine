@@ -75,14 +75,20 @@ public bool material_has_explicit_boundary(GpuMaterialLayers layers)
     return (uint(layers.diffuse_transmission.w) & (16u | 32u | 64u)) != 0u;
 }
 
-struct LayerCoordinates
+public struct LayerCoordinates
 {
-    float4 uv;
-    float4 dx;
-    float4 dy;
-    bool trace;
-    bool explicit_gradients;
+    public float4 uv;
+    public float4 dx;
+    public float4 dy;
+    public bool trace;
+    public bool explicit_gradients;
 };
+
+public LayerCoordinates material_coordinates(float4 uv, bool trace, float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+{
+    const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
+    return coordinates;
+}
 
 float4 layer_sample(uint binding, LayerCoordinates coordinates)
 {
@@ -123,10 +129,8 @@ public struct SurfacePaint
     public float4 modifiers;
 };
 
-public SurfacePaint sample_surface_paint(GpuAdvancedMaterial material, float4 uv, bool trace,
-        float4 dx = 0.0, float4 dy = 0.0, bool explicit_gradients = false)
+public SurfacePaint sample_surface_paint(GpuAdvancedMaterial material, LayerCoordinates coordinates)
 {
-    const LayerCoordinates coordinates = {uv, dx, dy, trace, explicit_gradients};
     SurfacePaint paint;
     paint.lower = sample_masked_surface(material.masked_color_roughness, material.masked_factors.x, material.masked_maps, coordinates);
     paint.upper = sample_masked_surface(material.masked2_color_roughness, material.masked2_factors.x, material.masked2_maps, coordinates);
@@ -135,17 +139,44 @@ public SurfacePaint sample_surface_paint(GpuAdvancedMaterial material, float4 uv
     return paint;
 }
 
-public float3 painted_color(SurfacePaint paint, float3 modulated_base, float3 vertex_color)
+// Raster interpolation already includes vertex modulation. Ray and guide
+// adapters supply the same product. Paint layers still need the vertex tint.
+public float3 material_color(SurfacePaint paint, float3 modulated, float3 vertex_color, uint binding, LayerCoordinates coordinates)
 {
+    const float3 modulated_base = modulated * layer_sample(binding, coordinates).rgb;
     const float3 lower = lerp(modulated_base, paint.lower.color * vertex_color, paint.lower.weight);
     return lerp(lower, paint.upper.color * vertex_color, paint.upper.weight) * paint.modifiers.rgb;
 }
 
-public float2 painted_factors(SurfacePaint paint, float2 base)
+public float2 material_roughness_metallic(SurfacePaint paint, GpuAdvancedMaterial advanced,
+        float2 factors, uint binding, LayerCoordinates coordinates)
 {
+    const float2 base = material_uses_specular_glossiness(advanced) ?
+            float2(1.0 - saturate(advanced.anisotropy_glossiness.z * layer_sample(advanced.maps.w, coordinates).a), 0.0) :
+            saturate(factors * layer_sample(binding, coordinates).gb);
     const float2 lower = lerp(base, paint.lower.roughness_metallic, paint.lower.weight);
     const float2 mixed = lerp(lower, paint.upper.roughness_metallic, paint.upper.weight);
     return float2(saturate(mixed.x + (paint.modifiers.a * 255.0 - 128.0) / 127.0), mixed.y);
+}
+
+public float material_occlusion(float strength, uint binding, LayerCoordinates coordinates)
+{
+    return lerp(1.0, layer_sample(binding, coordinates).r, strength);
+}
+
+public float3 material_base_emission(float3 emission, uint binding, LayerCoordinates coordinates)
+{
+    return max(0.0, emission * layer_sample(binding, coordinates).rgb);
+}
+
+public float3 material_normal_map(float3 normal, float4 frame, uint binding, float scale, LayerCoordinates coordinates)
+{
+    float3 map = decode_material_normal(binding, layer_sample(binding, coordinates).xyz);
+    map.xy *= scale;
+    const float3 bitangent = cross(normal, frame.xyz) * frame.w;
+    const float3 mapped = frame.xyz * map.x + bitangent * map.y + normal * map.z;
+    const float magnitude = dot(mapped, mapped);
+    return isfinite(magnitude) && magnitude > 1e-12 ? mapped * rsqrt(magnitude) : normal;
 }
 
 float3 blend_masked_normal(float3 base_normal, float3 overlay_normal, float weight)
@@ -164,10 +195,9 @@ public float3 painted_normal(SurfacePaint paint, float3 base, float3 lower, floa
 
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,
         float metallic,
-        float3 normal, float3 coat_normal, float4 uv, bool trace, uint source_row, float4 tangent,
-        bool tangent_resolved = false, float4 uv_dx = 0.0, float4 uv_dy = 0.0, bool explicit_gradients = false)
+        float3 normal, float3 coat_normal, LayerCoordinates coordinates, uint source_row, float4 tangent,
+        bool tangent_resolved = false)
 {
-    const LayerCoordinates coordinates = {uv, uv_dx, uv_dy, trace, explicit_gradients};
     const GpuAdvancedMaterial advanced = advanced_materials[source_row];
     PbrSurface result = {};
     result.base_color = base_color;
@@ -180,7 +210,7 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.hair = material_uses_hair(layers);
     if (result.hair)
     {
-        // The shared roughness guide gates the legacy mirror-ray effect.
+        // The shared roughness guide excludes fibers from substrate reflections.
         // Fiber indirect lighting is evaluated with its own four lobes.
         result.roughness = 1.0;
         result.metallic = 0.0;
@@ -200,7 +230,7 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     // Khronos volume thickness is a raster approximation. A traced ray uses the actual
     // path length inside the mesh. The positive factor still identifies a closed boundary.
     // The fourth map word stores the instance's geometric-mean scale for the raster slab.
-    result.thickness_m = trace ? layers.transmission.y
+    result.thickness_m = coordinates.trace ? layers.transmission.y
     : layers.transmission.y * layer_sample(layers.maps2.x, coordinates).g * asfloat(layers.maps2.w);
     result.attenuation_distance_m = layers.transmission.z;
     result.dispersion = layers.transmission.w;

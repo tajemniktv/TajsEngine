@@ -484,6 +484,20 @@ public float pbr_coat_transmittance(float coat, float cosine)
     return 1.0 - coat * lerp(pbr_dielectric_f0, 1.0, pbr_schlick_weight(cosine));
 }
 
+// Evaluate emission toward the observer exactly once. Material previews
+// and mesh-light sampling can still request the uncoated source.
+public float3 pbr_emission(PbrSurface surface, float3 emission, float3 view)
+{
+    if (surface.unlit)
+        return surface.base_color + (surface.unlit_add_emission ? emission : float3(0.0));
+    return emission * pbr_coat_transmittance(surface.coat, dot(surface.coat_normal, view));
+}
+
+public float3 pbr_visible_normal(float3 normal, float3 geometric, float3 view)
+{
+    return dot(normal, view) > 0.0 && dot(normal, geometric) > 0.0 ? normal : geometric;
+}
+
 float coat_crossing_weight(PbrSurface surface, float3 view, float3 outgoing)
 {
     return surface.coat > 0.0 ?

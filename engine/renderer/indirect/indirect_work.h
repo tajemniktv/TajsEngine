@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/scene/render_settings.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -7,7 +9,7 @@
 namespace tajs::renderer {
 // One primary intersection per probe direction or software reflection sample.
 // Direct visibility at the hit is separate work.
-inline constexpr unsigned probe_ray_count = 6U * 8U;
+inline constexpr unsigned probe_ray_count = scene::rays_per_probe_update;
 
 struct IndirectWork {
     unsigned      probe_requests = 0;

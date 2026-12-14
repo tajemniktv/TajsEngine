@@ -3,11 +3,10 @@ import frame.frame_data;
 import indirect.secondary_hit;
 #endif
 import indirect.probe_grid;
+import indirect.secondary_radiance;
 import transport.ray_query;
-import transport.ray_surface;
 import emitters.environment;
 import materials.pbr;
-import materials.environment_lighting;
 
 struct ProbeUpdate
 {
@@ -73,32 +72,6 @@ float probe_ray_bias(float3 position)
             coordinate_scale * 0.00000025);
 }
 
-float3 probe_first_hit_radiance(RayHit hit, float3 view, uint record)
-{
-#ifdef TAJS_SECONDARY_TRIAL
-    const bool reduced = reduced_probe_hit(hit);
-    const RaySurfaceMaterial material = ray_surface_material(hit, view, reduced);
-    const uint state = (hit.front_face ? 1u : 0u) | (reduced ? 2u : 0u) |
-        (material.pbr.transmission > 0.0 ? 4u : 0u) | (material.pbr.coat > 0.0 ? 8u : 0u) |
-        (any(material.emission > 0.0) ? 16u : 0u) | (ray_materials[hit.instance].emission_cutoff.w > 0.0 ? 32u : 0u);
-    record_probe_sample(record, uint4(hit.instance + 1u, hit.source_triangle, asuint(hit.distance), state));
-#else
-    const RaySurfaceMaterial material = ray_surface_material(hit, view);
-#endif
-    if (material.pbr.unlit)
-    {
-        return material.emission;
-    }
-    const float3 diffuse_environment = material.pbr.hair ? material_environment(material.pbr, view) :
-            material_diffuse_tint(material.pbr, view) * environment_diffuse(material.pbr.normal);
-#ifdef TAJS_SECONDARY_TRIAL
-    const float3 direct = secondary_direct(hit, material, view, probe_ray_bias(hit.position), true, false);
-#else
-    const float3 direct = ray_surface_direct(hit, material, view, probe_ray_bias(hit.position));
-#endif
-    return material.emission + direct + diffuse_environment;
-}
-
 float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0
 {
     if (!probe_grid_valid())
@@ -136,7 +109,7 @@ float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0
         if (path_options.z != 0u && ray_nearest(origin, direction, probe_ray_bias(origin), radius,
                         hit))
         {
-            incident = probe_first_hit_radiance(hit, -direction, record);
+            incident = secondary_hit_radiance(hit, -direction, probe_ray_bias(hit.position), secondary_diffuse_probe, record);
             free_distance += saturate(hit.distance / radius);
         }
         else

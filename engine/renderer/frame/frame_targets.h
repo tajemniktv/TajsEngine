@@ -7,6 +7,8 @@ class Device;
 }
 
 namespace tajs::renderer {
+struct FramePlan;
+
 struct PreviewTexture {
     static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
     static constexpr auto        state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -35,7 +37,7 @@ struct FrameTargets {
     Microsoft::WRL::ComPtr<ID3D12Resource> hudless_preview_, overlay_preview_;
 
     bool resize(unsigned width, unsigned height, unsigned display_width = 0, unsigned display_height = 0);
-    void prepare_presentation();
+    void prepare_passes(FramePlan const& plan);
     void prepare_primary();
     void prepare_visibility();
     Microsoft::WRL::ComPtr<ID3D12Resource> receiver_lights_;
@@ -45,6 +47,9 @@ struct FrameTargets {
     void prepare_composition(bool view_layers, bool refractive_layers, bool blended_refraction);
 
 private:
+    bool pass_views_ready_ = false;
+    void prepare_presentation();
+    void retire(Microsoft::WRL::ComPtr<ID3D12Resource>& target);
     bool prepare_response(Microsoft::WRL::ComPtr<ID3D12Resource>& response, unsigned rtv, unsigned srv, wchar_t const* name);
 };
 } // namespace tajs::renderer

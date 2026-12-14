@@ -188,7 +188,7 @@ private:
     struct ReflectionHistoryKey {
         std::uint64_t scene;
         std::uint64_t camera;
-        std::uint64_t settings;
+        IndirectDebug diagnostic;
         bool operator==(ReflectionHistoryKey const&) const = default;
     };
     std::optional<ReflectionHistoryKey>      reflection_history_;
