@@ -383,7 +383,10 @@ void Workspace::State::build_content_navigation(Item& dock, Box view, fs::path c
 }
 
 void Workspace::State::open_content_entry(ContentEntry const& entry) {
-    if (entry.kind == ContentEntryKind::Folder) {
+    if (entry.kind == ContentEntryKind::Unavailable) {
+        status = entry.subtitle;
+        request();
+    } else if (entry.kind == ContentEntryKind::Folder) {
         navigate_content(entry.path);
     } else if (entry.kind == ContentEntryKind::Scene) {
         open_document(scene::DocumentKind::Scene, entry.id);
@@ -399,6 +402,10 @@ void Workspace::State::open_content_entry(ContentEntry const& entry) {
 }
 
 void Workspace::State::open_content_item_actions(ContentEntry const& entry, Box anchor) {
+    if (entry.kind == ContentEntryKind::Unavailable) {
+        open_content_entry(entry);
+        return;
+    }
     if (entry.kind != ContentEntryKind::Asset && !(entry.kind == ContentEntryKind::Scene && !content.mount_for(content.folder()))) {
         open_menu("menu.browser", anchor, content_file_actions(entry));
         return;
@@ -640,9 +647,10 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         if (entry.kind == ContentEntryKind::Folder) {
             asset_drop_folders.emplace(tile.id, entry.path);
         }
-        tooltips[tile.id] = content.browsing_engine() ? entry.name + L" · Engine Content (read-only)"
-                            : mounted                 ? entry.path.filename().wstring()
-                                                      : entry.name;
+        tooltips[tile.id] = entry.kind == ContentEntryKind::Unavailable ? entry.subtitle
+                            : content.browsing_engine()                 ? entry.name + L" · Engine Content (read-only)"
+                            : mounted                                   ? entry.path.filename().wstring()
+                                                                        : entry.name;
         auto semantic_open = tile.on_action;
         ui::bind_clickable(
             tile, [select](InputEvent const& event) { select(event.control, event.shift); }, {.double_on_press = true, .keyboard = false},
@@ -681,45 +689,49 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                 return true;
             },
             true);
-        bind_drag(
-            tile, content_drag,
-            [this, entry](std::optional<Point> point) {
-                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
-                    asset_drag_router) {
-                    asset_drag_router(entry, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
-                    return;
-                }
-                auto folder = point ? content_folder_target(*point) : fs::path{};
-                if (folder == entry.path) {
-                    folder.clear();
-                }
-                if (content_drop != folder) {
-                    content_drop = std::move(folder);
-                    request();
-                }
-            },
-            [this, entry](Point point) {
-                if ((entry.kind == ContentEntryKind::Asset || (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
-                    asset_drag_router) {
-                    asset_drag_router(entry, point, AssetDragPhase::Drop);
-                    return;
-                }
-                if (auto target = content_folder_target(point); !target.empty() && target != entry.path) {
-                    auto const action = entry.kind == ContentEntryKind::Asset   ? AssetAction::Move
-                                        : entry.kind == ContentEntryKind::Scene ? AssetAction::RelocateScene
-                                                                                : AssetAction::BrowseMove;
-                    send_asset({.action = action, .asset = entry.id, .path = entry.path, .destination = std::move(target)});
-                } else if (entry.kind == ContentEntryKind::Scene) {
-                    auto const* tabs = tree.find("workspace.documents");
-                    if (tabs && tabs->bounds.contains(point)) {
-                        open_document(scene::DocumentKind::Scene, entry.id);
+        if (entry.kind != ContentEntryKind::Unavailable)
+            bind_drag(
+                tile, content_drag,
+                [this, entry](std::optional<Point> point) {
+                    if ((entry.kind == ContentEntryKind::Asset ||
+                         (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
+                        asset_drag_router) {
+                        asset_drag_router(entry, point.value_or(Point{}), point ? AssetDragPhase::Hover : AssetDragPhase::Cancel);
+                        return;
                     }
-                }
-            });
-        auto const icon = entry.kind == ContentEntryKind::Folder  ? Icon::Folder
-                          : entry.kind == ContentEntryKind::Scene ? Icon::Log
-                          : entry.kind == ContentEntryKind::Asset ? Icon::Box
-                                                                  : Icon::Image;
+                    auto folder = point ? content_folder_target(*point) : fs::path{};
+                    if (folder == entry.path) {
+                        folder.clear();
+                    }
+                    if (content_drop != folder) {
+                        content_drop = std::move(folder);
+                        request();
+                    }
+                },
+                [this, entry](Point point) {
+                    if ((entry.kind == ContentEntryKind::Asset ||
+                         (entry.kind == ContentEntryKind::Scene && native_assets().find(entry.id))) &&
+                        asset_drag_router) {
+                        asset_drag_router(entry, point, AssetDragPhase::Drop);
+                        return;
+                    }
+                    if (auto target = content_folder_target(point); !target.empty() && target != entry.path) {
+                        auto const action = entry.kind == ContentEntryKind::Asset   ? AssetAction::Move
+                                            : entry.kind == ContentEntryKind::Scene ? AssetAction::RelocateScene
+                                                                                    : AssetAction::BrowseMove;
+                        send_asset({.action = action, .asset = entry.id, .path = entry.path, .destination = std::move(target)});
+                    } else if (entry.kind == ContentEntryKind::Scene) {
+                        auto const* tabs = tree.find("workspace.documents");
+                        if (tabs && tabs->bounds.contains(point)) {
+                            open_document(scene::DocumentKind::Scene, entry.id);
+                        }
+                    }
+                });
+        auto const icon = entry.kind == ContentEntryKind::Unavailable ? Icon::Link
+                          : entry.kind == ContentEntryKind::Folder    ? Icon::Folder
+                          : entry.kind == ContentEntryKind::Scene     ? Icon::Log
+                          : entry.kind == ContentEntryKind::Asset     ? Icon::Box
+                                                                      : Icon::Image;
         auto const path = entry.path;
         auto const asset = entry.kind == ContentEntryKind::Asset ? entry.id : assets::AssetId{};
         tile.on_paint = [this, grid, selected_path, icon, asset, path](Item const& item, DrawList& out) {

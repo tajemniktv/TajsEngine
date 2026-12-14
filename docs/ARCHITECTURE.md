@@ -268,7 +268,12 @@ Catalog snapshots share ordered pages of 64 records, lookup indices and
 shards of the reverse dependency index. Editing a payload copies its page
 and only the affected dependency shards. Transactions compare changed
 pages and validate edited records and affected dependents. Opening a
-catalog still validates all records and import sources.
+catalog validates all usable records and import sources. The editor keeps
+manifests with missing dependencies in the store for diagnostics and conflict
+checks. Their transitive dependents stay out of the live catalog until a
+refresh finds the missing files again. The browser shares directory listings
+between navigation, search and tiles. Only explicit draft destinations can
+supply paths absent from those listings.
 
 The draft catalog includes newly created and imported Scenes before the
 first save. Open views share the catalog payload, including through first
@@ -295,6 +300,42 @@ and project switches. Only Apply publishes those changes.
 The workspace gives controls their editor meaning. A reusable control should
 work in the Gallery without a project, a viewport or a command dispatcher
 specific to the editor.
+
+### Import ownership and persistence
+
+[Import](../editor/asset_import.cpp) has three ownership boundaries.
+
+1. The editor captures the project generation, request options and catalog
+   snapshot. Up to four readers decode independent sources concurrently.
+   They inspect immutable metadata only. The bound limits the number of
+   decoded models held ahead of publication. A single large model can still
+   consume substantial memory. Replacing the project retires outstanding reads.
+2. At an idle frame boundary the editor transfers exclusive use of the session
+   to one writer. The HWND thread continues dispatching messages and showing
+   progress. Scene editing and rendering pause because even a const ECS query
+   can update shared caches. The writer consumes successful reads in selection
+   order, rebases additions on current catalog pages and rejects stale targets
+   or changed source policies. It owns managed copies, placement, validation
+   and one undo transaction per successful source. A hierarchy decision returns
+   to the editor and requires the same generation and catalog on resumption.
+3. The writer saves a group together, excluding placement edits to the target
+   Scene. The project lock covers disk conflict checks, staging and publication.
+   Bounded workers inspect manifests, encode independent non-Scene records and
+   stage files. The transaction owner orders journal, renames and recovery.
+   A candidate index built from the preflight scan and encoded bytes becomes
+   visible only after file publication. Save failure leaves committed drafts
+   dirty and reports the error. The editor collects a ready result, reconciles
+   views once per group and then admits more work. Cancel stops after the
+   current group. It cannot interrupt filesystem publication.
+
+The [Windows probe](../tools/validation/import_responsiveness.py) measures
+message service separately from elapsed throughput, checks persisted identities
+on reopen and records read, apply, commit, save, handoff and refresh spans.
+A short message gap alone does not measure editable viewport availability.
+Allowing concurrent edits during writes would require independent graph
+snapshots and revision checks for the entire write set before durable publication.
+Sharing a second mutable session or replaying an old catalog over newer edits
+would lose the single history and conflict boundary.
 
 ### Interactive frame ownership
 

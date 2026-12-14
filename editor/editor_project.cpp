@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/editor_project.h"
+#include "editor/content_browser.h"
 
 #include "editor/scene_tools.h"
 #include "engine/scene/render_world.h"
@@ -8,6 +9,8 @@
 #include <algorithm>
 #include <format>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace tajs::editor {
 namespace fs = std::filesystem;
@@ -32,7 +35,10 @@ EditorProject::Opened EditorProject::open(fs::path const& source) {
     }
     bool const project_file = scene::is_native_project(source);
     auto const level_path = [&](scene::NativeProject const& project) {
-        return project_file ? project.find_startup_scene() : std::optional(source);
+        if (!project_file)
+            return std::optional(source);
+        auto const* startup = project.asset_store().find(project.descriptor().startup_scene);
+        return startup && startup->missing_dependency ? std::optional<fs::path>{} : project.find_startup_scene();
     };
     if (session_.project() && session_.project()->path() == *descriptor) {
         auto const path = level_path(*session_.project());
@@ -90,6 +96,41 @@ assets::AssetId EditorProject::save_as_project(fs::path const& destination, asse
     auto const saved = session_.publish_new_project(destination, utf8(destination.stem().wstring()), startup);
     ++generation_;
     return saved;
+}
+
+std::vector<ContentAssetPath> EditorProject::content_paths() const {
+    std::vector<ContentAssetPath> paths;
+    if (!session_.project())
+        return paths;
+    auto const& store = session_.project()->asset_store();
+    paths.reserve(session_.database()->records().size());
+    std::unordered_set<fs::path>           drawn;
+    std::unordered_map<fs::path, fs::path> draft_roots;
+    for (auto const& record : session_.database()->records()) {
+        auto const* saved = store.find(record.id);
+        fs::path    path;
+        if (saved) {
+            path = store.catalog_path(record);
+        } else if (record.kind() == assets::AssetKind::Scene) {
+            path = session_.find_scene(record.id)->path;
+        } else {
+            // Many draft assets from one import share the same checked destination.
+            auto [folder, added] = draft_roots.try_emplace(record.folder);
+            if (added)
+                folder->second = store.asset_folder_path(record.folder);
+            path = folder->second /
+                   fs::path(assets::asset_id_string(record.id)).replace_extension(assets::native_asset_extension(record.kind()));
+        }
+        paths.push_back({record.id, path, !saved || path != saved->path});
+        drawn.insert(path);
+    }
+    // Hide old locations of draft moves/deletions. Incomplete manifests instead
+    // remain visible as diagnostics without a live document identity.
+    for (auto const& saved : store.entries()) {
+        if (!drawn.contains(saved.path))
+            paths.push_back({.id = {}, .path = saved.path, .missing_dependency = saved.missing_dependency});
+    }
+    return paths;
 }
 
 void EditorProject::refresh_scenes() {

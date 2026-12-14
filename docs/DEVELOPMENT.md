@@ -76,6 +76,28 @@ the affected editor interaction as well as the renderer.
 See `python tools/tajs.py test --help` for selection options and `python tools/tajs.py --help`
 for sanitizer, coverage and cleanup commands.
 
+### Measure editor imports
+
+Run the Windows probe on an interactive desktop. Give each run a fresh
+artifact directory. Set `$node` to the [pinned NodePerformanceTest.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/c864b5328b84efb25576b11e54a06da4fdb28430/Models/NodePerformanceTest/glTF-Binary/NodePerformanceTest.glb).
+The probe checks its SHA-256 before use. The 123-file workload uses the GLB
+at position 82, a broken OBJ and generated textures.
+
+```powershell
+$probe = "tools/validation/import_responsiveness.py"
+python $probe $exe --artifacts .codex/temp/import-control
+python $probe $exe --artifacts .codex/temp/import-catalog --bulk --reference
+python $probe $exe --artifacts .codex/temp/import-cancel --bulk --batch 8 --cancel
+python $probe $exe --artifacts .codex/temp/import-model --node $node
+python $probe $exe --artifacts .codex/temp/import-batch --node $node --batch 123
+```
+
+Compare `report.json` and `heartbeat.csv` on the same machine and volume.
+Use `--max-gap-ms` for message latency and `--max-elapsed-ms` for throughput.
+The elapsed timer covers confirmation through final status. Reopen validation
+runs afterward. Parallel spans can overlap. A passing message probe does
+not imply that every editor command is available during a write.
+
 ## Check a saved project
 
 Use **Play Scene** in the editor to test drafts. To check that the saved startup

@@ -3,6 +3,7 @@
 #include "engine/assets/native_import.h"
 #include "engine/project/project_authoring_session.h"
 
+#include <atomic>
 #include <future>
 #include <optional>
 #include <vector>
@@ -35,11 +36,13 @@ struct ImportDraft {
     bool                           refreshing;
     std::optional<ImportPlacement> placement;
 
+    std::shared_ptr<assets::AssetDatabase const> baseline{};
+    std::uint64_t                                generation{};
     void resolve_hierarchy(bool replace);
 };
 
-// Owns the source read and import staging. Only the main authoring thread
-// consumes a result and commits it to the session that requested it.
+// Owns source reads and import staging. Only the exclusive session owner
+// may consume a result and commit it to the requesting generation.
 class AssetImport {
 public:
     std::optional<std::filesystem::path> begin(scene::ProjectAuthoringSession const& session, std::uint64_t generation,
@@ -66,13 +69,33 @@ private:
         std::optional<ImportPlacement> placement;
     };
     struct Request {
-        Context                                 context;
-        assets::ModelImportOptions              model_options;
-        std::future<assets::NativeImportSource> result;
+        Context                                      context;
+        std::shared_ptr<assets::AssetDatabase const> baseline;
+        std::future<assets::NativeImportSource>      result;
     };
     void start(scene::ProjectAuthoringSession const& session, Context context);
 
     std::optional<Request> request_;
     std::optional<Context> retry_;
 };
+struct BatchRead {
+    std::filesystem::path path;
+    AssetImport           reader;
+    std::wstring          error;
+};
+
+struct ImportPublication {
+    scene::SessionChange           edited{};
+    scene::EntityId                placed{};
+    std::wstring                   save_error{};
+    assets::AssetId                selected{};
+    std::optional<ImportPlacement> placement{};
+    std::optional<ImportDraft>     draft{};
+    bool                           needs_choice = false;
+};
+
+// Requires exclusive ownership of the session until the result is collected.
+ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uint64_t generation, AssetImport& reader,
+                               std::span<BatchRead> batch, std::shared_ptr<ImportDraft> resolved, bool replace,
+                               std::atomic_size_t& progress);
 } // namespace tajs::editor

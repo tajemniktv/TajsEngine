@@ -266,7 +266,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "assert-state", .operation = Operation::AssertState, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "wait", .operation = Operation::Wait, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "wait-file", .operation = Operation::WaitFile, .min_fields = 2ULL, .max_fields = 2ULL},
-        Syntax{.name = "wait-for", .operation = Operation::WaitFor, .min_fields = 4ULL, .max_fields = 4ULL},
+        Syntax{.name = "wait-for", .operation = Operation::WaitFor, .min_fields = 4ULL, .max_fields = 5ULL},
         Syntax{.name = "wait-state", .operation = Operation::WaitState, .min_fields = 4ULL, .max_fields = 4ULL}};
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -372,7 +372,11 @@ bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAss
         condition_deadline_.reset();
     }
     if (command.operation == Operation::WaitFor) {
-        auto const&                fields = command.fields;
+        auto const& fields = command.fields;
+        auto const  timeout = fields.size() == 5ULL ? unsigned_number(fields[4ULL]) : std::optional<std::uint64_t>{30'000};
+        if (!timeout || *timeout > 600'000) {
+            fail(command.line, "Expected a wait-for timeout from 0 to 600000 milliseconds.");
+        }
         auto const                 nodes = tree.semantics();
         auto const                 widget = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
         bool const                 prefix = fields[2ULL] == "label-prefix" || fields[2ULL] == "value-prefix";
@@ -388,7 +392,7 @@ bool UiScript::step(ui::Tree& main_tree, UiScriptState const& state, DetachedAss
         }
         if (!matched) {
             if (!condition_deadline_) {
-                condition_deadline_ = now + std::chrono::seconds(30);
+                condition_deadline_ = now + std::chrono::milliseconds(*timeout);
             }
             if (now >= *condition_deadline_) {
                 fail(command.line,
