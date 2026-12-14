@@ -552,16 +552,22 @@ auto dispatch(graphics::Device& device, ID3D12RootSignature& root, RayBlas const
 TEST(RendererRayTraversalGpu, MatchedQueries) {
     graphics::Device device(test::validation());
     auto const       mesh = layered_mesh();
-    auto const       queries = make_queries();
-    auto const       root = traversal_root(device);
-    auto const       pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateRayTraversal.dxil");
-    auto const       bytes = dispatch(device, *root.Get(), *mesh, queries, query_count, 4U * modes, [&](auto& list, auto*) {
+    auto             queries = make_queries();
+    // At y=0 the left edge is x=-2 and u=(x+2)/8. Isolate the first
+    // layer and probe both sides of the one-millionth barycentric margin.
+    queries[0] = {{-2.F - 4.e-6F, 0, -1}, 0, {0, 0, 1}, 1.125F};
+    queries[1] = {{-2.F - 12.e-6F, 0, -1}, 0, {0, 0, 1}, 1.125F};
+    auto const root = traversal_root(device);
+    auto const pipeline = test::compute_pipeline(device, *root.Get(), test::shader_assets() / "ValidateRayTraversal.dxil");
+    auto const bytes = dispatch(device, *root.Get(), *mesh, queries, query_count, 4U * modes, [&](auto& list, auto*) {
         list.SetPipelineState(pipeline.Get());
         list.Dispatch((query_count + 63U) / 64U, modes, 2U);
     });
     using Pixel = std::array<std::uint32_t, 4>;
     ASSERT_EQ(bytes.size(), query_count * 4U * modes * sizeof(Pixel));
     auto const pixel = [&](unsigned index, unsigned row) { return test::read_pixel<Pixel>(bytes, index + row * query_count); };
+    EXPECT_EQ(pixel(0, 0)[0], 0U);
+    EXPECT_EQ(pixel(1, 0)[0], invalid);
 
     DirectX::XMFLOAT4X4 identity;
     DirectX::XMStoreFloat4x4(&identity, DirectX::XMMatrixIdentity());

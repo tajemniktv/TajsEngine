@@ -95,38 +95,22 @@ float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_suppl
     const RayGeometryTriangle triangle = ray_triangle(hit);
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return float4(pbr_reference_tangent(normal), 1.0); }
-    if (use_supplied_tangent && !texture_uses_second_uv(binding) && !texture_has_transform(binding))
+    if (use_supplied_tangent && material_accepts_tangent(binding))
     {
         const float4 a = ray_unpack_tangent(triangle.tangent_a);
         const float4 b = ray_unpack_tangent(triangle.tangent_b);
         const float4 c = ray_unpack_tangent(triangle.tangent_c);
-        if (a.w != 0.0 && b.w != 0.0 && c.w != 0.0)
+        const float4 tangent = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
+        if (tangent.w != 0.0)
         {
-            const float4 tangent = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
-            return float4(pbr_project_tangent(normal, mul(tangent.xyz, local_to_world)),
-                    (tangent.w < 0.0 ? -1.0 : 1.0) * float(ray_instances[hit.instance].orientation_sign));
+            return material_supplied_frame(normal, float4(mul(tangent.xyz, local_to_world),
+                    tangent.w * float(ray_instances[hit.instance].orientation_sign)));
         }
     }
-    // UV1 and transformed normal maps derive their actual affine frame, matching raster.
-    const bool second_uv = texture_uses_second_uv(binding);
-    const float2 uv_a = second_uv ? triangle.uv1_a : triangle.uv0_a;
-    const float2 uv_b = second_uv ? triangle.uv1_b : triangle.uv0_b;
-    const float2 uv_c = second_uv ? triangle.uv1_c : triangle.uv0_c;
-    const float2 ab = texture_uv_gradient(binding, uv_b - uv_a);
-    const float2 ac = texture_uv_gradient(binding, uv_c - uv_a);
-    const float uv_determinant = ab.x * ac.y - ab.y * ac.x;
-    if (abs(uv_determinant) < 1e-20)
-    {
-        return float4(pbr_reference_tangent(normal), 1.0);
-    }
-    const float3 edge_ab = mul(triangle.b - triangle.a, local_to_world);
-    const float3 edge_ac = mul(triangle.c - triangle.a, local_to_world);
-    float3 tangent =(edge_ab * ac.y - edge_ac * ab.y) / uv_determinant;
-    const float3 bitangent =(edge_ac * ab.x - edge_ab * ac.x) / uv_determinant;
-    tangent = pbr_project_tangent(normal, tangent);
-    const float3 cross_bitangent = cross(normal, tangent);
-    const float sign = dot(cross_bitangent, bitangent) < 0.0 ? -1.0 : 1.0;
-    return float4(tangent, sign);
+    const float4 uv_a = float4(triangle.uv0_a, triangle.uv1_a);
+    return material_uv_frame(normal, binding,
+            mul(triangle.b - triangle.a, local_to_world), mul(triangle.c - triangle.a, local_to_world),
+            float4(triangle.uv0_b, triangle.uv1_b) - uv_a, float4(triangle.uv0_c, triangle.uv1_c) - uv_a);
 }
 
 float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale, bool use_supplied_tangent)
@@ -183,11 +167,6 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
     return material;
 }
 
-public float ray_surface_bias(float3 position)
-{
-    return world_ray_bias(position);
-}
-
 public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias,
         uint coverage_seed = 0u, bool shadows = true)
 {
@@ -201,30 +180,22 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
     [loop] while (next_light(iterator, index))
     {
         const AnalyticLight light = scene_lights[index];
-        float3 direction = light.direction;
-        float3 incident = light.radiance;
-        float distance = 3.402823e38;
-        if (light.kind != 0u && !local_light_incident(light, hit.position, direction, incident,
-                        distance))
+        float3 direction, incident;
+        float distance;
+        if (!analytic_light_incident(light, hit.position, direction, incident, distance))
         {
             continue;
         }
-        const float side = dot(material.geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
-        if (side < 0.0 && !material.pbr.hair && material.pbr.diffuse_transmission <= 0.0 &&
-                !any(pbr_scatter_albedo(material.pbr, true) > 0.0))
-        {
-            continue;
-        }
-        const float3 response = pbr_evaluate(material.pbr, view, direction);
+        float3 diffuse;
+        const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, diffuse);
         if (!any(response > 0.0))
         {
             continue;
         }
         if (shadows && light.shadows != 0u)
         {
-            const float3 shadow_origin =
-            hit.position +(side * material.geometric_normal + direction) * bias;
-            if (ray_shadowed(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias), coverage_seed ^ coverage_hash(index)))
+            const float3 shadow_origin = shadow_ray_origin(hit.position, material.geometric_normal, direction, bias);
+            if (ray_shadowed(shadow_origin, direction, 0.0, shadow_ray_maximum(distance, bias), coverage_seed ^ coverage_hash(index)))
             {
                 continue;
             }
@@ -232,9 +203,4 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         result += response * incident;
     }
     return result;
-}
-
-public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view)
-{
-    return ray_surface_direct(hit, material, view, ray_surface_bias(hit.position));
 }

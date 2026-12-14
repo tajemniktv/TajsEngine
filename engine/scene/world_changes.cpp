@@ -12,7 +12,9 @@ using Section = EvaluatedStaticMeshSection;
 bool same_shadow_surface(Section const& left, Section const& right) {
     auto const& a = left.material;
     auto const& b = right.material;
-    return left.authored_outward_normals == right.authored_outward_normals &&
+    // Null interfaces are skipped by the coverage test. A workflow change
+    // can expose a shadow caster even if its mesh and alpha are unchanged.
+    return left.null_interface() == right.null_interface() && left.authored_outward_normals == right.authored_outward_normals &&
            (left.authored_outward_normals || a.double_sided == b.double_sided) && a.alpha_cutoff == b.alpha_cutoff &&
            a.alpha_blend == b.alpha_blend &&
            ((!a.alpha_blend && a.alpha_cutoff == 0.F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
@@ -47,7 +49,7 @@ WorldChanges compare_world_sections(std::span<Section const> previous, std::span
     for (std::size_t row = 0; row < std::max(previous.size(), current.size()); ++row) {
         auto const* a = row < previous.size() ? &previous[row] : nullptr;
         auto const* b = row < current.size() ? &current[row] : nullptr;
-        bool const  replaced = !a || !b || a->id != b->id || a->primitive != b->primitive || a->foliage_owner != b->foliage_owner;
+        bool const  replaced = !a || !b || a->surface_key() != b->surface_key();
         bool const  mesh = a && b && a->mesh != b->mesh;
         bool const  geometry = replaced || mesh || !equal(a->transform, b->transform) || !equal(a->bounds, b->bounds);
         bool const  casts = (a && a->casts_shadows) || (b && b->casts_shadows);

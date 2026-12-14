@@ -43,6 +43,44 @@ TEST(SceneWorldChanges, SparseEditExtraction) {
     std::cout << "Full extraction for 1 of 256 edits (ns): " << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()
               << ", section storage bytes " << after.sections.size() * sizeof(scene::EvaluatedStaticMeshSection) << '\n';
 }
+TEST(SceneWorldChanges, SurfaceIdentityAndEffectiveBoundaryCoverage) {
+    using namespace scene;
+    std::array<EvaluatedStaticMeshSection, 1> source{};
+    source[0].mesh = std::make_shared<assets::MeshAsset>();
+    source[0].id = 41;
+    source[0].primitive = 2;
+    source[0].mesh_page = 1;
+    source[0].foliage_owner = 19;
+    source[0].bounds = {{0, 0, 0}, {1, 1, 1}};
+    auto const expect_replacement = [&](auto member) {
+        auto next = source;
+        ++(next[0].*member);
+        EXPECT_NE(source[0].surface_key(), next[0].surface_key());
+        auto const delta = compare_world_sections(source, next);
+        EXPECT_TRUE(delta.membership);
+        EXPECT_TRUE(delta.geometry);
+        EXPECT_TRUE(delta.casters);
+    };
+    expect_replacement(&EvaluatedStaticMeshSection::id);
+    expect_replacement(&EvaluatedStaticMeshSection::primitive);
+    expect_replacement(&EvaluatedStaticMeshSection::mesh_page);
+    expect_replacement(&EvaluatedStaticMeshSection::foliage_owner);
+
+    auto boundary = source;
+    boundary[0].material.null_interface = true;
+    auto const removed = compare_world_sections(source, boundary);
+    EXPECT_TRUE(removed.casters);
+    EXPECT_FALSE(removed.geometry);
+    EXPECT_EQ(removed.count, 2U);
+    EXPECT_TRUE(compare_world_sections(boundary, source).casters);
+    auto fiber = boundary;
+    fiber[0].material.hair = true;
+    EXPECT_TRUE(compare_world_sections(boundary, fiber).casters);
+    EXPECT_FALSE(compare_world_sections(source, fiber).casters);
+    fiber[0].material.null_interface = false;
+    EXPECT_FALSE(compare_world_sections(source, fiber).casters);
+}
+
 TEST(SceneWorldChanges, ReadersCatchUpIndependentlyAndExpireWithoutRetainingSnapshots) {
     using namespace scene;
     WorldChangeHistory                        history;

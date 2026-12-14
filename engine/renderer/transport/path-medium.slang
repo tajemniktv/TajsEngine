@@ -14,7 +14,6 @@ public static const uint path_medium_capacity = 4u;
 // Packed by Renderer in camera_medium_scattering.w without changing the frame ABI.
 public static const uint path_scene_medium_interfaces = 1u;
 public static const uint path_scene_complex_transport = 2u;
-static const float medium_infinity = 3.402823466e38;
 
 public bool path_complex_transport()
 {
@@ -78,7 +77,7 @@ public float3 path_medium_extinction(PathMedium medium)
 
 public float3 path_medium_transmittance(PathMedium medium, float3 origin, float3 direction, float maximum)
 {
-    const float distance = density_segment(medium.density_field, origin, direction, maximum, medium_infinity).x;
+    const float distance = density_segment(medium.density_field, origin, direction, maximum, unbounded_light_distance).x;
     if (medium.absorption_curve != 0u)
     {
         return spectral_transmittance(medium.absorption_curve, distance);
@@ -86,13 +85,13 @@ public float3 path_medium_transmittance(PathMedium medium, float3 origin, float3
     if (medium.explicit_extinction)
     {
         // Zero extinction remains one even for a ray extending to infinity.
-        if (distance == medium_infinity)
+        if (distance == unbounded_light_distance)
         {
             return select(medium.extinction > 0.0, 0.0, 1.0);
         }
         return exp(-medium.extinction * max(distance, 0.0));
     }
-    return path_beer_filter(medium.attenuation_color, medium.attenuation_distance, distance);
+    return material_beer_filter(medium.attenuation_color, medium.attenuation_distance, distance);
 }
 
 public PathMedium path_current_medium(PathMedium media[path_medium_capacity], uint count, PathMedium background)
@@ -139,12 +138,6 @@ public bool path_legacy_closed(PbrSurface material)
     return !material.unlit && !material.null_interface && material.interface_ior == 0.0 && material.thickness_m > 0.0;
 }
 
-float medium_shadow_bias(RayHit hit, float3 direction)
-{
-    const float scale = dot(abs(hit.position), abs(hit.geometric_normal)) + hit.distance * abs(dot(direction, hit.geometric_normal));
-    return max(1.0e-7, scale * 4.76837158e-7);
-}
-
 // A straight next-event connection is exact through index-matched boundaries.
 // A refractive index jump needs a different light-connection direction; those
 // paths are reached by sampled surface transport instead of a false straight
@@ -158,7 +151,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
     {
         RayHit hit = {};
         const bool found = path_options.z != 0u && ray_nearest(origin, direction, 0.0, remaining,
-                hit, true, coverage_seed, false, false, true, float2(0.0, medium_infinity), !shadows);
+                hit, true, coverage_seed, false, false, true, float2(0.0, unbounded_light_distance), !shadows);
         // Traversal discards these non-boundaries if they do not cast shadows.
         // A covered opaque caster makes the connection zero even in a medium.
         if (found && !ray_material_has_connection_boundary(ray_materials[hit.instance].layers))
@@ -174,7 +167,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         }
         if (!found)
         {
-            return count > 0u && !current.explicit_extinction && maximum == medium_infinity ? float3(0.0) : weight;
+            return count > 0u && !current.explicit_extinction && maximum == unbounded_light_distance ? float3(0.0) : weight;
         }
         const RaySurfaceMaterial source = ray_surface_material(hit, -direction);
         const PbrSurface material = source.pbr;
@@ -229,9 +222,9 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         {
             return 0.0;
         }
-        const float bias = medium_shadow_bias(hit, direction);
+        const float bias = ray_hit_bias(hit, hit.geometric_normal, direction);
         origin = hit.position + direction * bias;
-        if (remaining != medium_infinity)
+        if (remaining != unbounded_light_distance)
         {
             remaining = max(0.0, remaining - hit.distance - bias);
             if (remaining == 0.0)
@@ -253,10 +246,9 @@ public float3 path_volume_direct(float3 position, float3 incident_direction,
     [loop] while (next_light(iterator, index))
     {
         const AnalyticLight light = scene_lights[index];
-        float3 outgoing = light.direction;
-        float3 incident = light.radiance;
-        float distance = medium_infinity;
-        if (light.kind != 0u && !local_light_incident(light, position, outgoing, incident, distance))
+        float3 outgoing, incident;
+        float distance;
+        if (!analytic_light_incident(light, position, outgoing, incident, distance))
         {
             continue;
         }

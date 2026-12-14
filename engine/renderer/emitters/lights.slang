@@ -92,9 +92,20 @@ public bool next_light(inout LightIterator iterator, out uint index)
     return false;
 }
 
-public bool local_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
+// Direction points from receiver to emitter. Incident is linear RGB
+// illuminance on a perpendicular plane, before visibility or BSDF weighting.
+public static const float unbounded_light_distance = 3.402823466e38;
+
+public bool analytic_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
         out float3 incident, out float distance)
 {
+    if (light.kind == 0u)
+    {
+        direction_to_emitter = light.direction;
+        incident = light.radiance;
+        distance = unbounded_light_distance;
+        return true;
+    }
     const float3 separation = light.position - world;
     const float distance_squared = dot(separation, separation);
     const float range_squared = light.range * light.range;

@@ -22,26 +22,24 @@ public struct RasterSurface
     public float4 previous_clip : TEXCOORD5;
     public nointerpolation uint2 entity_id : TEXCOORD6;
     public nointerpolation uint has_previous : TEXCOORD7;
-    public nointerpolation uint source_row : TEXCOORD8;
 };
 
 public RasterSurface surface_vertex(Vertex input)
 {
     RasterSurface output;
     output.surface = instance_surface(input);
-    const SurfaceInstance instance = surface_instances[input.source_row_orientation & 0x7fffffffu];
+    const SurfaceInstance instance = surface_instances[output.surface.source_row];
     const float3 previous_local = (instance.has_previous & 2u) != 0u ? input.previous_position : input.position;
     const float4 previous_world = mul(float4(previous_local, 1.0), instance.previous_transform);
     output.previous_clip = mul(previous_world, previous_surface_view_projection);
     output.entity_id = instance.entity_id;
     output.has_previous = instance.has_previous;
-    output.source_row = input.source_row_orientation & 0x7fffffffu;
     return output;
 }
 
-public float4 project_motion(RasterSurface input)
+public float4 project_motion(float2 pixel, float4 previous_clip, uint has_previous)
 {
-    if (surface_controls.z == 0.0 || input.has_previous == 0u)
+    if (surface_controls.z == 0.0 || (has_previous & 1u) == 0u)
         return 0.0;
-    return guide_surface_motion(input.surface.position.xy * surface_controls.xy, input.previous_clip);
+    return guide_surface_motion(pixel * surface_controls.xy, previous_clip);
 }

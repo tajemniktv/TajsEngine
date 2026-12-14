@@ -48,14 +48,21 @@ float3 sky_lobe(float3 local, float tile)
     return environment_texture.SampleLevel(environment_sampler, uv, 0).rgb;
 }
 
+// The analytic fallback has no mip chain. Roughness blends the
+// directional sample toward the spherical mean of the same radiance field.
+public float3 hemisphere_radiance(float3 direction, float blur)
+{
+    const float fraction = lerp(saturate(0.5 + 0.5 * direction.y), 0.5, blur);
+    return lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36), fraction) * environment_controls.z;
+}
+
 public float3 environment_radiance(float3 direction)
 {
     if (environment_controls.w == 3.0)
         return sky_sample(environment_direction(direction)).rgb * environment_controls.z;
     if (environment_controls.w == 0.0)
     {
-        return lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36), saturate(
-                        0.5 + 0.5 * direction.y)) * environment_controls.z;
+        return hemisphere_radiance(direction, 0.0);
     }
     return environment_texture.SampleLevel(environment_sampler, environment_uv(direction),
             0).rgb * environment_controls.z;

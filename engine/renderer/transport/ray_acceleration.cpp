@@ -386,14 +386,16 @@ RayQuery local_ray(RayQuery const& world, XMFLOAT4X4 const& inverse) {
     return result;
 }
 
+// Match ray-query.slang on shared edges. Triangle slack is dimensionless
+// and never extends the segment past either endpoint.
+constexpr float barycentric_tolerance = 1.e-6F;
+constexpr float slab_margin = 2.F * barycentric_tolerance;
+
 bool intersect_bounds(RayQuery const& ray, RayBvhNode const& node, float maximum, float& entry) {
     std::array const origins{ray.origin.x, ray.origin.y, ray.origin.z};
     std::array const directions{ray.direction.x, ray.direction.y, ray.direction.z};
     std::array const minima{node.minimum.x, node.minimum.y, node.minimum.z};
     std::array const maxima{node.maximum.x, node.maximum.y, node.maximum.z};
-    // Match GPU broad-phase slack at finite endpoints. Triangle acceptance
-    // and may_intersect's conservative rejection remain separate decisions.
-    constexpr float slab_margin = 2.e-6F;
     entry = ray.minimum;
     for (unsigned axis = 0U; axis < 3U; ++axis) {
         if (directions[axis] == 0.0F) {
@@ -430,7 +432,9 @@ bool intersect_triangle(RayQuery const& ray, RayGeometryTriangle const& triangle
     float const u = XMVectorGetX(XMVector3Dot(origin, perpendicular)) / determinant;
     float const v = XMVectorGetX(XMVector3Dot(direction, origin_cross)) / determinant;
     float const t = XMVectorGetX(XMVector3Dot(edge_ac, origin_cross)) / determinant;
-    if (!(u >= 0.0F && v >= 0.0F && u + v <= 1.0F && t >= ray.minimum && t <= maximum) || !std::isfinite(t)) {
+    if (!(u >= -barycentric_tolerance && v >= -barycentric_tolerance && u + v <= 1.F + barycentric_tolerance && t >= ray.minimum &&
+          t <= maximum) ||
+        !std::isfinite(t)) {
         return false;
     }
     distance = t;

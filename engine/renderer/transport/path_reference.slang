@@ -28,7 +28,6 @@ cbuffer ReferenceCamera : register(b1)
     row_major float4x4 inverse_view_projection;
 };
 
-static const float path_infinity = 3.402823466e38;
 // Match RenderSettings' implementation limits.
 static const uint path_max_bounces = 64u;
 static const uint path_max_samples_per_frame = 32u;
@@ -136,10 +135,9 @@ float select_direct_light(float3 position, float3 normal, uint count, uint seed,
         const uint mass = 16777216u / population + (rank < 16777216u % population ? 1u : 0u);
         const float denominator = float(independent * mass) * (1.0 / 16777216.0) + (propose && row == prior ? 1.0 : 0.0);
         const AnalyticLight light = scene_lights[row];
-        float3 outgoing = light.direction;
-        float3 incident = light.radiance;
+        float3 outgoing, incident;
         float distance;
-        if (light.kind != 0u && !local_light_incident(light, position, outgoing, incident, distance))
+        if (!analytic_light_incident(light, position, outgoing, incident, distance))
         {
             continue;
         }
@@ -159,15 +157,6 @@ float select_direct_light(float3 position, float3 normal, uint count, uint seed,
         }
     }
     return selected > 0.0 ? total / selected : 0.0;
-}
-
-float reference_ray_bias(RayHit hit, float3 normal, float3 incoming)
-{
-    // Stand clear of FP32 position and ray reconstruction error without tying transport
-    // to the editor camera's near plane or a global world-space shadow bias.
-    const float position_scale = dot(abs(hit.position), abs(normal));
-    const float travel_scale = hit.distance * abs(dot(incoming, normal));
-    return max(1.0e-7,(position_scale + travel_scale) * 4.76837158e-7);
 }
 
 float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
@@ -206,10 +195,9 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             ray_counter_add(15u);
         }
         const AnalyticLight light = scene_lights[index];
-        float3 outgoing = light.direction;
-        float3 incident = light.radiance;
-        float distance = path_infinity;
-        if (light.kind != 0u && !local_light_incident(light, hit.position, outgoing, incident, distance))
+        float3 outgoing, incident;
+        float distance;
+        if (!analytic_light_incident(light, hit.position, outgoing, incident, distance))
         {
             continue;
         }
@@ -220,8 +208,8 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             continue;
         }
         const float side = dot(material.geometric_normal, outgoing) >= 0.0 ? 1.0 : -1.0;
-        const float3 origin = hit.position + (material.geometric_normal * side + outgoing) * bias;
-        const float maximum = distance == path_infinity ? distance : max(0.0, distance - 2.0 * bias);
+        const float3 origin = shadow_ray_origin(hit.position, material.geometric_normal, outgoing, bias);
+        const float maximum = shadow_ray_maximum(distance, bias);
         if (!medium_transport || !path_complex_transport())
         {
             // Ordinary opaque scenes need only material-aware binary visibility,
@@ -320,10 +308,10 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             // Camera clipping may bound the BVH query when there are no optical
             // or medium boundaries whose crossings must survive clipping.
             const float2 query_range = primary_leg && (!medium_transport || !path_complex_transport()) ?
-                    visible_range : float2(0.0, path_infinity);
+                    visible_range : float2(0.0, unbounded_light_distance);
             found = path_options.z != 0u && ray_nearest(origin, direction, query_range.x, query_range.y,
                     hit, true, random_state, false, false, false,
-                    primary_leg ? visible_range : float2(0.0, path_infinity));
+                    primary_leg ? visible_range : float2(0.0, unbounded_light_distance));
             if (found)
             {
                 material = ray_surface_material(hit, -direction);
@@ -369,7 +357,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         if (medium_transport)
         {
             incident_medium = path_current_medium(media, medium_count, background);
-            const float distance = found ? hit.distance : path_infinity;
+            const float distance = found ? hit.distance : unbounded_light_distance;
             const float3 extinction = path_medium_extinction(incident_medium);
             if (any(incident_medium.scattering_albedo * extinction > 0.0))
             {
@@ -435,7 +423,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             break;
         }
         const float3 view = -direction;
-        const float bias = reference_ray_bias(hit, material.geometric_normal, direction);
+        const float bias = ray_hit_bias(hit, material.geometric_normal, direction);
         const bool clipped_boundary = primary_leg && (hit.distance < visible_range.x || hit.distance > visible_range.y);
         if (medium_transport && (material.pbr.null_interface || clipped_boundary))
         {

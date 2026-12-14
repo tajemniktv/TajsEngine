@@ -57,7 +57,7 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
     return receiver <= local_shadow_depth.Load(int4(tap, int(slice), 0)) ? 1.0 : 0.0;
 }
 
-public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
+public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, float3 toward_light,
         uint filtered, out bool covered, out bool missing, out uint region, out bool deferred)
 {
     region = 0xffffffffu;
@@ -68,15 +68,8 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     {
         return 1.0;
     }
-    const float3 separation = world - light.position;
-    const float distance = length(separation);
-    if (light.kind != 0u && (distance <= 1e-6 || (light.range > 0.0 && distance >= light.range)))
-    {
-        return 1.0;
-    }
     const bool cube = light.kind == 1u || (light.kind == 2u && light.outer_cosine <= 0.05);
-    const uint slice = light.shadow_slice +(cube ? local_shadow_point_face(
-                    separation) : 0u);
+    const uint slice = light.shadow_slice +(cube ? local_shadow_point_face(world - light.position) : 0u);
     uint width, height, layers;
     local_shadow_depth.GetDimensions(width, height, layers);
     if (slice >= layers || width == 0u || height == 0u)
@@ -108,7 +101,6 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     const float3 clip_x = float3(view_projection[0] [0], view_projection[1] [0],
             view_projection[2] [0]);
     const float world_texel =(2.0 * clip.w) /(length(clip_x) * float(width));
-    const float3 toward_light = light.kind == 0u ? light.direction : -separation / distance;
     const float facing = saturate(dot(normal, toward_light));
     // Offset the receiver in world units so the bias grows with the perspective texel footprint.
     const float3 receiver =

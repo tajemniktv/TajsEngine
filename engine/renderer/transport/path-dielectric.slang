@@ -19,11 +19,6 @@ public struct PathInterfaceEvaluation
     public float density;
 };
 
-float path_max_channel(float3 value)
-{
-    return max(value.x, max(value.y, value.z));
-}
-
 public bool path_interface_delta(PathInterface boundary, PbrSurface material)
 {
     return boundary.from_ior == boundary.to_ior || (material.interface_ior > 0.0 && material.roughness == 0.0);
@@ -73,7 +68,7 @@ public bool path_transmit_interface(PathInterface boundary, PbrSurface material,
         float3 half_vector, float event, out float3 direction)
 {
     const float3 normal = material.normal;
-    const float probability = path_max_channel(path_boundary_fresnel(boundary, material,
+    const float probability = pbr_max_component(path_boundary_fresnel(boundary, material,
                     saturate(dot(view, half_vector))));
     if (event >= probability)
     {
@@ -123,7 +118,7 @@ PathInterfaceEvaluation path_evaluate_interface_single(PathInterface boundary, P
         return result;
     }
     const float3 fresnel = path_boundary_fresnel(boundary, material, saturate(vh));
-    const float reflection_probability = path_max_channel(fresnel);
+    const float reflection_probability = pbr_max_component(fresnel);
     const float normal_pdf = pbr_surface_normal_pdf(material, view, half_vector);
     const float d_v = pbr_surface_distribution(material, half_vector) * pbr_surface_visibility(material, view, outgoing);
     if (reflected)
@@ -166,18 +161,4 @@ public float path_rgb_ior(float ior, float dispersion, int channel)
     // KHR_materials_dispersion's three-band Abbe approximation, as used by TajsGodot.
     const float spread =(ior - 1.0) *(dispersion / 40.0);
     return channel < 0 ? ior : max(1.0, ior +(float(channel) - 1.0) * spread);
-}
-
-public float3 path_beer_filter(float3 color, float attenuation_distance, float travel)
-{
-    if (attenuation_distance <= 0.0 || travel <= 0.0)
-    {
-        return 1.0;
-    }
-    // Float32 distinguishes black from arbitrarily small nonzero transmission.
-    const float3 logarithm = log(max(color, 1e-30));
-    const float ratio = travel / attenuation_distance;
-    // Avoid 0 * infinity if the requested attenuation is below float range.
-    const float3 result = exp(logarithm * min(ratio, 1e30));
-    return select(color > 0.0, result, 0.0);
 }

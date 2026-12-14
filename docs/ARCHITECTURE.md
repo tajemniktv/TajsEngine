@@ -1041,8 +1041,11 @@ pages cannot be admitted, draw the original mesh.
 The budget counts refined vertex and index payloads once per page.
 Report CPU storage, staging ranges and GPU allocation sizes separately.
 An indexed page replacement leaves unchanged buffers intact and keeps
-earlier draws alive through their fences. Entity, primitive and page
-identify each placement. Changed geometry rejects previous motion.
+earlier draws alive through their fences. The [surface key](../engine/scene/render_world.h)
+combines entity, foliage owner, authored primitive and page. Change tracking
+and motion use this key across publications. Source rows index geometry and
+materials within one publication only. Reordering draws does not change
+identity. A different owner or incompatible mesh invalidates motion.
 Exact page and cluster permutations map hits back to source faces.
 Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
@@ -1091,7 +1094,16 @@ Wide uploads compact the node stream and remap placement roots. Triangle offsets
 stay fixed. A mesh that cannot be encoded conservatively in its original space
 keeps its binary tree. A single leaf needs no traversal. Scalar and packed
 box tests admit a small rounding margin at finite ray endpoints and shared
-edges. Triangle tests still enforce the exact requested interval.
+edges. CPU and GPU triangle tests admit the same barycentric rounding
+margin at shared edges while enforcing the requested distance interval.
+
+[Ray queries](../engine/renderer/transport/ray-query.slang) own GPU traversal,
+sidedness, material coverage and closest-hit or occlusion decisions. A
+transport method chooses the query and weights the result. A geometric CPU
+hit alone cannot establish textured visibility. Shadow segments start on
+the outgoing side of the geometric plane and stop short of finite emitters.
+The offset accounts for world-space precision. Reconstructed receivers use
+a sampling-scale floor and path hits include error from distance traveled.
 
 Compressed traversal intersects two groups of four child boxes at a time,
 then follows the nearest candidate before the other surviving siblings.
@@ -1175,16 +1187,35 @@ and environment to primary visibility, shadow queries, indirect lighting
 and path transport. Draw and acceleration structures may reorder primitives.
 Each hit must recover the same source instance row and vertex modulation.
 
-Raster surfaces supply texture gradients. Ray hits and reconstructed primary
-guides use explicit base-level samples. These adapters supply the tangent
-frame, geometric normal, UVs and vertex tint. The [material layer evaluator](../engine/renderer/materials/material-layers.slang)
+Rasterization supplies texture gradients directly. Visibility-buffer
+resolve reconstructs them from the triangle. Ray hits and deferred guide
+reads without a footprint use explicit base-level samples. These adapters
+supply the tangent frame, geometric normal, UVs and vertex tint. The
+[material layer evaluator](../engine/renderer/materials/material-layers.slang)
 owns texture channels, paint order, optical boundaries and the conversion to
 a [BSDF](../engine/renderer/materials/pbr.slang). A guide that already carries
-painted roughness supplies it directly. Previews can inspect source emission.
-Shading resolves unlit emission or coat attenuation once for the outgoing
-direction. [Ray queries](../engine/renderer/transport/ray-query.slang) own
-intersection, coverage and visibility. A transport method selects a query
-and weights its result without decoding the authored material again.
+painted roughness supplies it directly. Coverage uses the same opacity and
+cutoff across representations. Stochastic coverage uses the sample domain
+of the consumer, so individual camera, shadow-map and ray samples can differ.
+
+[Analytic lights](../engine/renderer/emitters/lights.slang) supply a unit
+direction from receiver to emitter, distance in meters and scene-linear
+illuminance perpendicular to the ray. Local lights apply inverse-square
+falloff, range and cone profile here. Directional lights have unbounded
+distance. Visibility and scattering are separate factors. Each BSDF lobe
+includes its projected cosine once. The geometric plane separates reflection
+and transmission even when a normal map tilts the shading frame. Shading
+resolves unlit emission or coat attenuation once for the outgoing direction.
+
+Primary and secondary composable hits share the direct response and
+approximate absorption through a slab using the evaluated optical properties.
+Paths can follow refractive boundaries and integrate the actual medium
+segment. Both use the same RGB Beer attenuation for a given travel
+distance. A zero attenuation distance disables absorption. At positive
+distance a black channel transmits no energy. [Environment lighting](../engine/renderer/materials/environment-lighting.slang)
+combines the same layers for a filtered source and the analytic hemisphere.
+Their convolution estimates differ because the hemisphere has no texture
+or prefiltered mip chain. Path transport samples incident radiance directly.
 
 Direct lighting owns visibility to analytic
 lights. Shadows Off leaves those lights unoccluded. Disabling diffuse indirect
@@ -1379,6 +1410,15 @@ rates begin with a preview and skip transport until the next sample is due.
 Raster-assisted paths share one jittered first hit per batch, so raising the
 batch size can reduce silhouette coverage at the same accumulated sample count.
 Independent software camera rays sample each path separately.
+
+Raster, visibility-buffer and software primary hits use one
+[guide writer](../engine/renderer/frame/primary-targets.slang). It preserves
+the full entity ID for picking, packs shading normal with roughness, and
+stores the geometric plane separately for position reconstruction. Missing
+vertex normals fall back to the triangle plane. Two-sided sheets orient
+that plane toward the viewer. Procedural meshes with mixed winding use
+authored outward normals for sidedness. Fiber scattering uses its strand
+frame.
 
 [Temporal guides](../engine/renderer/reconstruction/temporal-guides.slang)
 use render resolution, forward device depth with 1 reserved for clear,

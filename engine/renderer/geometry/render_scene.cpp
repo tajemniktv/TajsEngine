@@ -52,16 +52,11 @@ bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, s
            (current->deformation_active && current->previous_pose_valid && current->previous_pose_source.lock() == previous);
 }
 
-bool fiber_surface(SceneInstance const& instance) {
-    return instance.material.hair && instance.mesh->shading != assets::MeshShading::Unlit &&
-           instance.mesh->topology == assets::MeshTopology::Triangles;
-}
-
 bool refractive(SceneInstance const& instance) {
     auto const& material = instance.material;
     bool const  constant_metal =
         !material.specular_glossiness && material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
-    return !fiber_surface(instance) && instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal &&
+    return !instance.fiber_surface() && instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal &&
            material.transmission > 0.0F && (material.interface_ior > 0.0F || material.index_of_refraction >= 1.0F);
 }
 
@@ -144,8 +139,7 @@ bool same_instance_data(InstanceData const& left, InstanceData const& right) {
 }
 
 bool same_surface(SceneInstance const& left, SceneInstance const& right) {
-    return left.id == right.id && left.primitive == right.primitive && left.mesh_page == right.mesh_page &&
-           continuous_pose(left.mesh, right.mesh);
+    return left.surface_key() == right.surface_key() && continuous_pose(left.mesh, right.mesh);
 }
 
 bool same_gpu_material(InstanceData const& left, InstanceData const& right) {
@@ -207,7 +201,7 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         XMStoreFloat3(&data.normal_axes[i], inverse_transpose.r[i]);
     }
     auto const& m = instance.material;
-    bool const  hair = fiber_surface(instance);
+    bool const  hair = instance.fiber_surface();
     bool const  mesh_unlit = instance.mesh->shading == assets::MeshShading::Unlit;
     bool const  normal_maps = instance.mesh->shading == assets::MeshShading::Surface;
     data.origin = {instance.transform._41, instance.transform._42, instance.transform._43};
@@ -265,7 +259,7 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
         .iridescence = {material.iridescence, material.iridescence_ior, material.iridescence_thickness_min_nm,
                         material.iridescence_thickness_max_nm},
         .anisotropy_glossiness = {material.anisotropy, material.anisotropy_rotation, material.glossiness,
-                                  material.specular_glossiness && !fiber_surface(instance) ? 1.0F : 0.0F},
+                                  material.specular_glossiness && !instance.fiber_surface() ? 1.0F : 0.0F},
         .maps = {textures.binding(material.iridescence_texture, TextureColorSpace::Linear),
                  textures.binding(material.iridescence_thickness_texture, TextureColorSpace::Linear),
                  textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
@@ -491,9 +485,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     if (!acceleration || acceleration->instances().size() != sections.size()) {
         return {.status = Status::Unavailable, .publication = publication};
     }
-    auto const participates = [](SceneInstance const& section) {
-        return section.casts_shadows && (!section.material.null_interface || (section.mesh && fiber_surface(section)));
-    };
+    auto const          participates = [](SceneInstance const& section) { return section.casts_shadows && !section.null_interface(); };
     ShadowSegmentResult result{.status = Status::Clear, .publication = publication};
     // Only accepted source triangles establish binary occlusion. Rejecting a
     // proxy or uncertain alpha hit must not hide another, proven blocker.
@@ -993,7 +985,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         // or a skipped pose breaks correspondence even if the durable ID stays.
         static_cast<void>(still_present.emplace());
         for (auto const& instance : sections) {
-            SurfaceKey const key{.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page};
+            auto const key = instance.surface_key();
             if (auto const found = previous_surfaces_.find(key);
                 found != previous_surfaces_.end() && continuous_pose(found->second.mesh, instance.mesh)) {
                 static_cast<void>(still_present->emplace(key, found->second));
@@ -1167,18 +1159,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         previous_surfaces_.swap(*still_present);
     }
     medium_interfaces_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        return !fiber_surface(instance) && (instance.material.null_interface || instance.material.medium_interface);
+        return !instance.fiber_surface() && (instance.material.null_interface || instance.material.medium_interface);
     });
     // Closed and explicit boundaries can change the medium along a light
     // connection. Legacy index-matched sheets can transmit a straight connection.
     complex_path_transport_ = std::ranges::any_of(sections, [](SceneInstance const& instance) {
         auto const& material = instance.material;
-        return !fiber_surface(instance) &&
+        return !instance.fiber_surface() &&
                (material.null_interface || material.medium_interface || material.interface_ior > 0.F || material.thickness_m > 0.F ||
                 (material.transmission > 0.F && material.index_of_refraction == 1.F));
     });
     thin_path_transport_ = !complex_path_transport_ && std::ranges::any_of(sections, [](SceneInstance const& instance) {
-        return !fiber_surface(instance) && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
+        return !instance.fiber_surface() && (instance.material.transmission > 0.F || instance.material.diffuse_transmission > 0.F);
     });
     has_density_fields_ = std::ranges::any_of(
         sections, [](auto const& row) { return row.material.medium_inside_density || row.material.medium_outside_density; });
@@ -1262,9 +1254,9 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     }
     for (std::size_t i = 0U; i < instances_.size(); ++i) {
         auto const& instance = instances_[i];
-        auto const previous = previous_surfaces_.find({.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page});
-        bool const has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
-        bool const previous_pose = has_previous && previous->second.mesh != instance.mesh;
+        auto const  previous = previous_surfaces_.find(instance.surface_key());
+        bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
+        bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
                       .has_previous = has_previous ? (previous_pose ? 3U : 1U) : 0U,
@@ -1291,8 +1283,8 @@ void RenderScene::finish_surface_frame() {
     next.reserve(instances_.size());
     for (auto const& instance : instances_) {
         if (instance.id != 0U) {
-            static_cast<void>(next.emplace(SurfaceKey{.entity = instance.id, .primitive = instance.primitive, .page = instance.mesh_page},
-                                           PreviousSurface{.mesh = instance.mesh, .transform = instance.transform}));
+            static_cast<void>(
+                next.emplace(instance.surface_key(), PreviousSurface{.mesh = instance.mesh, .transform = instance.transform}));
         }
     }
     previous_surfaces_ = std::move(next);

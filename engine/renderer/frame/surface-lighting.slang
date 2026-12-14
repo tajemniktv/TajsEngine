@@ -113,17 +113,14 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     const float bias = world_ray_bias(input.world);
     const float ray_weight = shadow_ray_weight(input.world, trace_local_shadows);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
-    const bool can_transmit = material.pbr.hair || material.pbr.diffuse_transmission > 0.0 ||
-            any(pbr_scatter_albedo(material.pbr, true) > 0.0);
+    const bool can_transmit = pbr_can_transmit_direct(material.pbr);
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
     record_receiver_visibility(selected, 0u, !primary_visible ? 3u : primary_shadows ? 1u : 5u, directional_visibility);
-    const float3 primary_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
-    material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
     float3 primary_diffuse;
-    float3 direct = pbr_evaluate(material.pbr, view, direction_to_light.xyz,
-            primary_diffuse) * primary_radiance * directional_visibility * primary_filter;
-    float3 direct_diffuse = primary_diffuse * primary_radiance * directional_visibility * primary_filter;
+    float3 direct = pbr_composable_direct(material.pbr, geometric_normal, view, direction_to_light.xyz,
+            primary_diffuse) * primary_radiance * directional_visibility;
+    float3 direct_diffuse = primary_diffuse * primary_radiance * directional_visibility;
     uint4 tile = uint4(255u, 0u, 0u, 0u);
 #if defined(TAJS_EXTENDED_MATERIAL_BINDINGS) || defined(TAJS_DIRECT_MATERIAL_BINDINGS)
     if ((composable_controls & 32u) != 0u)
@@ -140,10 +137,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             continue;
         }
         const AnalyticLight light = scene_lights[index];
-        float3 direction = light.direction;
-        float3 incident = light.radiance;
-        float distance = 3.402823e38;
-        if (light.kind == 0u || local_light_incident(light, input.world, direction, incident, distance))
+        float3 direction, incident;
+        float distance;
+        if (analytic_light_incident(light, input.world, direction, incident, distance))
         {
             const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
             if (side < 0.0 && !can_transmit)
@@ -152,7 +148,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
                 continue;
             }
             float3 diffuse;
-            const float3 response = pbr_evaluate(material.pbr, view, direction, diffuse);
+            const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, diffuse);
             if (!any(response > 0.0))
             {
                 continue;
@@ -166,7 +162,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
                 bool deferred = false;
                 if (raster_local_shadows != 0u && ray_weight < 1.0)
                 {
-                    local_visibility = raster_local_visibility(light, input.world, side * geometric_normal,
+                    local_visibility = raster_local_visibility(light, input.world, side * geometric_normal, direction,
                             filter_local_shadows, covered, missing, evidence.region, deferred);
                     evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u) | (missing ? 32u : 0u);
                 }
@@ -182,9 +178,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
                 // A light without atlas space still needs full visibility coverage.
                 if (trace_local_shadows != 0u && (ray_weight > 0.0 || !covered))
                 {
-                    evidence.origin = input.world + (side * geometric_normal + direction) * bias;
+                    evidence.origin = shadow_ray_origin(input.world, geometric_normal, direction, bias);
                     evidence.direction = direction;
-                    evidence.maximum = max(0.0, distance - 2.0 * bias);
+                    evidence.maximum = shadow_ray_maximum(distance, bias);
                     evidence.ray_weight = covered ? ray_weight : 1.0;
                     const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
                     evidence.flags |= 4u | (occluded ? 8u : 0u);
@@ -195,10 +191,8 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             record_receiver_visibility(selected, index, light.shadows != 0u ? 1u : 5u, local_visibility);
             if (local_visibility > 0.0)
             {
-                const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr,
-                        direction) : float3(1.0);
-                direct += response * incident * local_visibility * slab_filter;
-                direct_diffuse += diffuse * incident * local_visibility * slab_filter;
+                direct += response * incident * local_visibility;
+                direct_diffuse += diffuse * incident * local_visibility;
             }
         }
     }
@@ -213,7 +207,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         output.diffuse_source.rgb = direct_diffuse + emission;
     }
     output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
-    output.diffuse_response.a = openness * (environment_controls.w == 0.0 ? pbr_average_transmittance(material.pbr) : 1.0);
+    output.diffuse_response.a = openness * environment_diffuse_weight(material.pbr);
 #endif
 #ifndef TAJS_DIFFUSE_ONLY
     output.specular_response.rgb = material_reflection_response(material.pbr, view) * material.ao;

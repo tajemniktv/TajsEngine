@@ -45,9 +45,7 @@ float RayAmbientOcclusion(float4 position : SV_Position, float2 uv : TEXCOORD0) 
     }
     const float3 normal = normal_sample * rsqrt(normal_length_squared);
     const float3 world = surface_position(position.xy, depth, geometry);
-    const float position_scale = max(max(abs(world.x), abs(world.y)), abs(world.z));
-    const float bias = max(min(camera_clip_distances.x * 0.002, 0.0001),
-            position_scale * 0.00000025);
+    const float bias = world_ray_bias(world, min(camera_clip_distances.x * 0.002, 0.0001));
     const float minimum = bias * 0.25;
     const float maximum = radius - bias;
     if (!(maximum > minimum) || !all(isfinite(world)))

@@ -913,6 +913,28 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
     return ray_any_hit(origin, direction, minimum, maximum, false, coverage_seed, ignored);
 }
 
+public float ray_hit_bias(RayHit hit, float3 normal, float3 incoming)
+{
+    // Stand clear of FP32 position and ray reconstruction error without tying transport
+    // to the editor camera's near plane or a global world-space shadow bias.
+    const float position_scale = dot(abs(hit.position), abs(normal));
+    const float travel_scale = hit.distance * abs(dot(incoming, normal));
+    return max(1.0e-7,(position_scale + travel_scale) * 4.76837158e-7);
+}
+
+// The caller chooses a precision budget for this hit. Offset to the
+// outgoing side and stop short of finite emitters by the same budget.
+public float3 shadow_ray_origin(float3 world, float3 geometric, float3 direction, float bias)
+{
+    const float side = dot(geometric, direction) < 0.0 ? -1.0 : 1.0;
+    return world + (side * geometric + direction) * bias;
+}
+
+public float shadow_ray_maximum(float distance, float bias)
+{
+    return max(0.0, distance - 2.0 * bias);
+}
+
 public bool ray_shadowed(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {
     uint ignored;

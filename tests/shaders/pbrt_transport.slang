@@ -159,7 +159,7 @@ void PbrtTransportMath(uint3 thread : SV_DispatchThreadID)
     else
     {
         material.interface_ior = 0.0;
-        value = float4(path_beer_filter(float3(0.0, 0.5, 1.0), 1.0, 2.0),
+        value = float4(material_beer_filter(float3(0.0, 0.5, 1.0), 1.0, 2.0),
                 path_interface_delta(boundary, material) ? 1.0 : 0.0);
     }
     result[uint2(index, 0u)] = value;

@@ -545,7 +545,7 @@ public struct PbrLobes
 
 // Each lobe owns its cosine factor. The coat can reflect light that the
 // substrate normal does not see. Transport adds the refractive interface BSDF.
-public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgoing)
+public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 geometric, float3 view, float3 outgoing)
 {
     PbrLobes lobes =
     {};
@@ -623,25 +623,67 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
                 pbr_roughness_alpha(surface.coat_roughness),
                 surface.coat_normal, view, outgoing);
     }
+    // A mapped normal can face a light below the actual triangle.
+    // Never turn reflection into transmission at a geometric horizon.
+    const float gl = dot(geometric, outgoing);
+    if (gl * nl <= 0.0)
+    {
+        lobes.diffuse = 0.0;
+        lobes.dielectric_reflection = 0.0;
+        lobes.metallic_reflection = 0.0;
+    }
+    if (gl <= 0.0)
+        lobes.layers = 0.0;
     return lobes;
 }
 
-public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing, out float3 diffuse)
+public float3 material_beer_filter(float3 color, float attenuation_distance, float travel)
 {
-    if (surface.hair)
+    if (attenuation_distance <= 0.0 || travel <= 0.0)
     {
-        diffuse = 0.0;
-        return fiber_evaluate(pbr_fiber_context(surface, view), pbr_surface_local(surface, outgoing)).response;
+        return 1.0;
     }
-    const PbrLobes lobes = pbr_evaluate_lobes(surface, view, outgoing);
-    diffuse = lobes.diffuse;
-    return lobes.diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
+    // Float32 distinguishes black from arbitrarily small nonzero transmission.
+    const float3 logarithm = log(max(color, 1e-30));
+    const float ratio = travel / attenuation_distance;
+    // Avoid 0 * infinity if the requested attenuation is below float range.
+    const float3 result = exp(logarithm * min(ratio, 1e30));
+    return select(color > 0.0, result, 0.0);
 }
 
-public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing)
+public float3 material_slab_attenuation(PbrSurface material, float3 direction)
 {
-    float3 diffuse;
-    return pbr_evaluate(surface, view, outgoing, diffuse);
+    const float slab_distance = material.thickness_m / max(0.001, abs(dot(material.normal, direction)));
+    return material_beer_filter(material.attenuation_color, material.attenuation_distance_m, slab_distance);
+}
+
+public float3 pbr_fiber_response(PbrSurface surface, float3 view, float3 outgoing)
+{
+    return fiber_evaluate(pbr_fiber_context(surface, view), pbr_surface_local(surface, outgoing)).response;
+}
+
+public bool pbr_can_transmit_direct(PbrSurface surface)
+{
+    surface.scatter_volume = false;
+    return surface.hair || surface.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(surface, true) > 0.0);
+}
+
+// Interactive hits approximate volumetric transmission by a slab. Paths
+// instead evaluate the boundary and integrate the traversed medium segment.
+public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3 view, float3 outgoing, out float3 diffuse)
+{
+    diffuse = 0.0;
+    if (surface.hair)
+        return pbr_fiber_response(surface, view, outgoing);
+    const bool back = dot(geometric, outgoing) <= 0.0;
+    if (back && !pbr_can_transmit_direct(surface))
+        return 0.0;
+    surface.scatter_volume = false;
+    const PbrLobes lobes = pbr_evaluate_lobes(surface, geometric, view, outgoing);
+    diffuse = lobes.diffuse;
+    if (back)
+        diffuse *= material_slab_attenuation(surface, outgoing);
+    return diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
 }
 
 // TajsGodot's inherited Lazarov split-sum fit. A finite-width environment
@@ -683,72 +725,4 @@ public float3 pbr_environment_direction(PbrSurface surface, float3 view)
     const float retained_squared = retained * retained;
     const float3 normal = normalize(lerp(bend, surface.normal, retained_squared * retained_squared));
     return normalize(lerp(reflect(-view, normal), normal, surface.roughness * surface.roughness));
-}
-
-float3 hemispherical_irradiance(float3 direction, float3 ground, float3 sky)
-{
-    return lerp(ground, sky, saturate(0.5 + 0.5 * direction.y));
-}
-
-public float3 hemispherical_reflection(float3 direction, float roughness, float3 ground, float3 sky)
-{
-    const float fraction = lerp(saturate(0.5 + 0.5 * direction.y), 0.5, pbr_roughness_alpha(
-                    roughness));
-    return lerp(ground, sky, fraction);
-}
-
-public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, float3 sky, float diffuse_visibility)
-{
-    if (surface.unlit)
-    {
-        return 0.0;
-    }
-    const float nv = saturate(dot(surface.normal, view));
-    const float nc = saturate(dot(surface.coat_normal, view));
-    const float4 dielectric = pbr_dielectric(surface);
-    float3 base = 0.0;
-    float3 sheen = 0.0;
-    if (nv > 0.0)
-    {
-        const float3 incoming = hemispherical_irradiance(surface.normal, ground, sky);
-        const float3 reverse = hemispherical_irradiance(-surface.normal, ground, sky);
-        float3 reflected = hemispherical_reflection(pbr_environment_direction(surface, view),
-                surface.roughness, ground, sky);
-        if (surface.retroreflection > 0.0)
-        {
-            reflected = lerp(reflected, hemispherical_reflection(pbr_environment_direction(surface,
-                    pbr_retro_view(surface.normal, view)), surface.roughness, ground, sky), surface.retroreflection);
-        }
-        const float diffuse_weight =(1.0 - surface.metallic) *(1.0 - surface.transmission) *
-                                     pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface);
-        const float3 diffuse = surface.base_color * incoming * diffuse_visibility;
-        base = lerp(diffuse, surface.diffuse_transmission_color * reverse, surface.diffuse_transmission) * diffuse_weight +
-        reflected * pbr_environment_specular(surface, nv);
-        if (pbr_thin_scatter(surface) > 0.0)
-        {
-            const float3 scattered = pbr_scatter_albedo(surface, false) * incoming * diffuse_visibility;
-            base += (scattered + pbr_scatter_albedo(surface, true) * reverse) *
-                    (pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface));
-        }
-        if (pbr_max_component(surface.sheen_color) > 0.0)
-        {
-            const float directional_albedo = pbr_sheen_albedo(nv, surface.sheen_roughness);
-            base *= 1.0 - pbr_max_component(surface.sheen_color) * directional_albedo;
-            sheen = surface.sheen_color * incoming * directional_albedo;
-        }
-    }
-    // In the procedural environment the incoming coat crossing is unresolved.
-    const float coat_weight = pbr_coat_transmittance(surface.coat,
-            nc) *(1.0 - surface.coat *(pbr_dielectric_f0 +(1.0 - pbr_dielectric_f0) / 21.0));
-    float3 result =(base + sheen) * coat_weight;
-    if (surface.coat > 0.0 && nc > 0.0)
-    {
-        const float3 light = hemispherical_reflection(reflect(-view, surface.coat_normal),
-                surface.coat_roughness,
-                ground, sky);
-        result += surface.coat * light * pbr_environment_specular(float4(float3(pbr_dielectric_f0),
-                        1.0),
-                nc, surface.coat_roughness);
-    }
-    return result;
 }

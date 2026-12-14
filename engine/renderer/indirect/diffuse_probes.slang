@@ -67,9 +67,7 @@ float3 probe_cosine_direction(uint sample, float azimuth_offset, float3 axis, fl
 
 float probe_ray_bias(float3 position)
 {
-    const float coordinate_scale = max(max(abs(position.x), abs(position.y)), abs(position.z));
-    return max(clamp(probe_origin_spacing.w * 0.00001, 0.000001, 0.00025),
-            coordinate_scale * 0.00000025);
+    return world_ray_bias(position, clamp(probe_origin_spacing.w * 0.00001, 0.000001, 0.00025));
 }
 
 float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0

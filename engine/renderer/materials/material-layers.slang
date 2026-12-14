@@ -169,6 +169,32 @@ public float3 material_base_emission(float3 emission, uint binding, LayerCoordin
     return max(0.0, emission * layer_sample(binding, coordinates).rgb);
 }
 
+// Raster derivatives and ray triangle edges are two bases for the same
+// surface differential. Resolve the authored UV frame in either basis.
+public bool material_accepts_tangent(uint binding)
+{
+    return !texture_uses_second_uv(binding) && !texture_has_transform(binding);
+}
+
+public float4 material_supplied_frame(float3 normal, float4 tangent)
+{
+    return float4(pbr_project_tangent(normal, tangent.xyz), tangent.w < 0.0 ? -1.0 : 1.0);
+}
+
+public float4 material_uv_frame(float3 normal, uint binding, float3 dpdx, float3 dpdy, float4 uv_x, float4 uv_y)
+{
+    const float2 duvdx = texture_uv_gradient(binding, texture_uv(binding, uv_x));
+    const float2 duvdy = texture_uv_gradient(binding, texture_uv(binding, uv_y));
+    const float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    if (abs(determinant) < 1e-20)
+    {
+        return float4(pbr_reference_tangent(normal), 1.0);
+    }
+    const float3 tangent = pbr_project_tangent(normal, (dpdx * duvdy.y - dpdy * duvdx.y) / determinant);
+    const float3 bitangent = (dpdy * duvdx.x - dpdx * duvdy.x) / determinant;
+    return float4(tangent, dot(cross(normal, tangent), bitangent) < 0.0 ? -1.0 : 1.0);
+}
+
 public float3 material_normal_map(float3 normal, float4 frame, uint binding, float scale, LayerCoordinates coordinates)
 {
     float3 map = decode_material_normal(binding, layer_sample(binding, coordinates).xyz);

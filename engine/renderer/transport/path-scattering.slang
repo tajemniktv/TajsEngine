@@ -135,14 +135,14 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
 {
     if (material.hair)
     {
-        return pbr_evaluate(material, view, outgoing);
+        return pbr_fiber_response(material, view, outgoing);
     }
-    const PbrLobes lobes = pbr_evaluate_lobes(material, view, outgoing);
+    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, outgoing);
     const float gl = dot(geometric_normal, outgoing);
     const float nl = dot(material.normal, outgoing);
     const bool same_side = gl * nl > 0.0;
-    float3 value = gl > 0.0 ? lobes.layers : float3(0.0);
-    if (!boundary.optical_only && same_side)
+    float3 value = lobes.layers;
+    if (!boundary.optical_only)
     {
         value += lobes.diffuse + lobes.metallic_reflection +
         lobes.dielectric_reflection * path_remaining_dielectric(material, boundary);
@@ -307,7 +307,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         return all(isfinite(weight));
     }
 
-    const PbrLobes lobes = pbr_evaluate_lobes(material, view, direction);
+    const PbrLobes lobes = pbr_evaluate_lobes(material, geometric_normal, view, direction);
     PathInterfaceEvaluation optical =
     {};
     if (boundary.fraction > 0.0 &&(nl > 0.0 || refracts))

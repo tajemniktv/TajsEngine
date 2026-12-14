@@ -273,6 +273,30 @@ TEST(SceneRayAcceleration, BoundsAndRayQueries) {
     }
 }
 
+TEST(SceneRayAcceleration, EdgeTolerancePreservesFiniteEndpoints) {
+    auto mesh = make_mesh(1);
+    mesh.vertices[0].position = {0, 0, 0};
+    mesh.vertices[1].position = {1, 0, 0};
+    mesh.vertices[2].position = {0, 1, 0};
+    RayAcceleration acceleration;
+    acceleration.set_instances(std::array{RayInstanceInput{build_ray_blas(mesh.vertices, mesh.indices), store(XMMatrixIdentity())}});
+    auto const check = [&](RayQuery const& ray, bool expected) {
+        EXPECT_EQ(acceleration.trace_nearest(ray).has_value(), expected);
+        EXPECT_EQ(acceleration.trace_any(ray), expected);
+    };
+    // The shader accepts a one-millionth barycentric error at each edge.
+    // Both offsets fit inside the broad-phase margin, so the triangle decides.
+    for (float const offset : {0.5e-6F, 1.5e-6F}) {
+        SCOPED_TRACE(offset);
+        bool const accepted = offset < 1.e-6F;
+        check({{-offset, .5F, -1}, {0, 0, 1}, 1, 1}, accepted);
+        check({{.5F, -offset, -1}, {0, 0, 1}, 1, 1}, accepted);
+        check({{.5F, .5F + offset, -1}, {0, 0, 1}, 1, 1}, accepted);
+    }
+    check({{.5F, .5F, -1}, {0, 0, 1}, 0, std::nextafter(1.F, 0.F)}, false);
+    check({{.5F, .5F, -1}, {0, 0, 1}, std::nextafter(1.F, 2.F), 2}, false);
+}
+
 TEST(SceneRayAcceleration, BuildersChooseDistinctSpatialPartitions) {
     auto mesh = make_mesh(12);
     // The outlier dominates surface area on X. Three raised triangles share

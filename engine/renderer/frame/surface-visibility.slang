@@ -33,9 +33,9 @@ public float directional_surface_visibility(float3 world, float3 normal, uint tr
         return evidence.map_value;
     }
     const float bias = world_ray_bias(world);
-    evidence.origin = world + (side * normal + direction_to_light.xyz) * bias;
+    evidence.origin = shadow_ray_origin(world, normal, direction_to_light.xyz, bias);
     evidence.direction = direction_to_light.xyz;
-    evidence.maximum = 3.402823e38;
+    evidence.maximum = unbounded_light_distance;
     evidence.ray_weight = covered ? ray_weight : 1.0;
     const bool occluded = ray_shadow_witness(evidence.origin, evidence.direction, evidence.maximum, evidence.caster);
     evidence.flags |= 4u | (occluded ? 8u : 0u);

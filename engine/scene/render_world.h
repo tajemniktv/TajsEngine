@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/assets/mesh_asset.h"
 #include "engine/scene/components.h"
 
 #include <chrono>
@@ -12,6 +13,16 @@ struct ClusteredMesh;
 namespace tajs::scene {
 class AnimationSystem;
 struct ClothPose;
+// Stable across draw compaction, atlas reordering and transform updates.
+// The mesh and pose are checked separately when reusing geometry or motion.
+struct EvaluatedSurfaceKey {
+    EntityId entity;
+    EntityId foliage_owner;
+    unsigned primitive;
+    unsigned page;
+    bool operator==(EvaluatedSurfaceKey const&) const = default;
+};
+
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
     DirectX::XMFLOAT4X4                                 transform;
@@ -30,6 +41,15 @@ struct EvaluatedStaticMeshSection {
     // denotes an ordinary section. Only exact rows have a source face map.
     unsigned                                     mesh_page = 0;
     std::shared_ptr<std::vector<unsigned> const> source_triangles{};
+
+    [[nodiscard]] EvaluatedSurfaceKey surface_key() const { return {id, foliage_owner, primitive, mesh_page}; }
+
+    [[nodiscard]] bool fiber_surface() const {
+        return material.hair && mesh && mesh->shading != assets::MeshShading::Unlit && mesh->topology == assets::MeshTopology::Triangles;
+    }
+
+    // The fiber workflow replaces the substrate and its optical boundaries.
+    [[nodiscard]] bool null_interface() const { return material.null_interface && !fiber_surface(); }
 };
 
 struct EvaluatedLightProperties : LightProperties {

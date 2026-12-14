@@ -188,16 +188,11 @@ private:
         DirectX::XMFLOAT4X4                      transform;
     };
 
-    struct SurfaceKey {
-        scene::EntityId entity;
-        unsigned        primitive;
-        unsigned        page;
-        bool operator==(SurfaceKey const&) const = default;
-    };
+    using SurfaceKey = scene::EvaluatedSurfaceKey;
 
     struct SurfaceKeyHash {
         std::size_t operator()(SurfaceKey const key) const noexcept {
-            return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32) ^ key.page);
+            return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32) ^ key.page ^ key.foliage_owner);
         }
     };
 

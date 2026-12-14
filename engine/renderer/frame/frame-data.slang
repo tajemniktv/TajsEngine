@@ -140,11 +140,17 @@ public float3 surface_position(float2 pixel, float depth, float4 geometry)
     return depth_position(pixel, depth) + normalize(geometry.xyz) * geometry.w;
 }
 
-public float world_ray_bias(float3 position)
+// All interactive offsets must clear position quantization. The minimum
+// offset comes from the footprint of the receiver or the sampling grid.
+public float world_ray_bias(float3 position, float minimum)
 {
     const float position_scale = max(max(abs(position.x), abs(position.y)), abs(position.z));
-    const float scene_bias = clamp(camera_clip_distances.x * 0.005, 0.000001, 0.00025);
-    return max(scene_bias, position_scale * 0.00000025);
+    return max(minimum, position_scale * 0.00000025);
+}
+
+public float world_ray_bias(float3 position)
+{
+    return world_ray_bias(position, clamp(camera_clip_distances.x * 0.005, 0.000001, 0.00025));
 }
 
 public Texture2D<float4> pass_input : register(t0);

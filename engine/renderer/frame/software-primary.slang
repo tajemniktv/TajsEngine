@@ -43,17 +43,10 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     const float4 previous_world = mul(float4(local, 1.0), instance.previous_transform);
     const float4 clip = mul(float4(hit.position, 1.0), view_projection);
     output.depth = saturate(clip.z / clip.w);
-    RasterSurface history = {};
-    history.surface.position = position;
-    history.previous_clip = mul(previous_world, previous_surface_view_projection);
-    history.has_previous = instance.has_previous;
-    output.surface.shading_normal_roughness = float4(material.pbr.normal, material.pbr.roughness);
-    output.surface.geometric_normal = surface_geometry(material.geometric_normal, hit.position, position.xy, output.depth);
-    output.surface.motion = project_motion(history);
-    output.surface.entity_id = instance.entity_id;
-    output.surface.material_reference = pack_primary_reference(hit.instance, hit.front_face, material.pbr.base_color);
-    output.surface.coordinates = float4(hit.uv0, hit.uv1);
-    output.surface.coat_normal = float4(material.pbr.coat_normal, pbr_tangent_angle(material.pbr.normal, material.pbr.tangent));
-    output.surface.vertex_modulation = hit.vertex_color;
+    const float4 previous_clip = mul(previous_world, previous_surface_view_projection);
+    const SurfaceTargets guides = surface_guides(hit.position, float3(position.xy, output.depth),
+            material.geometric_normal, material.pbr.normal, material.pbr.roughness,
+            instance.entity_id, previous_clip, instance.has_previous);
+    output.surface = pack_primary(guides, hit.instance, hit.front_face, float4(hit.uv0, hit.uv1), hit.vertex_color, material.pbr);
     return output;
 }

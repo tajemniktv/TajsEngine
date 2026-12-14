@@ -119,6 +119,19 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     require(viewer.capture_surface_ids().pixels == culled, "Direct and compacted raster IDs must agree exactly.");
     check_motion(sample(viewer.capture_linear(frame.output), pixel(camera_move)), 0, 0, camera_move.depth);
 
+    // Streaming can replace an owner without changing the visible entity,
+    // mesh or placement. The unrelated row keeps its own history.
+    document.sections[1].foliage_owner = 19;
+    test::publish(viewer, document, false);
+    render();
+    auto const replaced = viewer.capture_linear(frame.output);
+    require(viewer.capture_surface_ids().pixels[pixel(camera_move)] == visible_id && sample(replaced, pixel(camera_move))[3] == 0,
+            "A new foliage owner must not inherit motion from the previous source.");
+    auto const stationary = project(other_front, document.camera);
+    check_motion(sample(replaced, pixel(stationary)), 0, 0, stationary.depth);
+    render();
+    check_motion(sample(viewer.capture_linear(frame.output), pixel(camera_move)), 0, 0, camera_move.depth);
+
     // An ID removed between draws has no correspondence when restored, even at identical coordinates.
     const auto restored = document.sections[1];
     document.sections.erase(document.sections.begin() + 1);

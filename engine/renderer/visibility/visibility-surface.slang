@@ -152,7 +152,6 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     input.previous_clip = mul(previous_world, previous_surface_view_projection);
     input.entity_id = history.entity_id;
     input.has_previous = history.has_previous;
-    input.source_row = row;
     front_face = (identity.y & 0x80000000u) != 0u;
     return all(isfinite(weight)) && all(isfinite(dx)) && all(isfinite(dy));
 }

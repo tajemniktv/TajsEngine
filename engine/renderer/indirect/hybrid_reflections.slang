@@ -131,7 +131,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
     secondary_query(true);
 #endif
     const float hemisphere = dot(direction, geometric);
-    const float bias = ray_surface_bias(receiver);
+    const float bias = world_ray_bias(receiver);
     const float3 origin = receiver +(geometric + direction) * bias;
     RayHit hit;
     if (!ray_nearest(origin, direction, bias, reflection_distance, hit))
@@ -151,7 +151,7 @@ float4 trace_ray_reflection(float4 position, float4 screen)
     {
         return screen;
     }
-    const float3 world = secondary_hit_radiance(hit, -direction, ray_surface_bias(hit.position), secondary_reflection);
+    const float3 world = secondary_hit_radiance(hit, -direction, world_ray_bias(hit.position), secondary_reflection);
     if (!all(isfinite(world)))
     {
         return screen;

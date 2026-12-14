@@ -1,7 +1,11 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
+#include "engine/platform/pfm_image.h"
+
 #include <array>
+#include <memory>
+#include <numbers>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -146,6 +150,118 @@ void verify_modes(renderer::Renderer& renderer) {
     require(renderer.capture_surface_ids().pixels[center] == durable_id,
             "Software primary must apply ordinary sidedness to an unlit material with stale optical settings.");
 }
+
+void verify_interactions(renderer::Renderer& viewer) {
+    using renderer::FrameProvider;
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.environment.strength = 0;
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = {
+        {.position = {-4, -4, 0}, .normal = {}, .uv = {0, 0}},
+        {.position = {4, -4, 0}, .normal = {}, .uv = {1, 0}},
+        {.position = {0, 4, 0}, .normal = {}, .uv = {.5F, 1}},
+    };
+    mesh->indices = {0, 1, 2};
+    mesh->min = {-4, -4, 0};
+    mesh->max = {4, 4, 0};
+    auto& sheet = world.sections.emplace_back(test::section(durable_id));
+    sheet.mesh = mesh;
+    sheet.authored_outward_normals = false;
+    sheet.casts_shadows = false;
+    sheet.material.double_sided = true;
+    sheet.material.base_color = {.5F, .3F, .2F};
+    sheet.material.roughness = .55F;
+
+    using Rgb = std::array<float, 3>;
+    auto check = [&](renderer::Output output, Rgb expected) {
+        static_cast<void>(test::publish(viewer, world, true));
+        for (auto provider : {FrameProvider::CameraSurfaces, FrameProvider::VisibilityBufferSurfaces, FrameProvider::SoftwarePrimary}) {
+            SCOPED_TRACE(static_cast<int>(provider));
+            renderer::FrameOptions frame;
+            frame.ambient_occlusion = false;
+            frame.technique = renderer::Technique::Off;
+            frame.visibility_buffer = provider == FrameProvider::VisibilityBufferSurfaces;
+            frame.software_primary = provider == FrameProvider::SoftwarePrimary;
+            frame.output = output;
+            viewer.draw(world.camera, frame);
+            EXPECT_EQ(viewer.frame_plan().primary.effective, provider);
+            EXPECT_EQ(viewer.capture_surface_ids().pixels[center], durable_id);
+            auto const actual = viewer.capture_linear(output);
+            for (unsigned channel = 0; channel < 3; ++channel)
+                EXPECT_NEAR(actual.pixels[center * 4U + channel], expected[channel], output == renderer::Output::Normals ? .002F : .0005F);
+        }
+    };
+
+    // The camera sees the back of a two-sided sheet. Missing normals use the
+    // plane. A partially populated stream still has a valid interpolant.
+    check(renderer::Output::Normals, {0, 0, -1});
+    mesh = std::make_shared<assets::MeshAsset>(*mesh);
+    mesh->vertices[1].normal = mesh->vertices[2].normal = {.6F, 0, .8F};
+    sheet.mesh = mesh;
+    check(renderer::Output::Normals, {-.6F, 0, -.8F});
+
+    // A light behind the plane but in front of the shading normal cannot
+    // contribute a reflected lobe, even when transmission enables both sides.
+    auto& light = world.lights.front();
+    light.properties.color = {1, 1, 1};
+    light.properties.intensity = 1;
+    light.properties.shadows = false;
+    light.properties.direction = {-1, 0, .2F};
+    sheet.material.diffuse_transmission = .5F;
+    check(renderer::Output::Lighting, {0, 0, 0});
+    sheet.material.diffuse_transmission = 0;
+
+    auto normal = std::make_shared<assets::ImageAsset>();
+    normal->encoded = platform::encode_pfm({.width = 1U, .height = 1U, .pixels = {.5F, .5F, 0.F, 1.F}});
+    sheet.material.normal_texture.image = normal;
+    sheet.material.normal_texture.color_space = assets::TextureColorSpace::Linear;
+    check(renderer::Output::Normals, {0, 0, -1});
+
+    // A 4 cd source at 2 m and a 1 lux directional source deliver the
+    // same normal incidence. Doubling distance quarters the response.
+    sheet.material.specular_factor = 0;
+    light.properties.direction = {0, 0, -1};
+    constexpr float inv_pi = std::numbers::inv_pi_v<float>;
+    Rgb             expected{.5F * inv_pi, .3F * inv_pi, .2F * inv_pi};
+    check(renderer::Output::Lighting, expected);
+    light.properties.direction = {0, .6F, -.8F};
+    check(renderer::Output::Lighting, {.8F * expected[0], .8F * expected[1], .8F * expected[2]});
+    light.kind = scene::LightKind::Point;
+    light.properties.range = 0;
+    light.properties.intensity = 4;
+    light.position = {0, 0, -2};
+    check(renderer::Output::Lighting, expected);
+    light.position.z = -4;
+    for (auto& value : expected)
+        value *= .25F;
+    check(renderer::Output::Lighting, expected);
+    light.properties.range = 3.F;
+    check(renderer::Output::Lighting, {0, 0, 0});
+
+    // Two attenuation lengths at normal incidence square each channel.
+    // Black absorbs fully and a transparent channel remains unchanged.
+    light.kind = scene::LightKind::Directional;
+    light.properties.direction = {0, 0, 1};
+    light.properties.intensity = 1;
+    sheet.material.diffuse_transmission = 1;
+    sheet.material.thickness_m = .2F;
+    sheet.material.attenuation_distance_m = .1F;
+    sheet.material.attenuation_color = {0, .5F, 1};
+    check(renderer::Output::Lighting, {0, .25F * inv_pi, inv_pi});
+
+    // Supplied tangent points along Y, while the UV derivative points along X.
+    // One missing vertex must not discard the entire interpolated tangent.
+    mesh = std::make_shared<assets::MeshAsset>(*mesh);
+    for (auto& vertex : mesh->vertices)
+        vertex.normal = {0, 0, 1};
+    mesh->vertices[1].tangent = mesh->vertices[2].tangent = {0, 1, 0, 1};
+    sheet.mesh = mesh;
+    normal = std::make_shared<assets::ImageAsset>();
+    normal->encoded = platform::encode_pfm({.width = 1U, .height = 1U, .pixels = {.8F, .5F, .9F, 1.F}});
+    sheet.material.normal_texture.image = normal;
+    check(renderer::Output::Normals, {0, .6F, -.8F});
+}
 } // namespace
 
 TEST(RendererPrimaryModesGpu, Contracts) {
@@ -154,5 +270,6 @@ TEST(RendererPrimaryModesGpu, Contracts) {
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(width, height);
     verify_modes(renderer);
+    verify_interactions(renderer);
     device.wait_idle();
 }
