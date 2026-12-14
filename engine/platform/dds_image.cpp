@@ -1,5 +1,6 @@
 #include "engine/platform/dds_image.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -10,7 +11,7 @@
 namespace tajs::platform {
 namespace {
 using Pixel = std::array<std::uint8_t, 4>;
-enum class Format { Rgb, BC1, BC2, BC3, BC4, BC5 };
+enum class Format { Rgb, BC1, BC2, BC3, BC4, BC5, BC7 };
 
 std::uint32_t word(std::span<std::uint8_t const> bytes, std::size_t offset) {
     if (offset > bytes.size() || bytes.size() - offset < 4) {
@@ -109,6 +110,10 @@ Header header(std::span<std::uint8_t const> bytes) {
                     case 83:
                         result.format = Format::BC5;
                         break;
+                    case 98:
+                    case 99:
+                        result.format = Format::BC7;
+                        break;
                     case 28:
                     case 29:
                         result.bits = 32;
@@ -136,7 +141,7 @@ Header header(std::span<std::uint8_t const> bytes) {
                         break;
                     default:
                         throw std::invalid_argument(
-                            "DDS supports BC1–BC5 UNORM or 8-bit RGB(A)/R/RG sources; BC6/BC7, signed, float, and typeless formats are unsupported.");
+                            "DDS supports BC1–BC5 or BC7 UNORM or 8-bit RGB(A)/R/RG sources; BC6, signed, float, and typeless formats are unsupported.");
                 }
                 break;
             }
@@ -198,69 +203,6 @@ Header header(std::span<std::uint8_t const> bytes) {
     return result;
 }
 
-unsigned short_word(std::uint8_t const* bytes) { return unsigned(bytes[0]) | (unsigned(bytes[1]) << 8U); }
-
-Pixel rgb565(unsigned color) {
-    auto const r = (color >> 11U) & 31U, g = (color >> 5U) & 63U, b = color & 31U;
-    return {static_cast<std::uint8_t>((r << 3U) | (r >> 2U)), static_cast<std::uint8_t>((g << 2U) | (g >> 4U)),
-            static_cast<std::uint8_t>((b << 3U) | (b >> 2U)), 255};
-}
-
-std::array<std::uint8_t, 16> channel(std::uint8_t const* source) {
-    std::array<unsigned, 8> values{source[0], source[1]};
-    if (values[0] > values[1]) {
-        for (unsigned i = 1; i <= 6; ++i) {
-            values[i + 1] = ((7 - i) * values[0] + i * values[1]) / 7;
-        }
-    } else {
-        for (unsigned i = 1; i <= 4; ++i) {
-            values[i + 1] = ((5 - i) * values[0] + i * values[1]) / 5;
-        }
-        values[6] = 0;
-        values[7] = 255;
-    }
-    std::uint64_t indices = 0;
-    for (unsigned i = 0; i < 6; ++i) {
-        indices |= std::uint64_t(source[i + 2]) << (i * 8U);
-    }
-    std::array<std::uint8_t, 16> result{};
-    for (unsigned i = 0; i < 16; ++i) {
-        result[i] = static_cast<std::uint8_t>(values[(indices >> (i * 3U)) & 7U]);
-    }
-    return result;
-}
-
-std::array<Pixel, 16> block(std::uint8_t const* source, Format format) {
-    std::array<Pixel, 16> pixels{};
-    if (format == Format::BC4 || format == Format::BC5) {
-        auto const red = channel(source);
-        auto const green = format == Format::BC5 ? channel(source + 8) : std::array<std::uint8_t, 16>{};
-        for (unsigned i = 0; i < 16; ++i) {
-            pixels[i] = {red[i], green[i], 0, 255};
-        }
-        return pixels;
-    }
-    auto const*          color = source + (format == Format::BC1 ? 0 : 8);
-    auto const           a = short_word(color), b = short_word(color + 2);
-    std::array<Pixel, 4> palette{rgb565(a), rgb565(b), Pixel{0, 0, 0, 255}, Pixel{0, 0, 0, 255}};
-    bool const           transparent = format == Format::BC1 && a <= b;
-    for (unsigned c = 0; c < 3; ++c) {
-        palette[2][c] = static_cast<std::uint8_t>(transparent ? (unsigned(palette[0][c]) + palette[1][c]) / 2
-                                                              : (2U * palette[0][c] + palette[1][c]) / 3);
-        palette[3][c] = transparent ? 0 : static_cast<std::uint8_t>((unsigned(palette[0][c]) + 2U * palette[1][c]) / 3);
-    }
-    palette[3][3] = transparent ? 0 : 255;
-    auto const alpha = format == Format::BC3 ? channel(source) : std::array<std::uint8_t, 16>{};
-    for (unsigned i = 0; i < 16; ++i) {
-        pixels[i] = palette[(color[4 + i / 4] >> ((i % 4) * 2U)) & 3U];
-        if (format == Format::BC2) {
-            pixels[i][3] = static_cast<std::uint8_t>(((source[i / 2] >> ((i % 2) * 4U)) & 15U) * 17U);
-        } else if (format == Format::BC3) {
-            pixels[i][3] = alpha[i];
-        }
-    }
-    return pixels;
-}
 } // namespace
 
 bool is_dds_image(std::span<std::uint8_t const> bytes) {
@@ -287,13 +229,26 @@ RgbaImage decode_dds_image(std::span<std::uint8_t const> encoded) {
         std::copy(pixel.begin(), pixel.end(), result.pixels.begin() + static_cast<std::ptrdiff_t>((std::size_t(y) * width + x) * 4));
     };
     if (info.block_bytes) {
-        auto const row = (width + 3U) / 4U;
-        for (unsigned by = 0; by < (height + 3U) / 4U; ++by) {
-            for (unsigned bx = 0; bx < row; ++bx) {
-                auto const pixels = block(encoded.data() + info.offset + (std::size_t(by) * row + bx) * info.block_bytes, info.format);
-                for (unsigned i = 0; i < 16; ++i) {
-                    write(bx * 4 + i % 4, by * 4 + i / 4, pixels[i]);
-                }
+        constexpr DXGI_FORMAT formats[] = {DXGI_FORMAT_UNKNOWN,   DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM,
+                                           DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM};
+        size_t const          pitch = ((width + 3U) / 4) * info.block_bytes;
+        DirectX::Image        input{width,
+                                    height,
+                                    formats[static_cast<unsigned>(info.format)],
+                                    pitch,
+                                    pitch * ((height + 3U) / 4),
+                                    const_cast<uint8_t*>(encoded.data() + info.offset)};
+        DirectX::ScratchImage output;
+        if (FAILED(DirectX::Decompress(input, DXGI_FORMAT_R8G8B8A8_UNORM, output)))
+            throw std::invalid_argument("Invalid DDS compressed payload");
+        auto const* image = output.GetImage(0, 0, 0);
+        for (unsigned y = 0; y < height; ++y) {
+            auto const* row = image->pixels + y * image->rowPitch;
+            for (unsigned x = 0; x < width; ++x) {
+                auto const* px = row + 4 * x;
+                write(x, y,
+                      {px[0], static_cast<uint8_t>(info.info.channels >= 2 ? px[1] : 0),
+                       static_cast<uint8_t>(info.info.channels >= 3 ? px[2] : 0), px[3]});
             }
         }
     } else {

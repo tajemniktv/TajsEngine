@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 //--------------------------------------------------------------------------------------------------
 // Copyright (c) Grzegorz Kaczmarski (TajemnikTV) 2026 - 2026. All rights reserved.                -
 //                                                                                                 -
@@ -193,7 +194,7 @@ void AssetThumbnails::start(assets::AssetId id) {
     try {
         entry.dependencies.push_back(id);
         entry.dependencies = asset_preview_dependencies(*database_, id);
-        pending_.emplace(Pending{.request = request, .result = std::async(std::launch::async, [database = database_, id] {
+        pending_.emplace(Pending{.request = request, .result = core::async(core::Priority::Background, [database = database_, id] {
                                                          return build_asset_preview(*database, id, extent, true);
                                                      })});
     } catch (std::exception const& error) {

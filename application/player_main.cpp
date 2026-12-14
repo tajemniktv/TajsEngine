@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "application/commands.h"
 #include "application/play_window.h"
 
@@ -73,6 +74,8 @@ PlayerOptions parse_options(int const argc, wchar_t** argv) {
 } // namespace
 
 int wmain(int const argc, wchar_t** argv) {
+    tajs::core::HostTasks tasks;
+
     if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
         std::cout << usage;
         return 0;

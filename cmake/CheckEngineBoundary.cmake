@@ -63,6 +63,10 @@ if (CMAKE_SCRIPT_MODE_FILE)
                     dependency MATCHES "${import_pattern}((application|editor|tests)([./;]|[ 	])|\"([^\"]*/)?(application|editor|tests)/)"))
                 message(FATAL_ERROR "engine/${relative_source} depends on host or test code: ${line}")
             endif ()
+            # Jolt/Physics is the external shape library, not engine/physics.
+            if (dependency MATCHES "${include_pattern}jolt/physics/")
+                continue()
+            endif ()
             if (forbidden_modules AND
                 dependency MATCHES "${include_pattern}([^>\"]*/)?(${forbidden_modules})/")
                 message(FATAL_ERROR "engine/${relative_source} crosses a module boundary: ${line}")

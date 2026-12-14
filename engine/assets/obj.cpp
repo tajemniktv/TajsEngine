@@ -1046,7 +1046,6 @@ private:
                 mesh->tangent_texcoord = material.surface.normal_texture.image ? material.surface.normal_texture.texcoord : 0;
                 bool                                                     all_uvs = true;
                 std::unordered_map<VertexKey, std::uint32_t, VertexHash> vertices;
-                std::vector<Vec3>                                        tangents, bitangents;
                 for (auto const& face : part.faces) {
                     if (face.material != name) {
                         continue;
@@ -1076,11 +1075,6 @@ private:
                         if (!(length(cross(e1, e2)) > 0)) {
                             throw std::invalid_argument("An OBJ triangle collapses at native float vertex precision.");
                         }
-                        Vec3 tangent{}, bitangent{};
-                        if (std::abs(determinant) > 1e-20) {
-                            tangent = (e1 * dv2 - e2 * dv1) * (1 / determinant);
-                            bitangent = (e2 * du1 - e1 * du2) * (1 / determinant);
-                        }
                         for (std::size_t i = 0; i < 3; ++i) {
                             auto const&     item = corners[i];
                             VertexKey const key{item.position,
@@ -1092,12 +1086,8 @@ private:
                             auto const [entry, inserted] = vertices.try_emplace(key, static_cast<std::uint32_t>(mesh->vertices.size()));
                             if (inserted) {
                                 mesh->vertices.push_back(values[i]);
-                                tangents.push_back({});
-                                bitangents.push_back({});
                             }
                             auto const vertex = entry->second;
-                            tangents[vertex] = tangents[vertex] + tangent;
-                            bitangents[vertex] = bitangents[vertex] + bitangent;
                             mesh->indices.push_back(vertex);
                         }
                     }
@@ -1107,17 +1097,10 @@ private:
                                                 material.name);
                 }
                 mesh->texcoord_mask = all_uvs ? static_cast<std::uint8_t>(material.transforms.size() == 2 ? 3 : 1) : 0;
+                generate_tangents(*mesh);
                 mesh->min = mesh->max = mesh->vertices.front().position;
                 for (std::size_t i = 0; i < mesh->vertices.size(); ++i) {
                     auto&      vertex = mesh->vertices[i];
-                    auto const n = unpacked(vertex.normal);
-                    auto       t = tangents[i] - n * dot(n, tangents[i]);
-                    if (length(t) < 1e-12) {
-                        t = cross(std::abs(n.y) < 0.9 ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, n);
-                    }
-                    t = normalized(t);
-                    vertex.tangent = {static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.z),
-                                      dot(cross(n, t), bitangents[i]) < 0 ? -1.0F : 1.0F};
                     auto const p = vertex.position;
                     mesh->min = {std::min(mesh->min.x, p.x), std::min(mesh->min.y, p.y), std::min(mesh->min.z, p.z)};
                     mesh->max = {std::max(mesh->max.x, p.x), std::max(mesh->max.y, p.y), std::max(mesh->max.z, p.z)};

@@ -30,6 +30,8 @@ TEST(EditorNavigationJob, PublishesOneDetachedResultOrReportsFailure) {
     ASSERT_TRUE(samples);
     EXPECT_FALSE(samples->document);
     EXPECT_GT(samples->sample_count, 0U);
+    EXPECT_FALSE(samples->tile_failed);
+    EXPECT_FALSE(samples->edges.empty());
     EXPECT_EQ(samples->sample_count, samples->samples.size());
     auto const serial_start = std::chrono::steady_clock::now();
     auto const serial = scene::bake_navigation(*inputs.document, *inputs.catalog, *inputs.document->navigation).sample_positions(4800U);

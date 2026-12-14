@@ -106,12 +106,13 @@ void compressed() {
     require(pixel(image, 0)[3] == 0 && pixel(image, 1)[3] == 17 && pixel(image, 3, 3)[3] == 255,
             "BC2 must expand every explicit four-bit alpha value.");
 
+    // DirectXTex rounds the interpolated UNORM value 255*6/7 to nearest.
     auto       bc3 = header("DXT5");
     auto const alpha = channel_block(255, 0);
     bc3.insert(bc3.end(), alpha.begin(), alpha.end());
     bc3.insert(bc3.end(), colors.begin(), colors.end());
     image = tajs::platform::decode_dds_image(bc3);
-    require(pixel(image, 0)[3] == 255 && pixel(image, 1)[3] == 0 && pixel(image, 2)[3] == 218 && pixel(image, 3, 1)[3] == 36,
+    require(pixel(image, 0)[3] == 255 && pixel(image, 1)[3] == 0 && pixel(image, 2)[3] == 219 && pixel(image, 3, 1)[3] == 36,
             "BC3 must decode the eight-entry alpha interpolation palette.");
 
     auto       bc4 = header("ATI1");
@@ -180,6 +181,11 @@ void raw_and_dx10() {
     put(dx10, 132, 3);
     put(dx10, 128, 98);
     reject(dx10);
+    dx10.resize(164, 0);
+    put(dx10, 144, 0);
+    // Mode 6 with black endpoints and no p-bits.
+    put(dx10, 148, 64);
+    require(pixel(tajs::platform::decode_dds_image(dx10), 0) == Pixel{0, 0, 0, 0}, "BC7 DX10 mode 6 must decode.");
 
     auto mip = header("DXT1");
     put(mip, 28, 2);

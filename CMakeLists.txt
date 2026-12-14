@@ -169,6 +169,11 @@ set(viewer_assets
 )
 
 foreach(notice IN ITEMS
+    "recastnavigation/License.txt"
+    "enkiTS/License.txt"
+    "D3D12MA/LICENSE.txt"
+    "DirectXTex/LICENSE"
+    "mikktspace/LICENSE.txt"
     "meshoptimizer/LICENSE.md"
     "draco/LICENSE"
     "basis_universal/LICENSE"

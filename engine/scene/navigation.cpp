@@ -1,3 +1,4 @@
+#include "engine/assets/collision.h"
 #include "engine/scene/navigation.h"
 #include "engine/scene/navigation_grid.h"
 
@@ -300,16 +301,16 @@ void raster_entity(CollisionRaster& raster, EntityWorld const& graph, EntityId i
     if (!asset || (!collider && asset->collision == assets::SharedCollision::None)) {
         return;
     }
+    auto const collision = assets::require_collision(*asset, collider != nullptr);
+    if (!collision)
+        return;
+    auto const& geometry = collision->geometry;
     if (!collider && asset->collision == assets::SharedCollision::Bounds) {
-        if (auto const collision = assets::shared_collision_geometry(*asset)) {
-            raster.obstacle(world_bounds({collision->minimum, collision->maximum}, matrix));
-        }
+        raster.obstacle(world_bounds({geometry.minimum, geometry.maximum}, matrix));
         return;
     }
-    // Static mesh primitives retain fine authored topology, including terrain cutouts.
-    for (auto const& primitive : asset->primitives) {
+    for (auto const& primitive : geometry.triangles)
         raster.mesh(*primitive.mesh, matrix);
-    }
 }
 
 template <typename Add> void append_floors(Column& column, NavigationSettings const& settings, Add add) {

@@ -1,6 +1,7 @@
 #include "editor/transform_gizmo.h"
 
 #include "editor/scene_tools.h"
+#include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
 #include "engine/scene/components.h"
 
@@ -484,8 +485,56 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, XMFLOAT3 po
     }
 }
 
-void draw_navigation(scene::NavigationSettings const& settings, std::span<XMFLOAT3 const> samples, scene::Camera const& camera,
-                     XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles) {
+void draw_collision(assets::SharedCollisionGeometry const& collision, scene::Camera const& camera, XMFLOAT2 viewport,
+                    std::vector<renderer::OverlayTriangle>& triangles) {
+    if (viewport.x <= 0.F || viewport.y <= 0.F) {
+        return;
+    }
+    auto const   projection = camera.view() * camera.projection(viewport.x / viewport.y);
+    GizmoDrawing drawing(viewport, triangles);
+    // Bound the overlay independently of source triangle count. Spread samples
+    // over the entire shape, including later parts of a compound collider.
+    std::size_t total = 0;
+    for (auto const& part : collision.triangles) {
+        if (part.mesh) {
+            total += part.mesh->indices.size() / 3;
+        }
+    }
+    auto const  count = std::min(total, collision_preview_triangle_limit);
+    std::size_t first = 0, sample = 0;
+    for (auto const& part : collision.triangles) {
+        if (!part.mesh) {
+            continue;
+        }
+        auto const& mesh = *part.mesh;
+        auto const  end = first + mesh.indices.size() / 3;
+        while (sample < count) {
+            auto const face = sample * total / count;
+            if (face >= end) {
+                break;
+            }
+            ++sample;
+            std::array<std::optional<XMFLOAT2>, 3> corners;
+            for (unsigned i = 0; i < 3; ++i) {
+                auto const vertex = mesh.indices[(face - first) * 3 + i];
+                if (vertex < mesh.vertices.size()) {
+                    corners[i] = project(XMLoadFloat3(&mesh.vertices[vertex].position), projection, viewport);
+                }
+            }
+            for (unsigned i = 0; i < 3; ++i) {
+                auto const& next = corners[(i + 1) % 3];
+                if (corners[i] && next) {
+                    drawing.stroke(*corners[i], *next, 1.F, 0xcb80f065U);
+                }
+            }
+        }
+        first = end;
+    }
+}
+
+void draw_navigation(scene::NavigationSettings const& settings, std::span<XMFLOAT3 const> samples,
+                     std::span<std::array<DirectX::XMFLOAT3, 2> const> edges, scene::Camera const& camera, XMFLOAT2 viewport,
+                     std::vector<renderer::OverlayTriangle>& triangles) {
     if (viewport.x <= 0.F || viewport.y <= 0.F) {
         return;
     }
@@ -509,6 +558,12 @@ void draw_navigation(scene::NavigationSettings const& settings, std::span<XMFLOA
     volume(settings.bounds, 0xff81c7ffU);
     for (auto const& exclusion : settings.exclusions) {
         volume(exclusion, 0xffffac73U);
+    }
+    for (auto const& [from, to] : edges) {
+        auto a = project(XMLoadFloat3(&from), projection, viewport);
+        auto b = project(XMLoadFloat3(&to), projection, viewport);
+        if (a && b)
+            drawing.stroke(*a, *b, 1.F, 0xdf8deaaeU);
     }
     for (auto const& sample : samples) {
         if (auto const pixel = project(XMLoadFloat3(&sample), projection, viewport)) {

@@ -32,7 +32,7 @@ using Json = nlohmann::json;
 using MaterialMask = std::bitset<material_property_count>;
 
 constexpr std::uint64_t                    schema_version = 2U;
-constexpr std::uint64_t                    mesh_bulk_version = 3U;
+constexpr std::uint64_t                    mesh_bulk_version = 4U;
 constexpr std::size_t                      first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr auto                             all_material_properties = ~MaterialMask{};
 constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material", "material_instance", "texture_2d",
@@ -42,7 +42,6 @@ constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "b
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
 constexpr std::array<std::string_view, 2U> texture_filters{"linear", "nearest"};
 constexpr std::array<std::string_view, 3U> mip_filters{"linear", "nearest", "none"};
-constexpr std::array<std::string_view, 3U> collisions{"none", "bounds", "mesh_triangles"};
 constexpr std::array<std::string_view, 2U> import_source_modes{"standalone", "managed"};
 constexpr std::string_view                 hex_digits = "0123456789abcdef";
 
@@ -617,7 +616,7 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
         }
         slots.push_back(std::move(authored));
     }
-    Json payload{{"material_slots", std::move(slots)}, {"collision", collisions.at(static_cast<unsigned>(asset.collision))}};
+    Json payload{{"material_slots", std::move(slots)}, {"collision", shared_collision_names.at(static_cast<unsigned>(asset.collision))}};
     if (!recipe_only) {
         auto sections = Json::array();
         for (auto const& primitive : asset.primitives) {
@@ -631,10 +630,12 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
             sections.push_back(std::move(section));
         }
         std::ostringstream output(std::ios::binary);
-        write_static_mesh_bulk(output, asset);
+        bool const         compressed = std::ranges::any_of(
+            asset.primitives, [](auto const& primitive) { return primitive.mesh && primitive.mesh->vertices.size() >= 256; });
+        write_static_mesh_bulk(output, asset, compressed);
         auto const geometry = output.view();
         payload["sections"] = std::move(sections);
-        payload["geometry_version"] = mesh_bulk_version;
+        payload["geometry_version"] = compressed ? mesh_bulk_version : 3U;
         payload["geometry"] = publish_bulk(project_root, {reinterpret_cast<std::uint8_t const*>(geometry.data()), geometry.size()});
     }
     if (asset.weld_vertices) {
@@ -696,7 +697,7 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
 StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& project_root, bool recipe_only = false) {
     StaticMeshAsset asset;
     if (auto const entry = payload.find("collision"); entry != payload.end()) {
-        asset.collision = read_enum<SharedCollision>(*entry, collisions);
+        asset.collision = read_enum<SharedCollision>(*entry, shared_collision_names);
     }
     if (auto const settings = payload.find("geometry_settings"); settings != payload.end()) {
         asset.weld_vertices = settings->value("weld_vertices", false);

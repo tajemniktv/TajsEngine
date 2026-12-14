@@ -29,6 +29,11 @@
 #include <variant>
 
 namespace tajs::assets {
+struct CollisionCache;
+std::shared_ptr<CollisionCache> make_collision_cache();
+}
+
+namespace tajs::assets {
 enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Scene, AnimationSet, Terrain };
 
 constexpr bool has_mesh_geometry(AssetKind kind) { return kind == AssetKind::StaticMesh || kind == AssetKind::Terrain; }
@@ -54,7 +59,9 @@ struct StaticMeshPrimitive {
     std::shared_ptr<TerrainChunkGeometry const> terrain_lods{};
 };
 
-enum class SharedCollision { None, Bounds, MeshTriangles };
+enum class SharedCollision { None, Bounds, MeshTriangles, Sphere, ConvexHull, Compound, SimplifiedMesh };
+inline constexpr std::array<std::string_view, 7> shared_collision_names{"none",        "bounds",   "mesh_triangles", "sphere",
+                                                                        "convex_hull", "compound", "simplified_mesh"};
 
 struct MaterialVariant {
     std::string                              name, key;
@@ -89,11 +96,12 @@ struct StaticMeshAsset {
     float                            collision_padding_m = 0;
     // Authoring source for a generated mesh. Placements keep the ordinary
     // Static Mesh component and share its material and collision contract.
-    std::optional<TerrainSource>        terrain{};
-    std::vector<MaterialVariant>        variants{};
-    std::optional<PaintedMeshSurface>   paint{};
-    std::vector<PaintedMeshSurface>     paint_layers{};
-    std::optional<PaintedMeshModifiers> paint_modifiers{};
+    std::optional<TerrainSource>            terrain{};
+    std::vector<MaterialVariant>            variants{};
+    std::optional<PaintedMeshSurface>       paint{};
+    std::vector<PaintedMeshSurface>         paint_layers{};
+    std::optional<PaintedMeshModifiers>     paint_modifiers{};
+    std::shared_ptr<assets::CollisionCache> collision_cache = assets::make_collision_cache();
 };
 
 struct SharedCollisionGeometry {
@@ -315,7 +323,7 @@ private:
     void update_references(AssetId owner, std::span<AssetId const> before, std::span<AssetId const> after);
 };
 
-void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset);
+void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset, bool compressed = false);
 std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size, unsigned version = 3U,
                                                                     bool allow_terrain_cutouts = false);
 } // namespace tajs::assets

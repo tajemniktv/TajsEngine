@@ -260,8 +260,8 @@ void DirectionalCascades::allocate(bool detail) {
             return;
         }
         desc.DepthOrArraySize = directional_cascade_count;
-        depth = graphics::create_committed_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Directional cascades",
-                                                    graphics::MemorySubsystem::Shadows, "Create directional cascade array");
+        depth = graphics::create_gpu_resource(device, desc, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Directional cascades",
+                                              graphics::MemorySubsystem::Shadows, "Create directional cascade array");
     }
     graphics::DescriptorHeap views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, desc.DepthOrArraySize);
     for (unsigned index = 0; index < desc.DepthOrArraySize; ++index) {

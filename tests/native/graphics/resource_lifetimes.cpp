@@ -443,7 +443,7 @@ TEST(GraphicsResourceLifetimesGpu, MemoryPressure) {
     if (peak.local && retired.local) {
         EXPECT_GE(retired.local->peak_usage_bytes, peak.local->peak_usage_bytes);
     }
-    std::cout << "Pressure added " << loaded.live_allocations - baseline.live_allocations << " committed allocations / " << allocated
+    std::cout << "Pressure added " << loaded.live_allocations - baseline.live_allocations << " allocations / " << allocated
               << " bytes; retired bytes " << retired.total.allocated_bytes << '\n';
 }
 
@@ -492,4 +492,34 @@ TEST(GraphicsResourceLifetimesGpu, SceneMemoryCycles) {
         std::cout << "Scene cycle " << cycle + 1U << " closed at " << closed.total.allocated_bytes << " committed bytes, peak "
                   << closed.total.peak_allocated_bytes << '\n';
     }
+}
+
+TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference) {
+    using namespace tajs::graphics;
+    Device                                              device(tajs::test::validation());
+    auto                                                before = device.gpu_memory_snapshot();
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
+    for (unsigned i = 0; i < 64; i++)
+        buffers.push_back(create_buffer(device.native(), 4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Pooled",
+                                        MemorySubsystem::Visibility));
+    auto peak = device.gpu_memory_snapshot();
+    EXPECT_EQ(peak.total.live_allocations, before.total.live_allocations + 64);
+    EXPECT_LT(peak.block_count, before.block_count + 64);
+    EXPECT_GE(peak.backing_bytes, peak.total.allocated_bytes);
+    std::cout << "Heap blocks " << peak.block_count << " backing " << peak.backing_bytes << " allocated " << peak.total.allocated_bytes
+              << "\n";
+    auto retained = buffers.front();
+    buffers.pop_back();
+    auto const desc = buffer_description(4096, D3D12_RESOURCE_FLAG_NONE);
+    auto       page = create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Reused stream", MemorySubsystem::MeshPages);
+    ASSERT_TRUE(page);
+    auto const reused = device.gpu_memory_snapshot();
+    EXPECT_EQ(reused.backing_bytes, peak.backing_bytes);
+    EXPECT_EQ(reused.admission.charged_bytes, 0U);
+    EXPECT_EQ(reused.admission.denials, peak.admission.denials);
+    page.Reset();
+    buffers.clear();
+    EXPECT_EQ(device.gpu_memory_snapshot().total.live_allocations, before.total.live_allocations + 1);
+    retained.Reset();
+    EXPECT_EQ(device.gpu_memory_snapshot().total.live_allocations, before.total.live_allocations);
 }

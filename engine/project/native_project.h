@@ -14,11 +14,12 @@ struct ProjectContentLayout {
 };
 
 struct NativeProjectDescriptor {
-    assets::AssetId       id;
-    std::string           name;
-    assets::AssetId       startup_scene;
-    ProjectRenderSettings render_settings;
-    ProjectContentLayout  layout;
+    assets::AssetId         id;
+    std::string             name;
+    assets::AssetId         startup_scene;
+    ProjectRenderSettings   render_settings;
+    ProjectContentLayout    layout;
+    assets::SharedCollision mesh_import_collision = assets::SharedCollision::Bounds;
 };
 
 struct OpenedScene {

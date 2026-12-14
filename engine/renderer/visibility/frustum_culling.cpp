@@ -10,6 +10,7 @@
 #include "engine/renderer/visibility/depth_pyramid.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -158,8 +159,10 @@ PipelinePreparation FrustumCulling::poll_pipeline(RenderResources& resources, Fr
 FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch> batches,
                                                     std::vector<CullingCommand> commands, std::size_t source_count,
                                                     ID3D12Resource* generated_bounds) {
-    if (!std::ranges::all_of(bounds, valid_bounds))
-        throw std::invalid_argument("Culling bounds must be finite and ordered.");
+    if (auto it = std::ranges::find_if_not(bounds, valid_bounds); it != bounds.end())
+        throw std::invalid_argument(std::format(
+            "Culling bounds must be finite and ordered. Row {} / {}, generated {}, min {} {} {}, max {} {} {}", it - bounds.begin(),
+            bounds.size(), generated_bounds != nullptr, it->min.x, it->min.y, it->min.z, it->max.x, it->max.y, it->max.z));
 
     Publication next;
     next.layout = IndirectDrawLayout::prepare(batches, std::move(commands), bounds.size(), source_count);

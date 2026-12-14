@@ -4,6 +4,7 @@
 #include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/scene/document.h"
 
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -12,6 +13,7 @@ struct RenderWorldSnapshot;
 }
 namespace tajs::assets {
 struct TerrainSource;
+struct SharedCollisionGeometry;
 }
 
 namespace tajs::editor {
@@ -65,6 +67,10 @@ void draw_placement_outline(scene::RenderWorldSnapshot const& world, DirectX::XM
 void draw_terrain_brush(assets::TerrainSource const& source, DirectX::XMFLOAT4X4 const& transform, DirectX::XMFLOAT2 center, float radius,
                         bool stroking, bool cutout_tool, scene::Camera const& camera, DirectX::XMFLOAT2 viewport,
                         std::vector<renderer::OverlayTriangle>& triangles);
-void draw_navigation(scene::NavigationSettings const& settings, std::span<DirectX::XMFLOAT3 const> samples, scene::Camera const& camera,
-                     DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
+inline constexpr std::size_t collision_preview_triangle_limit = 1600;
+void draw_collision(assets::SharedCollisionGeometry const& collision, scene::Camera const& camera, DirectX::XMFLOAT2 viewport,
+                    std::vector<renderer::OverlayTriangle>& triangles);
+void draw_navigation(scene::NavigationSettings const& settings, std::span<DirectX::XMFLOAT3 const> samples,
+                     std::span<std::array<DirectX::XMFLOAT3, 2> const> edges, scene::Camera const& camera, DirectX::XMFLOAT2 viewport,
+                     std::vector<renderer::OverlayTriangle>& triangles);
 } // namespace tajs::editor

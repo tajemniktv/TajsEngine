@@ -1,6 +1,8 @@
 #include "tests/support/environment.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/terrain.h"
+#include "engine/assets/collision.h"
+#include "engine/assets/primitive_mesh.h"
 #include "engine/physics/physics_world.h"
 #include "engine/runtime/level_simulation.h"
 #include "engine/scene/authoring.h"
@@ -21,6 +23,54 @@ void box(scene::SceneDocument& level, XMFLOAT3 center, XMFLOAT3 size) {
     entity.components.collider = scene::ColliderComponent{.dimensions_m = size};
     level.insert(std::move(entity));
 }
+}
+
+TEST(PhysicsWorld, CachedAssetShapesDriveDynamicsAndSceneQueries) {
+    using enum assets::SharedCollision;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    box(level, {0, -.5F, 0}, {32, 1, 16});
+    assets::StaticMeshAsset asset{.primitives = {{.mesh = assets::primitive_mesh(assets::PrimitiveKind::Box)}},
+                                  .slots = {{.name = "Surface", .material = {}, .id = {}, .source_key = {}}},
+                                  .collision = ConvexHull};
+    auto                    id = database.create("Hull", asset);
+    auto                    entity = scene::place_asset(level, database, id, {6, 1, 0});
+    physics::PhysicsWorld   world(level, database);
+    auto                    hit = world.cast_segment({6, 3, 0}, {6, 0, 0});
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->entity, entity);
+    EXPECT_NEAR(hit->fraction, .5F, .002F);
+    auto old = assets::request_collision(asset).get();
+    ASSERT_TRUE(old);
+    EXPECT_EQ(old, assets::require_collision(asset));
+    auto rebuilt = assets::request_collision(asset, true).get();
+    EXPECT_NE(old, rebuilt);
+    EXPECT_EQ(rebuilt, assets::require_collision(asset));
+    asset.primitives.front().mesh = assets::primitive_mesh(assets::PrimitiveKind::Sphere);
+    EXPECT_NE(rebuilt, assets::require_collision(asset));
+    asset.primitives.front().mesh = assets::primitive_mesh(assets::PrimitiveKind::Box);
+    float x = -6;
+    for (auto mode : {Bounds, Sphere, ConvexHull, Compound}) {
+        asset.collision = mode;
+        auto body = world.create_dynamic_mesh(asset, {x, 3, 0});
+        auto dynamic = world.cast_segment({x, 5, 0}, {x, 0, 0});
+        ASSERT_TRUE(dynamic);
+        EXPECT_EQ(dynamic->dynamic_body, body);
+        for (unsigned i = 0; i < 120; ++i)
+            world.step(1.F / 60);
+        EXPECT_NEAR(world.body_position(body).y, mode == Sphere ? .866F : .5F, .06F);
+        x += 3;
+    }
+    for (auto mode : {MeshTriangles, SimplifiedMesh, None}) {
+        asset.collision = mode;
+        EXPECT_THROW(world.create_dynamic_mesh(asset, {0, 2, 0}), std::invalid_argument);
+    }
+    asset.collision = SimplifiedMesh;
+    asset.primitives.front().mesh = assets::primitive_mesh(assets::PrimitiveKind::Sphere);
+    auto simple = assets::require_collision(asset);
+    ASSERT_TRUE(simple);
+    EXPECT_LT(simple->geometry.triangles.front().mesh->indices.size(), asset.primitives.front().mesh->indices.size());
+    EXPECT_EQ(assets::require_collision(asset, true)->geometry.triangles.front().mesh, asset.primitives.front().mesh);
 }
 
 TEST(PhysicsWorld, ScaledSphereAndRotatedChildBoxUseAuthoredShapes) {

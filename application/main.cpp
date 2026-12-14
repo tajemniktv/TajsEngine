@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "application/commands.h"
 
 #include <iostream>
@@ -5,6 +6,8 @@
 #include <string_view>
 
 int wmain(int argc, wchar_t** argv) {
+    tajs::core::HostTasks tasks;
+
     using namespace tajs::application;
     if (argc > 1) {
         auto const command = std::wstring_view(argv[1]);

@@ -96,7 +96,10 @@ struct AdmissionStats {
 
 struct GpuMemorySnapshot {
     AdmissionStats admission;
-    // D3D12 allocation sizes for engine-owned committed resources, including queued releases.
+    // Dedicated allocations plus pooled heap capacity, including unused space.
+    std::uint64_t backing_bytes = 0;
+    std::uint64_t block_count = 0;
+    // Live resource ranges, including queued releases.
     // DXGI presentation buffers, descriptor heaps, vendor SDK and driver allocations are outside this ledger.
     ResourceMemoryStats                                            total;
     std::array<ResourceMemoryStats, memory_subsystem_names.size()> subsystems;

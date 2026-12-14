@@ -98,6 +98,9 @@ std::vector<SampledTexture> upload_textures(Device& device, std::span<SampledTex
                 next.Height != std::max(1U, base.height >> levels)) {
                 throw std::invalid_argument("Resident mip suffix does not follow the supplied prefix.");
             }
+            // The smaller allocation may have qualified for 4 KiB alignment.
+            // Recompute placement for the entire promoted chain.
+            next.Alignment = 0;
             next.Width = base.width;
             next.Height = base.height;
             next.MipLevels = static_cast<UINT16>(levels + tail->mip_levels);

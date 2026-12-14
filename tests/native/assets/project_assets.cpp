@@ -7,6 +7,8 @@
 #include "engine/scene/render_world.h"
 #include "engine/project/project_authoring.h"
 
+#include "thirdparty/nlohmann/json.hpp"
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -92,6 +94,7 @@ void check_reimport_and_material_authoring(const std::filesystem::path& director
     const auto beacon = first[0];
     check_slot_commands(database, beacon);
     const auto original = *database.find(beacon)->get<assets::StaticMeshAsset>();
+    require(original.collision == assets::SharedCollision::Bounds, "New mesh imports should default to box bounds.");
     const auto slot = original.slots.front().identifier();
     const auto parent = original.slots.front().material;
     const auto original_binding = database.resolve_authored_material(parent).textures.front();
@@ -289,16 +292,23 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     write_external_model(original, false);
     write_external_model(replacement, true);
     create_native_project(project_path, "Managed source test", {.content_roots = {L"Content", L"Shared"}});
+    auto descriptor = nlohmann::json::parse(std::ifstream(project_path));
+    require(descriptor.at("mesh_import_collision") == "bounds", "New projects must expose the default collision mode.");
+    descriptor["mesh_import_collision"] = "sphere";
+    std::ofstream(project_path) << descriptor.dump(2);
     NativeProject project(project_path);
-    auto          revisions = project_asset_revisions(project);
-    auto          database = project.asset_store().load_catalog();
-    const auto    baseline = database;
-    const auto    folder = project_path.parent_path() / "Shared/Models";
-    const auto    destination = project.asset_store().asset_folder(folder);
+    require(project.descriptor().mesh_import_collision == assets::SharedCollision::Sphere, "Project collision defaults must load.");
+    auto       revisions = project_asset_revisions(project);
+    auto       database = project.asset_store().load_catalog();
+    const auto baseline = database;
+    const auto folder = project_path.parent_path() / "Shared/Models";
+    const auto destination = project.asset_store().asset_folder(folder);
     database.create("Existing", assets::MaterialAsset{}, destination / "SAMPLE/Materials");
-    const auto initial = assets::apply_native_import(
-        database, assets::read_native_import(original, assets::AssetKind::Scene, true),
-        {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed, .destination_folder = destination});
+    const auto  initial = assets::apply_native_import(database, assets::read_native_import(original, assets::AssetKind::Scene, true),
+                                                      {.project_root = project_path.parent_path(),
+                                                       .mode = assets::ImportSourceMode::Managed,
+                                                       .destination_folder = destination,
+                                                       .mesh_import_collision = project.descriptor().mesh_import_collision});
     const auto  composition = initial.asset;
     const auto& record = *database.find(composition);
     const auto  group = record.import_provenance->group;
@@ -340,6 +350,8 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
             "Saved source provenance and native image dimensions must round-trip.");
     const auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Scene, true),
                                                     {.project_root = project_path.parent_path(), .existing = composition});
+    require(database.find(removed_mesh)->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Sphere,
+            "Managed meshes must keep the original collision setting on reopen and reimport with different defaults.");
     require(repeat.asset == composition && !repeat.replace_hierarchy,
             "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
 
@@ -351,6 +363,8 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     auto const* new_mesh = database.find(database.find(composition)->source, "mesh:name:Mount");
     require(new_mesh && new_mesh->folder == group_folder / "Meshes" && database.find(removed_mesh)->folder == group_folder / "Meshes",
             "Relinking adds new members beside an existing group and leaves retained assets in place.");
+    require(new_mesh->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Bounds,
+            "New source members must use the current collision defaults.");
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
                 database.find(composition)->source != snapshot &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&

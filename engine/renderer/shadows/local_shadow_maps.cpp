@@ -211,9 +211,8 @@ void LocalShadowMaps::resize(unsigned const layers) {
         .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
     };
     constexpr D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
-    auto                        depth =
-        graphics::create_committed_resource(native, description, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Local light shadow maps",
-                                            graphics::MemorySubsystem::Shadows, "Create local shadow depth array");
+    auto depth = graphics::create_gpu_resource(native, description, D3D12_HEAP_TYPE_DEFAULT, readable, &clear, L"Local light shadow maps",
+                                               graphics::MemorySubsystem::Shadows, "Create local shadow depth array");
     graphics::DescriptorHeap slices(native, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, layers, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                                     L"Local shadow slices");
     for (unsigned slice = 0U; slice < layers; ++slice) {

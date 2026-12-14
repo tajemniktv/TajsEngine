@@ -99,6 +99,7 @@ struct ImportRun {
     std::optional<ImportProvenance>                               provenance{};
     std::optional<fs::path>                                       destination_folder{};
     bool                                                          refresh = false;
+    SharedCollision                                               mesh_import_collision = SharedCollision::Bounds;
     std::unordered_set<std::string>                               ambiguous{};
     std::set<fs::path, project::native_files::PathLess>           occupied_names{};
     std::map<fs::path, unsigned, project::native_files::PathLess> next_name_suffix{};
@@ -302,6 +303,9 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         auto const  previous_import = previous != nullptr ? previous->import_provenance : std::nullopt;
         // Reimport replaces source geometry while retaining native slot edits and collision policy.
         auto mesh = old_mesh != nullptr ? *old_mesh : StaticMeshAsset{};
+        if (!old_mesh) {
+            mesh.collision = run.mesh_import_collision;
+        }
         mesh.primitives.clear();
         mesh.variants.clear();
         mesh.primitives.reserve(entry.primitives.size());
@@ -887,7 +891,8 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                                                  .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
                                                  .allow_missing_textures = allow_missing},
                   .destination_folder = std::move(destination),
-                  .refresh = options.refresh || options.existing || options.relink};
+                  .refresh = options.refresh || options.existing || options.relink,
+                  .mesh_import_collision = options.mesh_import_collision};
 
     auto               staged = database;
     NativeImportResult result;

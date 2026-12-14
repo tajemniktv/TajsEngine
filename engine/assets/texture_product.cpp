@@ -16,7 +16,7 @@ using platform::RgbaImage;
 constexpr unsigned      rgba_components = 4U;
 constexpr unsigned      maximum_texture_extent = 16'384U;
 constexpr std::uint32_t product_version = 1U;
-constexpr std::uint32_t builder_version = 1U;
+constexpr std::uint32_t builder_version = 2U;
 
 auto const srgb_to_linear = [] {
     std::array<double, 256U> table{};
@@ -131,7 +131,25 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
     }
     auto const generate = [&] {
         std::vector<std::uint8_t> bytes(end - build_offset);
-        RgbaImage                 mip;
+        // DirectXTex's box kernel covers exact power-of-two reductions.
+        // Odd dimensions need our area weights to retain the final row/column.
+        if (!compressed && std::has_single_bit(image.width) && std::has_single_bit(image.height)) {
+            DirectX::Image        input{image.width,
+                                        image.height,
+                                        settings.color_space == TextureColorSpace::SRgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                                                                                        : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                        image.width * 4U,
+                                        image.pixels.size(),
+                                        const_cast<uint8_t*>(image.pixels.data())};
+            DirectX::ScratchImage chain;
+            if (FAILED(DirectX::GenerateMipMaps(input, DirectX::TEX_FILTER_BOX | DirectX::TEX_FILTER_FORCE_NON_WIC, levels, chain)) ||
+                chain.GetPixelsSize() != end) {
+                throw std::runtime_error("DirectXTex mip generation failed");
+            }
+            std::memcpy(bytes.data(), chain.GetPixels() + build_offset, bytes.size());
+            return bytes;
+        }
+        RgbaImage mip;
         for (unsigned level = 0U; level < levels; ++level) {
             if (level != 0U) {
                 mip = downsample(level == 1U ? image : mip, settings.color_space);

@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "engine/renderer/transport/ray_build_queue.h"
 
 #include "engine/renderer/transport/ray_acceleration.h"
@@ -110,16 +111,11 @@ bool RayBuildQueue::AtlasTicket::ready() const { return result.wait_for(std::chr
 
 bool RayBuildQueue::Ticket::ready() const { return result.wait_for(std::chrono::seconds::zero()) == std::future_status::ready; }
 
-RayBuildQueue::RayBuildQueue() {
-    for (auto& worker : workers_) {
-        worker = std::jthread([this](std::stop_token stop) { run(stop); });
-    }
-}
-
+RayBuildQueue::RayBuildQueue() = default;
 RayBuildQueue::~RayBuildQueue() {
-    for (auto& worker : workers_) {
-        worker.request_stop();
-    }
+    std::unique_lock lock(budget_->mutex);
+    budget_->stopping = true;
+    budget_->retired.wait(lock, [&] { return !budget_->running; });
 }
 
 std::shared_ptr<RayBuildQueue::Ticket> RayBuildQueue::submit(std::shared_ptr<assets::MeshAsset const> source,
@@ -143,10 +139,11 @@ std::shared_ptr<RayBuildQueue::AtlasTicket> RayBuildQueue::submit_atlas(RayAtlas
 }
 
 template <class Job, class Build> std::shared_ptr<Job> RayBuildQueue::enqueue(std::size_t bytes, Job input, Build build) {
-    std::unique_lock lock(mutex_);
+    std::unique_lock lock(budget_->mutex);
     // Count both BLAS and atlas jobs, including active work. A single
     // oversize job must be able to make progress on an otherwise empty queue.
-    if (sources_ >= max_sources || (sources_ && (bytes_ >= max_input_bytes || bytes > max_input_bytes - bytes_))) {
+    if (budget_->sources >= max_sources ||
+        (budget_->sources && (budget_->bytes >= max_input_bytes || bytes > max_input_bytes - budget_->bytes))) {
         return {};
     }
     auto ticket = std::make_shared<Job>(std::move(input));
@@ -158,24 +155,23 @@ template <class Job, class Build> std::shared_ptr<Job> RayBuildQueue::enqueue(st
         return {};
     });
     ticket->result = task.get_future();
-    pending_.push_back({std::move(task), bytes});
-    ++sources_;
-    bytes_ += bytes;
-    lock.unlock();
-    wake_.notify_one();
+    if (!core::try_schedule(core::Priority::Background, [budget = budget_, bytes, task = std::move(task)]() mutable noexcept {
+            {
+                std::scoped_lock guard(budget->mutex);
+                if (budget->stopping)
+                    return;
+                ++budget->running;
+            }
+            task();
+            std::scoped_lock guard(budget->mutex);
+            if (!--budget->running)
+                budget->retired.notify_all();
+            --budget->sources;
+            budget->bytes -= bytes;
+        }))
+        return {};
+    ++budget_->sources;
+    budget_->bytes += bytes;
     return ticket;
-}
-
-void RayBuildQueue::run(std::stop_token stop) {
-    std::unique_lock lock(mutex_);
-    while (wake_.wait(lock, stop, [this] { return !pending_.empty(); }) && !stop.stop_requested()) {
-        auto job = std::move(pending_.front());
-        pending_.pop_front();
-        lock.unlock();
-        job.execute();
-        lock.lock();
-        --sources_;
-        bytes_ -= job.bytes;
-    }
 }
 } // namespace tajs::renderer

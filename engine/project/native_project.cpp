@@ -88,6 +88,14 @@ NativeProjectDescriptor decode_project(Json const& json) {
     if (auto const diagnostics = json.find("diagnostics_settings"); diagnostics != json.end()) {
         descriptor.render_settings.diagnostics = decode_diagnostics_settings(diagnostics->dump());
     }
+    if (auto const collision = json.find("mesh_import_collision"); collision != json.end()) {
+        auto const& names = assets::shared_collision_names;
+        auto const  it = std::ranges::find(names, collision->get<std::string>());
+        if (it == names.end()) {
+            throw std::invalid_argument("Unknown mesh import collision mode.");
+        }
+        descriptor.mesh_import_collision = static_cast<assets::SharedCollision>(it - names.begin());
+    }
     validate_project_render_settings(descriptor.render_settings);
     if (auto const content = json.find("content_roots"); content != json.end()) {
         descriptor.layout.content_roots.clear();
@@ -111,6 +119,7 @@ std::string encode_project(NativeProjectDescriptor const& descriptor) {
         {"kind", "project"},
         {"id", assets::asset_id_string(descriptor.id)},
         {"name", descriptor.name},
+        {"mesh_import_collision", assets::shared_collision_names.at(static_cast<unsigned>(descriptor.mesh_import_collision))},
         {"startup_scene", descriptor.startup_scene ? Json(assets::asset_id_string(descriptor.startup_scene)) : Json(nullptr)},
     };
     write_render_settings(json, descriptor.render_settings);

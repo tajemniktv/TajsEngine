@@ -36,8 +36,23 @@ and Direct3D 12.
 Core supplies values and mechanisms that have the same meaning for multiple
 owners. Domain decisions stay with the owner. For example, a worker can
 report cancellation, but only the World that requested a navigation result
-can decide whether that result still applies. Sharing a contract does not
-require one global worker pool, allocator or mutable Scene.
+can decide whether that result still applies.
+
+[Engine tasks](../engine/core/tasks.h) share one enkiTS scheduler. A dispatcher
+accepts work from any owner and isolates callers from inline execution when a
+scheduler pipe fills. The Zen 3 desktop profile uses seven workers on a
+16-logical-CPU host. Simulation has priority over interactive work, followed
+by background work. Admission limits outstanding root jobs to 512, with
+additional capacity for simulation. Priority cannot preempt running work.
+
+Use owned inputs and poll futures on the owner. Future destruction does not
+join. Explicitly drain operations borrowing owner state before destruction.
+A worker can join nested ranges through `parallel_invoke`, which participates
+in execution. Avoid blocking a worker on another root future. Producers own
+cancellation tokens, byte limits and the decision to retry a rejected request.
+The window, presentation, fixed-tick and continuous telemetry owners retain
+their dedicated threads. Pipeline preparation serializes driver work per
+compiler queue on the shared workers.
 
 The [foundation work](https://github.com/tajemniktv/TajsEngine/issues/272)
 applies these rules across existing services. The table describes the target
@@ -174,6 +189,29 @@ colors, basic metallic/roughness factors and embedded RGBA8 maps. HDR
 textures lose range. Scene hierarchy, animation, lights, cameras, overlays
 and advanced scattering do not round-trip. Keep the native project for
 further authoring.
+
+### Geometry and texture processing
+
+glTF preserves authored tangent frames. For missing frames, glTF, OBJ and
+FBX use [MikkTSpace](../engine/assets/tangents.cpp) with the selected UV
+channel. A split duplicates the matching skin and morph entries. Untextured
+geometry uses an orthogonal basis. DirectXMath storage types define vertex
+and matrix layouts. Slang compiles row-major matrices with precise floating
+point and Shader Model 6.8. Keep capability checks for wave operations,
+native 16-bit arithmetic and direct heap indexing.
+
+Native mesh bulk uses ordered meshoptimizer index sequences and lossless
+vertex streams for assets with a primitive of at least 256 vertices (v4).
+Small assets retain raw v3 streams. The encoded streams have a 1 GiB decoded
+limit each. Derived LODs optimize cache and fetch order after attribute-aware
+simplification. Spatial splits and meshlet scans preserve source face identity
+and balance page sizes when the vertex limit binds.
+
+DirectXTex decodes BC1–BC5 and BC7 DDS data and encodes BC1, BC3 and BC5
+blocks in independent stripes. The engine retains the fast BC7 mode-6 encoder.
+Power-of-two uncompressed RGBA8 products use the DirectXTex box mip filter.
+Other products use area-weighted coverage for odd edges, explicit sRGB
+handling and signed HDR data. The engine owns mip layout and cache keys.
 
 ### Materials and curves
 
@@ -724,13 +762,48 @@ from the resolved Scene. It uses metres, seconds and kilograms. Body and
 character handles belong to that simulation and never modify authored data.
 Recreate the simulation after editing its source collision geometry.
 
-Jolt can use two process-wide helpers plus the simulation caller for cloth
+New imported meshes use box bounds. Set `mesh_import_collision` in the
+project descriptor to `none`, `bounds`, `sphere`, `convex_hull`, `compound`,
+`mesh_triangles` or `simplified_mesh` to change this default. The asset
+inspector overrides the mode per mesh. **Show collision** draws the cooked
+surface, sampling up to 1,600 triangles. **Regenerate** requests a fresh
+cook. Reimport replaces geometry while retaining the selected mode and
+padding. Flat box axes have a minimum thickness of 2 mm.
+
+[Collision cooking](../engine/assets/collision.cpp) belongs to the asset
+revision. Creation and replacement submit work to the shared scheduler.
+The cache is in memory. Geometry and policy changes invalidate the result,
+while material edits can reuse it. A synchronous first consumer can claim
+unstarted work, including after reopening a project. Previews only poll.
+Terrain cooks on demand. An explicit mesh Collider can point to a separate
+authored mesh and uses its full triangles regardless of its shared mode.
+Explicit box and sphere components and the placement collision switch
+remain instance controls.
+
+Jolt builds local shapes and their acceleration structures. Static placements
+reuse them through rigid transforms and supported scaling. Shear and unsupported
+scale combinations use transformed surface triangles. Navigation rasterizes
+the same geometry, with conservative obstacle boxes for bounds. The physics
+world's `cast_segment` reports the closest resident hit with its entity or
+runtime body. Render picking retains the visible topology. Dynamic mesh bodies
+accept solid primitive and convex modes only.
+
+Compound cooking groups welded islands and clips concave surfaces along
+sampled face planes before fitting Jolt hulls. It is an approximation, limited
+to 32 parts and 65,536 triangles after reduction. Open surfaces can produce
+flat hulls. Simplified static meshes target a quarter of the input triangles
+with meshoptimizer, locking borders and limiting relative error to 0.005.
+The error bound takes precedence over the triangle target.
+
+Jolt schedules up to two helpers alongside the simulation caller for cloth
 or at least 64 dynamic bodies on hosts with eight or more logical CPUs.
 The fixed tick ends at Jolt's update barrier. Worlds with trigger callbacks
 stay serial to preserve ordered contact aggregation. Small rigid worlds
 and concurrent callers that cannot immediately lease the pool also use the
-serial job system. This keeps physics independent of the pipeline, ray
-build and import workers.
+serial job system. Jolt resolves dependencies and enqueues runnable jobs on
+the shared scheduler. The Zen 3 build enables AVX2, F16C and the supporting
+integer instructions. The baseline uses x64. Repeatability is evaluated
+within a build. Cross-target floating-point identity is not guaranteed.
 
 Explicit boxes retain orientation and axis scale. Spheres use their scaled
 diameter. Shear and unequal sphere diameters fall back to enclosing world
@@ -763,6 +836,17 @@ step height. A transient obstacle overlay accounts for radius and headroom.
 After moving a blocker, rebuild this mesh from the same bake and replan the
 [agent](../engine/runtime/navigation_agent.h). Routes cross portal midpoints
 and favor fewer crossings. The follower is kinematic and independent of Jolt.
+
+Pass `NavigationBackend::RecastPrototype` as the third `NavigationMesh`
+argument to evaluate Recast and Detour with the same follower. The prototype
+builds a transient single tile from the engine's filtered floor spans after
+obstacle carving. Recast constructs regions, contours and convex polygons.
+Detour projects endpoints and finds a corridor and straight path. Partial
+paths are rejected. The editor preview draws up to 4,800 Detour edges over floor samples.
+The native rectangle inspector is empty in this mode.
+Height quantization starts at 1 cm and grows with vertical extent. Straight
+paths can interpolate across a step. Use the default native backend where
+both exact step heights are required. No tile is persisted.
 
 ## From a Scene to an image
 
@@ -906,7 +990,7 @@ or one pixel. A budget miss can exceed that target. If a full set of coarse
 pages cannot be admitted, draw the original mesh.
 
 The budget counts refined vertex and index payloads once per page.
-Report CPU storage, staging ranges and committed GPU bytes separately.
+Report CPU storage, staging ranges and GPU allocation sizes separately.
 An indexed page replacement leaves unchanged buffers intact and keeps
 earlier draws alive through their fences. Entity, primitive and page
 identify each placement. Changed geometry rejects previous motion.
@@ -1000,7 +1084,7 @@ a new generation. Growth, changed membership or incompatible topology
 can require a full pack. A retained subset reports its unused bytes.
 Page-backed ray publications require exactly the selected mesh set.
 
-Background builds are opt-in. Two workers per render resource pool build
+Background builds are opt-in. Shared background tasks build
 immutable rigid meshes and pack static atlases. Their shared queue admits
 up to 256 outstanding jobs and 16 MiB of input data. One oversize job can
 run alone. Animated poses stay synchronous. Interactive composable views can
@@ -1257,11 +1341,20 @@ and up to 16 pending operations for device-removal reports. This record
 survives ordinary history wrap. Evictions and dropped staging events limit
 what can be reconstructed. A pending fence provides no GPU duration.
 
-The graphics device accounts for engine-created committed buffers and textures
-by their owning subsystem. Live counts and D3D12 allocation sizes follow the
-resource's final native release, including references retained for queued
-submissions. The allocation peak is the highest tracked live total during the
-device's lifetime.
+All engine-created buffers and textures use one D3D12MA allocator per native
+device. Default pools suballocate heap blocks with a preferred size of 16 MiB.
+Render targets and depth resources use dedicated, zero-initialized allocations
+because a history descriptor can be read before the first producer pass.
+Optional growth can reuse free space in an existing pool. A new dedicated
+allocation keeps the growth within the admission reservation.
+
+The native resource retains its allocation and allocator through final release,
+including fence-delayed references. The device ledger holds a weak allocator
+reference to avoid a COM cycle. Subsystem totals count live ranges. Backing
+counts pooled heap capacity plus dedicated allocations across both memory
+segments. The difference includes pool slack. Range reuse after retirement
+does not authorize overlapping transient lifetimes. Those require an explicit
+pass lifetime and aliasing barrier policy.
 
 DXGI reports process video-memory usage and budget by segment on adapter node 0.
 Its usage includes allocations outside the engine ledger, such as swap-chain

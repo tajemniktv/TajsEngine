@@ -38,12 +38,13 @@ private:
         std::stop_token                 cancel;
         std::move_only_function<void()> run;
     };
-    void run(std::stop_token stop);
+    void run();
 
-    std::mutex                  mutex_;
-    std::condition_variable_any ready_;
-    std::deque<Job>             queue_;
-    std::jthread                worker_;
+    std::mutex mutex_;
+
+    std::deque<Job>   queue_;
+    std::future<void> worker_;
+    bool              active_{};
 };
 
 struct PipelinePreparation {

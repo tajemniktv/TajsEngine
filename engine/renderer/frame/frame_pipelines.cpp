@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/core/diagnostics/diagnostics.h"
 
@@ -306,25 +307,38 @@ constexpr D3D12_GRAPHICS_PIPELINE_STATE_DESC geometry_pipeline{
 };
 } // namespace
 
-FramePipelineWorker::FramePipelineWorker() : worker_([this](std::stop_token stop) { run(stop); }) {}
-
-FramePipelineWorker::~FramePipelineWorker() = default;
-
-void FramePipelineWorker::enqueue(std::stop_token cancel, std::move_only_function<void()> task) {
+FramePipelineWorker::FramePipelineWorker() = default;
+FramePipelineWorker::~FramePipelineWorker() {
     {
         std::scoped_lock lock(mutex_);
-        std::erase_if(queue_, [](Job const& job) { return job.cancel.stop_requested(); });
-        queue_.push_back({std::move(cancel), std::move(task)});
+        queue_.clear();
     }
-    ready_.notify_one();
+    if (worker_.valid())
+        worker_.wait();
 }
 
-void FramePipelineWorker::run(std::stop_token stop) {
-    diagnostics::name_thread("Pipeline preparation");
-    while (!stop.stop_requested()) {
+void FramePipelineWorker::enqueue(std::stop_token cancel, std::move_only_function<void()> task) {
+    std::scoped_lock lock(mutex_);
+    std::erase_if(queue_, [](Job const& job) { return job.cancel.stop_requested(); });
+    queue_.push_back({std::move(cancel), std::move(task)});
+    if (!active_) {
+        try {
+            worker_ = core::async(core::Priority::Background, [this] { run(); });
+            active_ = true;
+        } catch (...) {
+            queue_.pop_back();
+            throw;
+        }
+    }
+}
+
+void FramePipelineWorker::run() {
+    for (;;) {
         std::unique_lock lock(mutex_);
-        if (!ready_.wait(lock, stop, [this] { return !queue_.empty(); }) || stop.stop_requested())
+        if (queue_.empty()) {
+            active_ = false;
             return;
+        }
         auto job = std::move(queue_.front());
         queue_.pop_front();
         lock.unlock();

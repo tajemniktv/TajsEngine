@@ -75,7 +75,6 @@ XMFLOAT3 color(ufbx_vec3 value, bool bounded = true, double factor = 1) {
                    : XMFLOAT3{nonnegative(value.x * factor), nonnegative(value.y * factor), nonnegative(value.z * factor)};
 }
 
-ufbx_vec3 add(ufbx_vec3 a, ufbx_vec3 b) { return {{{a.x + b.x, a.y + b.y, a.z + b.z}}}; }
 ufbx_vec3 subtract(ufbx_vec3 a, ufbx_vec3 b) { return {{{a.x - b.x, a.y - b.y, a.z - b.z}}}; }
 ufbx_vec3 scale(ufbx_vec3 a, double b) { return {{{a.x * b, a.y * b, a.z * b}}}; }
 double dot(ufbx_vec3 a, ufbx_vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -830,7 +829,6 @@ private:
         }
         result->texcoord_mask = static_cast<std::uint8_t>((first_uv ? 1 : 0) | (second_uv ? 2 : 0));
         std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
-        std::vector<ufbx_vec3>                                   tangents, bitangents;
         std::vector<std::uint32_t>                               indices(mesh.max_face_triangles * 3);
         std::vector<std::uint32_t>                               control_points;
         bool const                                               deformed = mesh.skin_deformers.count || mesh.blend_deformers.count;
@@ -869,11 +867,6 @@ private:
                 if (!(length(cross(e1, e2)) > 0)) {
                     throw std::invalid_argument("An FBX triangle collapses at native float precision.");
                 }
-                ufbx_vec3 tangent{}, bitangent{};
-                if (std::abs(determinant) > 1e-20) {
-                    tangent = scale(subtract(scale(e1, dv2), scale(e2, dv1)), 1 / determinant);
-                    bitangent = scale(subtract(scale(e2, du1), scale(e1, du2)), 1 / determinant);
-                }
                 for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
                     auto const&     vertex = vertices[corner];
                     auto const      point = mesh.vertex_indices.data[corners[corner]];
@@ -881,14 +874,10 @@ private:
                     auto const [found, inserted] = lookup.try_emplace(key, static_cast<std::uint32_t>(result->vertices.size()));
                     if (inserted) {
                         result->vertices.push_back(vertex);
-                        tangents.push_back({});
-                        bitangents.push_back({});
                         control_points.push_back(point);
                     }
                     auto const index = found->second;
                     result->indices.push_back(index);
-                    tangents[index] = add(tangents[index], tangent);
-                    bitangents[index] = add(bitangents[index], bitangent);
                 }
             }
         }
@@ -899,18 +888,12 @@ private:
         result->min = result->max = result->vertices[0].position;
         for (std::size_t i = 0; i < result->vertices.size(); ++i) {
             auto&      vertex = result->vertices[i];
-            auto const n = unpack(vertex.normal);
-            auto       t = subtract(tangents[i], scale(n, dot(n, tangents[i])));
-            if (length(t) < 1e-12) {
-                t = cross(std::abs(n.y) < 0.9 ? ufbx_vec3{{{0, 1, 0}}} : ufbx_vec3{{{1, 0, 0}}}, n);
-            }
-            t = normalize(t);
-            vertex.tangent = {finite(t.x), finite(t.y), finite(t.z), dot(cross(n, t), bitangents[i]) < 0 ? -1.0F : 1.0F};
             auto const p = vertex.position;
             result->min = {std::min(result->min.x, p.x), std::min(result->min.y, p.y), std::min(result->min.z, p.z)};
             result->max = {std::max(result->max.x, p.x), std::max(result->max.y, p.y), std::max(result->max.z, p.z)};
         }
         animation_->deformers(*result, node, control_points);
+        generate_tangents(*result);
         return result;
     }
 

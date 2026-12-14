@@ -4,6 +4,7 @@
 #include "engine/core/background_request.h"
 #include "engine/scene/document.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -20,9 +21,11 @@ struct NavigationInputs {
 };
 
 struct NavigationJobResult {
-    std::optional<scene::SceneDocument> document{};
-    std::vector<DirectX::XMFLOAT3>      samples{};
-    std::size_t                         sample_count = 0;
+    std::optional<scene::SceneDocument>           document{};
+    std::vector<DirectX::XMFLOAT3>                samples{};
+    std::size_t                                   sample_count = 0;
+    std::vector<std::array<DirectX::XMFLOAT3, 2>> edges{};
+    bool                                          tile_failed = false;
 };
 
 // One editor-thread owner. The worker cannot reach the project, UI or renderer.

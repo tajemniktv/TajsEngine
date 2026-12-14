@@ -2,7 +2,9 @@
 
 #include "engine/scene/navigation.h"
 
+#include <array>
 #include <span>
+#include <memory>
 
 namespace tajs::scene {
 // A transient convex decomposition of a collision bake. Each horizontal
@@ -17,9 +19,13 @@ struct NavigationPolygon {
     std::vector<NavigationPortal> portals{};
 };
 
+enum class NavigationBackend { Native, RecastPrototype };
+class RecastNavigation;
 class NavigationMesh {
 public:
-    explicit NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles = {});
+    explicit NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles = {},
+                            NavigationBackend backend = NavigationBackend::Native);
+    [[nodiscard]] std::vector<std::array<DirectX::XMFLOAT3, 2>> recast_edges(std::size_t limit) const;
     [[nodiscard]] std::span<NavigationPolygon const> polygons() const { return polygons_; }
     [[nodiscard]] std::size_t blocked_samples() const { return blocked_samples_; }
     // Box column visits before polygon reconstruction, including overlaps between obstacles.
@@ -29,9 +35,10 @@ public:
     [[nodiscard]] std::vector<DirectX::XMFLOAT3> path(DirectX::XMFLOAT3 start, DirectX::XMFLOAT3 goal) const;
 
 private:
-    std::vector<NavigationPolygon> polygons_;
-    std::size_t                    blocked_samples_ = 0;
-    std::size_t                    obstacle_column_visits_ = 0;
-    float                          projection_limit_ = 0;
+    std::shared_ptr<RecastNavigation const> recast_;
+    std::vector<NavigationPolygon>          polygons_;
+    std::size_t                             blocked_samples_ = 0;
+    std::size_t                             obstacle_column_visits_ = 0;
+    float                                   projection_limit_ = 0;
 };
 } // namespace tajs::scene

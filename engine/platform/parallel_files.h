@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <exception>
 #include <thread>
-#include <vector>
+#include "engine/core/tasks.h"
 
 namespace tajs::platform {
 // Independent file operations only. Join every writer before the caller can
@@ -38,13 +38,7 @@ template <class Operation> void parallel_files(std::size_t count, Operation cons
             }
         }
     };
-    {
-        std::vector<std::jthread> workers;
-        for (std::size_t i = 1; i < concurrency; ++i) {
-            workers.emplace_back(run);
-        }
-        run();
-    }
+    core::parallel_invoke(static_cast<unsigned>(concurrency), run);
     if (error) {
         std::rethrow_exception(error);
     }

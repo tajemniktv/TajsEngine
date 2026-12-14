@@ -1,7 +1,9 @@
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/mesh_pages.h"
 
+#include "engine/core/tasks.h"
 #include <meshoptimizer.h>
+#include <atomic>
 
 #include <algorithm>
 #include <array>
@@ -62,18 +64,11 @@ std::shared_ptr<MeshAsset> derived_mesh(MeshAsset const& source) {
 }
 
 std::shared_ptr<MeshAsset const> compact(MeshAsset const& source, std::span<unsigned const> indices) {
-    auto                  mesh = derived_mesh(source);
-    constexpr unsigned    missing = std::numeric_limits<unsigned>::max();
-    std::vector<unsigned> remap(source.vertices.size(), missing);
-    mesh->indices.reserve(indices.size());
-    for (auto index : indices) {
-        auto& next = remap[index];
-        if (next == missing) {
-            next = static_cast<unsigned>(mesh->vertices.size());
-            mesh->vertices.push_back(source.vertices[index]);
-        }
-        mesh->indices.push_back(next);
-    }
+    auto mesh = derived_mesh(source);
+    mesh->vertices.resize(std::min(source.vertices.size(), indices.size()));
+    mesh->indices.assign(indices.begin(), indices.end());
+    mesh->vertices.resize(meshopt_optimizeVertexFetch(mesh->vertices.data(), mesh->indices.data(), mesh->indices.size(),
+                                                      source.vertices.data(), source.vertices.size(), sizeof(MeshVertex)));
     mesh->vertices.shrink_to_fit();
     return mesh;
 }
@@ -120,6 +115,7 @@ StaticMeshLods build_static_mesh_lods(std::shared_ptr<MeshAsset const> source) {
         if (count < 3 || count > previous.mesh->indices.size() * 9 / 10 || !std::isfinite(error)) {
             break;
         }
+        meshopt_optimizeVertexCache(indices.data(), indices.data(), count, welded->vertices.size());
         result.levels.push_back({compact(*welded, std::span(indices).first(count)), std::max(previous.error_m, error)});
         if (target == 64U * 3U) {
             break;
@@ -173,49 +169,82 @@ std::vector<MeshCluster> partition(MeshAsset const& mesh, unsigned max_vertices,
         triangles.push_back({{center(a.x, b.x, c.x), center(a.y, b.y, c.y), center(a.z, b.z, c.z)}, i});
     }
 
-    std::vector<MeshCluster> result;
-    indices.reserve(mesh.indices.size());
-    // Count distinct source indices, including attribute seams. Each attempted
-    // group gets a fresh stamp, so even a high-valence fan needs no adjacency scan.
-    std::vector<unsigned> seen(mesh.vertices.size());
-    unsigned              stamp = 0;
-    auto                  emit = [&](std::span<Triangle const> group) {
-        ++stamp;
-        auto const& origin = mesh.vertices[mesh.indices[group.front().first]].position;
-        MeshCluster cluster{origin, origin, static_cast<unsigned>(indices.size()), static_cast<unsigned>(group.size() * 3), 0};
-        for (auto const& triangle : group) {
-            for (auto index : std::span(mesh.indices).subspan(triangle.first, 3)) {
-                if (seen[index] == stamp) {
-                    continue;
-                }
-                seen[index] = stamp;
-                if (++cluster.vertex_count > max_vertices) {
-                    return false;
-                }
-                auto const& p = mesh.vertices[index].position;
+    indices.resize(mesh.indices.size());
+    if (source_triangles)
+        source_triangles->resize(triangles.size());
+    // Split only nodes that would have split in the serial traversal. Each
+    // worker writes a disjoint interval and publication follows tree order.
+    std::vector<std::span<Triangle>> ranges{std::span(triangles)};
+    while (ranges.size() < 4) {
+        auto it = std::ranges::max_element(ranges, {}, [](auto range) { return range.size(); });
+        if (it->size() < 32768)
+            break;
+        auto range = *it;
+        auto boundary = spatial_split(range);
+        *it = range.first(boundary);
+        ranges.insert(it + 1, range.subspan(boundary));
+    }
+    std::vector<std::vector<MeshCluster>> batches(ranges.size());
+    std::atomic_uint                      next{};
+    core::parallel_invoke(static_cast<unsigned>(ranges.size()), [&] {
+        auto const slot = next++;
+        auto&      result = batches[slot];
+        // Spatial ordering keeps disconnected surfaces apart. Scan preserves
+        // corner order, so duplicate faces need no reverse lookup.
+        std::array<unsigned, 1536>       vertices;
+        std::array<unsigned char, 1536>  corners;
+        std::array<meshopt_Meshlet, 512> groups;
+        auto                             split = [&](auto&& self, std::span<Triangle> group) -> void {
+            if (group.size() > max_triangles) {
+                auto const boundary = spatial_split(group);
+                self(self, group.first(boundary));
+                self(self, group.subspan(boundary));
+                return;
+            }
+            auto const first = static_cast<size_t>(group.data() - triangles.data()) * 3;
+            size_t     cursor = first;
+            for (auto const& t : group) {
+                std::copy_n(mesh.indices.data() + t.first, 3, indices.data() + cursor);
+                if (source_triangles)
+                    (*source_triangles)[cursor / 3] = t.first / 3;
+                cursor += 3;
+            }
+            // The scan's scratch table is indexed by vertex ID. Rebase a
+            // spatially local leaf to avoid a whole-mesh allocation per leaf.
+            std::array<unsigned, 1536> compact;
+            auto const                 count = group.size() * 3;
+            auto const                 src = indices.data() + first;
+            auto const [lo, hi] = std::minmax_element(src, src + count);
+            unsigned const base = *lo;
+            for (size_t i = 0; i < count; ++i)
+                compact[i] = src[i] - base;
+            auto const size = meshopt_buildMeshletsScan(groups.data(), vertices.data(), corners.data(), compact.data(), count,
+                                                        *hi - base + 1, max_vertices, max_triangles);
+            // Preserve balanced spatial pages when the vertex budget binds.
+            // A short tail would pin nearly all of its vertices as page seams.
+            if (size > 1) {
+                auto const boundary = spatial_split(group);
+                self(self, group.first(boundary));
+                self(self, group.subspan(boundary));
+                return;
+            }
+            auto const& part = groups.front();
+            auto const* local = vertices.data() + part.vertex_offset;
+            auto const  origin = mesh.vertices[base + *local].position;
+            MeshCluster cluster{origin, origin, static_cast<unsigned>(first + part.triangle_offset), part.triangle_count * 3,
+                                part.vertex_count};
+            for (unsigned i = 1; i < part.vertex_count; ++i) {
+                auto const p = mesh.vertices[base + local[i]].position;
                 cluster.min = {std::min(cluster.min.x, p.x), std::min(cluster.min.y, p.y), std::min(cluster.min.z, p.z)};
                 cluster.max = {std::max(cluster.max.x, p.x), std::max(cluster.max.y, p.y), std::max(cluster.max.z, p.z)};
             }
-        }
-        for (auto const& triangle : group) {
-            auto const corners = std::span(mesh.indices).subspan(triangle.first, 3);
-            indices.insert(indices.end(), corners.begin(), corners.end());
-            if (source_triangles) {
-                source_triangles->push_back(triangle.first / 3);
-            }
-        }
-        result.push_back(cluster);
-        return true;
-    };
-    auto split = [&](auto&& self, std::span<Triangle> group) -> void {
-        if (group.size() <= max_triangles && emit(group)) {
-            return;
-        }
-        auto const boundary = spatial_split(group);
-        self(self, group.first(boundary));
-        self(self, group.subspan(boundary));
-    };
-    split(split, triangles);
+            result.push_back(cluster);
+        };
+        split(split, ranges[slot]);
+    });
+    auto result = std::move(batches.front());
+    for (size_t i = 1; i < batches.size(); ++i)
+        result.insert(result.end(), batches[i].begin(), batches[i].end());
     return result;
 }
 } // namespace

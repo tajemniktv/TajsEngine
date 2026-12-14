@@ -1,3 +1,5 @@
+#include "engine/assets/asset_database.h"
+#include <sstream>
 #include "tests/support/environment.h"
 #include "engine/assets/mesh_pages.h"
 
@@ -83,6 +85,38 @@ TEST(AssetsMeshDetail, CoincidentFanRetainsSeamsWindingAndDegenerateFaces) {
     EXPECT_EQ(next, source->indices.size());
 }
 
+TEST(AssetsMeshDetail, ParallelPartitionsPublishInSourceTreeOrder) {
+    auto               source = std::make_shared<MeshAsset>();
+    constexpr unsigned width = 257;
+    source->max = {256, 256, 0};
+    for (unsigned y = 0; y < width; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            unsigned const i = y * width + x;
+            source->vertices.push_back({.position = {float(x), float(y), 0}});
+            if (x && y)
+                source->indices.insert(source->indices.end(), {i - width - 1, i - width, i, i, i - 1, i - width - 1});
+        }
+    }
+    std::vector<unsigned> first, second;
+    auto                  a = build_mesh_clusters(source, &first);
+    auto                  b = build_mesh_clusters(source, &second);
+    ASSERT_EQ(first, second);
+    ASSERT_EQ(a.mesh->indices, b.mesh->indices);
+    ASSERT_EQ(first.size() * 3, source->indices.size());
+    std::vector<bool> seen(first.size());
+    for (unsigned i = 0; i < first.size(); ++i) {
+        auto face = first[i];
+        ASSERT_LT(face, first.size());
+        ASSERT_FALSE(seen[face]);
+        seen[face] = true;
+        for (unsigned j = 0; j < 3; ++j) {
+            auto const& v = a.mesh->vertices.at(a.mesh->indices.at(3 * i + j));
+            auto const& original = source->vertices[source->indices[3 * face + j]];
+            ASSERT_EQ(std::bit_cast<VertexBits>(v), std::bit_cast<VertexBits>(original));
+        }
+    }
+}
+
 TEST(AssetsMeshDetail, InterleavedGridsStaySpatiallySeparateInClustersAndPages) {
     auto source = std::make_shared<MeshAsset>();
     source->max = {116, 16, 0};
@@ -124,3 +158,31 @@ TEST(AssetsMeshDetail, InterleavedGridsStaySpatiallySeparateInClustersAndPages) 
     EXPECT_EQ(faces(*source, source->indices), faces(*pages.source, pages.fine_indices));
 }
 } // namespace
+
+TEST(AssetsMeshDetail, MirroredUvsSplitDeformationAndCompressedStreamsRoundTrip) {
+    using namespace tajs::assets;
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->texcoord_mask = 1;
+    mesh->vertices = {
+        {{0, 0, 0}, {0, 0, 1}, {0, 0}}, {{1, 0, 0}, {0, 0, 1}, {1, 0}}, {{0, 1, 0}, {0, 0, 1}, {0, 1}}, {{1, 1, 0}, {0, 0, 1}, {0, 0}}};
+    mesh->indices = {0, 1, 2, 1, 3, 2};
+    mesh->max = {1, 1, 0};
+    mesh->morph_targets.resize(1);
+    mesh->morph_targets[0].positions.resize(4);
+    mesh->morph_targets[0].positions[1].x = 2;
+    generate_tangents(*mesh);
+    ASSERT_EQ(mesh->vertices.size(), 6U);
+    EXPECT_EQ(mesh->vertices[1].tangent.w, -mesh->vertices[mesh->indices[3]].tangent.w);
+    EXPECT_EQ(mesh->morph_targets[0].positions.at(mesh->indices[3]).x, 2);
+    StaticMeshAsset asset;
+    asset.primitives.push_back({.mesh = mesh});
+    std::stringstream stream;
+    write_static_mesh_bulk(stream, asset, true);
+    auto bytes = stream.str();
+    auto result = read_static_mesh_bulk(stream, bytes.size(), 4);
+    ASSERT_EQ(result.size(), 1U);
+    EXPECT_EQ(result.front()->indices, mesh->indices);
+    EXPECT_EQ(faces(*result.front(), result.front()->indices), faces(*mesh, mesh->indices));
+    std::istringstream truncated(bytes.substr(0, bytes.size() / 2));
+    EXPECT_THROW(read_static_mesh_bulk(truncated, bytes.size() / 2, 4), std::runtime_error);
+}

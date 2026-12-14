@@ -1383,7 +1383,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             }
         }
         readout("asset_inspector.triangles", L"Triangles", std::to_wstring(triangles));
-        static constexpr std::array collision_modes{L"None", L"Mesh bounds", L"Mesh triangles"};
+        static constexpr std::array collision_modes{L"None",        L"Box bounds",           L"Static triangles",    L"Sphere",
+                                                    L"Convex hull", L"Convex decomposition", L"Simplified triangles"};
         label(list, "asset_inspector.collision.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Shared collision");
         style_button(button(list, "asset_inspector.collision", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
                             collision_modes.at(static_cast<unsigned>(mesh->collision)),
@@ -1406,6 +1407,26 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                             }),
                      Icon::None, false, false, false, true);
         y += row;
+        if (mesh->collision != assets::SharedCollision::None) {
+            button(
+                list, "asset_inspector.show_collision", {.x = 0.F, .y = y, .width = w * .55F - 3.F, .height = 25.F}, L"Show collision",
+                [this, state = tab.asset_state] {
+                    state->show_collision = !state->show_collision;
+                    request();
+                },
+                true, false, Role::Toggle, view.show_collision ? L"On" : L"Off");
+            button(
+                list, "asset_inspector.regenerate_collision", {.x = w * .55F, .y = y, .width = w * .45F, .height = 25.F}, L"Regenerate",
+                [this, state = tab.asset_state] {
+                    state->show_collision = state->regenerate_collision = true;
+                    request();
+                },
+                !live_asset_preview.collision_pending);
+            y += row;
+            if (view.show_collision) {
+                readout("asset_inspector.collision_status", L"Collision", wide(live_asset_preview.collision_status));
+            }
+        }
         button(
             list, "asset_inspector.weld_vertices", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Weld identical vertices on reimport",
             [this, id, weld = mesh->weld_vertices] {

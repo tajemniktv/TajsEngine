@@ -33,6 +33,8 @@ struct NativeImportOptions {
     std::optional<bool>             allow_missing_textures{};
     // Catalog parent of the source folder. Defaults to the primary content root.
     std::optional<std::filesystem::path> destination_folder{};
+    // New members of a source group inherit this policy, existing members keep authored settings.
+    SharedCollision mesh_import_collision = SharedCollision::Bounds;
 };
 
 struct ImportHierarchyReplacement {

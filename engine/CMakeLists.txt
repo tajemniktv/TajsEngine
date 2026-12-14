@@ -7,7 +7,11 @@ set(ENABLE_ALL_WARNINGS OFF)
 set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF)
 set(ENABLE_INSTALL OFF)
 foreach(feature IN ITEMS SSE4_1 SSE4_2 AVX AVX2 LZCNT TZCNT F16C FMADD)
-    set(USE_${feature} OFF)
+    if(TAJS_CPU_TARGET STREQUAL "zen3" AND NOT feature STREQUAL "FMADD")
+        set(USE_${feature} ON)
+    else()
+        set(USE_${feature} OFF)
+    endif()
 endforeach()
 add_subdirectory("${PROJECT_SOURCE_DIR}/thirdparty/jolt/Build" "${CMAKE_BINARY_DIR}/thirdparty/jolt" EXCLUDE_FROM_ALL)
 
@@ -19,7 +23,30 @@ if(MSVC)
     target_compile_options(tajs_ufbx PRIVATE /W0)
 endif()
 
+set(vendor "${PROJECT_SOURCE_DIR}/thirdparty")
+file(GLOB tex_sources CONFIGURE_DEPENDS "${vendor}/DirectXTex/*.cpp")
+file(GLOB nav_sources CONFIGURE_DEPENDS
+    "${vendor}/recastnavigation/Recast/Source/*.cpp"
+    "${vendor}/recastnavigation/Detour/Source/*.cpp")
+add_library(tajs_foundations STATIC
+    ${nav_sources}
+    "${vendor}/enkiTS/TaskScheduler.cpp"
+    "${vendor}/D3D12MA/D3D12MemAlloc.cpp"
+    "${vendor}/mikktspace/mikktspace.c"
+    ${tex_sources})
+target_include_directories(tajs_foundations PRIVATE
+    "${vendor}/recastnavigation/Recast/Include" "${vendor}/recastnavigation/Detour/Include")
+target_include_directories(tajs_foundations SYSTEM PUBLIC
+    "${vendor}/enkiTS" "${vendor}/D3D12MA" "${vendor}/mikktspace" "${vendor}/DirectXTex")
+target_compile_features(tajs_foundations PRIVATE cxx_std_23)
+target_compile_options(tajs_foundations PRIVATE /W0)
+target_compile_definitions(tajs_foundations PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+set_target_properties(tajs_foundations PROPERTIES CXX_CLANG_TIDY "" CXX_SCAN_FOR_MODULES OFF)
+
 add_library(tajs_engine STATIC
+        scene/recast_navigation.cpp
+        assets/tangents.cpp
+        core/tasks.cpp
         audio/spatial_audio.cpp
         audio/xaudio2_output.cpp
         assets/asset_database.cpp
@@ -99,6 +126,8 @@ add_library(tajs_engine STATIC
         platform/subprocess.cpp
         platform/texture_container.cpp
         platform/png.cpp
+        assets/collision.cpp
+        assets/decomposition.cpp
         physics/physics_world.cpp
         platform/system_utilization.cpp
         platform/diagnostics/clock.cpp
@@ -206,9 +235,11 @@ endif()
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)
-target_link_libraries(tajs_engine PRIVATE Jolt tajs_ufbx tajs_meshopt_decoder tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
+target_link_libraries(tajs_engine PRIVATE tajs_foundations Jolt tajs_ufbx tajs_meshoptimizer tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
+# First-party strings and decoded asset paths use UTF-8 on every host.
+target_compile_options(tajs_engine PUBLIC "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_definitions(tajs_engine PRIVATE "$<$<CONFIG:Debug>:TAJS_D3D12_DEBUG_LAYER_DEFAULT>")
 target_link_libraries(tajs_engine PRIVATE bcrypt d2d1 d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh shell32 uiautomationcore windowscodecs)

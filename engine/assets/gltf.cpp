@@ -813,58 +813,6 @@ void generate_flat_normals(MeshAsset& mesh) {
     std::iota(mesh.indices.begin(), mesh.indices.end(), std::uint32_t{});
 }
 
-void generate_tangents(MeshAsset& mesh, bool has_texture_coordinates, unsigned texcoord) {
-    struct TangentFrame {
-        XMFLOAT3 tangent{};
-        XMFLOAT3 bitangent{};
-    };
-    std::vector<TangentFrame> sums(has_texture_coordinates ? mesh.vertices.size() : 0U);
-    if (has_texture_coordinates) {
-        for (std::size_t index = 0U; index < mesh.indices.size(); index += 3U) {
-            auto const  a = mesh.indices[index];
-            auto const  b = mesh.indices[index + 1U];
-            auto const  c = mesh.indices[index + 2U];
-            auto const  va = mesh.vertices[a];
-            auto const  vb = mesh.vertices[b];
-            auto const  vc = mesh.vertices[c];
-            auto const  uv_a = texcoord == 0U ? va.uv : va.uv1;
-            auto const  uv_b = texcoord == 0U ? vb.uv : vb.uv1;
-            auto const  uv_c = texcoord == 0U ? vc.uv : vc.uv1;
-            float const u1 = uv_b.x - uv_a.x, u2 = uv_c.x - uv_a.x;
-            float const v1 = uv_b.y - uv_a.y, v2 = uv_c.y - uv_a.y;
-            float const determinant = u1 * v2 - u2 * v1;
-            if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12F) {
-                continue;
-            }
-            auto const edge_a = XMLoadFloat3(&vb.position) - XMLoadFloat3(&va.position);
-            auto const edge_b = XMLoadFloat3(&vc.position) - XMLoadFloat3(&va.position);
-            auto const tangent = (edge_a * v2 - edge_b * v1) / determinant;
-            auto const bitangent = (edge_b * u1 - edge_a * u2) / determinant;
-            for (auto const corner : {a, b, c}) {
-                auto& sum = sums[corner];
-                XMStoreFloat3(&sum.tangent, XMLoadFloat3(&sum.tangent) + tangent);
-                XMStoreFloat3(&sum.bitangent, XMLoadFloat3(&sum.bitangent) + bitangent);
-            }
-        }
-    }
-    for (std::size_t index = 0U; index < mesh.vertices.size(); ++index) {
-        auto&      vertex = mesh.vertices[index];
-        auto const normal = XMLoadFloat3(&vertex.normal);
-        auto const axis = std::abs(vertex.normal.x) < 0.8F ? XMVectorSet(1.0F, 0.0F, 0.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
-        auto const fallback = XMVector3Normalize(XMVector3Cross(axis, normal));
-        auto       tangent = fallback;
-        float      handedness = 1.0F;
-        if (has_texture_coordinates) {
-            auto const sum = XMLoadFloat3(&sums[index].tangent);
-            auto const projected = sum - normal * XMVector3Dot(sum, normal);
-            tangent = normalized_or(projected, fallback);
-            auto const bitangent = XMLoadFloat3(&sums[index].bitangent);
-            handedness = XMVectorGetX(XMVector3Dot(XMVector3Cross(normal, tangent), bitangent)) < 0.0F ? -1.0F : 1.0F;
-        }
-        XMStoreFloat4(&vertex.tangent, XMVectorSetW(tangent, handedness));
-    }
-}
-
 bool quantized_component(cgltf_component_type const component) {
     return component == cgltf_component_type_r_8 || component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16 ||
            component == cgltf_component_type_r_16u;
@@ -1153,8 +1101,7 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
             for (auto& vertex : mesh->vertices)
                 vertex.normal = {0, 1, 0};
         }
-        auto const channel = mesh->tangent_texcoord;
-        generate_tangents(*mesh, triangles && (channel == 0U ? uv0 : uv1) != nullptr, channel);
+        generate_tangents(*mesh);
     }
     return mesh;
 }

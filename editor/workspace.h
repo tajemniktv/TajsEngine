@@ -61,6 +61,9 @@ struct LiveAssetPreview {
     float              zoom = 1.F;
     bool               viewport = false;
 
+    bool        collision_pending = false;
+    std::string collision_status{};
+
     bool operator==(LiveAssetPreview const&) const = default;
 };
 

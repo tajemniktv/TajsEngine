@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iostream>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -49,6 +50,41 @@ scene::EntityId box(scene::SceneDocument& level, XMFLOAT3 center, XMFLOAT3 size)
 }
 } // namespace
 
+TEST(SceneNavigation, RecastPreservesDisconnectedStackedFloors) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            floor = collision_mesh(database, "Stacked floor", floor_mesh());
+    scene::place_asset(level, database, floor);
+    scene::place_asset(level, database, floor, {0, 3, 0});
+    auto const            surface = scene::bake_navigation(level, database, {.bounds = {{-2, -1, -6}, {2, 6, 0}}});
+    scene::NavigationMesh mesh(surface, {}, scene::NavigationBackend::RecastPrototype);
+    EXPECT_FALSE(mesh.path({0, -.15F, -1}, {0, -.15F, -5}).empty());
+    EXPECT_FALSE(mesh.path({0, 2.85F, -1}, {0, 2.85F, -5}).empty());
+    EXPECT_TRUE(mesh.path({0, -.15F, -1}, {0, 2.85F, -5}).empty());
+}
+TEST(SceneNavigation, RecastAndNativeAgreeOnMovingDoorReachability) {
+    using namespace std::chrono;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::place_asset(level, database, collision_mesh(database, "Room", floor_mesh()));
+    auto const floor = scene::bake_navigation(level, database, {.bounds = {{-2, -1, -6}, {2, 3, 0}}, .cell_m = .05F});
+    for (auto backend : {scene::NavigationBackend::Native, scene::NavigationBackend::RecastPrototype}) {
+        auto const begin = steady_clock::now();
+        for (unsigned tick = 0; tick < 32; ++tick) {
+            bool const                  closed = tick % 4 == 0;
+            float const                 edge = closed ? 0.F : -2.F - .1F * float(tick % 8);
+            std::array const            obstacles{scene::Bounds{{-.2F, -1, -6}, {.2F, 1, edge}}};
+            scene::NavigationMesh const mesh(floor, obstacles, backend);
+            auto const                  route = mesh.path({-1, -.15F, -3}, {1, -.15F, -3});
+            ASSERT_EQ(route.empty(), closed);
+            for (auto const& point : route)
+                EXPECT_NEAR(point.y, -.15F, .011F);
+        }
+        std::cout << (backend == scene::NavigationBackend::Native ? "Native" : "Recast") << " 32 door rebuilds and queries ms "
+                  << duration<double, std::milli>(steady_clock::now() - begin).count() << '\n';
+    }
+}
+
 TEST(SceneNavigation, TerrainCaveSeam) {
     assets::AssetDatabase database;
     assets::TerrainSource source{.columns = 9, .rows = 9, .width_m = 8, .depth_m = 8, .heights = {}};
@@ -73,6 +109,10 @@ TEST(SceneNavigation, TerrainCaveSeam) {
     scene::place_asset(level, database, floor_id);
     auto const obstructed = box(level, {.125F, .75F, 1.375F}, {1.F, 1.5F, .75F});
     auto const connected = scene::bake_navigation(level, database, settings);
+    auto const recast = scene::NavigationMesh(connected, {}, scene::NavigationBackend::RecastPrototype).path(start, goal);
+    ASSERT_FALSE(recast.empty());
+    EXPECT_NEAR(recast.front().y, start.y, .011F);
+    EXPECT_NEAR(recast.back().y, goal.y, .011F);
     auto const corridor = scene::NavigationMesh(connected).path(start, goal);
     ASSERT_FALSE(corridor.empty());
     EXPECT_FLOAT_EQ(corridor.front().y, start.y);
@@ -167,7 +207,8 @@ TEST(SceneNavigation, ObstacleOverlayReplansOneAgentWithoutRebaking) {
     auto const stopped = agent.position();
     EXPECT_FLOAT_EQ(stopped.x, start.x + .2F);
 
-    std::array                  obstacles{scene::Bounds{{-.2F, -1, -6}, {.2F, 1, 0}}};
+    std::array obstacles{scene::Bounds{{-.2F, -1, -6}, {.2F, 1, 0}}};
+    EXPECT_TRUE(scene::NavigationMesh(surface, obstacles, scene::NavigationBackend::RecastPrototype).path(start, goal).empty());
     scene::NavigationMesh const closed(surface, obstacles);
     EXPECT_FALSE(agent.plan(closed, goal));
     agent.advance(2s, 2.F);
@@ -177,6 +218,12 @@ TEST(SceneNavigation, ObstacleOverlayReplansOneAgentWithoutRebaking) {
     EXPECT_TRUE(scene::bake_navigation(level, database, *level.navigation).path(start, goal).empty());
     scene::remove_entity(level, barrier);
     obstacles.front() = {{-.2F, -1, -3.6F}, {.2F, 1, -2.4F}};
+    scene::NavigationMesh const prototype(surface, obstacles, scene::NavigationBackend::RecastPrototype);
+    runtime::NavigationAgent    prototype_agent(start);
+    EXPECT_TRUE(prototype.path({0, 0, -3}, goal).empty());
+    ASSERT_TRUE(prototype_agent.plan(prototype, goal));
+    prototype_agent.advance(10s, 2.F);
+    EXPECT_TRUE(prototype_agent.arrived());
     scene::NavigationMesh const detour(surface, obstacles);
     EXPECT_GT(detour.blocked_samples(), 0U);
     EXPECT_EQ(detour.polygons().size(), 4U);

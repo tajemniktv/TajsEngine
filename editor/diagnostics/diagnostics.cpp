@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
 
@@ -435,6 +436,11 @@ void EditorDiagnostics::sample_telemetry() {
     }
     view_->gpu_memory = policy.gpu_memory ? std::optional{device_.gpu_memory_snapshot()} : std::nullopt;
     view_->upload = device_.upload_staging_stats();
+    auto const tasks = core::task_stats();
+    diagnostics::counter("Tasks outstanding", static_cast<double>(tasks.outstanding), "tasks", diagnostics::Category::General);
+    diagnostics::counter("Tasks running", static_cast<double>(tasks.active), "tasks", diagnostics::Category::General);
+    diagnostics::counter("Tasks completed", static_cast<double>(tasks.completed), "tasks", diagnostics::Category::General);
+    diagnostics::counter("Tasks rejected", static_cast<double>(tasks.rejected), "tasks", diagnostics::Category::General);
     if (auto const& memory = view_->gpu_memory) {
         auto const memory_counter = [](std::string_view const name, std::uint64_t const bytes) {
             diagnostics::counter(name, static_cast<double>(bytes), "bytes", diagnostics::Category::Memory);
@@ -449,12 +455,14 @@ void EditorDiagnostics::sample_telemetry() {
             memory_counter("DXGI nonlocal budget", memory->nonlocal->current.budget_bytes);
             memory_counter("DXGI nonlocal sampled peak usage", memory->nonlocal->peak_usage_bytes);
         }
-        memory_counter("GPU committed allocation bytes", memory->total.allocated_bytes);
+        memory_counter("GPU backing bytes", memory->backing_bytes);
+        diagnostics::counter("GPU backing blocks", static_cast<double>(memory->block_count), "blocks", diagnostics::Category::Memory);
+        memory_counter("GPU allocation bytes", memory->total.allocated_bytes);
         memory_counter("GPU pending retirement bytes", memory->total.pending_retirement_bytes);
         memory_counter("GPU optional growth reserved", memory->admission.reserved_growth_bytes);
         memory_counter("GPU peak optional request", memory->admission.peak_requested_bytes);
         memory_counter("GPU peak optional growth", memory->admission.peak_growth_bytes);
-        memory_counter("GPU peak committed allocation bytes", memory->total.peak_allocated_bytes);
+        memory_counter("GPU peak allocation bytes", memory->total.peak_allocated_bytes);
     }
     if (adlx_) {
         view_->vendor = adlx_->latest();
@@ -670,9 +678,8 @@ void EditorDiagnostics::export_history(bool startup) {
     auto data = retained_history(diagnostics::recorder().snapshot(), manifest(), startup);
     auto directory = next_directory(startup ? "startup" : "history");
     auto root = root_;
-    worker_ = std::async(std::launch::async, [data = std::move(data), directory = std::move(directory), root = std::move(root),
-                                              sources = view_sources_, startup] {
-        diagnostics::name_thread("Diagnostics export");
+    worker_ = core::async(core::Priority::Background, [data = std::move(data), directory = std::move(directory), root = std::move(root),
+                                                       sources = view_sources_, startup] {
         auto enriched = data;
         platform::diagnostics::enrich_manifest(enriched.manifest);
         if (!startup)
@@ -692,7 +699,7 @@ void EditorDiagnostics::refresh_captures() {
         return;
     }
     try {
-        worker_ = std::async(std::launch::async, [root = root_] {
+        worker_ = core::async(core::Priority::Background, [root = root_] {
             return WorkerResult{.captures = capture_catalog(root), .comparison = {}, .message = "Local capture history refreshed."};
         });
         view_->worker_busy = true;
@@ -746,7 +753,7 @@ void EditorDiagnostics::action(DiagnosticsAction requested) {
                 }
                 auto before = view_->captures.at(*view_->compare_before).directory;
                 auto after = view_->captures.at(*view_->compare_after).directory;
-                worker_ = std::async(std::launch::async, [before = std::move(before), after = std::move(after)] {
+                worker_ = core::async(core::Priority::Background, [before = std::move(before), after = std::move(after)] {
                     auto result = diagnostics::compare_sessions(diagnostics::read_session(before), diagnostics::read_session(after));
                     return WorkerResult{.captures = {},
                                         .comparison = std::make_shared<diagnostics::SessionComparison const>(std::move(result)),

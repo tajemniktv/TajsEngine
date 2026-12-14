@@ -1,7 +1,9 @@
 #include "engine/physics/physics_world.h"
 
-#include "engine/assets/asset_database.h"
+#include "engine/assets/collision.h"
+#include "engine/assets/collision_shape.h"
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/core/tasks.h"
 #include "engine/scene/scene_instances.h"
 #include "engine/scene/world_cells.h"
 
@@ -9,7 +11,8 @@
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/JobSystemWithBarrier.h>
+#include <Jolt/Core/FixedSizeFreeList.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -17,6 +20,8 @@
 #include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -29,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -41,6 +47,66 @@ namespace tajs::physics {
 namespace {
 using namespace JPH;
 using namespace DirectX;
+
+// Jolt owns dependency counters and the participating barrier. Only runnable
+// jobs enter the engine pool. A barrier may win the race to execute a job.
+class PhysicsJobs final : public JobSystemWithBarrier, public std::enable_shared_from_this<PhysicsJobs> {
+    FixedSizeFreeList<Job> jobs_;
+
+public:
+    PhysicsJobs() {
+        JobSystemWithBarrier::Init(cMaxPhysicsBarriers);
+        jobs_.Init(cMaxPhysicsJobs, cMaxPhysicsJobs);
+    }
+    int GetMaxConcurrency() const override { return 3; }
+    JobHandle CreateJob(char const* name, ColorArg color, JobFunction const& fn, uint32 dependencies) override {
+        auto id = jobs_.ConstructObject(name, color, this, fn, dependencies);
+        if (id == FixedSizeFreeList<Job>::cInvalidObjectIndex)
+            throw std::runtime_error("Physics job capacity exceeded");
+        auto*     job = &jobs_.Get(id);
+        JobHandle handle(job);
+        if (!dependencies)
+            QueueJob(job);
+        return handle;
+    }
+    void FreeJob(Job* job) override { jobs_.DestructObject(job); }
+    void QueueJob(Job* job) override { QueueJobs(&job, 1); }
+    void QueueJobs(Job** jobs, uint count) override {
+        std::unique_lock lock(mutex_);
+        for (uint i = 0; i < count; ++i) {
+            jobs[i]->AddRef();
+            ready_.push_back(jobs[i]);
+        }
+        // Batch tiny continuations, with at most two helpers per update.
+        while (helpers_ < 2 && helpers_ < ready_.size()) {
+            ++helpers_;
+            if (!core::try_schedule(core::Priority::Simulation, [owner = shared_from_this()]() noexcept { owner->drain(true); })) {
+                --helpers_;
+                lock.unlock();
+                drain(false);
+                return;
+            }
+        }
+    }
+    void drain(bool helper) {
+        std::unique_lock lock(mutex_);
+        while (!ready_.empty()) {
+            auto* job = ready_.front();
+            ready_.pop_front();
+            lock.unlock();
+            job->Execute();
+            job->Release();
+            lock.lock();
+        }
+        if (helper)
+            --helpers_;
+    }
+
+private:
+    std::mutex       mutex_;
+    std::deque<Job*> ready_;
+    unsigned         helpers_{};
+};
 constexpr ObjectLayer static_layer = 0;
 // Cosmetic panels can drape over the static world without pushing players or rigid bodies.
 constexpr ObjectLayer cloth_layer = 16;
@@ -141,14 +207,6 @@ RefConst<Shape> box_shape(Vec3Arg half) {
     if (!std::isfinite(half.GetX()) || !std::isfinite(half.GetY()) || !std::isfinite(half.GetZ()) || half.ReduceMin() <= 0)
         throw std::invalid_argument("Invalid physics box extent.");
     return new BoxShape(half, std::min(cDefaultConvexRadius, half.ReduceMin()));
-}
-void initialize() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        RegisterDefaultAllocator();
-        Factory::sInstance = new Factory();
-        RegisterTypes();
-    });
 }
 XMFLOAT3 world_point(XMFLOAT3 p, FXMMATRIX transform) {
     XMFLOAT3 result;
@@ -267,7 +325,8 @@ struct PhysicsWorld::Impl {
         auto& list = statics.at(id);
         list.reserve(list.size() + 1U);
         BodyCreationSettings settings(shape, position, rotation, EMotionType::Static, static_layer);
-        auto                 body = system.GetBodyInterface().CreateAndAddBody(settings, EActivation::DontActivate);
+        settings.mUserData = id;
+        auto body = system.GetBodyInterface().CreateAndAddBody(settings, EActivation::DontActivate);
         if (body.IsInvalid())
             throw std::runtime_error("Physics body capacity exceeded.");
         list.push_back(body);
@@ -342,6 +401,7 @@ struct PhysicsWorld::Impl {
             throw std::runtime_error("Invalid physics mesh: " + std::string(result.GetError().c_str()));
         add(id, result.Get(), RVec3::sZero());
     }
+    BodyId dynamic_body(RefConst<Shape> shape, XMFLOAT3 center, float mass, CollisionLayer layer);
     void build_entity(scene::EntityId id, scene::EntityTransforms const& transforms) {
         auto const& graph = resolved.graph;
         auto const* placement = scene::geometry_component(graph, id);
@@ -358,19 +418,37 @@ struct PhysicsWorld::Impl {
             collider ? (record ? record->get<assets::StaticMeshAsset>() : nullptr) : scene::entity_mesh(graph, database, id);
         if (!asset || (!collider && asset->collision == assets::SharedCollision::None))
             return;
-        if (!collider && asset->collision == assets::SharedCollision::Bounds) {
-            if (auto collision = assets::shared_collision_geometry(*asset))
-                box(id, world_bounds({collision->minimum, collision->maximum}, matrix));
+        auto collision = assets::require_collision(*asset, collider != nullptr);
+        if (!collision)
             return;
+        auto const& local = collision->native->shape;
+        XMVECTOR    scale, rotation, translation;
+        if (XMMatrixDecompose(&scale, &rotation, &translation, matrix)) {
+            auto rebuilt = XMMatrixScalingFromVector(scale) * XMMatrixRotationQuaternion(rotation);
+            bool exact = true;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                exact &= XMVector3NearEqual(rebuilt.r[axis], matrix.r[axis], XMVectorReplicate(.00001F));
+            XMFLOAT3 stretch;
+            XMStoreFloat3(&stretch, scale);
+            if (exact && local->IsValidScale(vector(stretch))) {
+                auto scaled = local->ScaleShape(vector(stretch));
+                if (scaled.IsValid()) {
+                    XMFLOAT4 q;
+                    XMStoreFloat4(&q, rotation);
+                    add(id, scaled.Get(), vector(world_point({}, matrix)), Quat(q.x, q.y, q.z, q.w));
+                    return;
+                }
+            }
         }
-        for (auto const& primitive : asset->primitives)
-            if (primitive.mesh)
-                mesh(id, *primitive.mesh, matrix);
+        // Shear and nonuniform sphere scale cannot be represented by a rigid
+        // Jolt transform. Bake just these placements using the cooked surface.
+        for (auto const& primitive : collision->geometry.triangles)
+            mesh(id, *primitive.mesh, matrix);
     }
 };
 
 PhysicsWorld::PhysicsWorld(scene::SceneDocument const& level, assets::AssetDatabase const& database, XMFLOAT3 focus, std::size_t budget) {
-    initialize();
+    assets::initialize_jolt();
     impl_ = std::make_unique<Impl>(level, database, budget);
     update_streaming(focus);
 }
@@ -490,12 +568,39 @@ BodyId PhysicsWorld::create_dynamic_box(XMFLOAT3 center, XMFLOAT3 dimensions, fl
     if (!finite(center) || !finite(dimensions) ||
         !(dimensions.x > 0 && dimensions.y > 0 && dimensions.z > 0 && std::isfinite(mass) && mass > 0) || layer == 0 || layer >= 16)
         throw std::invalid_argument("Invalid dynamic box.");
-    BodyCreationSettings settings(box_shape(vector(dimensions) * .5F), vector(center), Quat::sIdentity(), EMotionType::Dynamic, layer);
+    return impl_->dynamic_body(box_shape(vector(dimensions) * .5F), center, mass, layer);
+}
+std::optional<PhysicsWorld::SegmentHit> PhysicsWorld::cast_segment(XMFLOAT3 start, XMFLOAT3 end) const {
+    if (!finite(start) || !finite(end))
+        throw std::invalid_argument("Invalid physics ray.");
+    auto const delta = vector(end) - vector(start);
+    if (delta.IsNearZero())
+        return {};
+    RayCastResult hit;
+    auto const&   p = *impl_;
+    if (!p.system.GetNarrowPhaseQuery().CastRay(RRayCast(vector(start), delta), hit))
+        return {};
+    SegmentHit result{hit.mFraction, p.system.GetBodyInterface().GetUserData(hit.mBodyID), {}};
+    auto const body = p.listener.bodies.find(hit.mBodyID.GetIndexAndSequenceNumber());
+    if (body != p.listener.bodies.end())
+        result.dynamic_body = body->second;
+    return result;
+}
+BodyId PhysicsWorld::create_dynamic_mesh(assets::StaticMeshAsset const& mesh, XMFLOAT3 origin, float mass, CollisionLayer layer) {
+    if (!finite(origin) || !std::isfinite(mass) || mass <= 0 || !layer || layer >= 16)
+        throw std::invalid_argument("Invalid dynamic body.");
+    auto collision = assets::require_collision(mesh);
+    if (!collision || !collision->dynamic)
+        throw std::invalid_argument("Dynamic collision requires a solid primitive, hull or compound.");
+    return impl_->dynamic_body(collision->native->shape, origin, mass, layer);
+}
+BodyId PhysicsWorld::Impl::dynamic_body(RefConst<Shape> shape, XMFLOAT3 center, float mass, CollisionLayer layer) {
+    BodyCreationSettings settings(shape, vector(center), Quat::sIdentity(), EMotionType::Dynamic, layer);
     settings.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
     settings.mMassPropertiesOverride.mMass = mass;
     // Sleeping contacts are reported as removed by Jolt; keep sensor pairs observable.
     settings.mAllowSleeping = false;
-    auto& p = *impl_;
+    auto& p = *this;
     auto  body = p.system.GetBodyInterface().CreateAndAddBody(settings, EActivation::Activate);
     if (body.IsInvalid())
         throw std::runtime_error("Physics body capacity exceeded.");
@@ -607,18 +712,15 @@ void PhysicsWorld::step(float seconds) {
         lease.try_lock()) {
         // One process budget, even with multiple live worlds. The caller
         // participates at the barrier. A competing world never waits here.
-        struct Pool {
-            JobSystemThreadPool workers;
-            Pool() {
-                workers.SetThreadInitFunction([](int) { diagnostics::name_thread("Jolt physics"); });
-                workers.Init(cMaxPhysicsJobs, cMaxPhysicsBarriers, 2);
-            }
-        };
-        static Pool pool;
-        jobs = &pool.workers;
+        static auto const pool = std::make_shared<PhysicsJobs>();
+        jobs = pool.get();
     }
     TAJS_PROFILE_SCOPE_CATEGORY("Physics step", diagnostics::Category::Scene);
-    if (p.system.Update(seconds, 1, &p.allocator, jobs) != EPhysicsUpdateError::None)
+    auto const update = p.system.Update(seconds, 1, &p.allocator, jobs);
+    // Drop queued references even if the barrier executed every job first.
+    if (jobs != &p.jobs)
+        static_cast<PhysicsJobs*>(jobs)->drain(false);
+    if (update != EPhysicsUpdateError::None)
         throw std::runtime_error("Physics update capacity exceeded.");
 }
 } // namespace tajs::physics

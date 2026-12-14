@@ -1,11 +1,14 @@
 # Pinned asset processing targets. Upstream copies and hashes: thirdparty/asset-codecs.lock.json.
 set(tajs_codec_root "${CMAKE_CURRENT_LIST_DIR}/../thirdparty")
-add_library(tajs_meshopt_decoder STATIC
+add_library(tajs_meshoptimizer STATIC
+    "${tajs_codec_root}/meshoptimizer/src/clusterizer.cpp"
     "${tajs_codec_root}/meshoptimizer/src/indexcodec.cpp"
     "${tajs_codec_root}/meshoptimizer/src/simplifier.cpp"
+    "${tajs_codec_root}/meshoptimizer/src/vcacheoptimizer.cpp"
+    "${tajs_codec_root}/meshoptimizer/src/vfetchoptimizer.cpp"
     "${tajs_codec_root}/meshoptimizer/src/vertexcodec.cpp"
     "${tajs_codec_root}/meshoptimizer/src/vertexfilter.cpp")
-target_include_directories(tajs_meshopt_decoder SYSTEM PUBLIC "${tajs_codec_root}/meshoptimizer/src")
+target_include_directories(tajs_meshoptimizer SYSTEM PUBLIC "${tajs_codec_root}/meshoptimizer/src")
 add_library(tajs_draco_decoder STATIC
     "${tajs_codec_root}/draco/src/draco/attributes/attribute_octahedron_transform.cc"
     "${tajs_codec_root}/draco/src/draco/attributes/attribute_quantization_transform.cc"
@@ -72,6 +75,7 @@ configure_file("${CMAKE_CURRENT_LIST_DIR}/draco_features.h.in" "${CMAKE_CURRENT_
 target_include_directories(tajs_draco_decoder SYSTEM PUBLIC "${tajs_codec_root}/draco/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 add_library(tajs_basis_decoder STATIC "${tajs_codec_root}/basis_universal/transcoder/basisu_transcoder.cpp"
     "${tajs_codec_root}/basis_universal/zstd/zstddeclib.c")
+target_compile_features(tajs_basis_decoder PRIVATE cxx_std_17)
 target_include_directories(tajs_basis_decoder SYSTEM PUBLIC "${tajs_codec_root}/basis_universal/transcoder")
 target_compile_definitions(tajs_basis_decoder PRIVATE BASISD_SUPPORT_KTX2=1 BASISD_SUPPORT_KTX2_ZSTD=1)
 add_library(tajs_webp_decoder STATIC
@@ -189,8 +193,14 @@ add_library(tajs_exr_decoder STATIC
 target_include_directories(tajs_exr_decoder SYSTEM PUBLIC "${tajs_codec_root}/tinyexr/include")
 target_include_directories(tajs_exr_decoder PRIVATE "${tajs_codec_root}/basis_universal/zstd")
 target_link_libraries(tajs_exr_decoder PRIVATE tajs_basis_decoder)
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    set_property(SOURCE
+        "${tajs_codec_root}/tinyexr/src/exr_jph.c"
+        "${tajs_codec_root}/tinyexr/src/exr_jph_simd.c"
+        APPEND PROPERTY COMPILE_OPTIONS "/FI${CMAKE_CURRENT_LIST_DIR}/tinyexr_msvc.h")
+endif()
 set_target_properties(tajs_exr_decoder PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
-foreach(codec IN ITEMS tajs_meshopt_decoder tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
+foreach(codec IN ITEMS tajs_meshoptimizer tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
     set_target_properties(${codec} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if(MSVC)
         target_compile_options(${codec} PRIVATE /W0)

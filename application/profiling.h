@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/core/tasks.h"
 
 namespace tajs::application {
 
@@ -17,6 +18,7 @@ public:
 
     ~TracyRuntime() {
 #if defined(TAJS_TRACY_ENABLED)
+        core::drain_tasks();
         tracy::ShutdownProfiler();
 #endif
     }

@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "editor/editor.h"
 #include "engine/scene/world_cells.h"
 
@@ -168,6 +169,9 @@ public:
     }
 
     ~Editor() {
+        if (writer_.valid()) {
+            writer_.wait();
+        }
         closed_ = true;
         try {
             recording_.drain();
@@ -422,6 +426,7 @@ private:
         std::shared_ptr<SceneDocument const> document;
         scene::AssetCatalog                  catalog;
         std::vector<XMFLOAT3>                samples{};
+        std::vector<std::array<XMFLOAT3, 2>> edges{};
         std::wstring                         status{};
         bool                                 preview = false;
     };
@@ -705,7 +710,8 @@ private:
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
-                         project_.session().settings().values.descriptor_binding);
+                         project_.session().settings().values.descriptor_binding, view->asset_state->show_collision,
+                         std::exchange(view->asset_state->regenerate_collision, false));
         if (asset_drag_scene_ && asset_drag_scene_->edit.view == view->id && asset_drag_scene_->world) {
             try {
                 preview->set_drag_world(&*asset_drag_scene_->world, asset_drag_scene_->revision);
@@ -1191,8 +1197,8 @@ private:
                 draw_component_guides(level_document(), level_view().selected_entity, level_view().camera, extent, overlay);
                 if (level_view().navigation_tools && !level_view().source_edit && runtime.navigation.document &&
                     runtime.navigation.document->navigation) {
-                    draw_navigation(*runtime.navigation.document->navigation, runtime.navigation.samples, level_view().camera, extent,
-                                    overlay);
+                    draw_navigation(*runtime.navigation.document->navigation, runtime.navigation.samples, runtime.navigation.edges,
+                                    level_view().camera, extent, overlay);
                 }
                 if (asset_drag_scene_ && asset_drag_scene_->edit.view == views_.active(context_host_) &&
                     asset_drag_scene_->edit.action == AssetAction::Place && asset_drag_scene_->world) {
@@ -1971,24 +1977,24 @@ private:
             progress_due_ = Clock::now() + std::chrono::milliseconds(250);
             write_progress_ = 0;
             shown_progress_.reset();
-            writer_ =
-                std::async(std::launch::async, [this, generation = project_.generation(), resolved = std::move(resolution_)]() mutable {
-                    auto          result = write_import(project_.session(), generation, asset_import_, batch_reads_, std::move(resolved),
-                                                        replace_hierarchy_, write_progress_);
-                    PreparedPaths paths;
-                    if (result.selected) {
-                        TAJS_PROFILE_SCOPE_CATEGORY("Import content paths", diagnostics::Category::Asset);
-                        try {
-                            paths = project_.content_paths();
-                        } catch (std::exception const& error) {
-                            // A failed save can leave an invalid draft destination.
-                            // Preserve the transaction result so the host can report it.
-                            paths.emplace();
-                            core::log(core::LogLevel::Warning, "editor", error.what());
-                        }
-                    }
-                    return std::pair{std::move(result), std::move(paths)};
-                });
+            writer_ = core::async(core::Priority::Interactive,
+                                  [this, generation = project_.generation(), resolved = std::move(resolution_)]() mutable {
+                                      auto          result = write_import(project_.session(), generation, asset_import_, batch_reads_,
+                                                                          std::move(resolved), replace_hierarchy_, write_progress_);
+                                      PreparedPaths paths;
+                                      if (result.selected) {
+                                          TAJS_PROFILE_SCOPE_CATEGORY("Import content paths", diagnostics::Category::Asset);
+                                          try {
+                                              paths = project_.content_paths();
+                                          } catch (std::exception const& error) {
+                                              // A failed save can leave an invalid draft destination.
+                                              // Preserve the transaction result so the host can report it.
+                                              paths.emplace();
+                                              core::log(core::LogLevel::Warning, "editor", error.what());
+                                          }
+                                      }
+                                      return std::pair{std::move(result), std::move(paths)};
+                                  });
             return true;
         } catch (std::exception const& error) {
             end_transition();
@@ -3717,7 +3723,12 @@ private:
                 nav.document = inputs.document;
                 nav.catalog = inputs.catalog;
                 nav.samples = std::move(result->samples);
+                nav.edges = std::move(result->edges);
                 nav.status = std::format(L"Preview · {} samples", result->sample_count);
+                if (result->tile_failed)
+                    nav.status += L" · Recast unavailable";
+                else if (!nav.edges.empty())
+                    nav.status += L" · Recast";
                 nav.preview = true;
                 runtime.viewport.invalidate_overlay();
             }

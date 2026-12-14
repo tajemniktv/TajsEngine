@@ -76,6 +76,7 @@ struct MeshAsset {
     MeshShading shading = MeshShading::Surface;
 };
 
+void generate_tangents(MeshAsset& mesh);
 void remap_mesh_deformation(MeshAsset& mesh, std::span<std::uint32_t const> source_vertices);
 void validate_mesh_deformation(MeshAsset const& mesh);
 MeshAsset deform_mesh(MeshAsset const& source, std::span<float const> morph_weights, std::span<DirectX::XMFLOAT4X4 const> joint_matrices,

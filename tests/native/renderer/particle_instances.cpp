@@ -221,7 +221,7 @@ TEST(RendererParticleInstancesGpu, ViewsShadowsAndExactFallback) {
     first.set_world(world, false);
     EXPECT_EQ(first.particle_instances().route, ParticleRoute::CpuBudget);
     world.sections.push_back(test::section(99));
-    first.set_world(world, false);
+    test::publish(first, world, false);
     EXPECT_EQ(first.particle_instances().route, ParticleRoute::CpuMixed);
 }
 TEST(RendererParticleInstancesGpu, SharedCurrentKeepsViewLocalMotion) {

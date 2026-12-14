@@ -7,10 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace tajs::assets {
 class AssetDatabase;
+struct StaticMeshAsset;
 }
 
 namespace tajs::physics {
@@ -58,6 +60,14 @@ public:
     [[nodiscard]] DirectX::XMFLOAT3 character_position(CharacterId character) const;
     [[nodiscard]] bool character_grounded(CharacterId character) const;
     BodyId create_dynamic_box(DirectX::XMFLOAT3 center, DirectX::XMFLOAT3 dimensions_m, float mass_kg = 1.F, CollisionLayer layer = 1);
+    struct SegmentHit {
+        float                 fraction;
+        scene::EntityId       entity;
+        std::optional<BodyId> dynamic_body;
+    };
+    [[nodiscard]] std::optional<SegmentHit> cast_segment(DirectX::XMFLOAT3 start, DirectX::XMFLOAT3 end) const;
+    BodyId create_dynamic_mesh(assets::StaticMeshAsset const& mesh, DirectX::XMFLOAT3 origin, float mass_kg = 1.F,
+                               CollisionLayer layer = 1);
     void set_body_velocity(BodyId body, DirectX::XMFLOAT3 velocity_mps);
     void set_body_friction(BodyId body, float coefficient);
     [[nodiscard]] DirectX::XMFLOAT3 body_velocity(BodyId body) const;

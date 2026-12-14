@@ -1,5 +1,6 @@
 #include "engine/scene/navigation_mesh.h"
 #include "engine/scene/navigation_grid.h"
+#include "engine/scene/recast_navigation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,7 +22,7 @@ bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfin
 
 } // namespace
 
-NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles) {
+NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles, NavigationBackend backend) {
     auto const& settings = surface.settings_;
     projection_limit_ = std::max(settings.cell_m, settings.step_m);
     auto const& samples = surface.samples_;
@@ -61,6 +62,15 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
         }
     }
 
+    if (backend == NavigationBackend::RecastPrototype) {
+        std::vector<RecastFloor> floors;
+        floors.reserve(samples.size() - blocked_samples_);
+        for (size_t i = 0; i < samples.size(); ++i)
+            if (owners[i] != blocked)
+                floors.push_back({samples[i].column, samples[i].height});
+        recast_ = std::make_shared<RecastNavigation>(settings, columns, rows, floors);
+        return;
+    }
     // Merge consecutive equal-height runs. Keep stepped and stacked floors
     // separate, even when both layers fit within one grid column.
     auto const available = [&](unsigned x, unsigned z, float height) {
@@ -143,7 +153,15 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
     }
 }
 
+std::vector<std::array<XMFLOAT3, 2>> NavigationMesh::recast_edges(std::size_t limit) const {
+    if (!recast_)
+        return {};
+    return recast_->edges(limit);
+}
+
 std::vector<XMFLOAT3> NavigationMesh::path(XMFLOAT3 start, XMFLOAT3 goal) const {
+    if (recast_)
+        return recast_->path(start, goal);
     auto const project = [&](XMFLOAT3& position) {
         auto  best = missing;
         float distance = projection_limit_;

@@ -51,6 +51,13 @@ void mip_color_space() {
            "Mip zero changed during product generation.");
 }
 
+TEST(AssetsTextureProducts, BoxFilterSeparatesSrgbAndLinearAlpha) {
+    RgbaImage const image{2, 2, {0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255}};
+    auto const      result = build_texture_product(image, {.color_space = TextureColorSpace::SRgb}, {.enabled = false});
+    ASSERT_EQ(result.bytes.size(), 20U);
+    EXPECT_NEAR(result.bytes[16], 188, 1);
+    EXPECT_NEAR(result.bytes[19], 128, 1);
+}
 void float_mip_range() {
     tajs::core::LinearImage const image{3, 1, {-2, .25F, 0, .25F, 4, .5F, 0, .5F, 16, .75F, 0, .75F}};
     auto const                    product = build_hdr_texture_product(image, true);

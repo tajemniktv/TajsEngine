@@ -127,6 +127,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/glb_snapshot.cpp
     native/scene/material_variants.cpp
     native/scene/navigation.cpp
+    native/physics/decomposition.cpp
     native/physics/physics_world.cpp
     native/scene/native_scene.cpp
     native/scene/primitive_authoring.cpp

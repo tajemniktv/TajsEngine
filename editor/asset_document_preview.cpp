@@ -1,6 +1,9 @@
+#include "engine/core/tasks.h"
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/asset_document_preview.h"
+#include "editor/transform_gizmo.h"
+#include "engine/assets/collision.h"
 
 #include "engine/assets/texture_product.h"
 #include "engine/renderer/materials/texture_product_upload.h"
@@ -52,6 +55,7 @@ void AssetDocumentPreview::release_inactive_resources() {
     world_ = {};
     drag_revision_ = 0;
     database_.reset();
+    prepare_collision(false, false);
     dependencies_.clear();
     asset_ = {};
     image_extent_ = {};
@@ -60,13 +64,15 @@ void AssetDocumentPreview::release_inactive_resources() {
 }
 
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
-                                   unsigned height, scene::DescriptorBinding const descriptor_binding) {
+                                   unsigned height, scene::DescriptorBinding const descriptor_binding, bool show_collision,
+                                   bool regenerate_collision) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset preview preparation", diagnostics::Category::Asset);
     auto const changed = descriptor_binding != descriptor_binding_ || asset != asset_ ||
                          (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
                               return preview_input_changed(database_->find(dependency), database->find(dependency));
                           }));
     if (changed) {
+        prepare_collision(false, false);
         drag_world_.reset();
         if (renderer_) {
             renderer_->retry_pipelines();
@@ -96,8 +102,8 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         }
         if (!pending_.valid() && running_ != requested_) {
             running_ = requested_;
-            pending_ = std::async(std::launch::async,
-                                  [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
+            pending_ = core::async(core::Priority::Interactive,
+                                   [database = database_, asset] { return build_asset_preview(*database, asset, 2048U, false); });
         }
         if (renderer_ && renderer_->descriptor_binding() == descriptor_binding_ && interactive_ && width != 0 && height != 0) {
             if (drag_world_) {
@@ -126,6 +132,52 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         }
         diagnostic_ = error.what();
         dirty_ = false;
+    }
+    prepare_collision(show_collision, regenerate_collision);
+}
+
+void AssetDocumentPreview::prepare_collision(bool visible, bool regenerate) {
+    if (!visible || regenerate) {
+        if (collision_) {
+            dirty_ = true;
+        }
+        collision_.reset();
+        pending_collision_ = {};
+        collision_status_.clear();
+        regenerate_collision_ = regenerate;
+    }
+    // Publication of the matching visual preview establishes that its asset
+    // payload is resident. Never trigger a lazy file read on this thread.
+    if (!visible || pending_.valid() || !diagnostic_.empty() || !interactive_) {
+        return;
+    }
+    try {
+        if (collision_status_.empty()) {
+            auto const* record = database_->find(asset_);
+            auto const* mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+            if (!mesh || mesh->collision == assets::SharedCollision::None) {
+                return;
+            }
+            pending_collision_ = assets::request_collision(*mesh, std::exchange(regenerate_collision_, false));
+            collision_status_ = "Cooking…";
+        }
+        if (pending_collision_.valid() && pending_collision_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            collision_ = pending_collision_.get();
+            pending_collision_ = {};
+            std::size_t count = 0;
+            if (collision_) {
+                for (auto const& part : collision_->geometry.triangles) {
+                    if (part.mesh) {
+                        count += part.mesh->indices.size() / 3;
+                    }
+                }
+            }
+            collision_status_ = std::to_string(count) + (count > collision_preview_triangle_limit ? " triangles (sampled)" : " triangles");
+            dirty_ = true;
+        }
+    } catch (std::exception const& error) {
+        pending_collision_ = {};
+        collision_status_ = error.what();
     }
 }
 
@@ -240,7 +292,9 @@ LiveAssetPreview AssetDocumentPreview::state() const {
             .image_extent = image_extent_,
             .pan = pan_,
             .zoom = interactive_ ? 1.F : zoom_,
-            .viewport = interactive_};
+            .viewport = interactive_,
+            .collision_pending = pending_collision_.valid() || regenerate_collision_,
+            .collision_status = collision_status_};
 }
 
 AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
@@ -248,14 +302,19 @@ AssetDocumentPreview::Recording AssetDocumentPreview::snapshot() {
         record_requested_ = pipelines_ready_ && dirty_ && renderer_->descriptor_binding() == descriptor_binding_;
         if (record_requested_)
             dirty_ = false;
-        return [this, gpu = renderer_, pose = camera(), binding = descriptor_binding_,
+        return [this, gpu = renderer_, pose = camera(), binding = descriptor_binding_, collision = collision_, extent = image_extent_,
                 fresh = record_requested_](std::vector<ui::ImageBinding>& images) {
             TAJS_PROFILE_SCOPE_CATEGORY("Asset preview record", diagnostics::Category::Render);
             // A settled preview is still sampled by composition. Retain it until
             // that submission retires so closing a tab never drains the GPU.
             resources_->device().observe_recording([keep = gpu](auto const&) mutable { keep.reset(); });
             if (fresh) {
-                gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = binding});
+                std::vector<renderer::OverlayTriangle> overlay;
+                if (collision) {
+                    draw_collision(collision->geometry, pose, {extent.width, extent.height}, overlay);
+                }
+                gpu->record(pose, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = binding}, nullptr,
+                            overlay);
                 recorded_ = true;
             }
             if (auto const preview = gpu->preview_texture(); preview.resource) {

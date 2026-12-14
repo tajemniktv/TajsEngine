@@ -176,7 +176,7 @@ Device::Device(ValidationMode const validation) {
         check(candidate.As(&adapter_), "Query D3D12 adapter");
         break;
     }
-    check(initialize_resource_accounting(*device_.Get()), "Initialize GPU memory accounting");
+    allocator_ = initialize_resource_accounting(native(), *adapter_.Get());
     capabilities_ = read_capabilities(*this, shader_model);
     if (validate_api) {
         check(device_.As(&info_), "Get D3D12 debug messages");
@@ -283,6 +283,7 @@ void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
     }
     if (surface) {
         surface->last_submission_ = commands_->last_submission();
+        advance_allocator_frame(*allocator_);
     }
     if (FAILED(present_result)) {
         commands_->collect_diagnostics();

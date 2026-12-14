@@ -415,6 +415,7 @@ void author_native_assets(Options const& options) {
             .allow_index_matches = options.allow_index_matches,
             .allow_missing_textures = options.allow_missing_textures ? std::optional(true) : std::nullopt,
             .destination_folder = std::move(destination_folder),
+            .mesh_import_collision = project.descriptor().mesh_import_collision,
         };
         auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
         auto const model_options = assets::native_import_model_options(database, *source, import_options);

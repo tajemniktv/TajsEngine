@@ -3,19 +3,25 @@
 #include "engine/graphics/memory/gpu_memory.h"
 
 #include <d3d12.h>
+#include <dxgi.h>
 #include <cstdint>
 #include <mutex>
+#include <memory>
+#include <wrl/client.h>
 
 namespace tajs::graphics {
-HRESULT initialize_resource_accounting(ID3D12Device& device);
+class ResourceAllocator;
+void advance_allocator_frame(ResourceAllocator& owner);
+std::shared_ptr<ResourceAllocator> initialize_resource_accounting(ID3D12Device& device, IDXGIAdapter& adapter);
 [[nodiscard]] GpuMemorySnapshot sample_gpu_memory(ID3D12Device& device, std::optional<VideoMemoryBudget> local,
                                                   std::optional<VideoMemoryBudget> nonlocal);
 // Borrowed for the native device lifetime. All wrappers share one admission gate.
 std::mutex& admission_mutex(ID3D12Device& device);
 void record_admission(ID3D12Device& device, AdmissionResult result, std::uint64_t requested, std::uint64_t growth, bool complete);
 void track_retirement_hold(ID3D12Resource& resource, bool acquire) noexcept;
-void track_resource(ID3D12Device& device, ID3D12Resource& resource, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap,
-                    wchar_t const* name, MemorySubsystem subsystem) noexcept;
+HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
+                          D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, bool optional, bool& reused,
+                          Microsoft::WRL::ComPtr<ID3D12Resource>& resource);
 [[nodiscard]] std::uint64_t resource_diagnostics_id(ID3D12Resource& resource) noexcept;
 void record_resource_retirement(ID3D12Resource& resource, std::uint64_t recording_id, std::uint64_t fence_value,
                                 std::uint64_t queue_id) noexcept;

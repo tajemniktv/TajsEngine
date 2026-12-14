@@ -18,7 +18,7 @@ namespace tajs::renderer {
 namespace {
 using namespace DirectX;
 
-// Each immutable page is a single committed VB + IB. The backing guard
+// Each immutable page has one VB + IB allocation. The backing guard
 // accounts for D3D allocation granularity independently of the payload cap.
 constexpr std::size_t row_limit = 4096;
 constexpr std::size_t backing_limit = 128U * 1024U * 1024U;

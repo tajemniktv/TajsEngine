@@ -1,3 +1,4 @@
+#include "engine/core/tasks.h"
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/asset_import.h"
@@ -73,6 +74,7 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
         .relink = request.relink,
         .allow_missing_textures = assets::is_model_source(path) ? request.allow_missing_textures : std::nullopt,
         .destination_folder = std::move(destination_folder),
+        .mesh_import_collision = project ? project->descriptor().mesh_import_collision : assets::SharedCollision::Bounds,
     };
     auto const kind = request.kind.value_or(assets::native_import_source_kind(path).value_or(assets::AssetKind::StaticMesh));
     start(session, {.source = path,
@@ -87,7 +89,7 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
 void AssetImport::start(scene::ProjectAuthoringSession const& session, Context context) {
     auto baseline = session.database();
     stop_ = std::stop_source{};
-    auto result = std::async(std::launch::async, [context, baseline, stop = stop_.get_token()] {
+    auto result = core::async(core::Priority::Interactive, [context, baseline, stop = stop_.get_token()] {
         TAJS_PROFILE_SCOPE_CATEGORY("Import read", diagnostics::Category::Asset);
         // Metadata-only lookups. Do not query shared ECS payloads on readers.
         auto const managed = assets::native_import_reads_managed_source(*baseline, context.source, context.options);

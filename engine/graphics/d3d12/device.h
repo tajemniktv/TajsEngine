@@ -151,6 +151,7 @@ private:
     DeviceCapabilities                                                           capabilities_;
     DeviceDiagnosticsStatus                                                      diagnostics_status_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
+    std::shared_ptr<class ResourceAllocator>                                     allocator_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;
     UINT64                                                                       validation_cursor_ = 0;

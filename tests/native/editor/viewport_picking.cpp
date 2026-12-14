@@ -2,6 +2,7 @@
 #include "editor/scene_tools.h"
 #include "editor/transform_gizmo.h"
 
+#include "engine/assets/asset_database.h"
 #include "engine/platform/image.h"
 
 #include <cmath>
@@ -225,6 +226,26 @@ TEST(EditorViewportPicking, Placement) {
     auto const fallback = editor::placement_translation(bounds, miss, surface);
     require(!surface && std::abs(fallback.z + 25.F) < .001F && std::abs(fallback.y + 6.F) < .001F,
             "Empty space must center the model on the fallback plane.");
+}
+
+TEST(EditorViewportPicking, CollisionOverlayClipsAndBoundsLargeMeshes) {
+    scene::Camera                          camera{.position = {0, 0, -6}};
+    std::vector<renderer::OverlayTriangle> overlay;
+    assets::SharedCollisionGeometry        geometry{};
+    geometry.triangles.push_back({.mesh = triangle(-10.F)});
+    editor::draw_collision(geometry, camera, {640, 480}, overlay);
+    EXPECT_TRUE(overlay.empty());
+    auto mesh = triangle(0.F);
+    geometry.triangles.push_back({.mesh = mesh});
+    editor::draw_collision(geometry, camera, {640, 480}, overlay);
+    EXPECT_EQ(overlay.size(), 6U);
+    overlay.clear();
+    geometry.triangles.erase(geometry.triangles.begin());
+    for (unsigned i = 0; i < 4000; ++i) {
+        mesh->indices.insert(mesh->indices.end(), {0, 1, 2});
+    }
+    editor::draw_collision(geometry, camera, {640, 480}, overlay);
+    EXPECT_EQ(overlay.size(), 6 * editor::collision_preview_triangle_limit);
 }
 
 TEST(EditorViewportPicking, Coverage) { coverage(); }

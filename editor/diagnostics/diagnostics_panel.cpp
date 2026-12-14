@@ -316,7 +316,7 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} / {} resident · {} uploaded · {} retained", detail.resident, detail.requested, detail.uploads,
                         detail.retained));
         row(rows, L"Page memory",
-            std::format(L"{} committed · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
+            std::format(L"{} allocated · {} staged · {}", bytes(detail.committed_bytes), bytes(detail.staging_bytes),
                         wide(renderer::mesh_page_fallback_name(detail.fallback))));
     }
     auto const& mips = frame->workload.material_mips;
@@ -465,7 +465,8 @@ void memory(Readouts& rows, DiagnosticsView const& state) {
             return std::format(L"{} live / {} created · {} allocated · {} peak", stats.live_allocations, stats.allocation_count,
                                bytes(stats.allocated_bytes), bytes(stats.peak_allocated_bytes));
         };
-        heading(rows, L"Engine GPU allocations", L"Committed resources, including deferred releases");
+        heading(rows, L"Engine GPU allocations", L"Live ranges include deferred releases");
+        row(rows, L"Heap backing", std::format(L"{} in {} blocks", bytes(memory->backing_bytes), memory->block_count));
         row(rows, L"Total", allocation(memory->total));
         row(rows, L"Of which awaiting release", bytes(memory->total.pending_retirement_bytes));
         auto const& admission = memory->admission;

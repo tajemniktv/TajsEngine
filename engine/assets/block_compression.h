@@ -3,24 +3,17 @@
 #include "engine/assets/surface_material.h"
 #include "engine/platform/image.h"
 
+#include "engine/core/tasks.h"
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
-#include <cstddef>
-#include <cstdint>
+#include <atomic>
+#include <cstring>
 #include <limits>
-#include <utility>
-
+#include <stdexcept>
 namespace tajs::assets::block_compression {
 using Pixel = std::array<int, 4>;
 using Block = std::array<Pixel, 16>;
-
-constexpr std::size_t block_bytes(assets::TextureCompression const format) { return format == assets::TextureCompression::BC1 ? 8 : 16; }
-
-inline void write_little_endian(std::uint8_t* out, std::uint64_t const value, unsigned const size) {
-    for (unsigned i = 0; i < size; ++i) {
-        out[i] = static_cast<std::uint8_t>(value >> (8 * i));
-    }
-}
 
 inline int color_error(Pixel const& left, Pixel const& right, unsigned const channels) {
     int error = 0;
@@ -31,105 +24,28 @@ inline int color_error(Pixel const& left, Pixel const& right, unsigned const cha
     return error;
 }
 
-inline std::array<Pixel, 2> endpoints(Block const& block, unsigned const channels, bool const mask) {
-    std::size_t first = 0;
-    if (mask) {
-        while (first < block.size() && block[first][3] < 128) {
-            ++first;
-        }
-        if (first == block.size()) {
-            return {};
-        }
-    }
+inline std::array<Pixel, 2> endpoints(Block const& block) {
     // Two sweeps provide a color axis without a per-block endpoint search.
     auto const farthest = [&](Pixel const& reference) -> Pixel const& {
-        auto const* endpoint = &block[first];
+        auto const* endpoint = &block.front();
         int         best = -1;
         for (auto const& pixel : block) {
-            if (mask && pixel[3] < 128) {
-                continue;
-            }
-            if (auto const distance = color_error(reference, pixel, channels); distance > best) {
+            if (auto const distance = color_error(reference, pixel, 4); distance > best) {
                 best = distance;
                 endpoint = &pixel;
             }
         }
         return *endpoint;
     };
-    auto const& a = farthest(block[first]);
+    auto const& a = farthest(block.front());
     return {a, farthest(a)};
-}
-
-inline unsigned rgb565(Pixel const& pixel) {
-    auto const scale = [](int const value, int const maximum) { return static_cast<unsigned>((value * maximum + 127) / 255); };
-    return (scale(pixel[0], 31) << 11) | (scale(pixel[1], 63) << 5) | scale(pixel[2], 31);
-}
-
-inline Pixel rgb565(unsigned const color) {
-    auto const r = static_cast<int>(color >> 11);
-    auto const g = static_cast<int>((color >> 5) & 63);
-    auto const b = static_cast<int>(color & 31);
-    return {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255};
-}
-
-inline void encode_color(Block const& block, std::uint8_t* out, bool const mask) {
-    auto const ends = endpoints(block, 3, mask);
-    auto       first = rgb565(ends[0]);
-    auto       last = rgb565(ends[1]);
-    if (mask ? first > last : first < last) {
-        std::swap(first, last);
-    }
-    bool const           three_colors = mask || first == last;
-    std::array<Pixel, 4> palette{rgb565(first), rgb565(last), {}, {}};
-    for (unsigned i = 0; i < 3; ++i) {
-        auto const a = palette[0][i];
-        auto const b = palette[1][i];
-        palette[2][i] = three_colors ? (a + b) / 2 : (2 * a + b) / 3;
-        palette[3][i] = (a + 2 * b) / 3;
-    }
-    std::uint32_t indices = 0;
-    for (unsigned i = 0; i < block.size(); ++i) {
-        unsigned selector = 3;
-        if (!mask || block[i][3] >= 128) {
-            int best = std::numeric_limits<int>::max();
-            for (unsigned j = 0; j < (three_colors ? 3U : 4U); ++j) {
-                if (auto const error = color_error(block[i], palette[j], 3); error < best) {
-                    best = error;
-                    selector = j;
-                }
-            }
-        }
-        indices |= selector << (2 * i);
-    }
-    write_little_endian(out, first, 2);
-    write_little_endian(out + 2, last, 2);
-    write_little_endian(out + 4, indices, 4);
-}
-
-inline void encode_channel(Block const& block, std::uint8_t* out, unsigned channel) {
-    auto const [low, high] = std::ranges::minmax_element(block, {}, [channel](Pixel const& pixel) { return pixel[channel]; });
-    auto const maximum = (*high)[channel];
-    auto const minimum = (*low)[channel];
-    out[0] = static_cast<std::uint8_t>(maximum);
-    out[1] = static_cast<std::uint8_t>(minimum);
-    std::uint64_t indices = 0;
-    if (maximum != minimum) {
-        // The eight-value interpolation mode also covers both authored endpoints.
-        constexpr std::array<unsigned, 8> selector{0, 2, 3, 4, 5, 6, 7, 1};
-        auto const                        range = maximum - minimum;
-        for (unsigned i = 0; i < block.size(); ++i) {
-            auto const position = static_cast<unsigned>(((maximum - block[i][channel]) * 7 + range / 2) / range);
-            indices |= static_cast<std::uint64_t>(selector[position]) << (3 * i);
-        }
-    }
-    write_little_endian(out + 2, indices, 6);
 }
 
 inline void encode_bc7(Block const& block, std::uint8_t* out) {
     // BC7 mode 6 uses one RGBA endpoint pair with a shared low bit per
     // endpoint and sixteen interpolants. This encoder only emits that mode.
     constexpr std::array<int, 16> weights{0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
-    auto                          ends = endpoints(block, 4, false);
+    auto                          ends = endpoints(block);
     for (auto& endpoint : ends) {
         auto even = endpoint;
         auto odd = endpoint;
@@ -187,10 +103,8 @@ inline void encode_bc7(Block const& block, std::uint8_t* out) {
     }
 }
 
-inline void encode(platform::RgbaImage const& image, assets::TextureCompression const compression, std::uint8_t* destination,
-                   std::size_t const row_pitch) {
-    using enum assets::TextureCompression;
-    auto const increment = block_bytes(compression);
+inline void encode_mode6(platform::RgbaImage const& image, uint8_t* destination, size_t row_pitch) {
+    constexpr auto increment = 16;
     for (unsigned row = 0; row < image.height; row += 4) {
         auto* out = destination + (row / 4) * row_pitch;
         for (unsigned column = 0; column < image.width; column += 4, out += increment) {
@@ -202,25 +116,49 @@ inline void encode(platform::RgbaImage const& image, assets::TextureCompression 
                     std::copy_n(image.pixels.data() + offset, 4, block[y * 4 + x].begin());
                 }
             }
-            switch (compression) {
-                case BC1:
-                    encode_color(block, out, std::ranges::any_of(block, [](Pixel const& pixel) { return pixel[3] < 128; }));
-                    break;
-                case BC3:
-                    encode_channel(block, out, 3);
-                    encode_color(block, out + 8, false);
-                    break;
-                case BC5:
-                    encode_channel(block, out, 0);
-                    encode_channel(block, out + 8, 1);
-                    break;
-                case BC7:
-                    encode_bc7(block, out);
-                    break;
-                case None:
-                    break;
-            }
+            encode_bc7(block, out);
         }
     }
 }
-} // namespace tajs::assets::block_compression
+inline DXGI_FORMAT format(TextureCompression compression) {
+    using enum TextureCompression;
+    switch (compression) {
+        case BC1:
+            return DXGI_FORMAT_BC1_UNORM;
+        case BC3:
+            return DXGI_FORMAT_BC3_UNORM;
+        case BC5:
+            return DXGI_FORMAT_BC5_UNORM;
+        case BC7:
+            return DXGI_FORMAT_BC7_UNORM;
+        case None:
+            return DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
+    throw std::invalid_argument("Invalid texture compression");
+}
+inline size_t block_bytes(TextureCompression compression) { return DirectX::BytesPerBlock(format(compression)); }
+inline void encode(platform::RgbaImage const& image, TextureCompression compression, uint8_t* destination, size_t row_pitch) {
+    if (compression == TextureCompression::BC7) {
+        encode_mode6(image, destination, row_pitch);
+        return;
+    }
+    // Partition at block boundaries. DirectXTex's OpenMP pool stays disabled.
+    unsigned const   stripes = std::min(6U, 1U + image.width * image.height / 32768U);
+    unsigned const   rows = (image.height + 3) / 4;
+    std::atomic_uint index{};
+    core::parallel_invoke(std::min(rows, stripes), [&] {
+        unsigned const        i = index++;
+        auto const            begin = rows * i / std::min(rows, stripes);
+        auto const            end = rows * (i + 1) / std::min(rows, stripes);
+        size_t const          pitch = image.width * 4U;
+        auto const            height = std::min(image.height, 4 * end) - 4 * begin;
+        DirectX::Image        input{image.width, height,         DXGI_FORMAT_R8G8B8A8_UNORM,
+                                    pitch,       height * pitch, const_cast<uint8_t*>(image.pixels.data()) + 4 * begin * pitch};
+        DirectX::ScratchImage output;
+        if (FAILED(DirectX::Compress(input, format(compression), DirectX::TEX_COMPRESS_DEFAULT, .5F, output)) ||
+            output.GetPixelsSize() != row_pitch * (end - begin))
+            throw std::runtime_error("DirectXTex compression failed");
+        std::memcpy(destination + row_pitch * begin, output.GetPixels(), output.GetPixelsSize());
+    });
+}
+}

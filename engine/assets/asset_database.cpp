@@ -1,10 +1,12 @@
 #include "engine/assets/asset_database.h"
 #include "engine/assets/engine_content.h"
+#include "engine/assets/collision.h"
 #include "engine/platform/tga_image.h"
 
 #include "engine/assets/material_edit.h"
 #include "engine/assets/material_graph.h"
 
+#include <meshoptimizer.h>
 #include <algorithm>
 #include <cmath>
 #include <concepts>
@@ -231,9 +233,9 @@ void check_payload(AssetPayload const& payload) {
                         }
                     }
                 }
-                if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles ||
-                    !std::isfinite(asset.collision_padding_m) || asset.collision_padding_m < 0.0F ||
-                    asset.collision_padding_m > 10'000.0F) {
+                if (asset.primitives.empty() || asset.slots.empty() ||
+                    static_cast<unsigned>(asset.collision) >= shared_collision_names.size() || !std::isfinite(asset.collision_padding_m) ||
+                    asset.collision_padding_m < 0.0F || asset.collision_padding_m > 10'000.0F) {
                     throw std::invalid_argument("A static mesh must have primitives and material slots.");
                 }
                 std::unordered_set<std::string_view> names;
@@ -580,31 +582,13 @@ void rebuild_painted_mesh_modifiers(PaintedMeshModifiers& modifiers) {
 }
 
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset) {
-    if (asset.collision == SharedCollision::None || asset.primitives.empty()) {
+    auto collision = require_collision(asset);
+    if (!collision)
         return std::nullopt;
-    }
-    std::vector<StaticMeshPrimitive>     triangles;
-    std::span<StaticMeshPrimitive const> primitives = asset.primitives;
-    if (asset.collision == SharedCollision::MeshTriangles) {
-        std::ranges::copy_if(primitives, std::back_inserter(triangles), [](auto const& primitive) {
-            return primitive.mesh->topology == MeshTopology::Triangles && !primitive.mesh->indices.empty();
-        });
-        if (triangles.empty()) {
-            return std::nullopt;
-        }
-        primitives = triangles;
-    }
-    auto minimum = primitives.front().mesh->min;
-    auto maximum = primitives.front().mesh->max;
-    for (auto const& primitive : primitives.subspan(1)) {
-        auto const& mesh = *primitive.mesh;
-        minimum = {std::min(minimum.x, mesh.min.x), std::min(minimum.y, mesh.min.y), std::min(minimum.z, mesh.min.z)};
-        maximum = {std::max(maximum.x, mesh.max.x), std::max(maximum.y, mesh.max.y), std::max(maximum.z, mesh.max.z)};
-    }
-    auto const padding = asset.collision == SharedCollision::Bounds ? asset.collision_padding_m : 0.F;
-    return SharedCollisionGeometry{.minimum = {minimum.x - padding, minimum.y - padding, minimum.z - padding},
-                                   .maximum = {maximum.x + padding, maximum.y + padding, maximum.z + padding},
-                                   .triangles = std::move(triangles)};
+    auto result = collision->geometry;
+    if (asset.collision == SharedCollision::Bounds)
+        result.triangles.clear();
+    return result;
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
@@ -837,6 +821,17 @@ void AssetDatabase::insert(AssetRecord record) {
     }
 }
 
+namespace {
+// Warm edited geometry without materializing deferred catalog entries.
+// Immutable asset revisions retain their own shared result on publication.
+void prepare_collision(AssetPayload const& payload) {
+    auto const* mesh = std::get_if<StaticMeshAsset>(&payload);
+    if (mesh && !mesh->terrain && mesh->collision != SharedCollision::None) {
+        static_cast<void>(assets::request_collision(*mesh));
+    }
+}
+} // namespace
+
 AssetId AssetDatabase::create(std::string name, AssetPayload payload, std::filesystem::path folder, std::filesystem::path const& source,
                               std::string source_key, std::optional<ImportProvenance> import_provenance) {
     return create_with_id(new_asset_id(), std::move(name), std::move(payload), std::move(folder), source, std::move(source_key),
@@ -862,6 +857,7 @@ AssetId AssetDatabase::create_with_id(AssetId const id, std::string name, AssetP
                        .deferred_payload = {},
                        .import_provenance = std::move(import_provenance)};
     check_edit(record);
+    prepare_collision(*record.payload);
     insert(std::move(record));
     return id;
 }
@@ -885,10 +881,21 @@ void AssetDatabase::replace(AssetId const id, AssetPayload payload) {
     if (record.kind() != payload_kind(payload)) {
         throw std::invalid_argument("An existing asset cannot change type.");
     }
+    if (auto* mesh = std::get_if<StaticMeshAsset>(&payload)) {
+        // Undo snapshots retain their own cook. Slot and material edits can
+        // keep sharing the original as long as geometry and policy match.
+        auto previous = record.payload ? std::get_if<StaticMeshAsset>(record.payload.get()) : nullptr;
+        if (!previous || mesh->collision != previous->collision || mesh->collision_padding_m != previous->collision_padding_m ||
+            !std::ranges::equal(mesh->primitives, previous->primitives, {}, &StaticMeshPrimitive::mesh, &StaticMeshPrimitive::mesh))
+            mesh->collision_cache = make_collision_cache();
+        else
+            mesh->collision_cache = previous->collision_cache;
+    }
     record.revision = next_revision(record.revision);
     record.payload = std::make_shared<AssetPayload>(std::move(payload));
     record.deferred_payload.reset();
     check_edit(record, false);
+    prepare_collision(*record.payload);
     auto&      previous = writable(index_->indices.at(id));
     bool const recheck_instances = is_material(record.kind()) && changes_hair_optics(previous, record);
     update_references(id, previous.dependencies(), record.dependencies());
@@ -1436,7 +1443,51 @@ private:
     std::uint64_t remaining_;
 };
 
-void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh) {
+// Encode ordered indices as a sequence. Triangle codecs may rotate
+// corners, changing authored face correspondence and provoking vertices.
+template <class T> void write_stream(AssetWriter& out, std::vector<T> const& values, size_t vertices) {
+    if (values.size() > (1ULL << 30) / sizeof(T))
+        throw std::length_error("Mesh stream exceeds the 1 GiB limit");
+    out.count(values.size());
+    if (values.empty())
+        return;
+    constexpr bool vertex = std::is_same_v<T, MeshVertex>;
+    auto const     bound =
+        vertex ? meshopt_encodeVertexBufferBound(values.size(), sizeof(T)) : meshopt_encodeIndexSequenceBound(values.size(), vertices);
+    std::vector<unsigned char> data(bound);
+    size_t                     size;
+    if constexpr (vertex)
+        size = meshopt_encodeVertexBuffer(data.data(), bound, values.data(), values.size(), sizeof(T));
+    else
+        size = meshopt_encodeIndexSequence(data.data(), bound, values.data(), values.size());
+    if (!size)
+        throw std::runtime_error("Mesh stream encoding failed");
+    out.count(size);
+    out.raw(data.data(), size);
+}
+
+template <class T> void read_stream(AssetReader& in, std::vector<T>& values) {
+    auto const count = in.integer<uint32_t>();
+    if (!count)
+        return;
+    auto const bytes = in.count(1);
+    // Bound expansion before allocating. Constant vertex blocks can use
+    // only the control bytes (one per four lanes per block).
+    if (count > (1ULL << 30) / sizeof(T) || (sizeof(T) == 4 ? bytes < count : bytes * 1024ULL < count * uint64_t(sizeof(T))))
+        throw std::runtime_error("Invalid mesh stream length");
+    std::vector<unsigned char> data(bytes);
+    in.raw(data.data(), bytes);
+    values.resize(count);
+    int status;
+    if constexpr (std::is_same_v<T, MeshVertex>)
+        status = meshopt_decodeVertexBuffer(values.data(), count, sizeof(T), data.data(), bytes);
+    else
+        status = meshopt_decodeIndexSequence(values.data(), count, sizeof(T), data.data(), bytes);
+    if (status)
+        throw std::runtime_error("Invalid compressed mesh data");
+}
+
+void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh, bool compressed) {
     out.text(mesh.source_mesh_name);
     out.count(mesh.source_primitive_index);
     out.boolean(mesh.source_name_unique);
@@ -1444,18 +1495,23 @@ void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh) {
     out.integer<std::uint8_t>(static_cast<std::uint8_t>(mesh.tangent_texcoord));
     out.vector(mesh.min);
     out.vector(mesh.max);
-    out.count(mesh.vertices.size());
-    for (auto const& vertex : mesh.vertices) {
-        out.vector(vertex.position);
-        out.vector(vertex.normal);
-        out.vector(vertex.uv);
-        out.vector(vertex.tangent);
-        out.vector(vertex.uv1);
-        out.vector(vertex.color);
-    }
-    out.count(mesh.indices.size());
-    for (auto const index : mesh.indices) {
-        out.integer(index);
+    if (compressed) {
+        write_stream(out, mesh.vertices, mesh.vertices.size());
+        write_stream(out, mesh.indices, mesh.vertices.size());
+    } else {
+        out.count(mesh.vertices.size());
+        for (auto const& vertex : mesh.vertices) {
+            out.vector(vertex.position);
+            out.vector(vertex.normal);
+            out.vector(vertex.uv);
+            out.vector(vertex.tangent);
+            out.vector(vertex.uv1);
+            out.vector(vertex.color);
+        }
+        out.count(mesh.indices.size());
+        for (auto const index : mesh.indices) {
+            out.integer(index);
+        }
     }
     out.boolean(mesh.recompute_deformed_normals);
     out.count(mesh.skin_vertices.size());
@@ -1491,20 +1547,25 @@ std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in, unsigned co
     mesh->tangent_texcoord = in.integer<std::uint8_t>();
     mesh->min = in.vector<DirectX::XMFLOAT3>();
     mesh->max = in.vector<DirectX::XMFLOAT3>();
-    mesh->vertices.resize(in.count((version == 1U ? 14U : 18U) * sizeof(float)));
-    for (auto& vertex : mesh->vertices) {
-        vertex = {.position = in.vector<DirectX::XMFLOAT3>(),
-                  .normal = in.vector<DirectX::XMFLOAT3>(),
-                  .uv = in.vector<DirectX::XMFLOAT2>(),
-                  .tangent = in.vector<DirectX::XMFLOAT4>(),
-                  .uv1 = in.vector<DirectX::XMFLOAT2>()};
-        if (version >= 2U) {
-            vertex.color = in.vector<DirectX::XMFLOAT4>();
+    if (version == 4) {
+        read_stream(in, mesh->vertices);
+        read_stream(in, mesh->indices);
+    } else {
+        mesh->vertices.resize(in.count((version == 1U ? 14U : 18U) * sizeof(float)));
+        for (auto& vertex : mesh->vertices) {
+            vertex = {.position = in.vector<DirectX::XMFLOAT3>(),
+                      .normal = in.vector<DirectX::XMFLOAT3>(),
+                      .uv = in.vector<DirectX::XMFLOAT2>(),
+                      .tangent = in.vector<DirectX::XMFLOAT4>(),
+                      .uv1 = in.vector<DirectX::XMFLOAT2>()};
+            if (version >= 2U) {
+                vertex.color = in.vector<DirectX::XMFLOAT4>();
+            }
         }
-    }
-    mesh->indices.resize(in.count(4U));
-    for (auto& index : mesh->indices) {
-        index = in.integer<std::uint32_t>();
+        mesh->indices.resize(in.count(4U));
+        for (auto& index : mesh->indices) {
+            index = in.integer<std::uint32_t>();
+        }
     }
     if (version >= 3U) {
         mesh->recompute_deformed_normals = in.boolean();
@@ -1535,7 +1596,7 @@ std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in, unsigned co
 }
 } // namespace
 
-void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset) {
+void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset, bool compressed) {
     AssetWriter writer(output);
     writer.count(asset.primitives.size());
     for (auto const& primitive : asset.primitives) {
@@ -1543,13 +1604,13 @@ void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset) 
             throw std::invalid_argument("A static mesh primitive is missing geometry.");
         }
         check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
-        write_mesh_geometry(writer, *primitive.mesh);
+        write_mesh_geometry(writer, *primitive.mesh, compressed);
     }
 }
 
 std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version,
                                                                     bool allow_terrain_cutouts) {
-    if (version != 1U && version != 2U && version != 3U) {
+    if (version != 1U && version != 2U && version != 3U && version != 4U) {
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
     AssetReader                                   reader(input, size);
