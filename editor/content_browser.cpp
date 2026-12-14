@@ -48,17 +48,12 @@ struct ContentSelectionHash {
     }
 };
 
-using ContentPaths = std::unordered_set<fs::path>;
-
-template <typename Append>
-void append_mounted_assets(std::span<ContentAssetPath const> paths, assets::AssetDatabase const& database, ContentPaths& native_paths,
-                           Append const& append) {
-    for (auto const& entry : paths) {
-        native_paths.insert(entry.path);
-        if (auto const* record = database.find(entry.id); record && record->kind() != assets::AssetKind::Scene) {
-            append(*record, entry.path);
-        }
-    }
+ContentEntry asset_entry(assets::AssetRecord const& record, fs::path const& path) {
+    return {.path = path,
+            .kind = ContentEntryKind::Asset,
+            .id = record.id,
+            .name = wide(record.name),
+            .subtitle = wide(assets::asset_kind_name(record.kind()))};
 }
 
 template <typename Append> void append_catalog_assets(auto records, bool include_scenes, Append const& append) {
@@ -69,43 +64,7 @@ template <typename Append> void append_catalog_assets(auto records, bool include
     }
 }
 
-template <typename Include>
-void append_scenes(std::span<assets::NativeAssetEntry const> levels, assets::AssetId startup, ContentFilter filter,
-                   ContentPaths& native_paths, std::vector<ContentEntry>& result, Include const& include) {
-    bool const show_levels = filter == ContentFilter::All || filter == ContentFilter::Scenes;
-    for (auto const& level : levels) {
-        native_paths.insert(level.path);
-        // Inclusion also discovers parent folders, regardless of the category filter.
-        if (!include(level.path) || !show_levels) {
-            continue;
-        }
-
-        result.push_back({.path = level.path,
-                          .kind = ContentEntryKind::Scene,
-                          .id = level.metadata.id,
-                          .name = wide(level.metadata.name),
-                          .subtitle = level.metadata.id == startup ? L"Startup Scene" : L"Scene"});
-    }
-}
-
-template <typename Entries>
-void append_disk_entries(Entries const& entries, ContentPaths const& native_paths, ContentFilter filter, ContentPaths& folders,
-                         std::vector<ContentEntry>& result) {
-    for (auto const& entry : entries) {
-        if (native_paths.contains(entry.path)) {
-            continue;
-        }
-        if (entry.directory && !entry.link) {
-            folders.insert(entry.path);
-        } else if (filter == ContentFilter::All) {
-            result.push_back({.path = entry.path,
-                              .kind = ContentEntryKind::File,
-                              .name = entry.path.filename().wstring(),
-                              .subtitle = entry.link ? L"Link" : entry.path.extension().wstring()});
-        }
-    }
-}
-}
+} // namespace
 
 ContentSelection ContentEntry::selection() const {
     if (id) {
@@ -118,7 +77,8 @@ ContentSelection ContentEntry::selection() const {
 void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<ContentAssetPath> assets, assets::AssetId startup) {
     bool const changed = mounts_ != mounts;
     mounts_ = std::move(mounts);
-    if (changed || (!mounts_.empty() && !mount_for(folder_))) {
+    bool const folder_unmounted = !mounts_.empty() && !mount_for(folder_);
+    if (changed || folder_unmounted) {
         back_.clear();
         forward_.clear();
         expanded_.clear();
@@ -127,6 +87,8 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
     }
     asset_paths_ = std::move(assets);
     startup_ = startup;
+    index_draft_folders();
+    reconcile_folder();
     selection_.reconcile([this](ContentSelection const& entry) {
         if (auto const* doc = std::get_if<scene::DocumentKey>(&entry)) {
             return assets::engine_asset(doc->id) || doc->kind != scene::DocumentKind::Asset || mounts_.empty() ||
@@ -135,10 +97,35 @@ void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<Conte
         std::error_code error;
         return fs::exists(std::get<fs::path>(entry), error) || static_cast<bool>(error);
     });
-    scanned_folder_.clear();
-    disk_entries_.clear();
     invalidate_view();
-    child_folders_.clear();
+    directories_.clear();
+}
+
+void ContentBrowser::index_draft_folders() {
+    draft_folders_.clear();
+    for (auto const& asset : asset_paths_) {
+        auto const* mount = asset.draft_path ? mount_for(asset.path) : nullptr;
+        if (!mount)
+            continue;
+        auto path = asset.path.parent_path();
+        while (path != *mount && draft_folders_.insert(path).second)
+            path = path.parent_path();
+    }
+}
+
+void ContentBrowser::reconcile_folder() {
+    auto const* mount = mount_for(folder_);
+    if (!mount)
+        return;
+    auto parent = folder_;
+    while (parent != *mount && !available(parent))
+        parent = parent.parent_path();
+    if (parent == folder_)
+        return;
+    if (engine_)
+        folder_ = std::move(parent);
+    else
+        enter_folder(std::move(parent));
 }
 
 void ContentBrowser::set_scenes(std::span<assets::NativeAssetEntry const> levels) {
@@ -170,7 +157,7 @@ void ContentBrowser::remap(fs::path const& source, fs::path const& destination) 
         expanded_.insert(std::move(path));
     }
     invalidate_view();
-    child_folders_.clear();
+    directories_.clear();
     selection_.remap([&](ContentSelection& entry) {
         if (auto* path = std::get_if<fs::path>(&entry)) {
             remap_path(*path);
@@ -200,8 +187,13 @@ fs::path const* ContentBrowser::mount_for(fs::path const& path) const {
     return mount == mounts_.end() ? nullptr : &*mount;
 }
 
+bool ContentBrowser::available(fs::path const& path) const {
+    std::error_code error;
+    return draft_folders_.contains(path) || std::ranges::contains(mounts_, path) || fs::is_directory(path, error);
+}
+
 bool ContentBrowser::navigate(fs::path path) {
-    if (!mount_for(path)) {
+    if (!mount_for(path) || !available(path)) {
         return false;
     }
     if (path != folder_) {
@@ -218,8 +210,7 @@ bool ContentBrowser::navigate_history(bool forward) {
     while (!source.empty()) {
         auto path = std::move(source.back());
         source.pop_back();
-        std::error_code error;
-        if (path != folder_ && mount_for(path) && fs::is_directory(path, error)) {
+        if (path != folder_ && mount_for(path) && available(path)) {
             destination.push_back(folder_);
             enter_folder(std::move(path));
             return true;
@@ -253,21 +244,30 @@ void ContentBrowser::set_expanded(fs::path const& path, bool expanded) {
     }
 }
 
-std::span<fs::path const> ContentBrowser::child_folders(fs::path const& path) {
-    auto [children, inserted] = child_folders_.try_emplace(path);
+std::span<fs::path const> ContentBrowser::child_folders(fs::path const& path) { return directory(path).folders; }
+
+ContentBrowser::Directory const& ContentBrowser::directory(fs::path const& path) {
+    auto [children, inserted] = directories_.try_emplace(path);
     auto& result = children->second;
-    if (inserted) {
-        visit_children(path, [&](std::wstring_view name, bool directory, bool link) {
-            if (directory && !link) {
-                result.push_back(path / name);
-            }
-        });
-        std::ranges::sort(result, [](fs::path const& a, fs::path const& b) {
-            auto const first = a.filename();
-            auto const second = b.filename();
-            return CompareStringOrdinal(first.c_str(), -1, second.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-        });
+    if (!inserted)
+        return result;
+    visit_children(path, [&](std::wstring_view name, bool directory, bool link) {
+        if (directory && !link) {
+            result.folders.push_back(path / name);
+        } else {
+            result.files.push_back({path / name, link});
+        }
+    });
+    for (auto const& draft : draft_folders_) {
+        if (draft.parent_path() == path && !std::ranges::contains(result.folders, draft))
+            result.folders.push_back(draft);
     }
+    std::ranges::sort(result.folders, [](fs::path const& a, fs::path const& b) {
+        auto const first = a.filename();
+        auto const second = b.filename();
+        return CompareStringOrdinal(first.c_str(), -1, second.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+    });
+
     return result;
 }
 
@@ -352,27 +352,6 @@ bool ContentBrowser::allows(assets::AssetKind kind) const {
     return false;
 }
 
-void ContentBrowser::scan(bool recursive) {
-    if (scanned_folder_ == folder_ && scanned_recursively_ == recursive) {
-        return;
-    }
-    TAJS_PROFILE_SCOPE_CATEGORY("Content discovery", diagnostics::Category::Editor);
-    scanned_folder_ = folder_;
-    scanned_recursively_ = recursive;
-    disk_entries_.clear();
-    std::vector<fs::path> pending{folder_};
-    while (!pending.empty()) {
-        auto folder = std::move(pending.back());
-        pending.pop_back();
-        visit_children(folder, [&](std::wstring_view name, bool directory, bool link) {
-            disk_entries_.push_back({.path = folder / name, .directory = directory, .link = link});
-            if (recursive && directory && !link) {
-                pending.push_back(disk_entries_.back().path);
-            }
-        });
-    }
-}
-
 std::shared_ptr<ContentView const> ContentBrowser::view(assets::AssetDatabase const& database) {
     if (!view_) {
         auto next = std::make_shared<ContentView>();
@@ -387,53 +366,96 @@ std::shared_ptr<ContentView const> ContentBrowser::view(assets::AssetDatabase co
     return view_;
 }
 
+void ContentBrowser::discover(Listing& listing) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Content discovery", diagnostics::Category::Editor);
+    std::vector<fs::path> pending{folder_};
+    while (!pending.empty()) {
+        auto const& children = directory(pending.back());
+        pending.pop_back();
+        if (!search_.empty())
+            pending.insert(pending.end(), children.folders.begin(), children.folders.end());
+        for (auto const& child : children.folders)
+            listing.entries.push_back(
+                {.path = child, .kind = ContentEntryKind::Folder, .name = child.filename().wstring(), .subtitle = L"Folder"});
+        listing.add_files(children.files, filter_);
+    }
+}
+
+bool ContentBrowser::claim(Listing& listing, fs::path const& path, bool draft) const {
+    // Consume a native path even when filtered out or hidden by a pending edit.
+    if (listing.files.erase(path) || folder_.empty())
+        return true;
+    return draft && (path.parent_path() == folder_ || (!search_.empty() && inside_folder(path, folder_)));
+}
+
+void ContentBrowser::Listing::add_files(std::span<DiskEntry const> children, ContentFilter filter) {
+    for (auto const& file : children) {
+        if (!file.link)
+            files.insert(file.path);
+        else if (filter == ContentFilter::All)
+            entries.push_back(
+                {.path = file.path, .kind = ContentEntryKind::File, .name = file.path.filename().wstring(), .subtitle = L"Link"});
+    }
+}
+
+void ContentBrowser::Listing::append_unclaimed_files() {
+    for (auto const& path : files)
+        entries.push_back(
+            {.path = path, .kind = ContentEntryKind::File, .name = path.filename().wstring(), .subtitle = path.extension().wstring()});
+}
+
+void ContentBrowser::append_scenes(Listing& listing) const {
+    bool const show_levels = filter_ == ContentFilter::All || filter_ == ContentFilter::Scenes;
+    for (auto const& level : scenes_) {
+        if (!claim(listing, level.path, level.metadata.revision == 0) || !show_levels)
+            continue;
+        listing.entries.push_back({.path = level.path,
+                                   .kind = ContentEntryKind::Scene,
+                                   .id = level.metadata.id,
+                                   .name = wide(level.metadata.name),
+                                   .subtitle = level.metadata.id == startup_ ? L"Startup Scene" : L"Scene"});
+    }
+}
+
+void ContentBrowser::append_mounted_assets(Listing& listing, assets::AssetDatabase const& database) const {
+    for (auto const& entry : asset_paths_) {
+        if (!claim(listing, entry.path, entry.draft_path))
+            continue;
+        if (entry.missing_dependency && filter_ == ContentFilter::All)
+            listing.entries.push_back({.path = entry.path,
+                                       .kind = ContentEntryKind::Unavailable,
+                                       .name = entry.path.filename().wstring(),
+                                       .subtitle = L"Missing dependency: " + wide(assets::asset_id_string(entry.missing_dependency))});
+        auto const* record = entry.id ? database.find(entry.id) : nullptr;
+        if (!record || record->kind() == assets::AssetKind::Scene)
+            continue;
+        if (allows(record->kind()))
+            listing.entries.push_back(asset_entry(*record, entry.path));
+    }
+}
+
 std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& database) {
     TAJS_PROFILE_SCOPE_CATEGORY("Content catalog", diagnostics::Category::Editor);
-    bool const                mounted = !engine_ && !folder_.empty();
-    bool const                recursive = !search_.empty();
-    std::vector<ContentEntry> result;
-    ContentPaths              native_paths, folders;
-    auto const                include = [&](fs::path const& path) {
-        if (!mounted || path.parent_path() == folder_) {
-            return true;
-        }
-        if (!inside_folder(path, folder_) || path == folder_) {
-            return false;
-        }
-        if (!recursive) {
-            auto const relative = path.lexically_relative(folder_);
-            folders.insert(folder_ / *relative.begin());
-            return false;
-        }
-        return true;
-    };
+    bool const mounted = !engine_ && !folder_.empty();
+    Listing    listing;
+    if (mounted)
+        discover(listing);
+    if (!engine_)
+        append_scenes(listing);
     auto const add_asset = [&](assets::AssetRecord const& record, fs::path const& path) {
-        if (include(path) && allows(record.kind())) {
-            result.push_back({.path = path,
-                              .kind = ContentEntryKind::Asset,
-                              .id = record.id,
-                              .name = wide(record.name),
-                              .subtitle = wide(assets::asset_kind_name(record.kind()))});
-        }
+        if (allows(record.kind()))
+            listing.entries.push_back(asset_entry(record, path));
     };
-    if (engine_) {
+    if (engine_)
         append_catalog_assets(assets::engine_content(), true, add_asset);
-    } else if (mounted) {
-        append_mounted_assets(asset_paths_, database, native_paths, add_asset);
-    } else {
+    else if (mounted)
+        append_mounted_assets(listing, database);
+    else
         append_catalog_assets(database.records(), false, add_asset);
-    }
-    if (!engine_) {
-        append_scenes(scenes_, startup_, filter_, native_paths, result, include);
-    }
-    if (mounted) {
-        scan(recursive);
-        append_disk_entries(disk_entries_, native_paths, filter_, folders, result);
-    }
-    for (auto const& path : folders) {
-        result.push_back({.path = path, .kind = ContentEntryKind::Folder, .name = path.filename().wstring(), .subtitle = L"Folder"});
-    }
-    if (recursive) {
+    if (filter_ == ContentFilter::All)
+        listing.append_unclaimed_files();
+    auto result = std::move(listing.entries);
+    if (!search_.empty()) {
         auto const matches = [this](std::wstring_view value) {
             return !std::ranges::search(value, search_, [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }).empty();
         };

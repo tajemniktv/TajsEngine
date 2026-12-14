@@ -3,6 +3,7 @@
 #include "engine/project/project_authoring_session.h"
 
 namespace tajs::editor {
+struct ContentAssetPath;
 // Owns the loaded project, the generation used to reject stale editor work,
 // and the Scene catalog presented by the workspace.
 class EditorProject {
@@ -25,6 +26,7 @@ public:
     assets::AssetId create_scene(std::filesystem::path const& folder = {});
     assets::AssetId save_as_project(std::filesystem::path const& destination, assets::AssetId startup);
     void refresh_scenes();
+    [[nodiscard]] std::vector<ContentAssetPath> content_paths() const;
     scene::SessionChange refresh();
 
 private:

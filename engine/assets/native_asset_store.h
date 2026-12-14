@@ -16,6 +16,8 @@ namespace tajs::assets {
 struct NativeAssetEntry {
     NativeAssetMetadata   metadata;
     std::filesystem::path path;
+    // First missing manifest in the dependency closure, including indirect references.
+    AssetId missing_dependency{};
 };
 
 struct NativeAssetWrite {
@@ -35,13 +37,14 @@ struct NativeAssetDelete {
 // Call rebuild after external changes. An instance and its returned views belong to one authoring thread.
 class NativeAssetStore {
 public:
-    // Optionally build a deferred catalog from the same manifest reads as discovery.
+    // The optional discovery catalog includes only dependency-complete records.
+    // entries() retains diagnostics for the rest. load_catalog() remains strict.
     NativeAssetStore(std::filesystem::path const& project_root, std::vector<std::filesystem::path> const& content_roots,
                      AssetDatabase* initial_catalog = nullptr);
 
     void rebuild();
     void with_read_lock(std::function<void()> const& read) const;
-    [[nodiscard]] std::span<NativeAssetEntry const> entries() const { return entries_; }
+    [[nodiscard]] std::span<NativeAssetEntry const> entries() const { return index_.entries; }
     [[nodiscard]] NativeAssetEntry const* find(AssetId id) const;
     [[nodiscard]] AssetDatabase load_catalog() const;
     [[nodiscard]] AssetRecord load(AssetId id) const;
@@ -67,7 +70,7 @@ private:
     void refresh_for_write(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] StagedAssets stage(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions) const;
     void encode(StagedAssets& staged) const;
-    void accept(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
+    void publish(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
     [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
     void accept_folder_move(AssetRelocations& locations);
 
@@ -82,12 +85,17 @@ private:
     [[nodiscard]] AssetRecord decode_entry(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord defer_entry(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord defer_manifest(NativeAssetEntry const& entry, std::string manifest) const;
-    std::filesystem::path                                          root_;
-    std::vector<std::filesystem::path>                             content_roots_;
-    std::vector<NativeAssetEntry>                                  entries_;
-    std::unordered_map<AssetId, std::size_t, AssetIdHash>          indices_;
-    std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming_;
-    std::unordered_map<AssetId, std::size_t, AssetIdHash>          fingerprints_;
-    std::unordered_map<AssetId, std::size_t, AssetIdHash>          opened_fingerprints_;
+    std::filesystem::path              root_;
+    std::vector<std::filesystem::path> content_roots_;
+    using Fingerprints = std::unordered_map<AssetId, std::size_t, AssetIdHash>;
+    struct Index {
+        std::vector<NativeAssetEntry>                                  entries;
+        Fingerprints                                                   fingerprints;
+        std::unordered_map<AssetId, std::size_t, AssetIdHash>          indices;
+        std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming;
+        void build();
+    };
+    Index        index_;
+    Fingerprints opened_fingerprints_;
 };
 } // namespace tajs::assets

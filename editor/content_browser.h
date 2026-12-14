@@ -16,12 +16,16 @@
 #include <vector>
 
 namespace tajs::editor {
+// Every path claims its disk file. A missing id suppresses the old file of
+// a moved/deleted draft, or marks a diagnostic when missing_dependency is set.
 struct ContentAssetPath {
     assets::AssetId       id;
     std::filesystem::path path;
+    bool                  draft_path = false;
+    assets::AssetId       missing_dependency{};
 };
 
-enum class ContentEntryKind { Folder, Asset, Scene, File };
+enum class ContentEntryKind { Folder, Asset, Scene, File, Unavailable };
 enum class ContentFilter { All, Meshes, Materials, Textures, Scenes, Terrain };
 
 using ContentSelection = std::variant<scene::DocumentKey, std::filesystem::path>;
@@ -93,34 +97,48 @@ private:
     std::shared_ptr<std::vector<std::size_t> const> selected_indices_;
     struct DiskEntry {
         std::filesystem::path path;
-        bool                  directory;
         bool                  link;
     };
 
-    void scan(bool recursive);
+    struct Directory {
+        std::vector<std::filesystem::path> folders;
+        std::vector<DiskEntry>             files;
+    };
+    struct Listing {
+        std::unordered_set<std::filesystem::path> files;
+        std::vector<ContentEntry>                 entries;
+        void add_files(std::span<DiskEntry const> children, ContentFilter filter);
+        void append_unclaimed_files();
+    };
+    void index_draft_folders();
+    void reconcile_folder();
+    void discover(Listing& listing);
+    void append_scenes(Listing& listing) const;
+    void append_mounted_assets(Listing& listing, assets::AssetDatabase const& database) const;
+    bool claim(Listing& listing, std::filesystem::path const& path, bool draft) const;
+    Directory const& directory(std::filesystem::path const& path);
+    bool available(std::filesystem::path const& path) const;
     void enter_folder(std::filesystem::path path);
     [[nodiscard]] bool allows(assets::AssetKind kind) const;
 
-    std::vector<std::filesystem::path>                                            mounts_;
-    std::vector<ContentAssetPath>                                                 asset_paths_;
-    std::vector<assets::NativeAssetEntry>                                         scenes_;
-    assets::AssetId                                                               startup_{};
-    std::filesystem::path                                                         folder_;
-    std::vector<std::filesystem::path>                                            back_, forward_;
-    std::unordered_set<std::filesystem::path>                                     expanded_;
-    std::unordered_map<std::filesystem::path, std::vector<std::filesystem::path>> child_folders_;
-    float                                                                         folder_scroll_ = 0.F;
-    std::filesystem::path                                                         scanned_folder_;
-    std::vector<DiskEntry>                                                        disk_entries_;
-    ui::Selection<ContentSelection>                                               selection_;
-    ui::CollectionView                                                            collection_;
-    bool                                                                          scanned_recursively_ = false;
-    ContentFilter                                                                 filter_ = ContentFilter::All;
-    std::wstring                                                                  search_;
-    std::optional<bool>                                                           grid_;
-    float                                                                         thumbnail_width_ = 132.F;
-    float                                                                         scroll_ = 0.F;
-    bool                                                                          engine_ = false;
-    bool                                                                          descending_ = false;
+    std::vector<std::filesystem::path>                   mounts_;
+    std::vector<ContentAssetPath>                        asset_paths_;
+    std::vector<assets::NativeAssetEntry>                scenes_;
+    assets::AssetId                                      startup_{};
+    std::filesystem::path                                folder_;
+    std::vector<std::filesystem::path>                   back_, forward_;
+    std::unordered_set<std::filesystem::path>            expanded_;
+    std::unordered_set<std::filesystem::path>            draft_folders_;
+    std::unordered_map<std::filesystem::path, Directory> directories_;
+    float                                                folder_scroll_ = 0.F;
+    ui::Selection<ContentSelection>                      selection_;
+    ui::CollectionView                                   collection_;
+    ContentFilter                                        filter_ = ContentFilter::All;
+    std::wstring                                         search_;
+    std::optional<bool>                                  grid_;
+    float                                                thumbnail_width_ = 132.F;
+    float                                                scroll_ = 0.F;
+    bool                                                 engine_ = false;
+    bool                                                 descending_ = false;
 };
 } // namespace tajs::editor

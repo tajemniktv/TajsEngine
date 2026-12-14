@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <bit>
 #include <fstream>
 #include <limits>
@@ -293,7 +294,11 @@ Json publish_bulk(std::filesystem::path const& project_root, std::span<std::uint
         return {{"inline", std::move(inline_data)}};
     }
     auto const hash = digest(bytes);
-    auto const path = bulk_path(project_root, hash, true);
+    // Different descriptors can reference identical bytes. Serialize the
+    // existence check and publication for a digest, including first creation.
+    static std::array<std::mutex, 256> locks;
+    std::lock_guard                    guard(locks[std::hash<std::string_view>{}(hash) % locks.size()]);
+    auto const                         path = bulk_path(project_root, hash, true);
     if (auto const type = attributes(path)) {
         if ((*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || !matching_bulk(path, bytes)) {
             throw std::runtime_error("Existing native asset bulk is damaged '" + hash + "'.");

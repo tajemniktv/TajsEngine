@@ -1,5 +1,9 @@
 #include "tests/support/environment.h"
 #include "editor/content_browser.h"
+#include "editor/asset_import.h"
+#include <thread>
+#include "editor/editor_project.h"
+#include "engine/scene/scene_instances.h"
 
 #include <algorithm>
 #include <array>
@@ -23,10 +27,11 @@ void content_entries(fs::path const& root) {
     std::ofstream(material_path) << "represented by the catalog";
     std::ofstream(level_path) << "represented by the catalog";
 
-    assets::AssetDatabase database;
-    auto const            material = database.create("Rough Surface", assets::MaterialAsset{});
-    auto const            level_id = assets::new_asset_id();
-    std::array const      levels{assets::NativeAssetEntry{.metadata = {.id = level_id, .name = "Shop", .revision = 1}, .path = level_path}};
+    assets::AssetDatabase  database;
+    auto const             material = database.create("Rough Surface", assets::MaterialAsset{});
+    auto const             level_id = assets::new_asset_id();
+    std::array const       levels{assets::NativeAssetEntry{
+        .metadata = {.id = level_id, .kind = assets::AssetKind::Scene, .name = "Shop", .revision = 1}, .path = level_path}};
     editor::ContentBrowser browser;
     auto const             unmounted = browser.entries(database);
     require(unmounted.size() == 1 && unmounted.front().id == material,
@@ -126,4 +131,226 @@ TEST(EditorContentBrowser, ReusesRowsUntilCatalogOrQueryChanges) {
 TEST(EditorContentBrowser, Contracts) {
     tajs::test::TestDirectory temp;
     content_entries(fs::absolute(temp.path()));
+}
+
+TEST(EditorContentBrowser, ReconcilesExternalDeletesAndRestoresMissingReferences) {
+    test::TestDirectory   temp;
+    auto const            descriptor = fs::absolute(temp.path()) / L"Browser.tproject";
+    assets::AssetDatabase catalog;
+    auto const            loose = catalog.create("Discard", assets::MaterialAsset{}, L"Levels");
+    auto const            kept = catalog.create("Keep", assets::MaterialAsset{}, L"Levels");
+    auto const            source = catalog.create("Terrain", assets::SceneAsset{scene::create_default_scene()}, L"Levels/Old/Terrain");
+    auto const            linked = [&](char const* name, assets::AssetId child) {
+        auto document = scene::create_default_scene();
+        scene::place_scene_instance(document, catalog, child);
+        return catalog.create(name, assets::SceneAsset{std::move(document)}, L"Levels");
+    };
+    auto const parent = linked("Parent", source);
+    auto const startup = linked("Startup", parent);
+    scene::create_native_project(descriptor, "Browser", catalog, startup);
+    editor::EditorProject project;
+    ASSERT_EQ(project.open(descriptor).level, startup);
+    auto const             root = project.session().project()->content_mounts().front();
+    auto const             levels = root / L"Levels";
+    auto const             removed = levels / L"Old";
+    auto const             nested = removed / L"Terrain";
+    editor::ContentBrowser browser;
+    auto const             publish = [&] {
+        project.refresh_scenes();
+        browser.set_scenes(project.scenes());
+        browser.set_project({root}, project.content_paths(), startup);
+    };
+    publish();
+    ASSERT_TRUE(browser.navigate(levels));
+    ASSERT_TRUE(std::ranges::contains(browser.child_folders(levels), removed));
+    ASSERT_TRUE(browser.navigate(nested));
+    ASSERT_EQ(browser.view(*project.session().database())->entries.at(0).id, source);
+    auto const saved = descriptor.parent_path() / L"Backup";
+    auto const parent_path = project.session().project()->asset_store().find(parent)->path;
+    auto const original = tajs::project::native_files::read_text(parent_path);
+    ASSERT_TRUE(fs::remove(project.session().project()->asset_store().find(loose)->path));
+    fs::rename(removed, saved);
+    auto const changed = project.refresh();
+    EXPECT_TRUE(std::ranges::contains(changed.documents, startup, &scene::DocumentKey::id));
+    publish();
+    EXPECT_EQ(browser.folder(), levels);
+    EXPECT_FALSE(browser.navigate(nested));
+    EXPECT_TRUE(browser.navigate_history(false));
+    EXPECT_EQ(browser.folder(), root);
+    ASSERT_TRUE(browser.navigate_history(true));
+    ASSERT_EQ(browser.folder(), levels);
+    auto const verify = [&](editor::EditorProject& opened, editor::ContentBrowser& view) {
+        EXPECT_TRUE(view.child_folders(levels).empty());
+        auto const& database = *opened.session().database();
+        EXPECT_FALSE(database.find(loose));
+        EXPECT_FALSE(database.find(source));
+        EXPECT_FALSE(database.find(startup));
+        EXPECT_FALSE(opened.session().dirty());
+        auto const& store = opened.session().project()->asset_store();
+        ASSERT_NE(store.find(startup), nullptr);
+        EXPECT_EQ(store.find(startup)->missing_dependency, source);
+        EXPECT_EQ(tajs::project::native_files::read_text(parent_path), original);
+        EXPECT_THROW(static_cast<void>(store.load_catalog()), std::invalid_argument);
+        auto const snapshot = view.view(database);
+        EXPECT_EQ(snapshot->entries.size(), 3U);
+        EXPECT_TRUE(std::ranges::contains(snapshot->entries, kept, &editor::ContentEntry::id));
+        EXPECT_EQ(std::ranges::count(snapshot->entries, editor::ContentEntryKind::Unavailable, &editor::ContentEntry::kind), 2);
+        view.set_search(L"Terrain");
+        EXPECT_TRUE(view.view(database)->entries.empty());
+        view.set_search(L"Missing dependency");
+        EXPECT_EQ(view.view(database)->entries.size(), 2U);
+        view.set_search({});
+        EXPECT_FALSE(fs::exists(removed));
+    };
+    verify(project, browser);
+    editor::EditorProject reopened;
+    EXPECT_TRUE(reopened.open(descriptor).missing_startup);
+    editor::ContentBrowser fresh;
+    reopened.refresh_scenes();
+    fresh.set_scenes(reopened.scenes());
+    fresh.set_project({root}, reopened.content_paths(), startup);
+    ASSERT_TRUE(fresh.navigate(levels));
+    verify(reopened, fresh);
+    fs::rename(saved, removed);
+    reopened.refresh();
+    EXPECT_EQ(reopened.open(descriptor).level, startup);
+    EXPECT_NE(reopened.session().database()->find(source), nullptr);
+}
+
+TEST(EditorContentBrowser, StalePathsCannotCreateFoldersButDraftsCan) {
+    test::TestDirectory    temp;
+    auto const             root = fs::absolute(temp.path());
+    auto const             folder = root / L"Missing";
+    assets::AssetDatabase  catalog;
+    auto const             id = catalog.create("Draft", assets::MaterialAsset{});
+    editor::ContentBrowser browser;
+    browser.set_project({root}, {{id, folder / L"Item.tasset"}}, {});
+    EXPECT_TRUE(browser.view(catalog)->entries.empty());
+    EXPECT_FALSE(browser.navigate(folder));
+    browser.set_search(L"Draft");
+    EXPECT_TRUE(browser.view(catalog)->entries.empty());
+    browser.set_search({});
+    browser.set_project({root}, {{id, folder / L"Item.tasset", true}}, {});
+    EXPECT_TRUE(std::ranges::contains(browser.child_folders(root), folder));
+    EXPECT_TRUE(browser.navigate(folder));
+    ASSERT_EQ(browser.view(catalog)->entries.at(0).id, id);
+    EXPECT_FALSE(fs::exists(folder));
+}
+
+TEST(EditorContentBrowser, DraftMovesClaimTheSavedFileUntilDiscarded) {
+    test::TestDirectory   temp;
+    auto const            descriptor = fs::absolute(temp.path()) / L"Draft.tproject";
+    assets::AssetDatabase catalog;
+    auto const            material = catalog.create("Original", assets::MaterialAsset{}, L"Before");
+    auto const            scene_id = catalog.create("Main", assets::SceneAsset{scene::create_default_scene()});
+    scene::create_native_project(descriptor, "Draft", catalog, scene_id);
+    editor::EditorProject project;
+    ASSERT_EQ(project.open(descriptor).level, scene_id);
+    auto&      session = project.session();
+    auto const root = session.project()->content_mounts().front();
+    auto const original = session.project()->asset_store().find(material)->path;
+    auto       draft = std::make_shared<assets::AssetDatabase>(*session.database());
+    draft->rename(material, "Renamed");
+    draft->move(material, L"After");
+    session.commit({.database = draft});
+
+    editor::ContentBrowser browser;
+    browser.set_project({root}, project.content_paths(), scene_id);
+    ASSERT_TRUE(fs::exists(original));
+    ASSERT_TRUE(browser.navigate(original.parent_path()));
+    EXPECT_TRUE(browser.view(*session.database())->entries.empty());
+    ASSERT_TRUE(browser.navigate(root));
+    browser.set_search(original.filename().wstring());
+    EXPECT_TRUE(browser.view(*session.database())->entries.empty());
+    browser.set_search(L"Renamed");
+    auto const matches = browser.view(*session.database());
+    ASSERT_EQ(matches->entries.size(), 1U);
+    EXPECT_EQ(matches->entries.front().id, material);
+    EXPECT_EQ(matches->entries.front().path.parent_path(), root / L"After");
+    EXPECT_FALSE(fs::exists(root / L"After"));
+
+    session.discard({scene::DocumentKind::Asset, material});
+    browser.set_project({root}, project.content_paths(), scene_id);
+    EXPECT_TRUE(browser.view(*session.database())->entries.empty());
+    browser.set_search({});
+    EXPECT_FALSE(browser.navigate(root / L"After"));
+    ASSERT_TRUE(browser.navigate(original.parent_path()));
+    auto const restored = browser.view(*session.database());
+    ASSERT_EQ(restored->entries.size(), 1U);
+    EXPECT_EQ(restored->entries.front().id, material);
+    EXPECT_EQ(restored->entries.front().path, original);
+}
+
+TEST(EditorContentBrowser, ImportChecksProjectAndTargetWhileRebasingUnrelatedEdits) {
+    test::TestDirectory temp;
+    auto const          source = fs::absolute(temp.path()) / "Triangle.obj";
+    std::ofstream(source) << "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    scene::ProjectAuthoringSession session;
+    editor::AssetImport            reader;
+    editor::ImportRequest          request{.source = source, .mode = assets::ImportSourceMode::Standalone};
+    // CTest owns the timeout. Reader scheduling latency isn't a correctness assertion.
+    auto const wait_for_reader = [&] {
+        while (!reader.ready())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    editor::AssetImport::RetiredReads retired;
+    ASSERT_TRUE(reader.begin(session, 0, request));
+    reader.retire(retired);
+    EXPECT_FALSE(reader.pending());
+    EXPECT_EQ(retired.size(), 1U);
+    ASSERT_TRUE(reader.begin(session, 1, request));
+    wait_for_reader();
+    EXPECT_FALSE(reader.take(session, 2));
+    EXPECT_TRUE(session.database()->records().empty());
+
+    ASSERT_TRUE(reader.begin(session, 2, request));
+    auto       draft = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto const material = draft->create("Authored", assets::MaterialAsset{});
+    session.commit({.database = draft});
+    wait_for_reader();
+    std::atomic_size_t progress{};
+    auto const         imported = editor::write_import(session, 2, reader, {}, nullptr, false, progress);
+    EXPECT_EQ(progress.load(), 1U);
+    ASSERT_TRUE(imported.selected);
+    ASSERT_NE(session.database()->find(material), nullptr);
+
+    request.existing = imported.selected;
+    ASSERT_TRUE(reader.begin(session, 2, request));
+    draft = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto copy = *draft->find(imported.selected)->get<assets::SceneAsset>();
+    draft->replace(imported.selected, std::move(copy));
+    session.commit({.database = draft});
+    wait_for_reader();
+    EXPECT_THROW(static_cast<void>(reader.take(session, 2)), std::runtime_error);
+    EXPECT_EQ(session.database(), draft);
+}
+
+TEST(EditorContentBrowser, FailedGroupSavePreservesCommittedDrafts) {
+    test::TestDirectory temp;
+    auto const          root = fs::absolute(temp.path());
+    auto const          descriptor = root / "Conflict.tproject";
+    scene::create_native_project(descriptor, "Conflict");
+    editor::EditorProject project;
+    project.open(descriptor);
+    auto&      session = project.session();
+    auto const source = root / "Triangle.obj";
+    std::ofstream(source) << "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    auto const collision = root / "Content" / "Triangle" / "Triangle.tscene";
+    fs::create_directories(collision);
+    editor::AssetImport              reader;
+    std::array<editor::BatchRead, 2> group{};
+    auto&                            slot = group.front();
+    group.back().error = L"Unavailable source";
+    ASSERT_TRUE(slot.reader.begin(session, project.generation(), {.source = source, .mode = assets::ImportSourceMode::Standalone}));
+    while (!slot.reader.ready())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::atomic_size_t progress{};
+    auto const         result = editor::write_import(session, project.generation(), reader, group, nullptr, false, progress);
+    EXPECT_TRUE(slot.error.empty());
+    EXPECT_FALSE(result.save_error.empty());
+    ASSERT_TRUE(result.selected);
+    EXPECT_TRUE(session.dirty({scene::DocumentKind::Scene, result.selected}));
+    auto const paths = project.content_paths();
+    EXPECT_TRUE(std::ranges::contains(paths, result.selected, &editor::ContentAssetPath::id));
+    EXPECT_TRUE(fs::is_directory(collision));
 }
