@@ -10,7 +10,6 @@
 #include "engine/scene/animation.h"
 #include "engine/scene/cloth.h"
 #include "engine/scene/particles.h"
-#include "engine/scene/sky_bake_queue.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +20,10 @@
 #include <utility>
 
 namespace tajs::scene {
+namespace {
+void apply_celestial_lights(RenderWorldSnapshot& world);
+}
+
 struct RenderCellSource {
     WorldCellIndex                          index;
     std::vector<EvaluatedStaticMeshSection> sections;
@@ -72,11 +75,15 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
         next.push_back(build_terrain_proxy(candidates.at(id), world.cell_source->sections));
     }
     auto lights = world.cell_source->lights;
-    // Directional lights drive the scene-wide sky even when parented to a region.
+    // Directional lights are global even when parented to a region.
     std::erase_if(lights, [&](auto const& light) { return light.kind != LightKind::Directional && !selection.contains(light.entity); });
     publish_usage();
     world.sections = std::move(next);
     world.lights = std::move(lights);
+    // The persistent cell source holds only authored lights. Playback can
+    // change the celestial prefix independently between streaming decisions.
+    if (world.environment.celestial)
+        apply_celestial_lights(world);
     world.excluded_cells = std::move(excluded);
     world.proxy_cells = std::move(proxies);
     return true;
@@ -153,27 +160,32 @@ float altitude_fade(float const altitude_sine, float const upper, float const lo
     return t * t * (3.F - 2.F * t);
 }
 
-void apply_celestial_lights(RenderWorldSnapshot& world, EntityId const sun_entity) {
-    auto const& sky = *world.environment.celestial;
-    auto const  set_light = [](EvaluatedLightProperties& light, assets::ProceduralSkySun const& source, float const direct_illuminance) {
-        light.direction = {source.direction[0], source.direction[1], source.direction[2]};
-        light.color = {source.color[0], source.color[1], source.color[2]};
-        light.intensity = direct_illuminance;
+void apply_celestial_lights(RenderWorldSnapshot& world) {
+    auto const&                   sky = *world.environment.celestial;
+    std::array<EvaluatedLight, 2> lights{};
+    std::size_t                   count = 0;
+    auto const                    add = [&](CelestialBody body, assets::ProceduralSkySun const& source, float illuminance) {
+        if (illuminance <= 0)
+            return;
+        auto& light = lights[count++];
+        light.kind = LightKind::Directional;
+        light.celestial = body;
+        light.properties.direction = {source.direction[0], source.direction[1], source.direction[2]};
+        light.properties.color = {source.color[0], source.color[1], source.color[2]};
+        light.properties.intensity = illuminance;
     };
-    auto const add_light = [&](assets::ProceduralSkySun const& source, float const direct_illuminance) {
-        if (direct_illuminance > 0) {
-            EvaluatedLight light{.kind = LightKind::Directional, .properties = {}};
-            set_light(light.properties, source, direct_illuminance);
-            world.lights.push_back(light);
-        }
-    };
-    auto const sun = std::ranges::find(world.lights, sun_entity, &EvaluatedLight::entity);
-    if (sun != world.lights.end()) {
-        set_light(sun->properties, sky.sun, sky.sun_direct_illuminance);
-    } else if (sun_entity == 0U) {
-        add_light(sky.sun, sky.sun_direct_illuminance);
+    add(CelestialBody::Sun, sky.sun, sky.sun_direct_illuminance);
+    add(CelestialBody::Moon, sky.moon, sky.moon_direct_illuminance);
+    // The first directional receives the dedicated shadow cascades.
+    if (count == 2 && sky.moon_direct_illuminance > sky.sun_direct_illuminance)
+        std::swap(lights[0], lights[1]);
+    auto const authored = std::ranges::find(world.lights, CelestialBody::None, &EvaluatedLight::celestial);
+    if (static_cast<std::size_t>(authored - world.lights.begin()) == count) {
+        std::copy_n(lights.begin(), count, world.lights.begin());
+    } else {
+        world.lights.erase(world.lights.begin(), authored);
+        world.lights.insert(world.lights.begin(), lights.begin(), lights.begin() + count);
     }
-    add_light(sky.moon, sky.moon_direct_illuminance);
 }
 
 struct ResolvedPrimitive {
@@ -377,6 +389,8 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
             .sun_direct_illuminance = clock.sun_lux * altitude_fade(sun_height, .15F),
             .moon_direct_illuminance = lunar_source * altitude_fade(static_cast<float>(moon[1]), .17F),
             .moon_phase = moon_phase,
+            .sun_altitude_sine = sun_height,
+            .playing = clock.playing,
             .hours = clock.hours,
             .date = clock.date,
             .elapsed_hours = static_cast<double>(civil_day - sky_clock_days(SkyClock{}.date)) * 24.0 + clock.hours};
@@ -387,7 +401,7 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
                    assets::AssetDatabase const& database, AnimationSystem* animation, std::chrono::nanoseconds particle_time = {},
                    std::span<ClothPose const> cloth = {}, ParticleExtraction particles = ParticleExtraction::Sections) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>() + document.registry().count<TerrainComponent>());
-    world.lights.reserve(document.registry().count<LightComponent>());
+    world.lights.reserve(document.registry().count<LightComponent>() + 2U);
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     auto const extract = [&](EntityId entity, StaticMeshComponent const& component, assets::StaticMeshAsset const* local) {
@@ -472,45 +486,29 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
 }
 } // namespace
 
+void update_sky_clock(RenderWorldSnapshot& world, SkyClock const& clock) {
+    auto& environment = world.environment;
+    if (!environment.sky)
+        return;
+    auto sky = evaluate_sky_clock(clock);
+    // Invert the shader's world-to-environment rotation followed by yaw.
+    // Altitude and extinction are evaluated in the local atmosphere frame.
+    auto const& rotation = environment.world_to_environment;
+    auto const  orientation = XMQuaternionConjugate(XMVectorSet(rotation[0], rotation[1], rotation[2], rotation[3]));
+    auto const  yaw = XMMatrixRotationY(XMConvertToRadians(environment.yaw_degrees));
+    auto const  orient = [&](std::array<float, 3>& direction) {
+        auto const local = XMVectorSet(direction[0], direction[1], direction[2], 0);
+        XMFLOAT3   transformed{};
+        XMStoreFloat3(&transformed, XMVector3Rotate(XMVector3TransformNormal(local, yaw), orientation));
+        direction = {transformed.x, transformed.y, transformed.z};
+    };
+    orient(sky.sun.direction);
+    orient(sky.moon.direction);
+    environment.celestial = sky;
+    apply_celestial_lights(world);
+}
+
 namespace {
-assets::ProceduralSkySun environment_light(assets::ProceduralSkySun light, XMFLOAT4 const& rotation, float yaw_degrees) {
-    XMFLOAT3 direction{};
-    XMStoreFloat3(&direction,
-                  XMVector3Rotate(XMVectorSet(light.direction[0], light.direction[1], light.direction[2], 0), XMLoadFloat4(&rotation)));
-    float const angle = XMConvertToRadians(yaw_degrees);
-    float const cosine = std::cos(angle), sine = std::sin(angle);
-    light.direction = {cosine * direction.x - sine * direction.z, direction.y, sine * direction.x + cosine * direction.z};
-    return light;
-}
-
-void publish_clock_sky(EvaluatedEnvironment& environment, EntityId entity, XMFLOAT4 const& orientation, SkyClock const& clock,
-                       SkyBakeQueue* queue) {
-    auto const celestial = evaluate_sky_clock(clock);
-    auto       moon = celestial.moon;
-    // A below-horizon Moon supplies no useful diffuse illumination in this approximation.
-    moon.illuminance = celestial.moon_direct_illuminance;
-    SkyBakeRequest request{.texture = environment.texture,
-                           .environment_entity = entity,
-                           .world_to_environment = environment.world_to_environment,
-                           .yaw_degrees = environment.yaw_degrees,
-                           .parameters = *environment.sky,
-                           .sun = environment_light(celestial.sun, orientation, environment.yaw_degrees),
-                           .state = {.moon = environment_light(moon, orientation, environment.yaw_degrees),
-                                     .elapsed_hours = celestial.elapsed_hours,
-                                     .night = assets::procedural_night_weight(celestial.sun.direction[1])},
-                           .celestial = celestial};
-    auto product = queue
-                       ? queue->resolve(std::move(request))
-                       : SkyBakePublication{celestial, assets::procedural_sky_environment(request.parameters, request.sun, request.state)};
-    if (queue) {
-        environment.world_to_environment = product.world_to_environment;
-        environment.yaw_degrees = product.yaw_degrees;
-    }
-    environment.encoded = std::move(product.encoded);
-    environment.celestial = product.celestial;
-    environment.sky_sun = product.celestial.sun;
-}
-
 std::shared_ptr<std::vector<std::uint8_t> const> solid_environment(std::array<float, 3> color) {
     using Image = std::vector<std::uint8_t> const;
     static std::mutex                                                         mutex;
@@ -532,7 +530,7 @@ std::shared_ptr<std::vector<std::uint8_t> const> solid_environment(std::array<fl
 
 void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                          Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
-                         EvaluatedLight const* atmosphere_sun, SkyClock const* clock = nullptr, SkyBakeQueue* sky_bake = nullptr) {
+                         SkyClock const* playback_clock = nullptr) {
     auto&      environment = world.environment;
     bool const visible = active_entity == 0U || entity_visible(document, active_entity);
     auto const source = active_environment.sky_source();
@@ -540,7 +538,7 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
                                                               (source != EnvironmentSource::Texture || active_environment.texture)));
     environment = {.strength = emitting ? active_environment.strength : 0,
                    .yaw_degrees = active_environment.yaw_degrees,
-                   .texture = active_environment.texture,
+                   .texture = visible ? active_environment.texture : assets::AssetId{},
                    .encoded = {}};
     auto rotation = XMMatrixRotationRollPitchYaw(XMConvertToRadians(active_environment.pitch_degrees), 0,
                                                  XMConvertToRadians(active_environment.roll_degrees));
@@ -571,42 +569,23 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
         environment.atmosphere.mie_density = sky->mie_density;
         environment.atmosphere.observer_altitude_m = sky->observer_altitude_m;
     }
-    if (clock && environment.sky) {
-        publish_clock_sky(environment, active_entity, orientation, *clock, sky_bake);
-        return;
-    }
-    if (sky_bake) {
-        sky_bake->reset();
-    }
-    if (visible && source == EnvironmentSource::SolidColor) {
+    if (environment.sky) {
+        // A disabled clock freezes the atmosphere at its default noon. No
+        // authored directional is consulted or modified by a sky recipe.
+        update_sky_clock(world, playback_clock && active_environment.sky_clock ? *playback_clock
+                                                                               : active_environment.sky_clock.value_or(SkyClock{}));
+    } else if (visible && source == EnvironmentSource::SolidColor) {
         environment.encoded = solid_environment(active_environment.solid_color);
-        return;
-    }
-    if (!sky && texture) {
+    } else if (texture) {
         environment.encoded = {record->payload_data(), &texture->encoded};
         environment.image_based = texture->image_based;
-        return;
     }
-    if (!sky || (!visible && !texture)) {
-        return;
-    }
-    if (atmosphere_sun) {
-        auto const& light = atmosphere_sun->properties;
-        environment.sky_sun = {.direction = {light.direction.x, light.direction.y, light.direction.z},
-                               .color = {light.color.x, light.color.y, light.color.z},
-                               .illuminance = light.intensity};
-    }
-    // Use the same orientation and yaw as environment_uv to keep forward
-    // scattering aligned with the direct source in world space.
-    environment.encoded =
-        assets::procedural_sky_environment(*sky, environment_light(environment.sky_sun, orientation, environment.yaw_degrees));
 }
 } // namespace
 
 RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation,
-                                         SkyBakeQueue* sky_bake, SkyClock const* playback_clock, CameraViewSelection view,
-                                         std::chrono::nanoseconds particle_time, std::span<ClothPose const> cloth,
-                                         ParticleExtraction particles) {
+                                         SkyClock const* playback_clock, CameraViewSelection view, std::chrono::nanoseconds particle_time,
+                                         std::span<ClothPose const> cloth, ParticleExtraction particles) {
     TAJS_PROFILE_SCOPE_CATEGORY("Scene.Extract.Scene", tajs::diagnostics::Category::Scene);
     std::optional<SceneDocument> resolved;
     if (needs_scene_resolution(authored)) {
@@ -642,14 +621,6 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     extract_foliage(world, document, transforms, database);
     if (!world.sections.empty() && world.particle_batch)
         materialize_particles(world);
-    auto const  atmosphere_sun = std::ranges::find(world.lights, document.active_sun, &EvaluatedLight::entity);
-    auto const& environment = scene_environment(document);
-    auto const* clock = environment.sky_clock ? (playback_clock ? playback_clock : &*environment.sky_clock) : nullptr;
-    extract_environment(world, document, transforms, environment, document.active_environment, database,
-                        atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun, clock, sky_bake);
-    if (world.environment.celestial) {
-        apply_celestial_lights(world, document.active_sun);
-    }
     if (auto cells = index_world_cells(document, database); !cells.cells.empty()) {
         materialize_particles(world);
         auto proxies = index_terrain_proxies(cells, world.sections);
@@ -657,6 +628,7 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
             std::make_shared<RenderCellSource const>(RenderCellSource{std::move(cells), world.sections, world.lights, std::move(proxies)});
         stream_render_cells(world, world.camera.position);
     }
+    extract_environment(world, document, transforms, scene_environment(document), document.active_environment, database, playback_clock);
     return world;
 }
 
@@ -689,19 +661,9 @@ RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::As
     auto const          transforms = validate_graph(graph, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
     extract_graph(world, graph, transforms, database, animation);
-    auto const atmosphere_sun = std::ranges::find_if(world.lights, [](EvaluatedLight const& light) {
-        return light.entity < first_inherited_entity_id && light.kind == LightKind::Directional;
-    });
     for (auto const entity : graph.entities()) {
         if (auto const* environment = graph.try_get<Environment>(entity); entity < first_inherited_entity_id && environment) {
-            auto const* clock = environment->sky_source() == EnvironmentSource::ProceduralAtmosphere && environment->sky_clock
-                                    ? &*environment->sky_clock
-                                    : nullptr;
-            extract_environment(world, graph, transforms, *environment, entity, database,
-                                atmosphere_sun == world.lights.end() ? nullptr : &*atmosphere_sun, clock);
-            if (world.environment.celestial) {
-                apply_celestial_lights(world, atmosphere_sun == world.lights.end() ? 0 : atmosphere_sun->entity);
-            }
+            extract_environment(world, graph, transforms, *environment, entity, database);
             break;
         }
     }

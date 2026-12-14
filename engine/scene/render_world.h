@@ -12,7 +12,6 @@ struct ClusteredMesh;
 namespace tajs::scene {
 class AnimationSystem;
 struct ClothPose;
-class SkyBakeQueue;
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const>            mesh;
     DirectX::XMFLOAT4X4                                 transform;
@@ -37,11 +36,14 @@ struct EvaluatedLightProperties : LightProperties {
     DirectX::XMFLOAT3 direction{0.0F, 0.0F, 1.0F};
 };
 
+enum class CelestialBody { None, Sun, Moon };
+
 struct EvaluatedLight {
     EntityId                 entity = 0;
     LightKind                kind = LightKind::Point;
     DirectX::XMFLOAT3        position{};
     EvaluatedLightProperties properties;
+    CelestialBody            celestial = CelestialBody::None;
 };
 
 struct ViewAtmosphere {
@@ -64,6 +66,8 @@ struct CelestialSky {
     float                    sun_direct_illuminance = 0;
     float                    moon_direct_illuminance = 0;
     float                    moon_phase = 0;
+    float                    sun_altitude_sine = 0; // Relative to the local atmosphere horizon.
+    bool                     playing = false;
     float                    hours = 12;
     std::uint32_t            date = 20260320U;
     double                   elapsed_hours = 12;
@@ -84,7 +88,6 @@ struct EvaluatedEnvironment {
     ViewAtmosphere                                       atmosphere{};
     std::optional<CelestialSky>                          celestial{};
     std::optional<assets::ProceduralSkyParameters>       sky{};
-    assets::ProceduralSkySun                             sky_sun{.illuminance = 0.0F};
 
     bool operator==(EvaluatedEnvironment const&) const = default;
 };
@@ -116,6 +119,9 @@ struct RenderWorldSnapshot {
     std::shared_ptr<ParticleBatch const> particle_batch{};
 };
 
+// Refresh only celestial lighting and sky inputs. Geometry and streaming data remain shared.
+void update_sky_clock(RenderWorldSnapshot& world, SkyClock const& clock);
+
 struct CameraViewSelection {
     // Unspecified uses the Scene runtime camera. Zero leaves the view to the host.
     std::optional<EntityId> entity{};
@@ -127,10 +133,10 @@ bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus, st
 bool stream_render_cells(RenderWorldSnapshot& world, DirectX::XMFLOAT3 focus);
 enum class ParticleExtraction { Sections, Compact };
 RenderWorldSnapshot extract_render_world(SceneDocument const& document, assets::AssetDatabase const& database = {},
-                                         AnimationSystem* animation = nullptr, SkyBakeQueue* sky_bake = nullptr,
-                                         SkyClock const* playback_clock = nullptr, CameraViewSelection view = {},
-                                         std::chrono::nanoseconds particle_time = {}, std::span<ClothPose const> cloth = {},
-                                         ParticleExtraction particles = ParticleExtraction::Sections);
+                                         AnimationSystem* animation = nullptr, SkyClock const* playback_clock = nullptr,
+                                         CameraViewSelection view = {}, std::chrono::nanoseconds particle_time = {},
+                                         std::span<ClothPose const> cloth = {},
+                                         ParticleExtraction         particles = ParticleExtraction::Sections);
 RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
                                          AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);

@@ -1,7 +1,6 @@
 #include "tests/support/environment.h"
 #include "engine/platform/heightmap_image.h"
 #include "engine/assets/native_asset_codec.h"
-#include "engine/platform/hdr_image.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/scene_instances.h"
@@ -87,11 +86,10 @@ bool same_vertices(MeshAsset const& a, MeshAsset const& b) {
 void composition_sky() {
     AssetDatabase                 database;
     ProceduralSkyParameters const recipe{.width = 32U, .height = 16U};
-    auto const                    sky =
-        database.create("Composition sky", EnvironmentTextureAsset{.encoded = *procedural_sky_environment(recipe), .sky = recipe});
-    EntityWorld graph;
-    auto const  root = create_entity(graph, database, EntityTemplate::Group, {});
-    auto const  environment = create_entity(graph, database, EntityTemplate::Environment, {});
+    auto const                    sky = database.create("Composition sky", EnvironmentTextureAsset{.encoded = {}, .sky = recipe});
+    EntityWorld                   graph;
+    auto const                    root = create_entity(graph, database, EntityTemplate::Group, {});
+    auto const                    environment = create_entity(graph, database, EntityTemplate::Environment, {});
     reparent(graph, environment, root);
     assign_entity_environment_texture(graph, database, environment, sky);
     apply_property_edit(graph, {environment, "environment.yaw", "37"});
@@ -108,7 +106,7 @@ void composition_sky() {
     SceneDocument placed;
     auto const    placement = place_scene_instance(placed, database, source);
 
-    auto const verify = [&](EntityId selected_sun, std::size_t light_count, float intensity, bool lit) {
+    auto const verify = [&](std::size_t light_count, float intensity) {
         replace_scene_graph(database, source, graph);
         auto const projection = resolve_scene_instances(placed, database);
         auto const select = [&](EntityId id) {
@@ -118,73 +116,49 @@ void composition_sky() {
             return found == projection.origins.end() ? EntityId{0} : found->entity;
         };
         placed.active_environment = select(environment);
-        placed.active_sun = select(selected_sun);
         auto const    world = extract_render_world(placed, database);
         auto const    preview = extract_render_world(graph, database);
         SceneDocument level;
         static_cast<EntityWorld&>(level) = graph;
         level.active_environment = environment;
-        level.active_sun = selected_sun;
         auto const reference = extract_render_world(level, database);
-        require(world.environment.encoded && preview.environment.encoded && reference.environment.encoded &&
-                    *world.environment.encoded == *reference.environment.encoded &&
-                    *preview.environment.encoded == *reference.environment.encoded,
-                "Linked Composition and source-preview skies must agree with the same authored sun in a Level.");
-        require(world.lights.size() == light_count && preview.lights.size() == light_count && reference.lights.size() == light_count,
-                "Selecting an atmosphere source must not duplicate or remove direct lights.");
-        float total = 0.0F;
-        for (auto const& light : world.lights) {
-            require(light.kind == LightKind::Directional, "The Composition fixture must publish its directional lights unchanged.");
-            total += light.properties.intensity;
-        }
-        require(total == intensity, "Atmospheric source selection must preserve the direct-light intensity exactly once.");
-        for (std::size_t i = 0; i < reference.lights.size(); ++i) {
-            require(reference.lights[i].entity == preview.lights[i].entity &&
-                        reference.lights[i].properties.intensity == preview.lights[i].properties.intensity,
-                    "A Level atmosphere selection must preserve the identity, order, and intensity of its lights.");
-        }
-        auto const image = platform::decode_radiance_hdr(*world.environment.encoded);
-        bool       any_light = false;
-        for (std::size_t index = 0; index < image.pixels.size(); ++index) {
-            if (index % 4U != 3U) {
-                require(std::isfinite(image.pixels[index]) && image.pixels[index] >= 0.0F,
-                        "Composition atmosphere radiance must remain finite and nonnegative.");
-                any_light |= image.pixels[index] > 0.0F;
+        require(world.environment.sky && !world.environment.encoded && world.environment.celestial &&
+                    world.environment == preview.environment && world.environment == reference.environment,
+                "Linked, preview and standalone skies must publish the same celestial state.");
+        for (auto const* view : {&world, &preview, &reference}) {
+            float       total = 0.F;
+            std::size_t authored = 0;
+            for (auto const& light : view->lights) {
+                EXPECT_EQ(light.kind, LightKind::Directional);
+                if (light.celestial == CelestialBody::None) {
+                    total += light.properties.intensity;
+                    ++authored;
+                }
             }
+            EXPECT_EQ(authored, light_count);
+            EXPECT_EQ(total, intensity);
+            auto const& sky_state = *view->environment.celestial;
+            EXPECT_GT(sky_state.sun_direct_illuminance, 0.F);
+            EXPECT_EQ(std::ranges::count(view->lights, CelestialBody::Sun, &EvaluatedLight::celestial), 1);
+            EXPECT_EQ(std::ranges::count(view->lights, CelestialBody::Moon, &EvaluatedLight::celestial),
+                      sky_state.moon_direct_illuminance > 0 ? 1 : 0);
         }
-        require(any_light == lit, "The atmosphere must follow its visible selected source, including an explicitly disabled sun.");
     };
-
-    verify(sun, 2U, 14.0F, true);
-    {
-        SceneDocument level;
-        static_cast<EntityWorld&>(level) = graph;
-        level.active_environment = environment;
-        level.active_sun = sun;
-        auto const first = extract_render_world(level, database);
-        level.active_sun = alternate;
-        auto const second = extract_render_world(level, database);
-        require(first.environment.encoded && second.environment.encoded && *first.environment.encoded != *second.environment.encoded,
-                "A different visible atmosphere sun must regenerate the Level's procedural sky.");
-        require(first.lights.size() == 2U && second.lights.size() == 2U && first.lights[0].entity == second.lights[0].entity &&
-                    first.lights[1].entity == second.lights[1].entity && second.lights[0].properties.intensity == 9.0F &&
-                    second.lights[1].properties.intensity == 5.0F,
-                "Switching the atmosphere sun must preserve both authored lights in stable order.");
-    }
+    verify(2U, 14.F);
     auto const saved_sun = graph.get<LightComponent>(sun);
     graph.remove<LightComponent>(sun);
     graph.set(sun, saved_sun);
-    verify(sun, 2U, 14.0F, true);
+    verify(2U, 14.F);
     apply_property_edit(graph, {sun_parent, "visibility.visible", "false"});
-    verify(alternate, 1U, 5.0F, true);
+    verify(1U, 5.F);
     apply_property_edit(graph, {alternate, "visibility.visible", "false"});
-    verify(0U, 0U, 0.0F, false);
+    verify(0U, 0.F);
     apply_property_edit(graph, {sun_parent, "visibility.visible", "true"});
     apply_property_edit(graph, {alternate, "visibility.visible", "true"});
     apply_property_edit(graph, {sun, "light.intensity", "0"});
-    verify(sun, 2U, 5.0F, false);
+    verify(2U, 5.F);
     apply_property_edit(graph, {sun, "visibility.visible", "false"});
-    verify(alternate, 1U, 5.0F, true);
+    verify(1U, 5.F);
 }
 
 void sky_recipe_compatibility(std::filesystem::path const& root) {
@@ -200,13 +174,13 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
                                    .cloud_drift_mps = 8.0F,
                                    .star_strength = 1.0F,
                                    .night_exposure_ev = 0.0F};
-    auto const              id =
-        database.create("Atmosphere recipe", EnvironmentTextureAsset{.encoded = *procedural_sky_environment(recipe), .sky = recipe});
-    auto const encoded = encode_native_asset(*database.find(id), directory);
-    auto const restored = decode_native_asset(encoded, directory);
+    auto const              id = database.create("Atmosphere recipe", EnvironmentTextureAsset{.encoded = {}, .sky = recipe});
+    auto const              encoded = encode_native_asset(*database.find(id), directory);
+    auto const              restored = decode_native_asset(encoded, directory);
     require(restored.get<EnvironmentTextureAsset>()->sky == recipe,
             "Version-two skies must retain their atmosphere and historical cloud and night defaults.");
-    auto  legacy = nlohmann::json::parse(encoded);
+    auto legacy = nlohmann::json::parse(encoded);
+    EXPECT_FALSE(legacy["payload"].contains("image"));
     auto& legacy_recipe = legacy["payload"]["sky"];
     require(legacy_recipe["version"] == 2U && !legacy_recipe.contains("cloud_coverage") && !legacy_recipe.contains("star_strength"),
             "Historical cloud and night defaults must fit the version-two encoding.");
@@ -217,7 +191,7 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const& old_sky = *old.get<EnvironmentTextureAsset>();
     recipe.ozone_density = 0.F;
     recipe.multiple_scattering = false;
-    require(old_sky.sky == recipe && old_sky.encoded == *procedural_sky_environment(recipe),
+    require(old_sky.sky == recipe && old_sky.encoded.empty(),
             "Version-one skies must retain their historical defaults for newer atmosphere, cloud and night fields.");
     auto const rejects = [](auto&& operation) {
         try {
@@ -250,14 +224,13 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const edited = database.find(id)->get<EnvironmentTextureAsset>()->sky;
     require(edited && edited->ozone_density == 2.5F && edited->multiple_scattering,
             "The same sky authoring operations used by the editor must update both new native parameters.");
-    auto const old_hdr = database.find(id)->get<EnvironmentTextureAsset>()->encoded;
     auto const star_edit = apply_asset_edit(
         database, {.operation = AssetOperation::SetSkyParameter, .asset = id, .property = "star_strength", .value = "2.25"});
     auto const& star_asset = *database.find(id)->get<EnvironmentTextureAsset>();
     auto const  star_recipe = nlohmann::json::parse(encode_native_asset(*database.find(id), directory))["payload"]["sky"];
-    require(star_edit.changed && star_edit.affects_world && star_asset.sky->star_strength == 2.25F && star_asset.encoded == old_hdr &&
+    require(star_edit.changed && star_edit.affects_world && star_asset.sky->star_strength == 2.25F && star_asset.encoded.empty() &&
                 star_recipe["version"] == 3U && star_recipe["star_strength"] == 2.25F,
-            "A star-only edit needs the version-three recipe and a live world refresh while preserving the original HDR.");
+            "A star-only edit needs the version-three recipe and a live world refresh without a CPU radiance image.");
     for (auto const& [property, value] : std::array{std::pair{"cloud_coverage", "0.47"}, std::pair{"cloud_height_m", "2.5 km"},
                                                     std::pair{"cloud_drift_mps", "-5"}, std::pair{"night_exposure_ev", "1.5"}}) {
         static_cast<void>(
@@ -266,10 +239,10 @@ void sky_recipe_compatibility(std::filesystem::path const& root) {
     auto const& authored = *database.find(id)->get<EnvironmentTextureAsset>();
     auto const  reopened = decode_native_asset(encode_native_asset(*database.find(id), directory), directory);
     auto const& saved = *reopened.get<EnvironmentTextureAsset>();
-    require(saved.sky == authored.sky && saved.encoded == authored.encoded && saved.sky->cloud_coverage == .47F &&
+    require(saved.sky == authored.sky && saved.encoded.empty() && authored.encoded.empty() && saved.sky->cloud_coverage == .47F &&
                 saved.sky->cloud_height_m == 2'500.F && saved.sky->cloud_drift_mps == -5.F && saved.sky->star_strength == 2.25F &&
                 saved.sky->night_exposure_ev == 1.5F,
-            "The native sky recipe must reopen with the authored clouds, stars and identical HDR.");
+            "The native sky recipe must reopen with the authored clouds, stars and no image payload.");
 }
 
 void history_and_reopen(std::filesystem::path const& root) {
@@ -308,10 +281,8 @@ void history_and_reopen(std::filesystem::path const& root) {
         apply_asset_edit(
             *catalog, {.operation = AssetOperation::Create, .kind = AssetKind::EnvironmentTexture, .property = "sky", .value = "Day sky"})
             .selected;
-    for (auto const& [property, value] : std::array{std::pair{"width", "64"}, std::pair{"height", "32"}}) {
-        static_cast<void>(apply_asset_edit(
-            *catalog, {.operation = AssetOperation::SetSkyParameter, .asset = sky_id, .property = property, .value = value}));
-    }
+    static_cast<void>(apply_asset_edit(
+        *catalog, {.operation = AssetOperation::SetSkyParameter, .asset = sky_id, .property = "cloud_coverage", .value = "0.35"}));
     set_scene_environment(document, *catalog, {.texture = sky_id});
     auto const authored_count = document.size();
     session.commit({.scene = level, .document = std::move(document), .database = std::move(catalog)});
@@ -338,24 +309,20 @@ void history_and_reopen(std::filesystem::path const& root) {
     auto const first_world = extract_render_world(*session.find_scene(level)->document, *session.database());
     auto const repeat_world = extract_render_world(*session.find_scene(level)->document, *session.database());
     require(first_world.sections.size() == 2U && first_world.sections[0].mesh == first_world.sections[1].mesh &&
-                first_world.sections[0].mesh == sculpted.primitives.front().mesh && first_world.environment.encoded &&
-                first_world.environment.encoded == repeat_world.environment.encoded,
-            "Shared terrain placements and repeated sky publication must reuse one generated product per unchanged source.");
+                first_world.sections[0].mesh == sculpted.primitives.front().mesh && !first_world.environment.encoded &&
+                first_world.environment.sky && first_world.environment == repeat_world.environment,
+            "Shared terrain placements must reuse their mesh and repeated sky extraction must preserve the recipe.");
     session.restore(HistoryDirection::Undo);
     require(*session.database()->find(terrain_id)->get<StaticMeshAsset>()->terrain == *before.terrain,
             "Undo must restore both editable terrain samples and their generated mesh.");
     session.restore(HistoryDirection::Redo);
 
     document = *session.find_scene(level)->document;
-    apply_property_edit(document, {.entity = document.active_sun, .property = "light.intensity", .value = "9"});
+    apply_property_edit(document, {.entity = document.entities()[1], .property = "light.intensity", .value = "9"});
     session.commit({.scene = level, .document = std::move(document)});
     auto const bright_world = extract_render_world(*session.find_scene(level)->document, *session.database());
-    require(bright_world.environment.encoded != first_world.environment.encoded &&
-                *bright_world.environment.encoded != *first_world.environment.encoded,
-            "Editing the active directional sun must regenerate the environment rather than retain a stale sky preview.");
-    auto const radiance = platform::decode_radiance_hdr(*bright_world.environment.encoded);
-    require(std::ranges::all_of(radiance.pixels, [](float value) { return std::isfinite(value) && value >= 0.0F; }),
-            "Published sky radiance must remain valid for both raster and path transport.");
+    require(bright_world.environment == first_world.environment,
+            "An independent light edit must leave the procedural atmosphere unchanged.");
     session.save_all();
     require(std::filesystem::remove(heightmap), "The import source must be removed before the native reopen check.");
     ProjectAuthoringSession reopened;
@@ -367,12 +334,12 @@ void history_and_reopen(std::filesystem::path const& root) {
         restored.terrain == sculpted.terrain && same_vertices(*restored.primitives.front().mesh, *sculpted.primitives.front().mesh) &&
             restored.collision == SharedCollision::MeshTriangles && restored.slots.front().material == sculpted.slots.front().material,
         "Native terrain save/reopen must preserve the source, regenerated mesh, shared material and collision independently of the import file.");
-    require(restored_sky.sky == session.database()->find(sky_id)->get<EnvironmentTextureAsset>()->sky && !restored_sky.encoded.empty(),
-            "Native sky save/reopen must preserve its editable recipe and default preview product.");
+    require(restored_sky.sky == session.database()->find(sky_id)->get<EnvironmentTextureAsset>()->sky && restored_sky.encoded.empty(),
+            "Native sky save/reopen must preserve its editable recipe without a baked image.");
     auto const world = extract_render_world(*reopened.find_scene(reopened_level)->document, *reopened.database());
     require(world.sections.size() == 2U && world.sections[0].id == entity && world.sections[1].id == second &&
-                *world.environment.encoded == *bright_world.environment.encoded,
-            "Reopened ECS publication must reproduce every terrain placement and the saved active-sun sky.");
+                world.environment == bright_world.environment,
+            "Reopened ECS publication must reproduce every terrain placement and the saved sky state.");
     std::cout << "Procedural authoring fixture: " << directory.string() << '\n';
 }
 TEST(AssetsProceduralAuthoring, LinkedSkySelectionSurvivesNewSourceTexture) {

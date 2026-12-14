@@ -40,6 +40,10 @@ public cbuffer Frame : register(b0)
     public float4 hybrid_shadow_controls; // world camera forward, full map depth in meters (zero outside hybrid)
     public uint4 local_shadow_deferred[16]; // 2048 local atlas slices, one bit each
     public uint4 local_shadow_missing[16]; // no admitted map or ray replacement
+    public float4 sky_medium; // Mie g, ozone, multiple scattering, solar altitude sine
+    public float4 sky_ground;
+    public float4 sky_solar_flux;
+    public float4 sky_lunar_flux;
     public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w flags (retain, redistribute, mask, protected parity)
 };
 

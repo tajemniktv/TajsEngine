@@ -267,7 +267,6 @@ SceneDocument instantiate_scene(SceneDocument const& root, assets::AssetDatabase
     SceneDocument live(std::move(linked.graph));
     live.active_camera = root.active_camera;
     live.active_environment = root.active_environment;
-    live.active_sun = root.active_sun;
     live.navigation = root.navigation;
     live.foliage = root.foliage;
     live.foliage.insert(live.foliage.end(), linked.foliage.begin(), linked.foliage.end());
@@ -434,20 +433,18 @@ bool store_scene_edits(SceneDocument& authored, ResolvedSceneGraph const& before
     bool const graph_changed = store_scene_edits(static_cast<EntityWorld&>(staged), before, edited);
     staged.active_camera = edited.active_camera;
     staged.active_environment = edited.active_environment;
-    staged.active_sun = edited.active_sun;
     staged.foliage = edited.foliage;
     std::erase_if(staged.foliage, [&](auto const& instance) {
         return instance.id >= first_inherited_entity_id || !geometry_component(staged, instance.terrain);
     });
-    for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
+    for (auto* active : {&staged.active_camera, &staged.active_environment}) {
         auto const* origin = scene_origin(before, *active);
         if ((origin != nullptr && !staged.contains(origin->instance)) || (before.graph.contains(*active) && !edited.contains(*active))) {
             *active = 0;
         }
     }
     bool const changed = graph_changed || staged.active_camera != authored.active_camera ||
-                         staged.active_environment != authored.active_environment || staged.active_sun != authored.active_sun ||
-                         staged.foliage != authored.foliage;
+                         staged.active_environment != authored.active_environment || staged.foliage != authored.foliage;
     if (changed) {
         authored = std::move(staged);
     }
@@ -535,7 +532,7 @@ bool detach_scene_instance(SceneDocument& level, assets::AssetDatabase const& da
     auto                                   staged = level;
     std::unordered_map<EntityId, EntityId> remapping;
     auto const                             changed = detach_instance(staged, database, instance, &remapping, &staged.foliage);
-    for (auto* active : {&staged.active_camera, &staged.active_environment, &staged.active_sun}) {
+    for (auto* active : {&staged.active_camera, &staged.active_environment}) {
         if (auto const found = remapping.find(*active); found != remapping.end()) {
             *active = found->second;
         }
@@ -628,7 +625,7 @@ bool store_source_context_edits(SceneDocument& source, ResolvedSceneGraph const&
             draft.insert(std::move(local));
         }
     }
-    for (auto const selector : {&SceneDocument::active_camera, &SceneDocument::active_environment, &SceneDocument::active_sun}) {
+    for (auto const selector : {&SceneDocument::active_camera, &SceneDocument::active_environment}) {
         auto const id = edited.*selector;
         if (id != displayed.*selector) {
             if (id) {

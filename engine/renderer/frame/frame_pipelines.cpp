@@ -734,6 +734,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
+    desc.RTVFormats[0] = scene_color_format;
+    desc.pixel = assets / "SkyTransmittance.dxil";
+    create_pipeline(desc, transmittance_, "Create atmospheric transmittance pipeline");
+    desc.pixel = assets / "SkyMultipleScattering.dxil";
+    create_pipeline(desc, multiple_scattering_, "Create multiple scattering pipeline");
+    desc.pixel = assets / "SkyRadiance.dxil";
+    create_pipeline(desc, sky_radiance_, "Create sky radiance pipeline");
+    desc.pixel = assets / "SkyFilter.dxil";
+    create_pipeline(desc, sky_filter_, "Create sky lighting pipeline");
+    desc.RTVFormats[0] = lighting_format;
     desc.pixel = composition_ps;
     create_pipeline(desc, composition_pipeline_, "Create scene-linear composition pipeline");
     desc.pixel = assets / "ComposeScreenDiffuse.dxil";
@@ -889,6 +899,12 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
                     needed.at(count++) = std::addressof(entry.variants[i]);
         }
     };
+    if (plan.pass(Stage::Atmosphere).required) {
+        add(transmittance_);
+        add(multiple_scattering_);
+        add(sky_radiance_);
+        add(sky_filter_);
+    }
     if (plan.pass(Stage::Shadow).required || plan.pass(Stage::LocalShadows).required) {
         add(shadow_pipeline_);
         add(local_shadow_pipeline_);

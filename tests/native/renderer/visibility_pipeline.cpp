@@ -407,7 +407,8 @@ void verify_modes(graphics::Device& device, std::filesystem::path const& assets)
     world.camera.position = {0, 5, -9};
     world.camera.pitch = -.45F;
     world.environment.texture = {1U, 1U};
-    world.environment.encoded = assets::procedural_sky_environment({.width = 32U, .height = 16U});
+    world.environment.sky = assets::ProceduralSkyParameters{};
+    scene::update_sky_clock(world, {});
     static_cast<void>(test::publish(direct, world, true));
     static_cast<void>(test::publish(tested, world, true));
     reference.output = options.output = renderer::Output::Normals;

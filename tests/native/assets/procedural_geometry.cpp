@@ -1,5 +1,5 @@
 #include "tests/support/environment.h"
-#include "engine/assets/procedural_sky.h"
+#include "tests/native/assets/sky_reference.h"
 #include "engine/assets/terrain.h"
 
 #include <algorithm>

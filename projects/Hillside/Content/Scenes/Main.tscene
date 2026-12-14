@@ -39,47 +39,6 @@
           ]
         },
         {
-          "basis": [
-            [
-              0.6121731996536255,
-              0.0,
-              -0.7907236814498901
-            ],
-            [
-              0.6098353862762451,
-              0.6365480422973633,
-              0.4721306264400482
-            ],
-            [
-              0.5033336281776428,
-              -0.7712370157241821,
-              0.38967764377593994
-            ]
-          ],
-          "components": {
-            "light": {
-              "color": [
-                2.7300000190734863,
-                2.359999895095825,
-                1.8200000524520874
-              ],
-              "inner_degrees": 18.0,
-              "intensity": 2.3996739387512207,
-              "kind": "directional",
-              "outer_degrees": 32.0,
-              "range_m": 12.0,
-              "shadows": true
-            }
-          },
-          "id": 2,
-          "name": "Directional Light",
-          "position": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        },
-        {
           "components": {
             "static_mesh": {
               "mesh": "7d6b0d15-8fc8-4ac4-8ac8-dc544f04833d",
@@ -223,7 +182,6 @@
     "settings": {
       "active_camera": 1,
       "active_environment": 147,
-      "active_sun": 2,
       "foliage": [
         {
           "id": 6,

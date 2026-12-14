@@ -115,6 +115,7 @@ add_library(tajs_engine STATIC
         renderer/emitters/light_tree.cpp
         renderer/emitters/mesh_lights.cpp
         renderer/transport/path_data.cpp
+        renderer/frame/gpu_atmosphere.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
         renderer/frame/frame_pipelines.cpp
@@ -171,7 +172,6 @@ add_library(tajs_engine STATIC
         scene/render_world.cpp
         scene/world_changes.cpp
         scene/glb_snapshot.cpp
-        scene/sky_bake_queue.cpp
         scene/animation.cpp
         scene/material_variants.cpp
         scene/navigation.cpp

@@ -3,9 +3,9 @@ module environment;
 import frame.frame_data;
 
 Texture2D<float4> environment_texture : register(t120);
-SamplerState environment_sampler : register(s10);
+public SamplerState environment_sampler : register(s10);
 
-float3 environment_direction(float3 direction)
+public float3 environment_direction(float3 direction)
 {
     const float3 q = environment_rotation.xyz;
     const float3 t = 2.0 * cross(q, direction);
@@ -24,8 +24,34 @@ float2 environment_uv(float3 direction)
     return float2(longitude * 0.15915494309 + 0.5, latitude * 0.31830988618);
 }
 
+// The live sky uses a quadratic latitude grid to resolve the horizon.
+public float2 sky_uv(float3 local)
+{
+    float y = asin(clamp(local.y, -1.0, 1.0)) * 0.63661977237;
+    return float2(atan2(local.x, -local.z) * 0.15915494309 + 0.5,
+        0.5 - 0.5 * sign(y) * sqrt(abs(y)));
+}
+
+float4 sky_sample(float3 local)
+{
+    float2 uv = sky_uv(local);
+    uv.y = clamp(uv.y * 256.0, 0.5, 255.5) / 320.0;
+    return environment_texture.SampleLevel(environment_sampler, uv, 0);
+}
+
+float3 sky_lobe(float3 local, float tile)
+{
+    float2 uv = sky_uv(local);
+    // Duplicate the seam columns so filtering never crosses into another lobe.
+    uv = float2((tile * 128.0 + 1.0 + 126.0 * uv.x) / 512.0,
+        (256.0 + clamp(64.0 * uv.y, 0.5, 63.5)) / 320.0);
+    return environment_texture.SampleLevel(environment_sampler, uv, 0).rgb;
+}
+
 public float3 environment_radiance(float3 direction)
 {
+    if (environment_controls.w == 3.0)
+        return sky_sample(environment_direction(direction)).rgb * environment_controls.z;
     if (environment_controls.w == 0.0)
     {
         return lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36), saturate(
@@ -35,50 +61,13 @@ public float3 environment_radiance(float3 direction)
             0).rgb * environment_controls.z;
 }
 
-float sky_hash(int2 cell)
+public float sky_hash(int2 cell)
 {
     uint value = uint(cell.x) * 0x8da6b343u ^ uint(cell.y) * 0xd8163841u;
     value ^= value >> 16u;
     value *= 0x7feb352du;
     value ^= value >> 15u;
     return float(value & 65535u) / 65535.0;
-}
-
-float cloud_noise(float2 p)
-{
-    const int2 cell = int2(floor(p));
-    const float2 f = frac(p);
-    const float2 weight = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(sky_hash(cell & 255), sky_hash((cell + int2(1, 0)) & 255), weight.x),
-                lerp(sky_hash((cell + int2(0, 1)) & 255), sky_hash((cell + 1) & 255), weight.x), weight.y);
-}
-
-float cloud_transmittance(float3 direction)
-{
-    if (sky_cloud_controls.x == 0.0)
-    {
-        return 1.0;
-    }
-    // Same spherical cloud layer and noise as the distant-lighting bake.
-    const float eye_radius = 6360000.0 + sky_cloud_controls.z;
-    const float layer_radius = 6360000.0 + sky_cloud_controls.y;
-    const float delta = (sky_cloud_controls.y - sky_cloud_controls.z) * (layer_radius + eye_radius);
-    const float projected = eye_radius * direction.y;
-    const float projected_squared = projected * projected;
-    const float discriminant = projected_squared + delta;
-    if (discriminant <= 0.0 || (delta < 0.0 && projected >= 0.0) ||
-        (delta >= 0.0 && projected < 0.0 && projected_squared >= sky_cloud_controls.z * (eye_radius + 6360000.0)))
-    {
-        return 1.0;
-    }
-    const float root = sqrt(discriminant);
-    const float distance = delta < 0.0 ? -delta / (root - projected) :
-            (projected > 0.0 ? delta / (projected + root) : root - projected);
-    const float2 p = direction.xz * (distance / 1600.0) + sky_cloud_controls.w;
-    const float noise = 0.62 * cloud_noise(p) + 0.27 * cloud_noise(2.0 * p + float2(17, 29)) +
-            0.11 * cloud_noise(4.0 * p + float2(-11, 7));
-    const float density = smoothstep(0.94, 1.06, noise + sky_cloud_controls.x);
-    return exp(-4.5 * density / max(0.20, root / layer_radius));
 }
 
 float3 visible_stars(float3 direction)
@@ -145,11 +134,19 @@ public float3 visible_environment_radiance(float3 direction)
         detail += starlight * visible_stars(local);
     }
     // Keep a bright procedural disc finite in the scene's RGBA16F color target.
-    return min(lighting + detail * (any(detail > 0.0) ? cloud_transmittance(local) : 1.0) * environment_controls.z, 65504.0);
+    return min(lighting + detail * (any(detail > 0.0) ? sky_sample(local).a : 1.0) * environment_controls.z, 65504.0);
 }
 
 public float3 filtered_environment(float3 direction, float roughness)
 {
+    if (environment_controls.w == 3.0)
+    {
+        float3 local = environment_direction(direction);
+        float level = saturate(roughness) * 3.0;
+        float slot = min(floor(level), 2.0);
+        float3 lower = slot == 0 ? sky_sample(local).rgb : sky_lobe(local, slot - 1.0);
+        return lerp(lower, sky_lobe(local, slot), level - slot) * environment_controls.z;
+    }
     uint width, height, levels;
     environment_texture.GetDimensions(0, width, height, levels);
     const float lod = saturate(roughness) * max(0.0, float(levels) - 1.0);
@@ -159,6 +156,8 @@ public float3 filtered_environment(float3 direction, float roughness)
 
 public float3 environment_diffuse(float3 direction)
 {
+    if (environment_controls.w == 3.0)
+        return sky_lobe(environment_direction(direction), 3.0) * environment_controls.z;
     if (environment_controls.w < 1.5)
     {
         return environment_controls.w == 0.0 ? environment_radiance(direction) : filtered_environment(direction, 0.85);

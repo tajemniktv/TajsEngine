@@ -160,7 +160,6 @@ void Workspace::State::refresh_outliner() {
 void Workspace::set_scene(scene::SceneDocument const& document, std::span<std::uint8_t const> hidden) {
     state_->active_camera_entity = document.active_camera;
     state_->active_environment_entity = document.active_environment;
-    state_->active_sun_entity = document.active_sun;
     set_graph(document, hidden);
 }
 
@@ -1333,9 +1332,6 @@ void Workspace::State::build_details(Item& root, Box b) {
             light_row(Field::SpotInner, L"Inner cone (\u00b0)");
             light_row(Field::SpotOuter, L"Outer cone (\u00b0)");
         }
-        if (level && directional) {
-            activation("directional-light", L"Atmosphere sun", L"Set as atmosphere sun", active_sun_entity == entity);
-        }
     };
     auto const inspect_camera = [&] {
         auto const& optics = *parts.camera;
@@ -1429,6 +1425,8 @@ void Workspace::State::build_details(Item& root, Box b) {
                 [edit_clock, enabled = clock.has_value()] { edit_clock("enabled", enabled ? L"false" : L"true"); }, true, false,
                 Role::Toggle, clock ? L"On" : L"Off");
             style_button(toggle, Icon::None, false, false, true);
+            tooltips["details.environment.clock.enabled"] =
+                L"The Environment controls the sun and moon. Turn off the clock for a fixed noon sky.";
             y += row;
             if (clock) {
                 bool const live = level && active_environment_entity == entity;
@@ -1502,18 +1500,27 @@ void Workspace::State::build_details(Item& root, Box b) {
             setting_field("environment.aerial_strength", L"Aerial perspective", number(environment.aerial_strength));
             if (!shared_sky) {
                 setting_field("environment.sky.rayleigh_density", L"Rayleigh density", number(sky->rayleigh_density));
-                setting_field("environment.sky.mie_density", L"Mie density", number(sky->mie_density));
+                setting_field("environment.sky.mie_density", L"Haze (Mie density)", number(sky->mie_density));
                 setting_field("environment.sky.mie_anisotropy", L"Mie anisotropy", number(sky->mie_anisotropy));
                 setting_field("environment.sky.ozone_density", L"Ozone density", number(sky->ozone_density));
                 setting_field("environment.sky.observer_altitude_m", L"Observer altitude", sky->observer_altitude_m);
+                choice_field("environment.sky.multiple_scattering", L"Multiple scattering", sky->multiple_scattering ? "true" : "false",
+                             {{"true", L"On"}, {"false", L"Off"}});
+                setting_field("environment.sky.ground.r", L"Ground red", number(sky->ground_albedo[0]));
+                setting_field("environment.sky.ground.g", L"Ground green", number(sky->ground_albedo[1]));
+                setting_field("environment.sky.ground.b", L"Ground blue", number(sky->ground_albedo[2]));
+                setting_field("environment.sky.star_strength", L"Star intensity", number(sky->star_strength));
+                setting_field("environment.sky.night_exposure_ev", L"Night exposure (EV)", number(sky->night_exposure_ev));
             }
         }
-        if (sky && !shared_sky && environment_section(1U, "clouds", L"Clouds")) {
-            setting_field("environment.sky.cloud_coverage", L"Coverage", number(sky->cloud_coverage));
-            setting_field("environment.sky.cloud_height_m", L"Height", sky->cloud_height_m);
-            setting_field("environment.sky.cloud_drift_mps", L"Drift (m/s)", number(sky->cloud_drift_mps));
+        if (sky && !shared_sky && environment_section(1U, "clouds", L"Clouds and wind")) {
+            setting_field("environment.sky.cloud_coverage", L"Cloud cover (0–1)", number(sky->cloud_coverage));
+            setting_field("environment.sky.cloud_height_m", L"Cloud altitude", sky->cloud_height_m);
+            setting_field("environment.sky.cloud_drift_mps", L"Wind speed (m/s)", number(sky->cloud_drift_mps));
+            tooltips["details.environment.sky.cloud_drift_mps"] =
+                L"Cloud motion follows the sky clock. Play the clock to animate the wind.";
         }
-        if (environment_section(2U, "fog", L"Fog")) {
+        if (environment_section(2U, "fog", L"Height fog")) {
             setting_field("environment.fog_density", L"Density (1/m)", number(environment.fog_density_per_m));
             setting_field("environment.fog_base_height", L"Base height", environment.fog_base_height_m);
             setting_field("environment.fog_height_falloff", L"Falloff height", environment.fog_height_falloff_m);

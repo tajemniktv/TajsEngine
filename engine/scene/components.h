@@ -11,7 +11,6 @@ Camera evaluate_entity_camera(EntityWorld const& document, EntityId entity, Enti
                               CameraClipping clipping = {});
 EntityId select_runtime_camera(SceneDocument const& document);
 CameraComponent const* authored_camera(SceneDocument const& document);
-LightComponent const* authored_sun(SceneDocument const& document);
 Environment const* authored_environment(SceneDocument const& document);
 Environment const& scene_environment(SceneDocument const& document);
 assets::ProceduralSkyParameters const* environment_sky(Environment const& environment, assets::AssetDatabase const& database);

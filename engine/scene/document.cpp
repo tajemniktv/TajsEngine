@@ -67,14 +67,13 @@ SceneDocument create_default_scene(Camera camera) {
     document.active_camera = camera_entity.id;
     document.insert(std::move(camera_entity));
 
-    EntityRecord sun_entity;
-    sun_entity.id = allocate_entity_id(document);
-    sun_entity.name = "Directional Light";
-    XMStoreFloat4x4(&sun_entity.local_basis, forward_rotation(XMVectorSet(0.62F, -0.95F, 0.48F, 0.0F)));
-    sun_entity.components.light = LightComponent{
+    EntityRecord light_entity;
+    light_entity.id = allocate_entity_id(document);
+    light_entity.name = "Directional Light";
+    XMStoreFloat4x4(&light_entity.local_basis, forward_rotation(XMVectorSet(0.62F, -0.95F, 0.48F, 0.0F)));
+    light_entity.components.light = LightComponent{
         .kind = LightKind::Directional, .properties = {.color = default_directional_color, .intensity = default_directional_intensity}};
-    document.active_sun = sun_entity.id;
-    document.insert(std::move(sun_entity));
+    document.insert(std::move(light_entity));
     return document;
 }
 
@@ -86,9 +85,6 @@ void remove_entity(SceneDocument& document, EntityId const entity) {
     }
     if (document.active_environment == entity) {
         document.active_environment = 0U;
-    }
-    if (document.active_sun == entity) {
-        document.active_sun = 0U;
     }
 }
 

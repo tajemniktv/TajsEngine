@@ -701,8 +701,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     MaterialTextures::validate_bindings(sections);
     auto lights = build_lights(world);
-    // The visibility buffer and shadow diagnostics describe the first visible
-    // directional in Level order. Atmosphere selection never changes this order.
+    // The strongest celestial body heads the directional list when present.
+    // Other directional lights retain their authored order and local maps.
     auto const primary_directional = std::ranges::find(lights, 0U, &AnalyticLight::kind);
     if (primary_directional == lights.end()) {
         lights.insert(lights.begin(), AnalyticLight{.direction = {0, 1, 0}});
@@ -713,15 +713,17 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto       pending_environment = std::move(world.environment);
     scene::validate_environment(
         {.strength = pending_environment.strength, .yaw_degrees = pending_environment.yaw_degrees, .texture = pending_environment.texture});
-    bool const                               environment_changed = environment_ != pending_environment;
-    bool const                               environment_source_changed = environment_.texture != pending_environment.texture ||
-                                                                          environment_.encoded != pending_environment.encoded ||
-                                                                          environment_.image_based != pending_environment.image_based;
+    if (pending_environment.sky.has_value() != pending_environment.celestial.has_value())
+        throw std::invalid_argument("A procedural atmosphere and its celestial state must be published together.");
+    bool const environment_changed = environment_ != pending_environment;
+    bool const environment_source_changed =
+        environment_.sky.has_value() != pending_environment.sky.has_value() || environment_.texture != pending_environment.texture ||
+        environment_.encoded != pending_environment.encoded || environment_.image_based != pending_environment.image_based;
     std::shared_ptr<RenderEnvironment const> next_environment;
-    if (pending_environment.texture && pending_environment.encoded == nullptr) {
+    if (pending_environment.texture && !pending_environment.sky && pending_environment.encoded == nullptr) {
         throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
     }
-    if (environment_source_changed && pending_environment.encoded) {
+    if (environment_source_changed && !pending_environment.sky && pending_environment.encoded) {
         next_environment = resources_.environment(pending_environment.encoded, pending_environment.image_based);
     }
     lights.front().shadow_slice = no_local_shadow_slice; // The first directional has dedicated cascades.

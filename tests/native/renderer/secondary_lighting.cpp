@@ -118,7 +118,7 @@ Snapshot compare(Pair& views, scene::Camera const& camera, FrameOptions frame, u
 
 void sky(scene::RenderWorldSnapshot& world, float coverage) {
     world.environment.sky = assets::ProceduralSkyParameters{.width = 32U, .height = 16U, .cloud_coverage = coverage};
-    world.environment.encoded = assets::procedural_sky_environment(*world.environment.sky);
+    world.environment.celestial = scene::evaluate_sky_clock({});
     world.environment.strength = .15F;
 }
 

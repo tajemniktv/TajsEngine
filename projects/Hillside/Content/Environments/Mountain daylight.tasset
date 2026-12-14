@@ -3,10 +3,6 @@
   "kind": "environment_texture",
   "name": "Mountain daylight",
   "payload": {
-    "image": {
-      "bytes": 132657,
-      "sha256": "7bd7f9dcc69df98208666c4ab53d223b687d620ed1dde800d43efc4d17561ae6"
-    },
     "sky": {
       "ground_albedo": [
         0.20000000298023224,

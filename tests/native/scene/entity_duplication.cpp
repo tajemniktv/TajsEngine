@@ -94,7 +94,6 @@ void local_hierarchy_preserves_affine_data_and_resources() {
     world.set<RuntimeCounter>(root, {7});
     world.set<RuntimeCounter>(unrelated, {11});
     world.active_camera = camera;
-    world.active_sun = sun;
     world.active_environment = environment;
     world.patch<TransformComponent>(parent, [](auto& transform) {
         XMStoreFloat4x4(&transform.local_basis, XMMatrixScaling(-2, 3, 4) * XMMatrixRotationY(.4F));
@@ -126,7 +125,7 @@ void local_hierarchy_preserves_affine_data_and_resources() {
     require(std::ranges::equal(world.entities().first(original_count), order) &&
                 std::ranges::equal(world.entities().subspan(original_count), copies),
             "Duplication must preserve existing rows and the copied subtree's relative document order, even before-parent rows.");
-    require(world.active_camera == camera && world.active_sun == sun && world.active_environment == environment,
+    require(world.active_camera == camera && world.active_environment == environment,
             "Duplicating active camera and lighting components must not change Level selectors.");
     require(world.get<RuntimeCounter>(root).value == 7 && world.get<RuntimeCounter>(unrelated).value == 11 &&
                 !world.has<RuntimeCounter>(duplicate),

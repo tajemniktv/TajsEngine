@@ -1,12 +1,15 @@
+#include "tests/native/assets/sky_reference.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/platform/png.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/world_cells.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <numbers>
 
 namespace {
 using namespace tajs;
@@ -23,6 +26,8 @@ struct OutdoorFixture {
     assets::ProceduralSkyParameters recipe;
 
     OutdoorFixture() {
+        // Measure the Environment alone. The default Scene also has an independent lamp.
+        scene::remove_entity(level, level.entities()[1]);
         recipe.cloud_coverage = .52F;
         update_sky();
         auto const environment = scene::create_entity(level, assets, scene::EntityTemplate::Environment, {});
@@ -59,7 +64,7 @@ struct OutdoorFixture {
     }
 
     void update_sky() {
-        auto payload = assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe};
+        auto payload = assets::EnvironmentTextureAsset{.encoded = {}, .sky = recipe};
         if (sky) {
             assets.replace(sky, std::move(payload));
         } else {
@@ -115,9 +120,9 @@ platform::LinearImage capture_outdoor(renderer::Renderer& renderer, scene::Rende
     if (!filename.empty()) {
         auto const image = renderer.capture_linear(frame.output);
         platform::write_png(filename, image.width, image.height, renderer.capture());
-        std::cout << filename.filename().string() << " scene publication " << publish_ms << " ms, sky "
-                  << renderer.timings().stage(renderer::Stage::Sky) << " ms, lighting "
-                  << renderer.timings().stage(renderer::Stage::Lighting) << " ms, path "
+        std::cout << filename.filename().string() << " scene publication " << publish_ms << " ms, atmosphere "
+                  << renderer.timings().stage(renderer::Stage::Atmosphere) << " ms, sky " << renderer.timings().stage(renderer::Stage::Sky)
+                  << " ms, lighting " << renderer.timings().stage(renderer::Stage::Lighting) << " ms, path "
                   << renderer.timings().stage(renderer::Stage::Reference) << " ms\n";
         return image;
     }
@@ -181,7 +186,7 @@ void verify_night_background(renderer::Renderer& renderer, scene::RenderWorldSna
     world.lights.clear();
     auto& sky = *world.environment.sky;
     auto& celestial = *world.environment.celestial;
-    world.environment.sky_sun.direction = {0, -1, 0};
+    celestial.sun.direction = {0, -1, 0};
     celestial.sun_direct_illuminance = 0.F;
     sky.cloud_coverage = 0.F;
     sky.star_strength = 0.F;
@@ -211,9 +216,70 @@ void verify_night_background(renderer::Renderer& renderer, scene::RenderWorldSna
         brighter_pixels += stars.pixels[offset] - bare.pixels[offset] > 0.001F ? 1U : 0U;
     }
     require(brighter_pixels >= 8U && brighter_pixels < stars.width * stars.height / 10U,
-            "Stars must add localized visible detail to the same baked night sky.");
+            "Stars must add localized visible detail to the same night sky.");
 }
 } // namespace
+
+TEST(RendererOutdoorSkyGpu, ClearSkyAgainstDoublePrecisionReference) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(64, 40);
+    scene::RenderWorldSnapshot world;
+    world.camera.vertical_fov_degrees = 15.F;
+    world.environment.sky = assets::ProceduralSkyParameters{.width = 64, .height = 32};
+    scene::update_sky_clock(world, {.hours = 10.F, .moon_lux = 0.F});
+    auto& sky = *world.environment.sky;
+    for (bool multiple : {false, true}) {
+        sky.multiple_scattering = multiple;
+        auto const expected = assets::bake_procedural_sky(sky, world.environment.celestial->sun);
+        // Aim the central camera rays at exact reference texel centers.
+        for (auto [x, y] : {std::pair{9U, 2U}, std::pair{32U, 9U}, std::pair{58U, 14U}}) {
+            SCOPED_TRACE(::testing::Message() << "multiple=" << multiple << " x=" << x << " y=" << y);
+            world.camera.pitch = (.5F - (y + .5F) / sky.height) * std::numbers::pi_v<float>;
+            world.camera.yaw = (1.F - (x + .5F) / sky.width) * (2.F * std::numbers::pi_v<float>);
+            auto const  actual = capture_outdoor(view, world, false);
+            auto const* rgb = expected.pixels.data() + 4 * (y * sky.width + x);
+            auto const  ref = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+            EXPECT_NEAR(center_luminance(actual), ref, .06 * ref);
+        }
+    }
+}
+
+TEST(RendererOutdoorSkyGpu, PublicationCadenceAndCancellation) {
+    OutdoorFixture     fixture;
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(128, 80);
+    renderer::FrameOptions frame{.ambient_occlusion = false};
+    auto                   world = scene::extract_render_world(fixture.level, fixture.assets);
+    auto                   record = [&](bool cancel = false) {
+        view.set_interactive_world(world, frame);
+        view.prepare(world.camera, frame);
+        static_cast<void>(device.begin());
+        view.record(world.camera, frame);
+        if (cancel)
+            device.cancel_recording();
+        else
+            device.submit(true);
+        return view.frame_plan().executes(renderer::Stage::Atmosphere);
+    };
+    EXPECT_TRUE(record(true));
+    EXPECT_TRUE(record());
+    EXPECT_FALSE(record());
+    world.environment.sky->star_strength += .1F;
+    EXPECT_FALSE(record());
+    for (unsigned i = 1; i <= 5; ++i) {
+        scene::update_sky_clock(world, {.hours = 12.F + .01F * i, .playing = true});
+        EXPECT_TRUE(record());
+        EXPECT_EQ(view.sky_lighting_age(), i % 4);
+    }
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.sky_lighting_age(), 0U);
+    EXPECT_FALSE(record());
+    world.environment.sky->ozone_density = .2F;
+    EXPECT_TRUE(record());
+    EXPECT_EQ(view.sky_lighting_age(), 0U);
+}
 
 TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
     test::TestDirectory evidence;
@@ -254,14 +320,39 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
         fixture.hour(12);
         auto const clear = scene::extract_render_world(fixture.level, fixture.assets);
         auto const clear_image = capture_outdoor(renderer, clear, path);
-        auto       lighting_only = clear;
-        lighting_only.environment.sky.reset();
-        auto const lighting_only_image = capture_outdoor(renderer, lighting_only, path);
-        EXPECT_NEAR(mean_luminance(clear_image, mask, fixture.near_object), mean_luminance(lighting_only_image, mask, fixture.near_object),
-                    .002);
+        ASSERT_TRUE(clear.environment.sky);
+        ASSERT_FALSE(clear.environment.encoded);
+        ASSERT_TRUE(clear.environment.celestial);
+        ASSERT_EQ(std::ranges::count(clear.lights, scene::CelestialBody::Sun, &scene::EvaluatedLight::celestial), 1);
+
+        // At zero sky strength the direct contribution should be identical to one
+        // independent light per visible body with no atmosphere in the scene.
+        auto direct = clear;
+        direct.environment.strength = 0;
+        auto lamps = direct;
+        lamps.environment = {};
+        lamps.environment.strength = 0;
+        for (std::size_t i = 0; i < lamps.lights.size(); ++i) {
+            lamps.lights[i].celestial = scene::CelestialBody::None;
+            lamps.lights[i].entity = static_cast<scene::EntityId>(1000 + i);
+        }
+        auto const direct_image = capture_outdoor(renderer, direct, path);
+        auto const lamps_image = capture_outdoor(renderer, lamps, path);
+        auto const direct_luminance = mean_luminance(direct_image, mask, fixture.near_object);
+        EXPECT_GT(direct_luminance, 0.0);
+        EXPECT_NEAR(direct_luminance, mean_luminance(lamps_image, mask, fixture.near_object), .002);
+
+        // A second authored directional adds energy to receivers but must leave
+        // the atmosphere and the camera background unchanged.
+        auto combined = clear;
+        combined.lights.push_back(lamps.lights.front());
+        auto const combined_image = capture_outdoor(renderer, combined, path);
+        EXPECT_GT(mean_luminance(combined_image, mask, fixture.near_object), mean_luminance(clear_image, mask, fixture.near_object));
+        EXPECT_NEAR(mean_luminance(combined_image, mask, 0), mean_luminance(clear_image, mask, 0), .002);
         auto indirect = clear;
         indirect.lights.clear();
         auto const indirect_image = capture_outdoor(renderer, indirect, path);
+        EXPECT_GT(mean_luminance(indirect_image, mask, fixture.near_object), 0.0);
         require(mean_luminance(indirect_image, mask, fixture.near_object) < mean_luminance(clear_image, mask, fixture.near_object),
                 "The noon receiver must measurably depend on the directional lights in addition to the environment.");
 
@@ -272,7 +363,8 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
         disc.camera.pitch = std::asin(direction[1]);
         disc.camera.vertical_fov_degrees = 38;
         auto const sun = capture_outdoor(renderer, disc, path, evidence.path() / (mode + "-sun.png"));
-        disc.environment.sky.reset();
+        // Retain procedural scattering while suppressing just the camera disc.
+        disc.environment.celestial->sun_direct_illuminance = 0.F;
         require(brightest_near_center(sun) > brightest_near_center(capture_outdoor(renderer, disc, path)) + .05,
                 "The camera-only solar disc must be centered at the evaluated sun direction in each render mode.");
         verify_night_background(renderer, std::move(night), path, evidence.path(), mode);
@@ -321,7 +413,7 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
     auto const reopened = scene::open_scene(path);
     auto const before = scene::extract_render_world(fixture.level, fixture.assets);
     auto const after = scene::extract_render_world(reopened.document, reopened.assets);
-    require(before.environment.celestial == after.environment.celestial && *before.environment.encoded == *after.environment.encoded,
+    require(before.environment == after.environment && !after.environment.encoded,
             "The matched Level and its Sky recipe must reproduce the same environment after reopen.");
     device.wait_idle();
 }

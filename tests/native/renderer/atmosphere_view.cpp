@@ -113,7 +113,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
     if (authored_sky) {
         world.camera.pitch = .17F;
         world.environment.sky = assets::ProceduralSkyParameters{.cloud_coverage = .35F};
-        world.environment.encoded = assets::procedural_sky_environment(*world.environment.sky);
+        world.environment.celestial = scene::evaluate_sky_clock({});
     }
     if (has_silhouette) {
         auto& object = world.sections.emplace_back(test::section(1));

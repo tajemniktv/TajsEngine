@@ -77,7 +77,10 @@ def main():
                          ("diffuse_indirect", "environment"), ("reconstruction_method", "none")]:
         cli("--set-render-setting", key, setting)
     save = [perform("status.save"), perform("command.101.menu")]
+    lamp = next(entity["id"] for entity in load_json(level)["payload"]["graph"]["entities"]
+                if entity["components"].get("light", {}).get("kind") == "directional")
     execute("create-sky", [
+        perform(f"outliner.entity.{lamp}"), "assert-missing\tdetails.component.directional-light.active",
         perform("command.126"), perform("content.asset_search", "set-value", "__create_clock_sky__"),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
         perform("modal.asset_value", "set-value", "Clock Sky"), perform("modal.apply"),
@@ -87,10 +90,18 @@ def main():
     sky_tile = f"content.asset.{asset['id']}"
     execute("assign-sky", [
         perform("command.126"), perform("content.asset_search", "set-value", "Clock Sky"), perform(sky_tile),
-        perform("asset_inspector.procedural.width", "set-value", 64), perform("asset_inspector.procedural.height", "set-value", 32),
+        perform("asset_inspector.procedural.cloud_coverage", "set-value", .37),
+        perform("asset_inspector.procedural.cloud_drift_mps", "set-value", -6),
+        perform("asset_inspector.procedural.mie_density", "set-value", 1.7),
+        perform("command.109"), "assert\tasset_inspector.procedural.mie_density\tvalue\t1",
+        perform("command.110"), "assert\tasset_inspector.procedural.mie_density\tvalue\t1.7",
         "key\tS\tctrl", perform("document.tab.1"),
         f"click\t{sky_tile}\tright", perform("asset.environment"), *save,
     ])
+    assigned = next(load_json(path) for path in project.parent.rglob("*.tasset") if load_json(path)["name"] == "Clock Sky")
+    assert "image" not in assigned["payload"]
+    for key, expected in [("cloud_coverage", .37), ("cloud_drift_mps", -6), ("mie_density", 1.7)]:
+        assert abs(assigned["payload"]["sky"][key] - expected) < 1e-5
     environment = load_json(level)["payload"]["settings"]["active_environment"]
     authored = f"outliner.entity.{environment}"
     clock = "details.environment.clock."

@@ -55,7 +55,7 @@ ViewAtmosphereColumns view_atmosphere_columns(float3 origin, float3 direction, f
     if (height_fog_controls.x > 0.0 && height_fog_controls.w > 0.0)
     {
         // A negative distance denotes a sky miss. Aerial attenuation is
-        // already represented by the bake. Low fog still ends at its own cap.
+        // already represented by the sky radiance lookup. Low fog still ends at its own cap.
         const float span = distance < 0.0 ? height_fog_controls.w : min(distance, height_fog_controls.w);
         const float from = origin.y - height_fog_controls.y;
         const float to = from + direction.y * span;

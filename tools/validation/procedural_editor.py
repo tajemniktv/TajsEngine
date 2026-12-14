@@ -93,9 +93,9 @@ def main():
     execute("create-native-assets", [
         perform("command.126"), perform("content.asset_search", "set-value", "__empty_for_create__"),
         "click\tcontent.entries\tright", perform("content.asset_new.terrain"),
-        perform("modal.asset_value", "set-value", "Terrain"), perform("modal.apply"), *menu(101),
+        perform("modal.asset_value", "set-value", "Terrain"), perform("modal.apply"), *menu(659),
         "click\tcontent.entries\tright", perform("content.asset_new.sky"),
-        perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(101),
+        perform("modal.asset_value", "set-value", "Sky"), perform("modal.apply"), *menu(659),
         "snapshot\tNative terrain and sky created",
     ])
     records = [(path, read(path)) for path in project.parent.rglob("*.tasset")]
@@ -149,8 +149,8 @@ def main():
         "snapshot\tEscape and pointer cancel preserve saved terrain",
         *open_asset(sky),
         value("asset_inspector.procedural.ozone_density", "1"), value("asset_inspector.sky.multiple_scattering", "On"),
-        perform("asset_inspector.procedural.width", "set-value", 32),
-        perform("asset_inspector.procedural.height", "set-value", 16),
+        perform("asset_inspector.procedural.cloud_coverage", "set-value", .625),
+        perform("asset_inspector.procedural.cloud_drift_mps", "set-value", -6),
         perform("asset_inspector.procedural.ozone_density", "set-value", 2.25),
         perform("asset_inspector.sky.multiple_scattering"), value("asset_inspector.sky.multiple_scattering", "Off"),
         perform("command.109"), value("asset_inspector.sky.multiple_scattering", "On"),
@@ -172,7 +172,8 @@ def main():
     assert snapshots["Released whole stroke"]["presented"] > snapshots["Captured stroke remains transient"]["presented"]
     sky_saved = read(sky_path)["payload"]["sky"]
     assert sky_saved["ozone_density"] == 2.25 and sky_saved["multiple_scattering"] is False
-    assert sky_saved["width"] == 32 and sky_saved["height"] == 16
+    assert sky_saved["cloud_coverage"] == .625 and sky_saved["cloud_drift_mps"] == -6
+    assert "image" not in read(sky_path)["payload"]
     saved_bytes = {terrain_path: terrain_path.read_bytes(), sky_path: sky_path.read_bytes()}
     execute("reopen-procedural-controls", [
         *open_asset(terrain_saved, show_content=True),
@@ -187,7 +188,7 @@ def main():
         label("document.tab.2", terrain_saved["name"]),
         *open_asset(read(sky_path)), value("asset_inspector.procedural.ozone_density", "2.25"),
         value("asset_inspector.sky.multiple_scattering", "Off"),
-        value("asset_inspector.procedural.width", "32"), value("asset_inspector.procedural.height", "16"),
+        value("asset_inspector.procedural.cloud_coverage", "0.625"), value("asset_inspector.procedural.cloud_drift_mps", "-6"),
         "snapshot\tReopened terrain and sky controls",
     ])
     assert all(path.read_bytes() == expected for path, expected in saved_bytes.items()), "Reopening or orbiting rewrote authored assets"
@@ -195,7 +196,7 @@ def main():
 
     def sculpt_view():
         return [f"click\t{terrain_row}\tright", perform("outliner.context.frame"),
-                perform("viewport.mode"), perform("mode.terrain"), value("viewport.terrain.toggle", "On")]
+                perform("viewport.mode"), perform("mode.terrain"), label("viewport.terrain", "Terrain tools")]
 
     execute("viewport-sculpt", [
         *open_asset(terrain_saved, show_content=True), perform("document.tab.1"), *sculpt_view(),
@@ -385,7 +386,7 @@ def main():
     print("PASS material painting, slope blending, layer reorder, Undo/Redo and mask save/reopen.", flush=True)
     print("PASS Level foliage: live preview, one Undo/Redo, durable placement and duplicate-free repaint.", flush=True)
     print("PASS brush masks: project texture blocks sculpting, and selecting the round brush restores sculpting.", flush=True)
-    print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, bake size, save/reopen; unrelated documents unchanged.", flush=True)
+    print("PASS sky: ozone, multiple scattering toggle, independent Undo/Redo, cloud cover and wind, save/reopen; unrelated documents unchanged.", flush=True)
 
 
 if __name__ == "__main__":

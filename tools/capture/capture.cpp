@@ -385,7 +385,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
                              opened.render_settings.ray_geometry_mode, opened.render_settings.ray_build());
             renderer->resize(options.width, options.height);
         }
-        auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr, nullptr,
+        auto world = scene::extract_render_world(opened.document, opened.assets, nullptr, nullptr,
                                                  {.entity = options.camera_entity, .clipping = opened.render_settings.camera_clipping()});
         auto camera = world.camera;
         const auto camera_entity = world.camera_entity;

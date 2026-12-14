@@ -1954,8 +1954,7 @@
       "schema_version": 4
     },
     "settings": {
-      "active_camera": 56,
-      "active_sun": 57
+      "active_camera": 56
     }
   },
   "revision": 4,

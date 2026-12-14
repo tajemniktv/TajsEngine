@@ -98,7 +98,7 @@ void check_scene_units(const std::filesystem::path& folder) {
     camera.near_distance_m = 0.0001f;
     camera.far_distance_m = 0.0001015f;
     auto document = create_default_scene(camera);
-    document.patch<LightComponent>(document.active_sun, [](auto& sun) {
+    document.patch<LightComponent>(document.entities()[1], [](auto& sun) {
         sun.properties.intensity = 100000;
         sun.properties.color = {2, 4, 1};
     });
@@ -120,7 +120,7 @@ void check_scene_units(const std::filesystem::path& folder) {
     const auto serialized = tajs::test::scene_bytes(tajs::assets::new_asset_id(), "Metric", document);
     const auto reopened = tajs::assets::decode_native_asset(serialized, {});
     const auto evaluated = extract_render_world(reopened.get<tajs::assets::SceneAsset>()->graph, {});
-    require(evaluated.lights.size() == 2 && evaluated.lights.front().entity == document.active_sun &&
+    require(evaluated.lights.size() == 2 && evaluated.lights.front().entity == document.entities()[1] &&
                 evaluated.lights.front().properties.intensity == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
                 evaluated.camera.far_distance_m == camera.far_distance_m,
             "Reopening preserves lux and camera clip distances.");

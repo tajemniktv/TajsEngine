@@ -294,7 +294,7 @@ TEST(SceneCompositionInstances, RootSceneOwnsRuntimeSelections) {
     SceneDocument         source;
     source.active_camera = create_entity(source, database, EntityTemplate::Camera, {0, 3, 0});
     source.active_environment = create_entity(source, database, EntityTemplate::Environment, {});
-    source.active_sun = create_entity(source, database, EntityTemplate::DirectionalLight, {});
+    create_entity(source, database, EntityTemplate::DirectionalLight, {});
     source.navigation = NavigationSettings{.bounds = {{-1, -1, -1}, {1, 1, 1}}};
     source.patch<Environment>(source.active_environment, [](auto& value) {
         value.source = EnvironmentSource::SolidColor;
@@ -395,9 +395,7 @@ void deleting_instance_updates_level_selections() {
     auto const    second_rig = child(resolved.graph, second, "View rig");
     level.active_camera = child(resolved.graph, first_rig, "Camera");
     level.active_environment = child(resolved.graph, first_rig, "Environment");
-    level.active_sun = child(resolved.graph, first_rig, "Sun");
     auto const second_camera = child(resolved.graph, second_rig, "Camera");
-    auto const second_sun = child(resolved.graph, second_rig, "Sun");
     auto const erase_first = [&](SceneDocument& authored) {
         auto const before = resolve_scene_instances(authored, database);
         auto       edited = authored;
@@ -409,14 +407,12 @@ void deleting_instance_updates_level_selections() {
 
     auto all_owned = level;
     erase_first(all_owned);
-    expect(all_owned.active_camera == 0 && all_owned.active_environment == 0 && all_owned.active_sun == 0 &&
-               entity(all_owned, second).composition.has_value(),
-           "Deleting an instance clears active camera, environment, and sun selections owned by its inherited members.");
+    expect(all_owned.active_camera == 0 && all_owned.active_environment == 0 && entity(all_owned, second).composition.has_value(),
+           "Deleting an instance clears active camera and environment selections owned by its inherited members.");
     auto mixed = level;
     mixed.active_environment = local_environment;
-    mixed.active_sun = second_sun;
     erase_first(mixed);
-    expect(mixed.active_camera == 0 && mixed.active_environment == local_environment && mixed.active_sun == second_sun,
+    expect(mixed.active_camera == 0 && mixed.active_environment == local_environment,
            "Deleting one instance preserves unrelated local and other-instance active selections.");
 
     auto edited = level;

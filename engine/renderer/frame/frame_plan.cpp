@@ -751,6 +751,17 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         schedule(plan, Stage::PresentationInputs, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
                  Product::PresentationGuides);
     }
+    if (availability.procedural_sky) {
+        for (auto consumer :
+             {Stage::Probes, Stage::Sky, Stage::Lighting, Stage::Reflections, Stage::Reference, Stage::Composition, Stage::ViewLayers}) {
+            auto& target = pass(plan, consumer);
+            if (!target.required)
+                continue;
+            target.reads = target.reads | Product::SkyRadiance;
+            schedule(plan, Stage::Atmosphere, Product::RasterScene, Product::SkyRadiance);
+        }
+        set_cached(plan, Stage::Atmosphere, Product::SkyRadiance, availability.atmosphere_cached);
+    }
     auto preview_inputs = plan.output_product;
     if (plan.effective.eye_adaptation) {
         schedule(plan, Stage::EyeAdaptation, plan.output_product, Product::ExposureState);

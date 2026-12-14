@@ -591,13 +591,14 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
     viewer.resize(width, height);
     assets::AssetDatabase assets;
     auto                  document = scene::create_default_scene(cascade_world().camera);
-    auto const            red = document.active_sun;
+    auto const            red = document.entities()[1];
     auto const            blue = scene::create_entity(document, assets, scene::EntityTemplate::DirectionalLight, {});
     auto const            floor = scene::create_entity(document, assets, scene::EntityTemplate::Plane, {0, 0, 1});
     auto const            caster = scene::create_entity(document, assets, scene::EntityTemplate::Box, {0, .65F, 1});
     document.active_environment = scene::create_entity(document, assets, scene::EntityTemplate::Environment, {});
-    // Keep the two authored lights independent. A running sky model drives the selected sun even at zero ambient intensity.
+    // Isolate independent directional shadowing without celestial lighting.
     document.patch<scene::Environment>(document.active_environment, [](auto& environment) {
+        environment.source = scene::EnvironmentSource::None;
         environment.sky_clock.reset();
         environment.strength = 0;
     });
@@ -616,9 +617,6 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
     };
     set_light(red, {1, 0, 0}, 6, XMVectorSet(.7F, -1, .4F, 0));
     set_light(blue, {0, 0, 1}, 8, XMVectorSet(-.8F, -1, .5F, 0));
-    // Choose the second light for the atmosphere to protect the independent
-    // ordering used by raster cascades and the shadow atlas.
-    document.active_sun = blue;
 
     auto const capture = [&](scene::SceneDocument const& level) {
         auto world = scene::extract_render_world(level, assets);
@@ -635,7 +633,7 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
     auto reopened = scene::open_scene(path);
     document = std::move(reopened.document);
     assets = std::move(reopened.assets);
-    require(document.active_sun == blue, "Reopening must preserve the atmosphere selection.");
+    EXPECT_EQ(document.get<scene::LightComponent>(blue).kind, scene::LightKind::Directional);
     auto const shadowed = capture(document);
     require_same_radiance(shadowed, authored, "Saved and reopened directional lighting");
     if (frame.output == renderer::Output::PathReference) {
@@ -646,8 +644,6 @@ void verify_multiple_directionals(renderer::FrameOptions const& frame) {
             frame.visibility_buffer ? renderer::FrameProvider::VisibilityBufferSurfaces : renderer::FrameProvider::CameraSurfaces;
         require(viewer.frame_plan().primary.effective == expected, "The requested raster surface provider must be active.");
     }
-    document.active_sun = red;
-    require_same_radiance(capture(document), shadowed, "Changing the atmosphere selection must preserve direct lighting and shadow maps");
 
     for (auto const [entity, channel] : {std::pair{red, 0U}, std::pair{blue, 2U}}) {
         auto const other_channel = 2U - channel;

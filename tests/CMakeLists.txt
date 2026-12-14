@@ -30,6 +30,7 @@ add_library(tajs_native_tests OBJECT
     native/assets/pbrt_import.cpp
     native/assets/ply_import.cpp
     native/assets/procedural_atmosphere.cpp
+    native/assets/sky_reference.cpp
     native/assets/procedural_authoring.cpp
     native/assets/procedural_geometry.cpp
     native/assets/asset_publication.cpp
@@ -134,7 +135,7 @@ add_library(tajs_native_tests OBJECT
     native/scene/scene_hierarchy.cpp
     native/scene/scene_publication.cpp
     native/scene/scene_units.cpp
-    native/scene/sky_bake.cpp
+    native/scene/celestial_lighting.cpp
     native/scene/terrain_lod.cpp
     native/scene/outdoor.cpp
     native/scene/world_changes.cpp

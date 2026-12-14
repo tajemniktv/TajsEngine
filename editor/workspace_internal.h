@@ -351,7 +351,7 @@ struct Workspace::State {
     bool                                                  pipeline_failed = false;
     platform::SystemLoad                                  system_load;
     renderer::FrameOptions                                frame;
-    scene::EntityId                                       active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
+    scene::EntityId                                       active_camera_entity = 0, active_environment_entity = 0;
     std::vector<std::pair<scene::EntityId, std::wstring>> scene_cameras;
     std::vector<DocumentTab>                              document_tabs;
     std::vector<scene::DocumentKey>                       recent_documents;

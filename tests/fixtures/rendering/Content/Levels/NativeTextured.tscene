@@ -101,8 +101,7 @@
       "schema_version": 4
     },
     "settings": {
-      "active_camera": 4,
-      "active_sun": 5
+      "active_camera": 4
     }
   },
   "revision": 6,

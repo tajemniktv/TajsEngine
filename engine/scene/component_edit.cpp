@@ -178,8 +178,6 @@ void edit_graph_component(EntityWorld& graph, SceneDocument* scene, EntityId ent
         throw std::invalid_argument("Unknown entity component.");
     }
     auto* active_slot = scene && descriptor->active_slot ? &(scene->*descriptor->active_slot) : nullptr;
-    // Removing a Light clears the Scene sun regardless of the variant used by the command.
-    auto* removal_slot = scene && descriptor->family == ComponentFamily::Light ? &scene->active_sun : active_slot;
     visit_component(descriptor->family, [&]<class Component>(std::optional<Component> EntityComponents::* member) {
         switch (operation) {
             case ComponentOperation::Attach:
@@ -203,8 +201,8 @@ void edit_graph_component(EntityWorld& graph, SceneDocument* scene, EntityId ent
                     require_unreferenced_layer(graph, entity);
                 }
                 graph.remove<Component>(entity);
-                if (removal_slot && *removal_slot == entity) {
-                    *removal_slot = 0U;
+                if (active_slot && *active_slot == entity) {
+                    *active_slot = 0U;
                 }
                 break;
             case ComponentOperation::Activate:
@@ -212,9 +210,6 @@ void edit_graph_component(EntityWorld& graph, SceneDocument* scene, EntityId ent
                     throw std::invalid_argument("This component has no active Scene slot.");
                 }
                 if (!matches(graph.try_get<Component>(entity), *descriptor)) {
-                    if constexpr (std::is_same_v<Component, LightComponent>) {
-                        throw std::invalid_argument("Only an attached directional light can be the Scene sun.");
-                    }
                     throw std::invalid_argument("Attach the component before making it active.");
                 }
                 *active_slot = entity;

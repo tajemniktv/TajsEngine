@@ -50,7 +50,11 @@ def author_capture_scene(level, rows, source_scene, archive):
     if len(cameras) != 1 or len(environments) > 1:
         raise ValueError("Select a PBRT scene with exactly one imported camera and at most one environment")
     settings, graph = document["payload"]["settings"], document["payload"]["graph"]
-    sun = settings.get("active_sun")
+    directionals = [entity for entity in graph["entities"]
+                    if entity.get("components", {}).get("light", {}).get("kind") == "directional"]
+    if len(directionals) != 1 or directionals[0].get("name") != "Directional Light":
+        raise ValueError("Expected the isolated placement's single default directional light")
+    sun = directionals[0]["id"]
     sun_rows = [row for row in rows if row["id"] == str(sun)]
     sun_records = [entity for entity in graph["entities"] if entity["id"] == sun]
     if (len(sun_rows) != 1 or sun_rows[0]["origin"] != "local" or len(sun_records) != 1
@@ -59,7 +63,6 @@ def author_capture_scene(level, rows, source_scene, archive):
             or any(entity.get("parent", 0) == sun for entity in graph["entities"])):
         raise ValueError("The isolated placement's synthetic default sun could not be identified safely")
     graph["entities"] = [entity for entity in graph["entities"] if entity["id"] != sun]
-    settings.pop("active_sun")
     settings["active_camera"] = int(cameras[0]["id"])
     if environments:
         settings["active_environment"] = int(environments[0]["id"])

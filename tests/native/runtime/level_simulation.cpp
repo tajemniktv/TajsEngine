@@ -27,8 +27,7 @@ scene::SkyClock const& active_clock(scene::SceneDocument const& level) {
 TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
     assets::AssetDatabase                 assets;
     assets::ProceduralSkyParameters const recipe{.width = 32, .height = 16, .multiple_scattering = false};
-    auto const sky = assets.create("Runtime sky",
-                                   assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
+    auto const                            sky = assets.create("Runtime sky", assets::EnvironmentTextureAsset{.encoded = {}, .sky = recipe});
     scene::SkyClock const authored_clock{.date = 20240229, .hours = 23.9375F, .minutes_per_second = 187.5F, .playing = true};
     auto                  authored = scene::create_default_scene();
     authored.active_environment = add_environment(authored, authored_clock, sky);

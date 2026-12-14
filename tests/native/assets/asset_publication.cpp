@@ -179,7 +179,7 @@ template <class Observe> void exercise_publication(Observe observe) {
     session.reset();
     // Force the old Play copy to re-extract from its own catalog after the
     // editor and its undo history have both released their references.
-    play->set_light_intensity(play->level().active_sun, 3.F);
+    play->set_light_intensity(play->level().entities()[1], 3.F);
     play->advance(std::chrono::milliseconds{20});
     ASSERT_FALSE(original.expired());
     expect_shared(play->world(), original.lock());
@@ -431,7 +431,7 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     EXPECT_EQ(overview.capture_surface_ids().pixels, complete);
     session.save_all();
     session.reset();
-    play->set_light_intensity(play->level().active_sun, 3.F);
+    play->set_light_intensity(play->level().entities()[1], 3.F);
     play->advance(std::chrono::milliseconds{20});
     EXPECT_EQ(play->world().resident_cell_count, 2U);
     detail.set_world(play->world(), false);

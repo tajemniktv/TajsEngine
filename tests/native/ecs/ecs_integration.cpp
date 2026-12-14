@@ -60,8 +60,8 @@ void publication_order_survives_pool_relocation() {
     auto&      document = fixture.document;
     auto const original = extract_render_world(document, fixture.database);
     require(original.sections.size() == fixture.meshes.size() && original.lights.size() == 1U + fixture.lights.size() &&
-                original.lights.front().entity == document.active_sun,
-            "The fixture publishes one section per primitive, three point lights, and the directional atmosphere source.");
+                original.lights.front().entity == document.entities()[1],
+            "The fixture publishes one section per primitive, three point lights, and the independent directional light.");
 
     auto const first_mesh = document.get<StaticMeshComponent>(fixture.meshes.front());
     auto const first_light = document.get<LightComponent>(fixture.lights.front());
@@ -128,7 +128,7 @@ void independent_world_publications() {
             "Simulation component edits must reach its own renderer snapshot.");
     require(near(authored.sections.front().transform._41, 1) && authored.lights.size() == 4 &&
                 authored.lights[1].entity == fixture.lights.front() && near(authored.lights[1].properties.intensity, 100) &&
-                previewed.lights.size() == 3 && previewed.lights.front().entity == fixture.document.active_sun &&
+                previewed.lights.size() == 3 && previewed.lights.front().entity == fixture.document.entities()[1] &&
                 previewed.lights[1].entity == fixture.lights[1],
             "Simulation and preview edits must not leak into the authored ECS world.");
     require(!fixture.document.registry().changed_since(source_cursor),

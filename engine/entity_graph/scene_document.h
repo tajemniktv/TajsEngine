@@ -48,7 +48,6 @@ struct SceneDocument : EntityWorld {
 
     EntityId                            active_camera = 0;
     EntityId                            active_environment = 0;
-    EntityId                            active_sun = 0;
     std::vector<TerrainFoliageInstance> foliage{};
     std::optional<NavigationSettings>   navigation{};
 };

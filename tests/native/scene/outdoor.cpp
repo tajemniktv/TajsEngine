@@ -118,6 +118,7 @@ struct Hillside {
     AssetDatabase db;
     EntityId      west = 0, east = 0, prop = 0;
     Hillside() {
+        remove_entity(level, level.entities()[1]); // Daylight comes from the Environment.
         auto const rock = surface(db, "Weathered basalt", {.24F, .22F, .20F});
         auto const trail = surface(db, "Ochre trail", {.42F, .24F, .095F});
         auto const grass = surface(db, "Meadow", {.15F, .28F, .063F});
@@ -395,6 +396,9 @@ TEST(SceneOutdoor, PublishedCaveWalkAndReturn) {
     EXPECT_FALSE(nav.path(start, goal).empty());
     EXPECT_FALSE(nav.path(goal, start).empty());
     auto world = extract_render_world(level, reopened.assets);
+    EXPECT_EQ(std::ranges::count(world.lights, CelestialBody::Sun, &EvaluatedLight::celestial), 1);
+    EXPECT_FALSE(std::ranges::any_of(
+        world.lights, [](auto const& light) { return light.celestial == CelestialBody::None && light.kind == LightKind::Directional; }));
     for (auto const& pine : level.foliage) {
         auto const sections = std::ranges::count_if(world.sections, [&](auto const& section) {
             return section.foliage_owner == pine.terrain && section.id == pine.id && section.casts_shadows;

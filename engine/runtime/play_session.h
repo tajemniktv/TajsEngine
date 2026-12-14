@@ -5,7 +5,6 @@
 #include "engine/scene/animation.h"
 #include "engine/scene/render_settings.h"
 #include "engine/scene/render_world.h"
-#include "engine/scene/sky_bake_queue.h"
 
 #include <chrono>
 #include <cstdint>
@@ -21,8 +20,7 @@ namespace tajs::runtime {
 // The starting Scene and catalog may be saved data or the editor's current drafts.
 class PlaySession {
 public:
-    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {},
-                scene::SkyBakeQueue::BakeImage sky_baker = {});
+    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings = {});
 
     void advance(std::chrono::nanoseconds elapsed);
     // Both calls reuse the live session's fixed-step physics world.
@@ -55,11 +53,10 @@ private:
     assets::AssetDatabase const         database_;
     scene::RenderSettings const         settings_;
     scene::AnimationSystem              animation_;
-    scene::SkyBakeQueue                 sky_bake_;
     PlayerControls                      controls_;
     LevelSimulation                     simulation_;
     scene::RenderWorldSnapshot          world_;
-    std::optional<scene::SkyClock>      requested_clock_;
+    std::optional<scene::SkyClock>      published_clock_;
     std::uint64_t                       scene_revision_ = 1;
     std::uint64_t                       camera_revision_ = 1;
     std::chrono::nanoseconds            particle_time_{};

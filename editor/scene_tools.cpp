@@ -304,7 +304,7 @@ std::unordered_set<scene::EntityId> camera_transform_chain(scene::SceneDocument 
     return chain;
 }
 
-void hide_viewport_entity(scene::SceneDocument& preview, scene::EntityId id, bool retain_camera_transform, bool clock_binds_sun) {
+void hide_viewport_entity(scene::SceneDocument& preview, scene::EntityId id, bool retain_camera_transform) {
     if (id == preview.active_camera) {
         preview.active_camera = 0;
     }
@@ -315,15 +315,6 @@ void hide_viewport_entity(scene::SceneDocument& preview, scene::EntityId id, boo
         // A hidden camera still needs its authored pose and complete parent transform.
         preview.set<scene::VisibilityComponent>(id, {false});
         return;
-    }
-    if (id == preview.active_sun && clock_binds_sun) {
-        // Retain the binding so a hidden authored sun does not become an unbound, generated light.
-        preview.set<scene::VisibilityComponent>(id, {false});
-        preview.set<scene::ParentComponent>(id, {});
-        return;
-    }
-    if (id == preview.active_sun) {
-        preview.active_sun = 0;
     }
     // The visibility mask includes descendants, so no remaining entity loses its parent.
     static_cast<void>(preview.erase(id));
@@ -336,17 +327,15 @@ ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordere
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
-    auto&       preview = result.preview.emplace(authored);
-    auto const  camera_ancestors = camera_transform_chain(authored, preview_camera);
-    auto const* environment = scene::authored_environment(authored);
-    bool const  clock_binds_sun = environment && environment->sky_clock && !result.is_hidden(*authored.index(authored.active_environment));
+    auto&      preview = result.preview.emplace(authored);
+    auto const camera_ancestors = camera_transform_chain(authored, preview_camera);
     for (std::size_t remaining = authored.size(); remaining != 0; --remaining) {
         auto const index = remaining - 1;
         if (!result.is_hidden(index)) {
             continue;
         }
         auto const id = authored.entities()[index];
-        hide_viewport_entity(preview, id, camera_ancestors.contains(id), clock_binds_sun);
+        hide_viewport_entity(preview, id, camera_ancestors.contains(id));
     }
     return result;
 }
