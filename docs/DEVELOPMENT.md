@@ -137,6 +137,11 @@ that backup and its JSON inventory. If interrupted between renames, inspect
 the inventory paths, leave any candidate intact and rename the original
 backup back to the missing path. Never merge loose and packed directories.
 
+Open **Project Settings → Diagnostics** with all groups visible and the search
+field empty. Use **Refresh** after saves or imports. Retained bytes measure
+uncompressed objects outside the live catalog. Compression and shared packs
+affect how much space compaction can recover.
+
 Close all readers before running `& $exe --storage compact $project`. Allow
 space for a second set of live packs and SQLite vacuum. Failed verification
 requires investigation or a known-good backup. Never discard SQLite's WAL.

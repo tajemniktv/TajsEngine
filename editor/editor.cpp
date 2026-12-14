@@ -1056,6 +1056,7 @@ private:
                              {"diagnostics_capture_id", diagnostic.session.session_id},
                              {"diagnostics_capture_frames", diagnostic.session.frame_count},
                              {"diagnostics_capture_truncated", diagnostic.session.truncated},
+                             {"import_pending", import_pending()},
                              {"diagnostics_worker_busy", diagnostic.worker_busy},
                              {"active_view", views_.active(main_document_host)},
                              {"camera_preview_entity", viewport.world().camera_entity},
@@ -4442,6 +4443,8 @@ private:
         auto const  id = views_.open(key, false);
         auto const* view = views_.find(id);
         host_workspace(view->host).commit_pending_input();
+        view->project_settings_state->storage = {};
+        view->project_settings_state->storage_project = native_project() ? native_project()->path() : std::filesystem::path{};
         view->project_settings_state->project_selected = project_selected;
         activate_document(id);
         host_workspace(view->host).refresh_settings();

@@ -168,6 +168,7 @@ Scheduler& scheduler() {
 
 void drain_tasks() noexcept { scheduler().shutdown(); }
 
+bool on_task_worker() noexcept { return current != nullptr; }
 unsigned worker_count() noexcept {
     static unsigned const count = std::clamp(std::thread::hardware_concurrency() / 2, 3U, 16U);
     return count;

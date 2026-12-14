@@ -99,6 +99,8 @@ void NativeAssetStore::Index::build() {
     indices.reserve(entries.size());
     for (std::size_t i = 0; i < entries.size(); ++i) {
         auto const& entry = entries[i];
+        if (!paths.emplace(entry.path, entry.metadata.id).second)
+            throw std::runtime_error("Duplicate virtual content path.");
         if (reserved_engine_id(entry.metadata.id)) {
             throw std::invalid_argument("Project asset uses a reserved Engine Content identity.");
         }
@@ -284,6 +286,9 @@ NativeAssetStore::AssetRelocations NativeAssetStore::stage_folder_move(fs::path 
 
 void NativeAssetStore::accept_folder_move(AssetRelocations& locations) {
     for (auto& [entry, path] : locations) {
+        auto node = index_.paths.extract(entry->path);
+        node.key() = path;
+        index_.paths.insert(std::move(node));
         entry->path.swap(path);
         auto const id = entry->metadata.id;
         index_.fingerprints.at(id) = generation_;
@@ -432,12 +437,10 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
     }
 
     std::set<fs::path, PathLess> paths;
-    for (auto const& item : index_.entries) {
-        if (!removed.contains(item.metadata.id) && !pending.contains(item.metadata.id))
-            paths.insert(item.path);
-    }
     for (auto const& file : files) {
-        if (!paths.insert(file.destination).second || present(file.destination))
+        auto const occupied = index_.paths.find(file.destination);
+        if ((occupied != index_.paths.end() && !removed.contains(occupied->second) && !pending.contains(occupied->second)) ||
+            !paths.insert(file.destination).second || present(file.destination))
             throw std::runtime_error("A content item already exists: " + path_text(file.destination));
     }
     auto const has_slot = [&](AssetId const mesh, std::string_view const slot) {
@@ -582,23 +585,13 @@ void NativeAssetStore::publish(project::CatalogWrite& writer, StagedAssets const
         ++generation_;
         return;
     }
-    // The transaction lock spans refresh_for_write through publication. Derive
-    // the next snapshot from that scan and the exact bytes about to be written.
-    // Finish parsing and allocation before committing anything to disk.
-    Index snapshot;
-    snapshot.entries.reserve(index_.entries.size() + staged.records.size());
-    snapshot.fingerprints.reserve(index_.entries.size() + staged.records.size());
-    auto                                     opened = opened_fingerprints_;
-    std::unordered_set<AssetId, AssetIdHash> replaced;
-    for (auto const& deletion : deletions) {
+    // Stage only changed documents. Prepare allocations before the durable commit.
+    std::vector<NativeAssetEntry> changes(staged.records.size());
+    for (auto const& deletion : deletions)
         writer.erase(asset_id_string(deletion.id));
-        replaced.insert(deletion.id);
-        opened.erase(deletion.id);
-    }
-    snapshot.entries.resize(staged.records.size());
     std::vector<std::string> summaries(staged.records.size());
     platform::parallel_files(staged.records.size(), [&](std::size_t i) {
-        auto& entry = snapshot.entries[i];
+        auto& entry = changes[i];
         entry.path = staged.files[i].destination;
         entry.metadata = inspect_native_asset(staged.files[i].contents, &summaries[i]);
         resolve_source(entry, root_);
@@ -609,31 +602,119 @@ void NativeAssetStore::publish(project::CatalogWrite& writer, StagedAssets const
             writer.erase(asset_id_string(record.id));
     for (std::size_t i = 0; i < staged.records.size(); ++i) {
         auto const& record = staged.records[i];
-        auto&       entry = snapshot.entries[i];
+        auto&       entry = changes[i];
         if (entry.metadata.id != record.id || entry.metadata.revision != record.revision || entry.metadata.kind != record.kind())
             throw std::runtime_error("Encoded manifest does not match the staged asset: " + path_text(entry.path));
-        replaced.insert(record.id);
         entry.manifest = writer.asset(entry.path.lexically_relative(root_), staged.files[i].contents, summaries[i], staged.objects[i]);
-        snapshot.fingerprints.emplace(record.id, generation_ + 1);
     }
-    for (auto const& entry : index_.entries) {
-        auto const id = entry.metadata.id;
-        if (!replaced.contains(id)) {
-            snapshot.entries.push_back({.metadata = entry.metadata, .path = entry.path, .manifest = entry.manifest});
-            snapshot.fingerprints.emplace(id, index_.fingerprints.at(id));
+    Index                                    additions;
+    Fingerprints                             opened;
+    std::unordered_set<AssetId, AssetIdHash> repaired;
+    auto                                     edges = [&](AssetId dep) -> std::vector<AssetId>& {
+        auto [it, first] = additions.incoming.try_emplace(dep);
+        if (first)
+            it->second = references_to(dep);
+        return it->second;
+    };
+    auto detach = [&](NativeAssetEntry const& entry) {
+        for (auto dep : entry.metadata.dependencies)
+            std::erase(edges(dep), entry.metadata.id);
+    };
+    for (auto const& deletion : deletions)
+        detach(*find(deletion.id));
+    for (auto const& entry : changes) {
+        auto const  id = entry.metadata.id;
+        auto const* old = find(id);
+        if (!old)
+            additions.indices.emplace(id, 0);
+        if ((!old && index_.incoming.contains(id)) || (old && old->missing_dependency))
+            repaired.insert(id);
+        if (!old || old->path != entry.path)
+            additions.paths.emplace(entry.path, id);
+        if (!old || old->metadata.dependencies != entry.metadata.dependencies) {
+            if (old)
+                detach(*old);
+            for (auto dep : entry.metadata.dependencies)
+                edges(dep).push_back(id);
+        }
+        additions.fingerprints.emplace(id, generation_ + 1);
+        opened.emplace(id, opened_manifest_fingerprint(generation_ + 1, entry));
+    }
+    // A formerly absent target can restore an entire reverse closure.
+    std::vector<AssetId> queue(repaired.begin(), repaired.end());
+    for (size_t i = 0; i < queue.size(); ++i) {
+        for (auto owner : references_to(queue[i])) {
+            auto const* item = find(owner);
+            if (!item || !item->missing_dependency || repaired.contains(owner))
+                continue;
+            if (std::ranges::all_of(item->metadata.dependencies, [&](auto dep) {
+                    auto const* target = find(dep);
+                    return repaired.contains(dep) || engine_asset(dep) || (target && !target->missing_dependency);
+                })) {
+                repaired.insert(owner);
+                queue.push_back(owner);
+            }
         }
     }
-    std::ranges::sort(snapshot.entries, PathLess{}, &NativeAssetEntry::path);
-    snapshot.build();
-    // External edits discovered by preflight must not become acknowledged writes.
-    for (auto const& record : staged.records) {
-        auto const& entry = snapshot.entries[snapshot.indices.at(record.id)];
-        opened[record.id] = opened_manifest_fingerprint(snapshot.fingerprints.at(record.id), entry);
-    }
+    auto const capacity = index_.entries.size() + additions.indices.size();
+    if (capacity > index_.entries.capacity())
+        index_.entries.reserve(std::max(capacity, index_.entries.capacity() * 2));
+    auto prepare = [](auto& target, auto const& delta) {
+        if (delta.empty())
+            return;
+        auto const growth = std::ranges::count_if(delta, [&](auto const& pair) { return !target.contains(pair.first); });
+        if (growth && (target.size() + growth > target.bucket_count() * target.max_load_factor() || target.empty()))
+            target.reserve(target.size() + growth);
+    };
+    prepare(index_.indices, additions.indices);
+    prepare(index_.incoming, additions.incoming);
+    prepare(index_.fingerprints, additions.fingerprints);
+    prepare(opened_fingerprints_, opened);
     writer.commit();
     ++generation_;
-    static_assert(std::is_nothrow_move_assignable_v<Index>);
-    index_ = std::move(snapshot);
-    opened_fingerprints_.swap(opened);
+    for (auto const& deletion : deletions) {
+        auto const id = deletion.id;
+        auto const pos = index_.indices.at(id);
+        index_.paths.erase(index_.entries[pos].path);
+        if (pos + 1 != index_.entries.size()) {
+            index_.entries[pos] = std::move(index_.entries.back());
+            index_.indices.at(index_.entries[pos].metadata.id) = pos;
+        }
+        index_.entries.pop_back();
+        index_.indices.erase(id);
+        index_.fingerprints.erase(id);
+        opened_fingerprints_.erase(id);
+    }
+    for (auto& entry : changes) {
+        auto const id = entry.metadata.id;
+        if (auto it = index_.indices.find(id); it != index_.indices.end()) {
+            auto& current = index_.entries[it->second];
+            if (current.path != entry.path)
+                index_.paths.erase(current.path);
+            current = std::move(entry);
+        } else {
+            additions.indices.at(id) = index_.entries.size();
+            index_.entries.push_back(std::move(entry));
+        }
+    }
+    auto apply = [](auto& target, auto& delta) {
+        while (!delta.empty()) {
+            auto node = delta.extract(delta.begin());
+            target.erase(node.key());
+            target.insert(std::move(node));
+        }
+    };
+    apply(index_.indices, additions.indices);
+    apply(index_.paths, additions.paths);
+    apply(index_.fingerprints, additions.fingerprints);
+    apply(opened_fingerprints_, opened);
+    for (auto const& [dep, owners] : additions.incoming)
+        if (owners.empty())
+            index_.incoming.erase(dep);
+    std::erase_if(additions.incoming, [](auto const& pair) { return pair.second.empty(); });
+    apply(index_.incoming, additions.incoming);
+    for (auto id : repaired)
+        if (auto it = index_.indices.find(id); it != index_.indices.end())
+            index_.entries[it->second].missing_dependency = {};
 }
 } // namespace tajs::assets

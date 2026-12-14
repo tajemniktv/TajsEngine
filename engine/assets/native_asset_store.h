@@ -5,6 +5,7 @@
 #include "engine/platform/native_file_transaction.h"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -92,10 +93,11 @@ private:
     std::vector<std::filesystem::path>   content_roots_;
     using Fingerprints = std::unordered_map<AssetId, std::size_t, AssetIdHash>;
     struct Index {
-        std::vector<NativeAssetEntry>                                  entries;
-        Fingerprints                                                   fingerprints;
-        std::unordered_map<AssetId, std::size_t, AssetIdHash>          indices;
-        std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash> incoming;
+        std::map<std::filesystem::path, AssetId, project::native_files::PathLess> paths;
+        std::vector<NativeAssetEntry>                                             entries;
+        Fingerprints                                                              fingerprints;
+        std::unordered_map<AssetId, std::size_t, AssetIdHash>                     indices;
+        std::unordered_map<AssetId, std::vector<AssetId>, AssetIdHash>            incoming;
         void build();
     };
     Index        index_;

@@ -245,9 +245,10 @@ project::NativeDocumentWrite NativeProject::startup_write(assets::AssetId const 
 }
 
 assets::AssetRecord NativeProject::read_scene(fs::path const& source) const {
-    auto const path = assets_.asset_path(source);
-    auto const entry = std::ranges::find_if(assets_.entries(), [&](auto const& item) { return same_path(item.path, path); });
-    if (entry == assets_.entries().end() || entry->metadata.kind != assets::AssetKind::Scene) {
+    auto const  path = assets_.asset_path(source);
+    auto const  it = assets_.index_.paths.find(path);
+    auto const* entry = it == assets_.index_.paths.end() ? nullptr : assets_.find(it->second);
+    if (!entry || entry->metadata.kind != assets::AssetKind::Scene) {
         throw std::invalid_argument("No registered Scene at " + path_text(path));
     }
     return assets_.load(entry->metadata.id);

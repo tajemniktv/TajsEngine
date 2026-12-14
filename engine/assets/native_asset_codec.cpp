@@ -1,3 +1,4 @@
+#include "engine/assets/mesh_stream.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/density_grid.h"
 #include "engine/assets/absorption_spectrum.h"
@@ -31,7 +32,7 @@ using Json = nlohmann::json;
 using MaterialMask = std::bitset<material_property_count>;
 
 constexpr std::uint64_t                    schema_version = 2U;
-constexpr std::uint64_t                    mesh_bulk_version = 4U;
+constexpr std::uint64_t                    mesh_bulk_version = 5U;
 constexpr std::size_t                      first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr auto                             all_material_properties = ~MaterialMask{};
 constexpr std::array<std::string_view, 8U> asset_kinds{"static_mesh",         "material", "material_instance", "texture_2d",
@@ -215,6 +216,23 @@ std::vector<std::uint8_t> load_bulk(project::ObjectAccess const& project_root, J
     auto const hash = reference.at("sha256").get<std::string>();
     auto const size = read_unsigned(reference.at("bytes"), (std::numeric_limits<ULONG>::max)());
     return project_root.read(hash, size);
+}
+
+void read_samples(project::ObjectAccess const& access, Json const& ref, std::span<float> samples) {
+    static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
+    if (access.stream) {
+        auto const size = read_unsigned(ref.at("bytes"), UINT32_MAX);
+        if (size != samples.size_bytes())
+            throw std::runtime_error("Native sample count mismatch.");
+        auto input = access.stream(ref.at("sha256").get<std::string>(), size);
+        if (!input->read(reinterpret_cast<char*>(samples.data()), static_cast<std::streamsize>(size)))
+            throw std::runtime_error("Truncated sample data.");
+    } else {
+        auto bytes = load_bulk(access, ref);
+        if (bytes.size() != samples.size_bytes())
+            throw std::runtime_error("Native sample count mismatch.");
+        std::memcpy(samples.data(), bytes.data(), bytes.size());
+    }
 }
 
 Json publish_bulk(project::ObjectAccess const& project_root, std::span<std::uint8_t const> bytes) {
@@ -508,19 +526,8 @@ TerrainSource read_terrain(Json const& recipe, project::ObjectAccess const& proj
     }
     validate_terrain(source);
     if (auto const data = recipe.find("heights_f32le"); data != recipe.end()) {
-        auto const bytes = load_bulk(project_root, *data);
-        auto const count = static_cast<std::size_t>(source.columns) * source.rows;
-        if (bytes.size() != count * sizeof(float)) {
-            throw std::runtime_error("Native terrain height samples and grid dimensions disagree.");
-        }
-        source.heights.resize(count);
-        for (std::size_t index = 0U; index < count; ++index) {
-            std::uint32_t bits = 0U;
-            for (unsigned byte = 0U; byte < sizeof(float); ++byte) {
-                bits |= static_cast<std::uint32_t>(bytes[index * sizeof(float) + byte]) << (byte * 8U);
-            }
-            source.heights[index] = std::bit_cast<float>(bits);
-        }
+        source.heights.resize(static_cast<size_t>(source.columns) * source.rows);
+        read_samples(project_root, *data, source.heights);
     }
     if (version == 3U) {
         source.cutout_cells = load_bulk(project_root, recipe.at("cutout_cells_u8"));
@@ -557,7 +564,7 @@ Json write_mesh(StaticMeshAsset const& asset, project::ObjectAccess const& proje
         std::ostringstream output(std::ios::binary);
         bool const         compressed = std::ranges::any_of(
             asset.primitives, [](auto const& primitive) { return primitive.mesh && primitive.mesh->vertices.size() >= 256; });
-        write_static_mesh_bulk(output, asset, compressed);
+        payload["section_offsets"] = write_indexed_geometry(output, asset, compressed);
         auto const geometry = output.view();
         payload["sections"] = std::move(sections);
         payload["geometry_version"] = compressed ? mesh_bulk_version : 3U;
@@ -648,9 +655,20 @@ StaticMeshAsset read_mesh(Json const& payload, project::ObjectAccess const& proj
         if (asset.slots.empty() || section_data.empty()) {
             throw std::runtime_error("A native mesh needs geometry and material slots.");
         }
-        auto             bytes = load_bulk(project_root, payload.at("geometry"));
-        std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
-        auto geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version), source && !source->cutout_cells.empty());
+        auto const& ref = payload.at("geometry");
+        auto        decode = [&](std::istream& input, std::uint64_t size) {
+            return read_static_mesh_bulk(input, size, static_cast<unsigned>(version), source && !source->cutout_cells.empty());
+        };
+        auto geometry = [&] {
+            if (project_root.stream) {
+                auto const size = read_unsigned(ref.at("bytes"), UINT32_MAX);
+                auto       input = project_root.stream(ref.at("sha256").get<std::string>(), size);
+                return decode(*input, size);
+            }
+            auto             bytes = load_bulk(project_root, ref);
+            std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
+            return decode(input, bytes.size());
+        }();
         if (geometry.size() != section_data.size()) {
             throw std::runtime_error("Native mesh geometry and section counts disagree.");
         }
@@ -778,19 +796,9 @@ std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json c
         if (width != 4U * face || height != 2U * face) {
             throw std::runtime_error("Native environment mip dimensions disagree with the source face size.");
         }
-        auto const bytes = load_bulk(root, entry.at("rgba_f32le"));
-        auto const samples = std::size_t(width) * height * 4U;
-        if (bytes.size() != samples * sizeof(float)) {
-            throw std::runtime_error("Native environment float storage is truncated or oversized.");
-        }
+        auto const        samples = std::size_t(width) * height * 4U;
         core::LinearImage image{.width = width, .height = height, .pixels = std::vector<float>(samples)};
-        for (std::size_t sample = 0; sample < samples; ++sample) {
-            std::uint32_t bits = 0;
-            for (unsigned byte = 0; byte < 4; ++byte) {
-                bits |= static_cast<std::uint32_t>(bytes[sample * 4U + byte]) << (8U * byte);
-            }
-            image.pixels[sample] = std::bit_cast<float>(bits);
-        }
+        read_samples(root, entry.at("rgba_f32le"), image.pixels);
         result->radiance_mips.push_back(std::move(image));
     }
     validate_image_based_environment(*result);
@@ -812,17 +820,7 @@ void read_medium_samples(Json const& reference, project::ObjectAccess const& roo
     if (samples.empty() || (root.read && read_unsigned(reference.at("bytes")) != samples.size_bytes())) {
         throw std::invalid_argument("Native medium dimensions disagree with sample storage.");
     }
-    auto const bytes = load_bulk(root, reference);
-    if (bytes.size() != samples.size_bytes()) {
-        throw std::invalid_argument("Invalid native medium sample count.");
-    }
-    for (std::size_t sample = 0; sample < samples.size(); ++sample) {
-        std::uint32_t bits = 0;
-        for (unsigned byte = 0; byte < 4; ++byte) {
-            bits |= static_cast<std::uint32_t>(bytes[sample * 4U + byte]) << (8U * byte);
-        }
-        samples[sample] = std::bit_cast<float>(bits);
-    }
+    read_samples(root, reference, samples);
 }
 
 std::shared_ptr<AbsorptionSpectrum const> read_absorption(Json const& data, project::ObjectAccess const& root) {
@@ -1022,6 +1020,24 @@ AssetRecord make_record(NativeAssetMetadata metadata, AssetPayload payload, proj
     };
 }
 } // namespace
+
+std::shared_ptr<MeshAsset const> load_mesh_section(project::ObjectReader const& reader, std::string const& manifest, std::size_t section) {
+    auto const  document = Json::parse(reader.text(manifest));
+    auto const& payload = document.at("payload");
+    auto const& offsets = read_array(payload.at("section_offsets"));
+    auto const& geometry = payload.at("geometry");
+    auto const  size = read_unsigned(geometry.at("bytes"), UINT32_MAX);
+    if (offsets.size() != read_array(payload.at("sections")).size() + 1 || section >= offsets.size() - 1 ||
+        read_unsigned(offsets.front()) != 4 || read_unsigned(offsets.back()) != size)
+        throw std::runtime_error("Invalid geometry section index.");
+    auto const start = read_unsigned(offsets[section], size);
+    auto const end = read_unsigned(offsets[section + 1], size);
+    if (start >= end)
+        throw std::runtime_error("Invalid geometry section extent.");
+    auto input = project::open_object_range(reader, geometry.at("sha256").get<std::string>(), start, end - start);
+    return decode_mesh_section(*input, end - start, static_cast<unsigned>(read_unsigned(payload.at("geometry_version"), mesh_bulk_version)),
+                               payload.contains("terrain") && payload.at("terrain").contains("cutout_cells_u8"));
+}
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes) { return digest(bytes); }
 

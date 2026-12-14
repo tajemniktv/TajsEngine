@@ -1,3 +1,5 @@
+#include "engine/assets/catalog.h"
+#include "engine/core/tasks.h"
 #include "editor/workspace_internal.h"
 #include "editor/editor_shortcuts.h"
 #include "engine/ui/controls/interactions.h"
@@ -2561,7 +2563,8 @@ void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h
             groups[group].push_back(index);
         }
     }
-    float extent = 0.F;
+    bool const storage = !form.storage_project.empty() && !form.group && form.search.empty();
+    float      extent = storage ? 136.F : 0.F;
     for (auto const& group : groups) {
         if (!group.empty()) {
             extent += 28.F + 32.F * static_cast<float>(group.size());
@@ -2569,6 +2572,48 @@ void Workspace::State::build_diagnostics_settings(Item& dialog, float w, float h
     }
     auto& list = scroll(dialog, "project.settings.diagnostics.list", bounds, L"Project diagnostics settings", form.scroll_y, extent);
     float y = -form.scroll_y;
+    if (storage) {
+        label(list, "project.storage.heading", {4.F, y, bounds.width - 112.F, 28.F}, L"Project storage", accent, true);
+        auto refresh = [state] {
+            state->storage =
+                core::async(core::Priority::Background, [path = state->storage_project] {
+                    auto const       stats = tajs::project::ObjectReader(path).statistics();
+                    constexpr double mib = 1048576.;
+                    return std::vector<std::wstring>{
+                        std::format(L"{} assets   ·   {} unique objects", stats.assets, stats.objects),
+                        std::format(L"Catalog {:.2f} MiB   ·   {} packs, {:.2f} MiB", stats.catalog_bytes / mib, stats.packs,
+                                    stats.packed_bytes / mib),
+                        std::format(L"Retained   {} objects, {:.2f} MiB uncompressed", stats.retained, stats.retained_bytes / mib),
+                        L"Close all readers before running --storage compact."};
+                }).share();
+        };
+        if (!state->storage.valid())
+            refresh();
+        bool const ready = state->storage.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        button(
+            list, "project.storage.refresh", {bounds.width - 100.F, y, 94.F, 26.F}, L"Refresh",
+            [this, refresh] {
+                refresh();
+                request();
+            },
+            ready);
+        y += 30.F;
+        if (ready) {
+            try {
+                size_t i = 0;
+                for (auto const& line : state->storage.get()) {
+                    label(list, key("project.storage.row", i), {4.F, y + 24.F * i, bounds.width - 8.F, 24.F}, line, muted);
+                    ++i;
+                }
+            } catch (std::exception const&) {
+                label(list, "project.storage.error", {4.F, y, bounds.width - 8.F, 24.F}, L"Storage statistics unavailable", muted);
+            }
+        } else {
+            label(list, "project.storage.loading", {4.F, y, bounds.width - 8.F, 24.F}, L"Reading storage statistics…", muted);
+            request();
+        }
+        y += 106.F;
+    }
     for (std::size_t group = 0; group < groups.size(); ++group) {
         if (groups[group].empty()) {
             continue;

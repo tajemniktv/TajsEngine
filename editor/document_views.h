@@ -1,4 +1,5 @@
 #pragma once
+#include <future>
 
 #include "editor/editor_commands.h"
 #include "engine/renderer/frame/frame_options.h"
@@ -43,6 +44,9 @@ struct AssetDocumentViewState {
 };
 
 struct ProjectSettingsViewState {
+    std::filesystem::path                         storage_project;
+    std::shared_future<std::vector<std::wstring>> storage;
+
     bool                       project_selected = false;
     bool                       diagnostics = false;
     std::wstring               search;

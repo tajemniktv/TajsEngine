@@ -179,7 +179,7 @@ def write_script(args, root, paths, summary, mode):
     if args.cancel:
         summary = "Imported "
     if args.edit:
-        steps += [f"wait-file\t{root / 'editing'}", "perform\toutliner.entity.1\tactivate",
+        steps += ["wait-state\timport_pending\teq\t1", "perform\toutliner.entity.1\tactivate",
                   "remember\tinitial_frames\tscene_frames", "perform\tdetails.field.1\tset-value\t2",
                   "assert\tdocument.tab.1\tlabel\tMain *", "perform\tcommand.109\tactivate",
                   "assert\tdocument.tab.1\tlabel\tMain", "perform\tcommand.110\tactivate",
@@ -212,6 +212,7 @@ class Probe:
     next_check: float = 0
     next_wheel: float = 0
     progress_ms: float | None = None
+    edit_start_ms: float = 0
     edit_ms: float | None = None
     status: str | None = None
     samples: list = field(default_factory=list)
@@ -231,9 +232,10 @@ class Probe:
             (self.root / "start").touch()
         elif event.get("id") == "modal.save":
             self.active = True
+            self.edit_start_ms = self.elapsed()
         elif event.get("label") == "edited":
-            assert progress_window(self.pid), "The editor did not present the edit during import"
-            self.edit_ms = self.elapsed() - self.progress_ms
+            assert event["diagnostics"]["import_pending"], "The editor did not present the edit during import"
+            self.edit_ms = self.elapsed() - self.edit_start_ms
         elif event.get("label") == "finished":
             self.status = next(node["label"] for node in event["nodes"] if node["id"] == "status.message")
 
@@ -243,7 +245,6 @@ class Probe:
         if not dialog:
             return
         self.progress_ms = self.elapsed()
-        (self.root / "editing").touch()
         if self.cancel and not user32.PostMessageW(dialog, 0x0111, 2, 0):  # WM_COMMAND / IDCANCEL
             raise ctypes.WinError()
 

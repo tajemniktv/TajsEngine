@@ -5,6 +5,9 @@
 #include <string_view>
 
 namespace tajs::project {
+struct StorageStats {
+    std::uint64_t assets{}, objects{}, retained{}, logical_bytes{}, packed_bytes{}, retained_bytes{}, packs{}, catalog_bytes{};
+};
 struct CatalogRow {
     std::filesystem::path path;
     std::string           summary;
@@ -30,6 +33,7 @@ public:
     std::future<Bytes> range_async(std::string digest, std::uint64_t offset, std::uint64_t size) const;
     std::string text(std::string const& digest) const;
     ObjectAccess access() const;
+    StorageStats statistics() const;
     void verify() const;
 
 private:

@@ -11,6 +11,7 @@ struct TaskStats {
     std::uint64_t outstanding, active, completed, rejected;
     unsigned      workers, reserved, waiting_simulation, waiting_interactive, waiting_background;
 };
+[[nodiscard]] bool on_task_worker() noexcept;
 [[nodiscard]] unsigned worker_count() noexcept;
 [[nodiscard]] Priority current_priority() noexcept;
 [[nodiscard]] TaskStats task_stats() noexcept;

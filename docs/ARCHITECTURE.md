@@ -192,14 +192,22 @@ index. An existing catalog uses WAL with FULL synchronization. A new catalog is
 built privately and renamed only after commit. A crash can leave unreferenced
 packs. Recovery never reconstructs published state by scanning folders.
 
+Publication updates changed records, virtual path keys and affected reverse
+dependencies in place. Entry order can change on deletion. Use persistent IDs
+for lookup and apply display ordering in the consuming view.
+
 The index maps SHA-256 object IDs to inline bytes or ordered extents in
 `Packs/<sha256>.pack`. Each extent is raw or independently LZ4-compressed and
 has a decoded checksum. Objects up to 1 KiB are inline. Range reads dispatch
 through the engine task pool, touch only overlapping 64 KiB blocks and retain
 the reader until completion. The mapping cache holds up to eight 64 MiB packs
-plus in-flight reads. These boundaries support future resource streaming. The
-current asset codecs still materialize individual requested payloads, limited
-to less than 4 GiB per object. Metadata scales with catalog entries.
+plus in-flight reads. Sequential reads prefetch one block outside task
+workers. Full reads verify the object digest. Section reads check the blocks
+they touch. New meshes index section offsets and split compressed geometry
+into independently decoded chunks. Older meshes need a rewrite for selective
+section reads. Terrain heights, volumes and environment samples stream into
+typed arrays. Full asset requests still allocate the decoded result. Objects
+remain limited to less than 4 GiB each.
 
 Authored objects, including mesh geometry and terrain edits, need the catalog
 and packs together. Managed import originals stay under `Sources/Imports` for

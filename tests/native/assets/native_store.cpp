@@ -1,3 +1,4 @@
+#include "engine/assets/mesh_stream.h"
 #include "engine/assets/engine_content.h"
 #include "tests/support/environment.h"
 #include "engine/assets/native_asset_store.h"
@@ -443,7 +444,8 @@ TEST(AssetsNativeTransactions, PublishedIndexMatchesRescan) {
     ASSERT_EQ(store.entries().size(), fresh.entries().size());
     for (std::size_t i = 0; i < fresh.entries().size(); ++i) {
         auto const& expected = fresh.entries()[i];
-        auto const& actual = store.entries()[i];
+        ASSERT_NE(store.find(expected.metadata.id), nullptr);
+        auto const& actual = *store.find(expected.metadata.id);
         EXPECT_EQ(actual.path, expected.path);
         EXPECT_EQ(actual.metadata.id, expected.metadata.id);
         EXPECT_EQ(actual.missing_dependency, expected.missing_dependency);
@@ -464,9 +466,9 @@ TEST(AssetsNativeTransactions, StartupCatalog) {
     }
 
     scene::NativeProject(descriptor).write(writes);
-    assets::AssetDatabase      catalog;
-    scene::NativeProject const project(descriptor, &catalog);
-    auto const                 expected = project.asset_store().load_catalog();
+    assets::AssetDatabase catalog;
+    scene::NativeProject  project(descriptor, &catalog);
+    auto const            expected = project.asset_store().load_catalog();
     ASSERT_EQ(catalog.records().size(), expected.records().size());
     ASSERT_EQ(catalog.records().size(), 151U);
     for (std::size_t i = 0; i < catalog.records().size(); ++i) {
@@ -477,6 +479,15 @@ TEST(AssetsNativeTransactions, StartupCatalog) {
         EXPECT_TRUE(actual.is_deferred());
     }
 
+    auto const  unchanged = materials.records()[5].id;
+    auto const* retained = project.asset_store().find(unchanged);
+    auto const* name = retained->manifest.data();
+    auto        edit = writes.front();
+    edit.expected_revision = edit.record.revision++;
+    project.write(std::span(&edit, 1));
+    ASSERT_EQ(project.asset_store().find(unchanged), retained);
+    EXPECT_EQ(retained->manifest.data(), name);
+    EXPECT_EQ(project.asset_store().find(edit.record.id)->metadata.revision, edit.record.revision);
     EXPECT_EQ(scene::NativeProject::read_descriptor(descriptor).name, "Startup");
     EXPECT_FALSE(fs::exists(temp.path() / L"Content/Material5.tasset"));
     EXPECT_NE(catalog.find(materials.records()[5].id)->get<assets::MaterialAsset>(), nullptr);
@@ -521,7 +532,17 @@ TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
     }
     {
         storage::ObjectReader reader(file);
-        auto                  future = reader.range_async(hash, 65531, 65547);
+        auto                  stats = reader.statistics();
+        EXPECT_EQ(stats.retained, 1U);
+        EXPECT_EQ(stats.retained_bytes, data.size());
+        EXPECT_GT(stats.packed_bytes, 0U);
+        EXPECT_LT(stats.packed_bytes, stats.logical_bytes);
+        EXPECT_GT(stats.catalog_bytes, 0U);
+        auto                      stream = reader.access().stream(hash, data.size());
+        std::vector<std::uint8_t> decoded(data.size());
+        ASSERT_TRUE(stream->read(reinterpret_cast<char*>(decoded.data()), decoded.size()));
+        EXPECT_EQ(decoded, data);
+        auto future = reader.range_async(hash, 65531, 65547);
         EXPECT_EQ(future.get(), std::vector<std::uint8_t>(data.begin() + 65531, data.begin() + 131078));
         EXPECT_THROW(reader.range(hash, UINT64_MAX, 1), std::out_of_range);
         EXPECT_THROW(reader.range(hash, data.size() - 1, 2), std::out_of_range);
@@ -531,6 +552,7 @@ TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
     storage::compact_catalog(file);
     storage::ObjectReader reader(file);
     EXPECT_THROW(reader.read(hash), std::runtime_error);
+    EXPECT_EQ(reader.statistics().retained, 0U);
     reader.verify();
     EXPECT_NO_THROW(static_cast<void>(scene::open_scene(file)));
 }
@@ -565,4 +587,29 @@ TEST(AssetsNativeTransactions, RetainedCatalogAndStaleWriters) {
     }
     storage::compact_catalog(file);
     storage::ObjectReader(file).verify();
+}
+
+TEST(AssetsNativeTransactions, IndexedGeometry) {
+    tajs::test::TestDirectory temp;
+    auto                      file = temp.path() / L"Geometry.tproject";
+    assets::AssetDatabase     db;
+    auto                      large = std::make_shared<assets::MeshAsset>(*triangle());
+    for (unsigned i = 0; i < 10000; ++i) {
+        auto v = large->vertices.front();
+        v.position.x = static_cast<float>(i) / 10000;
+        large->vertices.push_back(v);
+    }
+    auto id = db.create("Sections", assets::StaticMeshAsset{{{large, 0}, {triangle(), 0}}, {{"Panel", {}, "panel", {}}}});
+    scene::create_native_project(file, "Geometry", db, {});
+    scene::NativeProject        opened(file);
+    auto                        hash = opened.asset_store().find(id)->manifest;
+    tajs::project::ObjectReader reader(file);
+    auto                        tail = assets::load_mesh_section(reader, hash, 1);
+    EXPECT_EQ(tail->indices, triangle()->indices);
+    EXPECT_EQ(tail->vertices.size(), 3U);
+    EXPECT_THROW(assets::load_mesh_section(reader, hash, 2), std::runtime_error);
+    auto head = assets::load_mesh_section(reader, hash, 0);
+    ASSERT_EQ(head->vertices.size(), large->vertices.size());
+    EXPECT_EQ(head->vertices.back().position.x, large->vertices.back().position.x);
+    reader.verify();
 }

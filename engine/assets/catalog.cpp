@@ -6,6 +6,7 @@
 #include <sqlite3.h>
 #include <lz4.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <algorithm>
 #include <mutex>
 #include <stdexcept>
@@ -366,8 +367,102 @@ std::string ObjectReader::text(std::string const& key) const {
     auto const data = read(key);
     return {reinterpret_cast<char const*>(data.data()), data.size()};
 }
+namespace {
+// Sequential consumers get one block of read-ahead. Never wait for another
+// background task from a pool worker, including when all lanes decode meshes.
+class ObjectStream final : private std::streambuf, public std::istream {
+    ObjectReader       reader_;
+    std::string        key_;
+    std::uint64_t      total_, offset_{};
+    Bytes              block_;
+    std::future<Bytes> pending_;
+    BCRYPT_HASH_HANDLE hash_{};
+    std::streambuf::int_type underflow() override {
+        if (offset_ == total_)
+            return std::streambuf::traits_type::eof();
+        auto const count = std::min<std::uint64_t>(block_size - offset_ % block_size, total_ - offset_);
+        block_ = pending_.valid() ? pending_.get() : reader_.range(key_, offset_, count);
+        offset_ += count;
+        if (hash_) {
+            if (BCryptHashData(hash_, block_.data(), static_cast<ULONG>(count), 0) < 0)
+                throw std::runtime_error("Cannot hash object stream.");
+            if (offset_ == total_) {
+                std::array<unsigned char, 32> bytes{};
+                if (BCryptFinishHash(hash_, bytes.data(), 32, 0) < 0)
+                    throw std::runtime_error("Cannot finish object digest.");
+                constexpr auto digits = "0123456789abcdef";
+                for (size_t i = 0; i < bytes.size(); ++i)
+                    if (key_[2 * i] != digits[bytes[i] >> 4] || key_[2 * i + 1] != digits[bytes[i] & 15])
+                        throw std::runtime_error("Object digest mismatch.");
+            }
+        }
+        if (offset_ < total_ && !core::on_task_worker()) {
+            try {
+                pending_ = reader_.range_async(key_, offset_, std::min<std::uint64_t>(block_size, total_ - offset_));
+            } catch (std::runtime_error const&) { /* Queue pressure falls back to demand reads. */
+            }
+        }
+        auto first = reinterpret_cast<char*>(block_.data());
+        setg(first, first, first + block_.size());
+        return std::streambuf::traits_type::to_int_type(*first);
+    }
+
+public:
+    ObjectStream(ObjectReader reader, std::string key, std::uint64_t total, std::uint64_t start = 0, bool partial = false)
+        : std::istream(static_cast<std::streambuf*>(this)), reader_(std::move(reader)), key_(std::move(key)), total_(total),
+          offset_(start) {
+        exceptions(std::ios::badbit);
+        if (!partial && total_ > block_size && BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash_, nullptr, 0, nullptr, 0, 0) < 0)
+            throw std::runtime_error("Cannot start object digest.");
+    }
+    ~ObjectStream() override {
+        if (hash_)
+            BCryptDestroyHash(hash_);
+    }
+};
+}
+std::unique_ptr<std::istream> open_object_range(ObjectReader const& reader, std::string const& key, std::uint64_t offset,
+                                                std::uint64_t size) {
+    if (offset > UINT32_MAX || size > UINT32_MAX - offset)
+        throw std::out_of_range("Invalid object extent.");
+    return std::make_unique<ObjectStream>(reader, key, offset + size, offset, true);
+}
+StorageStats ObjectReader::statistics() const {
+    Database db(state_->path);
+    db.exec("BEGIN");
+    Query counts(db, R"sql(
+        WITH live(hash) AS (SELECT manifest FROM assets UNION SELECT object FROM payloads)
+        SELECT (SELECT count(*) FROM assets),count(*),sum(live.hash IS NULL),sum(bytes),
+               sum(CASE WHEN live.hash IS NULL THEN bytes ELSE 0 END)
+        FROM objects LEFT JOIN live USING(hash)
+    )sql");
+    if (!counts.next())
+        throw std::runtime_error("Cannot count project objects.");
+    StorageStats result{.assets = counts.number(0),
+                        .objects = counts.number(1),
+                        .retained = counts.number(2),
+                        .logical_bytes = counts.number(3),
+                        .retained_bytes = counts.number(4)};
+    Query        size(db, "SELECT page_count*page_size FROM pragma_page_count,pragma_page_size");
+    if (size.next())
+        result.catalog_bytes = size.number(0);
+    for (auto const& entry : fs::directory_iterator(packs(state_->path, false))) {
+        if (entry.path().extension() == L".pack" && digest(entry.path().stem().string())) {
+            ++result.packs;
+            result.packed_bytes += entry.file_size();
+        }
+    }
+    return result;
+}
 ObjectAccess ObjectReader::access() const {
     ObjectAccess result(state_->path.parent_path());
+    result.stream = [reader = *this](std::string const& key, std::uint64_t size) {
+        Query info(reader.state_->db, "SELECT bytes FROM objects WHERE hash=?");
+        info.bind(1, key);
+        if (!digest(key) || !size || !info.next() || info.number(0) != size)
+            throw std::runtime_error("Invalid object size: " + key);
+        return std::make_unique<ObjectStream>(reader, key, size);
+    };
     result.read = [reader = *this](std::string const& hash, std::uint64_t size) {
         auto data = reader.read(hash);
         if (data.size() != size)
@@ -387,9 +482,19 @@ void ObjectReader::verify() const {
         if (hash_asset_bytes(state_->cache.get(key)->data) != key)
             throw std::runtime_error("Damaged pack " + key);
     }
-    Query objects(state_->db, "SELECT hash FROM objects");
-    while (objects.next())
-        read(objects.text(0));
+    Query      objects(state_->db, "SELECT hash,bytes FROM objects");
+    auto const input = access();
+    while (objects.next()) {
+        auto const size = objects.number(1);
+        if (size <= block_size)
+            read(objects.text(0));
+        else {
+            auto stream = input.stream(objects.text(0), size);
+            stream->ignore(static_cast<std::streamsize>(size));
+            if (static_cast<std::uint64_t>(stream->gcount()) != size)
+                throw std::runtime_error("Truncated object.");
+        }
+    }
     Query rows(state_->db, "SELECT manifest,summary,id FROM assets");
     while (rows.next()) {
         std::string summary;
@@ -415,6 +520,11 @@ void ObjectReader::verify() const {
         auto                            io = access();
         auto                            read = io.read;
         std::unordered_set<std::string> referenced;
+        auto                            stream = io.stream;
+        io.stream = [&](auto const& key, auto size) {
+            referenced.insert(key);
+            return stream(key, size);
+        };
         io.read = [&](auto const& key, auto size) {
             referenced.insert(key);
             return read(key, size);

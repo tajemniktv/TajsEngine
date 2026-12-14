@@ -1,3 +1,4 @@
+#include "engine/assets/mesh_stream.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/engine_content.h"
 #include "engine/assets/collision.h"
@@ -1445,7 +1446,7 @@ private:
 
 // Encode ordered indices as a sequence. Triangle codecs may rotate
 // corners, changing authored face correspondence and provoking vertices.
-template <class T> void write_stream(AssetWriter& out, std::vector<T> const& values, size_t vertices) {
+template <class T> void write_stream(AssetWriter& out, std::span<T const> values, size_t vertices) {
     if (values.size() > (1ULL << 30) / sizeof(T))
         throw std::length_error("Mesh stream exceeds the 1 GiB limit");
     out.count(values.size());
@@ -1466,11 +1467,15 @@ template <class T> void write_stream(AssetWriter& out, std::vector<T> const& val
     out.raw(data.data(), size);
 }
 
-template <class T> void read_stream(AssetReader& in, std::vector<T>& values) {
+template <class T> void read_stream(AssetReader& in, std::vector<T>& values, size_t expected = 0) {
     auto const count = in.integer<uint32_t>();
+    if (expected && expected != count)
+        throw std::runtime_error("Invalid mesh chunk count.");
     if (!count)
         return;
     auto const bytes = in.count(1);
+    if (expected && bytes > 2 * 65536)
+        throw std::runtime_error("Oversized mesh chunk.");
     // Bound expansion before allocating. Constant vertex blocks can use
     // only the control bytes (one per four lanes per block).
     if (count > (1ULL << 30) / sizeof(T) || (sizeof(T) == 4 ? bytes < count : bytes * 1024ULL < count * uint64_t(sizeof(T))))
@@ -1487,7 +1492,33 @@ template <class T> void read_stream(AssetReader& in, std::vector<T>& values) {
         throw std::runtime_error("Invalid compressed mesh data");
 }
 
-void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh, bool compressed) {
+// V5 divides meshoptimizer streams at fixed decoded element boundaries.
+// Each chunk is self-contained and only one compressed chunk is resident.
+template <class T> constexpr size_t chunk_elements = 65536 / sizeof(T);
+template <class T> void write_chunks(AssetWriter& out, std::vector<T> const& values, size_t vertices, bool split) {
+    std::span<T const> remaining(values);
+    if (!split)
+        return write_stream(out, remaining, vertices);
+    out.count(values.size());
+    while (!remaining.empty()) {
+        auto chunk = remaining.first(std::min(remaining.size(), chunk_elements<T>));
+        write_stream(out, chunk, vertices);
+        remaining = remaining.subspan(chunk.size());
+    }
+}
+template <class T> void read_chunks(AssetReader& in, std::vector<T>& values, bool split) {
+    if (!split)
+        return read_stream(in, values);
+    auto const total = in.integer<uint32_t>();
+    if (total > (1ULL << 30) / sizeof(T))
+        throw std::runtime_error("Invalid mesh element count.");
+    std::vector<T> chunk;
+    while (values.size() < total) {
+        read_stream(in, chunk, std::min<size_t>(total - values.size(), chunk_elements<T>));
+        values.insert(values.end(), chunk.begin(), chunk.end());
+    }
+}
+void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh, bool compressed, bool split = false) {
     out.text(mesh.source_mesh_name);
     out.count(mesh.source_primitive_index);
     out.boolean(mesh.source_name_unique);
@@ -1496,8 +1527,8 @@ void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh, bool compresse
     out.vector(mesh.min);
     out.vector(mesh.max);
     if (compressed) {
-        write_stream(out, mesh.vertices, mesh.vertices.size());
-        write_stream(out, mesh.indices, mesh.vertices.size());
+        write_chunks(out, mesh.vertices, mesh.vertices.size(), split);
+        write_chunks(out, mesh.indices, mesh.vertices.size(), split);
     } else {
         out.count(mesh.vertices.size());
         for (auto const& vertex : mesh.vertices) {
@@ -1547,9 +1578,9 @@ std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in, unsigned co
     mesh->tangent_texcoord = in.integer<std::uint8_t>();
     mesh->min = in.vector<DirectX::XMFLOAT3>();
     mesh->max = in.vector<DirectX::XMFLOAT3>();
-    if (version == 4) {
-        read_stream(in, mesh->vertices);
-        read_stream(in, mesh->indices);
+    if (version >= 4) {
+        read_chunks(in, mesh->vertices, version == 5);
+        read_chunks(in, mesh->indices, version == 5);
     } else {
         mesh->vertices.resize(in.count((version == 1U ? 14U : 18U) * sizeof(float)));
         for (auto& vertex : mesh->vertices) {
@@ -1596,7 +1627,17 @@ std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in, unsigned co
 }
 } // namespace
 
-void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset, bool compressed) {
+std::shared_ptr<MeshAsset const> decode_mesh_section(std::istream& input, std::uint64_t size, unsigned version, bool cutouts) {
+    if (version != 3 && version != 5)
+        throw std::runtime_error("Invalid indexed geometry version.");
+    AssetReader reader(input, size);
+    auto        mesh = read_mesh_geometry(reader, version);
+    if (!reader.at_end())
+        throw std::runtime_error("Unexpected section data.");
+    check_mesh(*mesh, cutouts);
+    return mesh;
+}
+static void write_geometry(std::ostream& output, StaticMeshAsset const& asset, bool compressed, std::vector<std::uint64_t>* offsets) {
     AssetWriter writer(output);
     writer.count(asset.primitives.size());
     for (auto const& primitive : asset.primitives) {
@@ -1604,13 +1645,24 @@ void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset, 
             throw std::invalid_argument("A static mesh primitive is missing geometry.");
         }
         check_mesh(*primitive.mesh, asset.terrain && !asset.terrain->cutout_cells.empty());
-        write_mesh_geometry(writer, *primitive.mesh, compressed);
+        if (offsets)
+            offsets->push_back(static_cast<std::uint64_t>(output.tellp()));
+        write_mesh_geometry(writer, *primitive.mesh, compressed, offsets != nullptr);
     }
 }
 
+void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset, bool compressed) {
+    write_geometry(output, asset, compressed, nullptr);
+}
+std::vector<std::uint64_t> write_indexed_geometry(std::ostream& output, StaticMeshAsset const& asset, bool compressed) {
+    std::vector<std::uint64_t> offsets;
+    write_geometry(output, asset, compressed, &offsets);
+    offsets.push_back(static_cast<std::uint64_t>(output.tellp()));
+    return offsets;
+}
 std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version,
                                                                     bool allow_terrain_cutouts) {
-    if (version != 1U && version != 2U && version != 3U && version != 4U) {
+    if (version != 1U && version != 2U && version != 3U && version != 4U && version != 5U) {
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
     AssetReader                                   reader(input, size);
