@@ -201,10 +201,8 @@ public:
         Clock::time_point      next_load_update{};
         while (!closed_ && main_window().window.poll()) {
             auto const tick = Clock::now();
-            if (writer_.valid() && !poll_import_write()) {
-                timer.wait_until(tick + std::chrono::milliseconds(3));
+            if (!poll_import_write(timer, tick))
                 continue;
-            }
             update_id_ = diagnostics::next_id();
             UpdateMeasurement update_measurement(update_id_, project_.generation());
             diagnostics::instant("Editor input poll", diagnostics::Category::Editor);
@@ -301,27 +299,7 @@ public:
             if (main_frame_due(input, work, timer, tick, frame_start, script_delay)) {
                 queue_host_frame(main_window(), input.extent, work, preview, frame_start);
             }
-            if (!batch_.empty() || thumbnails_.pending()) {
-                auto const binding =
-                    native_project() ? project_.session().settings().values.descriptor_binding : scene::DescriptorBinding::Automatic;
-                // A close, replacement or project edit may detach a view while
-                // recording. Retire its resources only at the next idle boundary.
-                for (auto const& [id, level] : level_runtimes_)
-                    if (auto view = level.viewport.render_view())
-                        retained_views_.push_back(view);
-                for (auto const& [id, asset] : document_previews_)
-                    retained_previews_.push_back(asset);
-                recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
-                    if (closed_)
-                        return;
-                    thumbnails_changed_ = thumbnails_.prepare(graphics_, binding);
-                    for (auto const& frame : frames) {
-                        if (closed_)
-                            break;
-                        frame();
-                    }
-                });
-            }
+            submit_frame_batch();
         }
         recording_.drain();
         recording_.poll();
@@ -335,6 +313,34 @@ public:
     }
 
 private:
+    void retain_recording_views() {
+        // A close, replacement or project edit may detach a view while
+        // recording. Retire its resources only at the next idle boundary.
+        for (auto const& [id, level] : level_runtimes_)
+            if (auto view = level.viewport.render_view())
+                retained_views_.push_back(view);
+        for (auto const& [id, asset] : document_previews_)
+            retained_previews_.push_back(asset);
+    }
+
+    void submit_frame_batch() {
+        if (batch_.empty() && !thumbnails_.pending())
+            return;
+        auto const binding =
+            native_project() ? project_.session().settings().values.descriptor_binding : scene::DescriptorBinding::Automatic;
+        retain_recording_views();
+        recording_.submit([this, binding, frames = std::exchange(batch_, {})] {
+            if (closed_)
+                return;
+            thumbnails_changed_ = thumbnails_.prepare(graphics_, binding);
+            for (auto const& frame : frames) {
+                if (closed_)
+                    break;
+                frame();
+            }
+        });
+    }
+
     struct FileImport {
         HostId        host;
         ImportRequest request;
@@ -347,6 +353,7 @@ private:
         std::size_t   current = 0;
         std::size_t   failed = 0;
         std::wstring  first_error{};
+        std::wstring  save_error{};
     };
 
     using Clock = platform::MessageTimer::Clock;
@@ -1674,6 +1681,20 @@ private:
         }
     }
 
+    void retire_imports() {
+        // Keep obsolete futures out of the active project's admission check.
+        // Destroying the last async future here could block the window thread.
+        asset_import_.retire(retired_reads_);
+        for (auto& slot : batch_reads_)
+            slot.reader.retire(retired_reads_);
+        batch_reads_.clear();
+        content_imports_.clear();
+        import_batch_.reset();
+        resolution_.reset();
+        cancel_batch_ = false;
+        set_import_busy(false);
+    }
+
     void reset_project_views() {
         main_window().workspace.cancel_input();
         views_.clear();
@@ -1682,9 +1703,7 @@ private:
         last_scene_availability_.reset();
         graph_projections_.clear();
         inactive_views_.clear();
-        content_imports_.clear();
-        import_batch_.reset();
-        resolution_.reset();
+        retire_imports();
         recording_.drain();
         thumbnails_.clear();
         thumbnail_status_.clear();
@@ -1789,8 +1808,7 @@ private:
         if (auto const* settings = views_.find(DocumentKey{DocumentKind::ProjectSettings, {}})) {
             close_document(settings->id);
         }
-        content_imports_.clear();
-        import_batch_.reset();
+        retire_imports();
         list_project_scenes();
         set_asset_catalog();
         if (active_level_id() == id) {
@@ -1919,6 +1937,8 @@ private:
             summary += L" · Canceled";
         if (batch.failed)
             summary += std::format(L" · {} failed · {}", batch.failed, batch.first_error);
+        if (!batch.save_error.empty())
+            summary += L" · Unsaved changes · " + batch.save_error;
         import_batch_.reset();
         cancel_batch_ = false;
         context_workspace().set_status(std::move(summary));
@@ -1927,6 +1947,7 @@ private:
     // Start only at an idle frame boundary. Window callbacks may enqueue
     // commands while the writer owns the session, but cannot query graphs.
     bool start_import_write() {
+        std::erase_if(retired_reads_, [](auto const& job) { return job.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
         if (actions_.transition())
             return false;
         if (!batch_reads_.empty()) {
@@ -1962,6 +1983,7 @@ private:
                         } catch (std::exception const& error) {
                             // A failed save can leave an invalid draft destination.
                             // Preserve the transaction result so the host can report it.
+                            paths.emplace();
                             core::log(core::LogLevel::Warning, "editor", error.what());
                         }
                     }
@@ -1980,29 +2002,42 @@ private:
         }
     }
 
-    bool poll_import_write() {
+    void show_import_progress() {
+        progress_due_ = Clock::time_point::max();
+        try {
+            progress_.emplace(main_window().window, L"Importing assets", import_batch_.has_value());
+        } catch (std::exception const& error) {
+            core::log(core::LogLevel::Warning, "editor", error.what());
+        }
+    }
+
+    std::wstring import_detail(std::size_t slot) const {
+        if (!import_batch_ || slot >= batch_reads_.size())
+            return slot == 0 ? L"Applying imported assets…" : L"Saving imported assets…";
+        auto const index = import_batch_->current - batch_reads_.size() + slot + 1;
+        return std::format(L"Importing {} of {} · {}", index, import_batch_->total, batch_reads_[slot].path.filename().wstring());
+    }
+
+    void update_import_progress() {
+        if (Clock::now() >= progress_due_)
+            show_import_progress();
+        if (!progress_)
+            return;
+        auto const slot = write_progress_.load(std::memory_order_relaxed);
+        if (shown_progress_ != slot) {
+            shown_progress_ = slot;
+            progress_->detail(import_detail(slot));
+        }
+        if (progress_->cancelled())
+            cancel_batch_ = true;
+    }
+
+    bool poll_import_write(platform::MessageTimer& timer, Clock::time_point tick) {
+        if (!writer_.valid())
+            return true;
         if (writer_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            if (Clock::now() >= progress_due_) {
-                progress_due_ = Clock::time_point::max();
-                try {
-                    progress_.emplace(main_window().window, L"Importing assets", import_batch_.has_value());
-                } catch (std::exception const& error) {
-                    core::log(core::LogLevel::Warning, "editor", error.what());
-                }
-            }
-            auto const slot = write_progress_.load(std::memory_order_relaxed);
-            if (progress_ && shown_progress_ != slot) {
-                shown_progress_ = slot;
-                if (import_batch_ && slot < batch_reads_.size()) {
-                    auto const index = import_batch_->current - batch_reads_.size() + slot + 1;
-                    progress_->detail(
-                        std::format(L"Importing {} of {} · {}", index, import_batch_->total, batch_reads_[slot].path.filename().wstring()));
-                } else {
-                    progress_->detail(slot == 0 ? L"Applying imported assets…" : L"Saving imported assets…");
-                }
-            }
-            if (progress_ && progress_->cancelled())
-                cancel_batch_ = true;
+            update_import_progress();
+            timer.wait_until(tick + std::chrono::milliseconds(3));
             return false;
         }
         progress_.reset();
@@ -2013,10 +2048,12 @@ private:
 
     void publish_batch(ImportPublication const& result) {
         auto& batch = *import_batch_;
+        if (batch.save_error.empty())
+            batch.save_error = result.save_error;
         for (auto const& slot : batch_reads_) {
-            if (slot.error.empty() && result.save_error.empty())
+            if (slot.error.empty())
                 continue;
-            auto const error = slot.error.empty() ? L"Save failed · " + result.save_error : slot.error;
+            auto const& error = slot.error;
             ++batch.failed;
             if (batch.first_error.empty())
                 batch.first_error = slot.path.filename().wstring() + L" · " + error;
@@ -3145,25 +3182,29 @@ private:
         sync_active_document();
     }
 
+    void refresh_browser() {
+        finish_open_gestures();
+        scene::SessionChange changed;
+        try {
+            if (native_project())
+                changed = project_.refresh();
+        } catch (...) {
+            // Conflicting drafts keep their catalog but still lose deleted paths.
+            refresh_content_paths();
+            throw;
+        }
+        if (!changed.documents.empty())
+            retire_imports();
+        sync_project_content(changed);
+        context_workspace().set_status(changed.documents.empty() ? L"Content refreshed."
+                                                                 : L"Project refreshed from disk. Undo history was reset.");
+    }
+
     void edit_content_file(AssetEvent const& event) {
         using scene::ContentFileAction;
         using enum scene::ContentFileOutcome;
         if (event.action == AssetAction::BrowseRefresh) {
-            finish_open_gestures();
-            scene::SessionChange changed;
-            if (native_project()) {
-                try {
-                    changed = project_.refresh();
-                } catch (...) {
-                    // Dirty drafts or a malformed manifest can prevent catalog replacement.
-                    // Still invalidate physical discovery so deleted paths aren't navigable.
-                    refresh_content_paths();
-                    throw;
-                }
-            }
-            sync_project_content(changed);
-            context_workspace().set_status(changed.documents.empty() ? L"Content refreshed."
-                                                                     : L"Project refreshed from disk. Undo history was reset.");
+            refresh_browser();
             return;
         }
         auto const action = [&] {
@@ -5146,6 +5187,7 @@ private:
     SceneDocumentViewState                                            empty_level_view_;
     std::vector<BatchRead>                                            batch_reads_;
     bool                                                              cancel_batch_ = false;
+    AssetImport::RetiredReads                                         retired_reads_;
     AssetImport                                                       asset_import_;
     std::optional<ImportBatch>                                        import_batch_;
     std::deque<FileImport>                                            content_imports_;

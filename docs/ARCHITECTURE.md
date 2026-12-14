@@ -321,7 +321,10 @@ specific to the editor.
 3. The writer saves a group together, excluding placement edits to the target
    Scene. The project lock covers disk conflict checks, staging and publication.
    Bounded workers inspect manifests, encode independent non-Scene records and
-   stage files. The transaction owner orders journal, renames and recovery.
+   stage files. Each private manifest is created once with write-through.
+   Before the journal exists, recovery can discard even partially written
+   staging files. The journal and commit marker still use atomic replacement.
+   The transaction owner orders journal, renames and recovery.
    A candidate index built from the preflight scan and encoded bytes becomes
    visible only after file publication. Save failure leaves committed drafts
    dirty and reports the error. The editor collects a ready result, reconciles
@@ -331,7 +334,8 @@ specific to the editor.
 The [Windows probe](../tools/validation/import_responsiveness.py) measures
 message service separately from elapsed throughput, checks persisted identities
 on reopen and records read, apply, commit, save, handoff and refresh spans.
-A short message gap alone does not measure editable viewport availability.
+The wheel probe and sampled disabled time distinguish handler responsiveness
+from command availability. Neither measures the time to the next visible frame.
 Allowing concurrent edits during writes would require independent graph
 snapshots and revision checks for the entire write set before durable publication.
 Sharing a second mutable session or replaying an old catalog over newer edits

@@ -16,6 +16,8 @@
 #include <vector>
 
 namespace tajs::editor {
+// Every path claims its disk file. A missing id suppresses the old file of
+// a moved/deleted draft, or marks a diagnostic when missing_dependency is set.
 struct ContentAssetPath {
     assets::AssetId       id;
     std::filesystem::path path;
@@ -102,6 +104,18 @@ private:
         std::vector<std::filesystem::path> folders;
         std::vector<DiskEntry>             files;
     };
+    struct Listing {
+        std::unordered_set<std::filesystem::path> files;
+        std::vector<ContentEntry>                 entries;
+        void add_files(std::span<DiskEntry const> children, ContentFilter filter);
+        void append_unclaimed_files();
+    };
+    void index_draft_folders();
+    void reconcile_folder();
+    void discover(Listing& listing);
+    void append_scenes(Listing& listing) const;
+    void append_mounted_assets(Listing& listing, assets::AssetDatabase const& database) const;
+    bool claim(Listing& listing, std::filesystem::path const& path, bool draft) const;
     Directory const& directory(std::filesystem::path const& path);
     bool available(std::filesystem::path const& path) const;
     void enter_folder(std::filesystem::path path);

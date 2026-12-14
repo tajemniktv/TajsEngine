@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <future>
+#include <stop_token>
 #include <optional>
 #include <vector>
 
@@ -58,6 +59,8 @@ public:
             request_.reset();
         }
     }
+    using RetiredReads = std::vector<std::future<assets::NativeImportSource>>;
+    void retire(RetiredReads& retired);
     void discard_retry() { retry_.reset(); }
 
 private:
@@ -75,6 +78,7 @@ private:
     };
     void start(scene::ProjectAuthoringSession const& session, Context context);
 
+    std::stop_source       stop_;
     std::optional<Request> request_;
     std::optional<Context> retry_;
 };

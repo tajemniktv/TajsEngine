@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/editor_project.h"
+#include "engine/core/log.h"
 #include "editor/content_browser.h"
 
 #include "editor/scene_tools.h"
@@ -17,6 +18,39 @@ namespace fs = std::filesystem;
 namespace {
 std::optional<fs::path> project_for(fs::path const& source) {
     return scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
+}
+
+using DraftRoots = std::unordered_map<fs::path, fs::path>;
+
+ContentAssetPath content_path(scene::ProjectAuthoringSession const& session, assets::AssetRecord const& record, DraftRoots& roots) {
+    auto const& store = session.project()->asset_store();
+    if (auto const* saved = store.find(record.id)) {
+        auto const path = store.catalog_path(record);
+        return {record.id, path, path != saved->path};
+    }
+    if (record.kind() == assets::AssetKind::Scene)
+        return {record.id, session.find_scene(record.id)->path, true};
+    // Many draft assets from one import share the same checked destination.
+    auto folder = roots.find(record.folder);
+    if (folder == roots.end())
+        folder = roots.emplace(record.folder, store.asset_folder_path(record.folder)).first;
+    auto name = fs::path(assets::asset_id_string(record.id));
+    return {record.id, folder->second / name.replace_extension(assets::native_asset_extension(record.kind())), true};
+}
+
+ContentAssetPath display_path(scene::ProjectAuthoringSession const& session, assets::AssetRecord const& record, DraftRoots& roots) {
+    try {
+        return content_path(session, record, roots);
+    } catch (std::exception const& error) {
+        // Keep drafts selectable if a destination becomes invalid. Never use
+        // this display-only fallback to resolve a write destination.
+        core::log(core::LogLevel::Warning, "editor", error.what());
+        if (auto const* saved = session.project()->asset_store().find(record.id))
+            return {record.id, saved->path, false};
+        auto name = fs::path(assets::asset_id_string(record.id));
+        return {record.id,
+                session.project()->content_mounts().front() / name.replace_extension(assets::native_asset_extension(record.kind())), true};
+    }
 }
 }
 
@@ -104,25 +138,11 @@ std::vector<ContentAssetPath> EditorProject::content_paths() const {
         return paths;
     auto const& store = session_.project()->asset_store();
     paths.reserve(session_.database()->records().size());
-    std::unordered_set<fs::path>           drawn;
-    std::unordered_map<fs::path, fs::path> draft_roots;
+    std::unordered_set<fs::path> drawn;
+    DraftRoots                   draft_roots;
     for (auto const& record : session_.database()->records()) {
-        auto const* saved = store.find(record.id);
-        fs::path    path;
-        if (saved) {
-            path = store.catalog_path(record);
-        } else if (record.kind() == assets::AssetKind::Scene) {
-            path = session_.find_scene(record.id)->path;
-        } else {
-            // Many draft assets from one import share the same checked destination.
-            auto [folder, added] = draft_roots.try_emplace(record.folder);
-            if (added)
-                folder->second = store.asset_folder_path(record.folder);
-            path = folder->second /
-                   fs::path(assets::asset_id_string(record.id)).replace_extension(assets::native_asset_extension(record.kind()));
-        }
-        paths.push_back({record.id, path, !saved || path != saved->path});
-        drawn.insert(path);
+        paths.push_back(display_path(session_, record, draft_roots));
+        drawn.insert(paths.back().path);
     }
     // Hide old locations of draft moves/deletions. Incomplete manifests instead
     // remain visible as diagnostics without a live document identity.
@@ -135,6 +155,7 @@ std::vector<ContentAssetPath> EditorProject::content_paths() const {
 
 void EditorProject::refresh_scenes() {
     std::vector<assets::NativeAssetEntry> next;
+    DraftRoots                            roots;
     for (auto const& record : session_.database()->records()) {
         if (record.kind() != assets::AssetKind::Scene)
             continue;
@@ -144,7 +165,7 @@ void EditorProject::refresh_scenes() {
         entry.metadata.kind = record.kind();
         entry.metadata.name = record.name;
         entry.metadata.revision = saved ? saved->metadata.revision : 0;
-        entry.path = saved ? saved->path : session_.find_scene(record.id)->path;
+        entry.path = session_.project() ? display_path(session_, record, roots).path : session_.find_scene(record.id)->path;
         next.push_back(std::move(entry));
     }
     std::ranges::sort(next, {}, &assets::NativeAssetEntry::path);

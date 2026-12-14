@@ -92,7 +92,13 @@ python $probe $exe --artifacts .codex/temp/import-model --node $node
 python $probe $exe --artifacts .codex/temp/import-batch --node $node --batch 123
 ```
 
-Compare `report.json` and `heartbeat.csv` on the same machine and volume.
+Use a trusted local `TajsEngine.exe`. Compare `report.json`, `heartbeat.csv`
+and `wheel.csv` on the same machine and volume. The probe sends wheel
+messages to the content grid only while its window is enabled. Dispatch
+timing ends at the handler return. The wheel gap includes disabled periods.
+The `disabled_ms` estimate uses sampled window state. For transactions over
+100 ms the disposable profile's engine log splits file preflight, staging,
+journal, moves, commit and recovery. Their total is part of Project publish.
 Use `--max-gap-ms` for message latency and `--max-elapsed-ms` for throughput.
 The elapsed timer covers confirmation through final status. Reopen validation
 runs afterward. Parallel spans can overlap. A passing message probe does

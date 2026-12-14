@@ -86,14 +86,31 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
 
 void AssetImport::start(scene::ProjectAuthoringSession const& session, Context context) {
     auto baseline = session.database();
-    auto result = std::async(std::launch::async, [context, baseline] {
+    stop_ = std::stop_source{};
+    auto result = std::async(std::launch::async, [context, baseline, stop = stop_.get_token()] {
         TAJS_PROFILE_SCOPE_CATEGORY("Import read", diagnostics::Category::Asset);
         // Metadata-only lookups. Do not query shared ECS payloads on readers.
         auto const managed = assets::native_import_reads_managed_source(*baseline, context.source, context.options);
         auto const model = assets::native_import_model_options(*baseline, context.source, context.options);
-        return assets::read_native_import(context.source, context.kind, managed, model);
+        if (stop.stop_requested())
+            return assets::NativeImportSource{};
+        auto source = assets::read_native_import(context.source, context.kind, managed, model);
+        // An in-flight decoder can finish after project replacement. Release
+        // its decoded buffers here instead of retaining them in the future.
+        if (stop.stop_requested())
+            return assets::NativeImportSource{};
+        return source;
     });
     request_.emplace(Request{std::move(context), std::move(baseline), std::move(result)});
+}
+
+void AssetImport::retire(RetiredReads& retired) {
+    retry_.reset();
+    if (!request_)
+        return;
+    stop_.request_stop();
+    retired.push_back(std::move(request_->result));
+    request_.reset();
 }
 
 bool AssetImport::ready() const { return request_ && request_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
