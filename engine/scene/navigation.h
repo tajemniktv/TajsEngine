@@ -24,6 +24,7 @@ public:
 
 private:
     friend class NavigationMesh;
+    friend class RecastNavigation;
     friend NavigationSurface bake_navigation(SceneDocument const&, assets::AssetDatabase const&, NavigationSettings const&,
                                              std::stop_token);
     friend NavigationSurface ensure_navigation(SceneDocument&, assets::AssetDatabase const&, std::stop_token);
@@ -34,6 +35,7 @@ private:
     struct Sample {
         std::uint32_t column;
         float         height;
+        bool operator==(Sample const&) const = default;
     };
 
     NavigationSettings         settings_{};

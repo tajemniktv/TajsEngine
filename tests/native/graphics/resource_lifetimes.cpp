@@ -510,14 +510,36 @@ TEST(GraphicsResourceLifetimesGpu, SmallBuffersShareBackingThroughLastReference)
               << "\n";
     auto retained = buffers.front();
     buffers.pop_back();
+    device.set_optional_growth_limit(0);
     auto const desc = buffer_description(4096, D3D12_RESOURCE_FLAG_NONE);
     auto       page = create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Reused stream", MemorySubsystem::MeshPages);
     ASSERT_TRUE(page);
     auto const reused = device.gpu_memory_snapshot();
     EXPECT_EQ(reused.backing_bytes, peak.backing_bytes);
     EXPECT_EQ(reused.admission.charged_bytes, 0U);
+    EXPECT_EQ(reused.admission.reuses, peak.admission.reuses + 1);
     EXPECT_EQ(reused.admission.denials, peak.admission.denials);
     page.Reset();
+    // A logical request larger than any pool block must grow. A subsequent
+    // request can reuse the released page even after exhausting the group cap.
+    auto const large = buffer_description(20ULL << 20, D3D12_RESOURCE_FLAG_NONE);
+    auto       remaining = device.native().GetResourceAllocationInfo(0, 1, &large).SizeInBytes;
+    device.set_optional_growth_limit(remaining);
+    auto grouped = [&](D3D12_RESOURCE_DESC const& preferred, D3D12_RESOURCE_DESC const* reduced = nullptr) {
+        return create_optional_resource(device, preferred, D3D12_RESOURCE_STATE_COMMON, L"Bounded stream", MemorySubsystem::MeshPages,
+                                        reduced, nullptr, &remaining);
+    };
+    auto grown = grouped(large);
+    ASSERT_TRUE(grown);
+    EXPECT_EQ(remaining, 0U);
+    EXPECT_FALSE(grouped(large));
+    auto fallback = grouped(large, &desc);
+    ASSERT_TRUE(fallback);
+    EXPECT_EQ(fallback->GetDesc().Width, desc.Width);
+    EXPECT_EQ(device.gpu_memory_snapshot().admission.charged_bytes, 0U);
+    EXPECT_EQ(remaining, 0U);
+    grown.Reset();
+    fallback.Reset();
     buffers.clear();
     EXPECT_EQ(device.gpu_memory_snapshot().total.live_allocations, before.total.live_allocations + 1);
     retained.Reset();

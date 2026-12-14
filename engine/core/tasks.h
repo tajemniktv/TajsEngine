@@ -9,7 +9,10 @@ namespace tajs::core {
 enum class Priority { Simulation, Interactive, Background };
 struct TaskStats {
     std::uint64_t outstanding, active, completed, rejected;
+    unsigned      workers, reserved, waiting_simulation, waiting_interactive, waiting_background;
 };
+[[nodiscard]] unsigned worker_count() noexcept;
+[[nodiscard]] Priority current_priority() noexcept;
 [[nodiscard]] TaskStats task_stats() noexcept;
 // Final shutdown by the host after all producers stop, before tearing down
 // diagnostics and process-wide resources. Never call from an engine worker.

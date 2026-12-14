@@ -24,6 +24,7 @@ namespace {
 constexpr GUID          resource_identity_guid{0x69189d96, 0x6723, 0x41ac, {0x8e, 0x88, 0x23, 0x35, 0xd3, 0xaa, 0x72, 0x82}};
 constexpr GUID          resource_lifetime_guid{0x542a416e, 0xe9a4, 0x47ac, {0x9c, 0x25, 0xeb, 0xa2, 0x5b, 0x4e, 0x32, 0x76}};
 constexpr GUID          device_memory_guid{0x1e02f191, 0x65fe, 0x4467, {0xa8, 0x7d, 0x6e, 0x5c, 0x68, 0x85, 0x73, 0x74}};
+constexpr std::uint64_t pool_block_bytes = 16ULL << 20;
 constexpr std::uint64_t unknown_size = std::numeric_limits<std::uint64_t>::max();
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
@@ -45,6 +46,9 @@ public:
             stats.peak_requested_bytes = std::max(stats.peak_requested_bytes, requested);
             stats.peak_growth_bytes = std::max(stats.peak_growth_bytes, growth);
             stats.reductions += result == AdmissionResult::Reduced;
+            if (!growth &&
+                (result == AdmissionResult::Preferred || result == AdmissionResult::Reduced || result == AdmissionResult::Unmeasured))
+                ++stats.reuses;
             stats.denials +=
                 result == AdmissionResult::Deferred || result == AdmissionResult::Impossible || result == AdmissionResult::AllocationFailed;
         }
@@ -224,7 +228,7 @@ std::shared_ptr<ResourceAllocator> initialize_resource_accounting(ID3D12Device& 
     D3D12MA::ALLOCATOR_DESC desc{};
     desc.pDevice = &device;
     desc.pAdapter = &adapter;
-    desc.PreferredBlockSize = 16U * 1024U * 1024U;
+    desc.PreferredBlockSize = pool_block_bytes;
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DONT_PREFER_SMALL_BUFFERS_COMMITTED;
     if (FAILED(D3D12MA::CreateAllocator(&desc, &result->allocator)))
         throw std::runtime_error("Initialize D3D12 memory allocator");
@@ -272,7 +276,7 @@ void track_retirement_hold(ID3D12Resource& resource, bool acquire) noexcept {
 }
 
 HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
-                          D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, bool optional, bool& reused,
+                          D3D12_CLEAR_VALUE const* clear, wchar_t const* name, MemorySubsystem subsystem, AllocationMode mode,
                           ComPtr<ID3D12Resource>& resource) {
     auto memory = device_memory(device);
     if (!memory)
@@ -292,17 +296,16 @@ HRESULT allocate_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc,
     auto create = [&] { return owner->allocator->CreateResource(&request, &desc, state, clear, &allocation, IID_PPV_ARGS(&created)); };
     // Streaming can reuse existing heap slack. Opening an entire new pool
     // block here would exceed the per-resource admission reservation.
-    bool const try_existing = optional && request.Flags == D3D12MA::ALLOCATION_FLAG_NONE;
-    if (try_existing)
+    if (mode == AllocationMode::ExistingBlock) {
+        // D3D12MA drops its block vector for oversized resources. Combining
+        // that with NEVER_ALLOCATE leaves no valid allocation strategy.
+        if (request.Flags != D3D12MA::ALLOCATION_FLAG_NONE || device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes > pool_block_bytes)
+            return E_OUTOFMEMORY;
         request.Flags = D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
-    else if (optional)
+    } else if (mode == AllocationMode::Dedicated) {
         request.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED | D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
-    auto hr = create();
-    reused = try_existing && SUCCEEDED(hr);
-    if (try_existing && hr == E_OUTOFMEMORY) {
-        request.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED | D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
-        hr = create();
     }
+    auto hr = create();
     if (FAILED(hr))
         return hr;
     auto lifetime = Make<Lifetime>(memory, subsystem, allocation->GetSize());

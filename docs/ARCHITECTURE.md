@@ -40,10 +40,18 @@ can decide whether that result still applies.
 
 [Engine tasks](../engine/core/tasks.h) share one enkiTS scheduler. A dispatcher
 accepts work from any owner and isolates callers from inline execution when a
-scheduler pipe fills. The Zen 3 desktop profile uses seven workers on a
-16-logical-CPU host. Simulation has priority over interactive work, followed
-by background work. Admission limits outstanding root jobs to 512, with
-additional capacity for simulation. Priority cannot preempt running work.
+scheduler pipe fills. The pool uses half the logical CPU count,
+clamped to 3–16 workers. On a 5800X the eight-worker budget permits six
+background workers and seven workers shared by background and interactive
+jobs. Simulation can use all eight. Outstanding root limits are 384, 512
+and 4,096 respectively. Work already executing cannot be preempted.
+Reservations protect urgent arrivals from lower classes. Continuous
+simulation load can still delay background work.
+
+Nested ranges inherit the submitting worker's priority and share its class
+budget. When no helper is available the worker runs the range itself.
+External owners participate and join claimed invocations. Queued helpers
+that arrive after completion cannot access borrowed data.
 
 Use owned inputs and poll futures on the owner. Future destruction does not
 join. Explicitly drain operations borrowing owner state before destruction.
@@ -348,26 +356,19 @@ specific to the editor.
    They inspect immutable metadata only. The bound limits the number of
    decoded models held ahead of publication. A single large model can still
    consume substantial memory. Replacing the project retires outstanding reads.
-2. At an idle frame boundary the editor transfers exclusive use of the session
-   to one writer. The HWND thread continues dispatching messages and showing
-   progress. Scene editing and rendering pause because even a const ECS query
-   can update shared caches. The writer consumes successful reads in selection
-   order, rebases additions on current catalog pages and rejects stale targets
-   or changed source policies. It owns managed copies, placement, validation
-   and one undo transaction per successful source. A hierarchy decision returns
-   to the editor and requires the same generation and catalog on resumption.
-3. The writer saves a group together, excluding placement edits to the target
-   Scene. The project lock covers disk conflict checks, staging and publication.
-   Bounded workers inspect manifests, encode independent non-Scene records and
-   stage files. Each private manifest is created once with write-through.
-   Before the journal exists, recovery can discard even partially written
-   staging files. The journal and commit marker still use atomic replacement.
-   The transaction owner orders journal, renames and recovery.
-   A candidate index built from the preflight scan and encoded bytes becomes
-   visible only after file publication. Save failure leaves committed drafts
-   dirty and reports the error. The editor collects a ready result, reconciles
-   views once per group and then admits more work. Cancel stops after the
-   current group. It cannot interrupt filesystem publication.
+2. A worker prepares managed sources and validates against an isolated
+   snapshot. Editing and rendering continue on the live session. At a frame
+   boundary the owner checks the target revisions, then publishes in selection
+   order with one undo transaction per successful source. Unrelated edits can
+   trigger bounded background revalidation using the decoded sources. Changes
+   to the target or source policy require a retry.
+3. Persistence runs on a frozen snapshot excluding placement edits to the
+   target Scene. The project lock covers disk conflict checks, staging and
+   publication. The journal orders renames and recovery. The owner advances
+   the saved baseline without clearing later edits. Save and Save All queue
+   behind the transaction. Save As and conflicting file operations wait for
+   exclusive access. An error leaves committed drafts dirty. Cancellation
+   cannot interrupt journal publication or remove an already copied source.
 
 The [Windows probe](../tools/validation/import_responsiveness.py) measures
 message service separately from elapsed throughput, checks persisted identities
@@ -772,8 +773,11 @@ padding. Flat box axes have a minimum thickness of 2 mm.
 
 [Collision cooking](../engine/assets/collision.cpp) belongs to the asset
 revision. Creation and replacement submit work to the shared scheduler.
-The cache is in memory. Geometry and policy changes invalidate the result,
-while material edits can reuse it. A synchronous first consumer can claim
+Bounds and spheres stay in memory. Other nonempty shapes use the enabled
+derived data cache keyed by collision mode, source geometry and build compatibility.
+The stored Jolt shape tree includes child shapes and materials. Material
+assignment and UV edits can reuse it. Regeneration bypasses the disk hit.
+A synchronous first consumer can claim
 unstarted work, including after reopening a project. Previews only poll.
 Terrain cooks on demand. An explicit mesh Collider can point to a separate
 authored mesh and uses its full triangles regardless of its shared mode.
@@ -795,13 +799,13 @@ flat hulls. Simplified static meshes target a quarter of the input triangles
 with meshoptimizer, locking borders and limiting relative error to 0.005.
 The error bound takes precedence over the triangle target.
 
-Jolt schedules up to two helpers alongside the simulation caller for cloth
-or at least 64 dynamic bodies on hosts with eight or more logical CPUs.
-The fixed tick ends at Jolt's update barrier. Worlds with trigger callbacks
-stay serial to preserve ordered contact aggregation. Small rigid worlds
-and concurrent callers that cannot immediately lease the pool also use the
-serial job system. Jolt resolves dependencies and enqueues runnable jobs on
-the shared scheduler. The Zen 3 build enables AVX2, F16C and the supporting
+Each active parallel world owns its Jolt job graph. Cloth and rigid workloads
+starting at 64 bodies use up to two helpers, rising to four at 384 bodies and
+six at 1,024. Small rigid worlds run on the caller. Jolt resolves dependencies
+and submits runnable work at simulation priority. The fixed tick ends at
+Jolt's barrier. Sensor callbacks collect subshape changes under a lock for
+deterministic ordering and pair aggregation after the barrier.
+The Zen 3 build enables AVX2, F16C and the supporting
 integer instructions. The baseline uses x64. Repeatability is evaluated
 within a build. Cross-target floating-point identity is not guaranteed.
 
@@ -839,10 +843,15 @@ and favor fewer crossings. The follower is kinematic and independent of Jolt.
 
 Pass `NavigationBackend::RecastPrototype` as the third `NavigationMesh`
 argument to evaluate Recast and Detour with the same follower. The prototype
-builds a transient single tile from the engine's filtered floor spans after
-obstacle carving. Recast constructs regions, contours and convex polygons.
-Detour projects endpoints and finds a corridor and straight path. Partial
-paths are rejected. The editor preview draws up to 4,800 Detour edges over floor samples.
+partitions filtered floor spans after carving into 32×32-cell tiles with
+a one-cell border. Pass the previous mesh and optional world-space bounds
+through `NavigationTileUpdate` as the fourth argument. Up to four lanes
+build changed tiles. Matching tile inputs reuse immutable payloads across
+snapshots. Each snapshot links its own Detour mesh. A tile window can select a resident subset. Floor sampling
+still processes the full bounded grid. Recast constructs regions, contours
+and convex polygons. Detour projects endpoints and finds a corridor and
+straight path. Partial paths are rejected. The editor preview draws up to
+4,800 Detour edges over floor samples.
 The native rectangle inspector is empty in this mode.
 Height quantization starts at 1 cm and grows with vertical extent. Straight
 paths can interpolate across a step. Use the default native backend where
@@ -1345,8 +1354,12 @@ All engine-created buffers and textures use one D3D12MA allocator per native
 device. Default pools suballocate heap blocks with a preferred size of 16 MiB.
 Render targets and depth resources use dedicated, zero-initialized allocations
 because a history descriptor can be read before the first producer pass.
-Optional growth can reuse free space in an existing pool. A new dedicated
-allocation keeps the growth within the admission reservation.
+Optional resources first request a compatible range with D3D12MA
+`NEVER_ALLOCATE`. A successful placement consumes no growth budget even when
+the cap is zero. When placement fails, a dedicated allocation must fit
+the remaining cap and device headroom. Mesh pages and particle buffers
+share a remaining growth allowance within each request. Logical capacity
+limits still apply. Disabling optional resources also disables reuse.
 
 The native resource retains its allocation and allocator through final release,
 including fence-delayed references. The device ledger holds a weak allocator

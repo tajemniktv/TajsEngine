@@ -28,6 +28,15 @@ std::shared_ptr<assets::MeshAsset const> floor_mesh() {
     return mesh;
 }
 
+std::shared_ptr<assets::MeshAsset const> tile_floor(float left, float right, float depth, float y = 0) {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {left, y, 0};
+    mesh->max = {right, y, depth};
+    mesh->vertices = {{{left, y, 0}}, {{right, y, 0}}, {{left, y, depth}}, {{right, y, depth}}};
+    mesh->indices = {0, 2, 1, 1, 2, 3};
+    return mesh;
+}
+
 std::shared_ptr<assets::MeshAsset const> wall_mesh() {
     auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->min = {0, -.15F, -6};
@@ -82,6 +91,119 @@ TEST(SceneNavigation, RecastAndNativeAgreeOnMovingDoorReachability) {
         }
         std::cout << (backend == scene::NavigationBackend::Native ? "Native" : "Recast") << " 32 door rebuilds and queries ms "
                   << duration<double, std::milli>(steady_clock::now() - begin).count() << '\n';
+    }
+}
+
+TEST(SceneNavigation, RecastStreamsStackedTilesAndRejectsPartialRoutes) {
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    auto const            floor = collision_mesh(database, "Tile floor", tile_floor(0, 32, 16));
+    scene::place_asset(level, database, floor);
+    scene::place_asset(level, database, floor, {0, 3, 0});
+    auto const              surface = scene::bake_navigation(level, database, {.bounds = {{0, -1, 0}, {32, 6, 16}}, .agent_radius_m = 0});
+    constexpr auto          backend = scene::NavigationBackend::RecastPrototype;
+    constexpr scene::Bounds west{{0, -1, 0}, {24, 6, 16}}, east{{8, -1, 0}, {32, 6, 16}};
+    scene::NavigationMesh   first(surface, {}, backend, {.resident = west});
+    ASSERT_EQ(first.tile_stats().resident, 6U);
+    EXPECT_EQ(first.tile_stats().rebuilt, 6U);
+    EXPECT_FALSE(first.path({1, 0, 1}, {23, 0, 15}).empty());
+    EXPECT_TRUE(first.path({1, 0, 1}, {27, 0, 15}).empty());
+    scene::NavigationMesh second(surface, {}, backend, {.previous = &first, .resident = east});
+    EXPECT_EQ(second.tile_stats().resident, 6U);
+    EXPECT_EQ(second.tile_stats().reused, 4U);
+    EXPECT_EQ(second.tile_stats().rebuilt, 2U);
+    EXPECT_TRUE(second.path({1, 0, 1}, {23, 0, 15}).empty());
+    EXPECT_FALSE(second.path({9, 0, 1}, {31, 0, 15}).empty());
+    EXPECT_FALSE(second.path({9, 3, 1}, {31, 3, 15}).empty());
+    EXPECT_TRUE(second.path({9, 3, 1}, {31, 0, 15}).empty());
+    // Carve only the last column west of the seam. The adjacent tile's
+    // one-column halo must also invalidate, for both rows of tiles.
+    std::array const      wall{scene::Bounds{{15.75F, -1, 0}, {16, 1, 16}}};
+    scene::NavigationMesh third(surface, wall, backend, {.previous = &second, .resident = east});
+    EXPECT_EQ(third.tile_stats().rebuilt, 4U);
+    EXPECT_EQ(third.tile_stats().reused, 2U);
+    EXPECT_TRUE(third.path({9, 0, 1}, {31, 0, 15}).empty());
+    EXPECT_FALSE(third.path({9, 3, 1}, {31, 3, 15}).empty());
+    EXPECT_FALSE(second.path({9, 0, 1}, {31, 0, 15}).empty());
+    std::stop_source cancel;
+    cancel.request_stop();
+    EXPECT_THROW((void)scene::NavigationMesh(surface, {}, backend, {.previous = &third, .stop = cancel.get_token()}), std::runtime_error);
+    scene::NavigationMesh restored(surface, {}, backend, {.previous = &third, .resident = east});
+    EXPECT_FALSE(restored.path({9, 0, 1}, {31, 0, 15}).empty());
+    EXPECT_TRUE(third.path({9, 0, 1}, {31, 0, 15}).empty());
+    scene::NavigationMesh outside(surface, {}, backend, {.previous = &restored, .resident = scene::Bounds{{32, -1, 0}, {40, 6, 16}}});
+    EXPECT_EQ(outside.tile_stats().resident, 0U);
+    EXPECT_TRUE(outside.path({9, 0, 1}, {31, 0, 15}).empty());
+}
+
+TEST(SceneNavigation, RecastTilePortalsEnforceStepLimit) {
+    for (float rise : {.3F, .35F}) {
+        assets::AssetDatabase database;
+        scene::SceneDocument  level;
+        scene::place_asset(level, database, collision_mesh(database, "Low", tile_floor(0, 8, 8)));
+        scene::place_asset(level, database, collision_mesh(database, "High", tile_floor(8, 16, 8, rise)));
+        auto const surface = scene::bake_navigation(level, database, {.bounds = {{0, -1, 0}, {16, 4, 8}}, .step_m = .3F});
+        for (auto backend : {scene::NavigationBackend::Native, scene::NavigationBackend::RecastPrototype}) {
+            scene::NavigationMesh mesh(surface, {}, backend);
+            EXPECT_EQ(mesh.path({1, 0, 4}, {15, rise, 4}).empty(), rise > .3F);
+        }
+    }
+}
+
+TEST(SceneNavigation, RecastMovingDoorAndStreamingWindowCosts) {
+    using namespace std::chrono;
+    assets::AssetDatabase database;
+    scene::SceneDocument  level;
+    scene::place_asset(level, database, collision_mesh(database, "Hall", tile_floor(0, 64, 64)));
+    auto const surface = scene::bake_navigation(level, database, {.bounds = {{0, -1, 0}, {64, 4, 64}}});
+    ASSERT_EQ(surface.sample_count(), 256U * 256U);
+    enum class Mode { Native, Cold, Incremental, Stream };
+    for (auto mode : {Mode::Native, Mode::Cold, Mode::Incremental, Mode::Stream}) {
+        auto const backend = mode == Mode::Native ? scene::NavigationBackend::Native : scene::NavigationBackend::RecastPrototype;
+        std::optional<scene::NavigationMesh> previous;
+        std::array<double, 32>               elapsed{};
+        std::size_t                          reused = 0, rebuilt = 0, bytes = 0, cache = 0;
+        for (unsigned tick = 0; tick <= elapsed.size(); ++tick) {
+            // The moving door covers a complete aisle every fourth tick.
+            // A 4x4-tile stream moves one tile at a time across the hall.
+            bool const       stream = mode == Mode::Stream;
+            bool const       closed = tick % 4 == 0;
+            float const      width = stream ? 32.F : 64.F;
+            float const      x = stream ? 8.F * static_cast<float>(std::min(tick % 8, 8 - tick % 8)) : 0.F;
+            float const      middle = x + width * .5F;
+            std::array const obstacles{
+                scene::Bounds{{middle - .2F, -1, 0}, {middle + .2F, 1, closed ? width : width * .5F + float(tick % 3)}}};
+            scene::NavigationTileUpdate update;
+            if ((mode == Mode::Incremental || stream) && previous) {
+                update.previous = &*previous;
+            }
+            if (stream) {
+                update.resident = scene::Bounds{{x, -1, 0}, {x + width, 4, width}};
+            }
+            auto const            begin = steady_clock::now();
+            scene::NavigationMesh mesh(surface, obstacles, backend, update);
+            auto const            path = mesh.path({x + 1, 0, 1}, {x + width - 1, 0, width - 1});
+            auto const            end = steady_clock::now();
+            ASSERT_EQ(path.empty(), closed);
+            if (tick) {
+                elapsed[tick - 1] = duration<double, std::milli>(end - begin).count();
+                auto const stats = mesh.tile_stats();
+                reused += stats.reused;
+                rebuilt += stats.rebuilt;
+                bytes += stats.detour_bytes;
+                cache += stats.cache_bytes;
+            }
+            previous = std::move(mesh);
+        }
+        if (mode == Mode::Incremental || mode == Mode::Stream) {
+            EXPECT_GT(reused, 0U);
+            EXPECT_GT(rebuilt, 0U);
+        }
+        std::ranges::sort(elapsed);
+        constexpr std::array names{"Native", "Cold tiled", "Incremental tiled", "Moving window"};
+        std::cout << names[static_cast<unsigned>(mode)] << " 256x256 build + query ms median " << (elapsed[15] + elapsed[16]) * .5
+                  << " p95 " << elapsed[30] << " tiles reused/rebuilt " << reused << "/" << rebuilt << " mean Detour payload bytes "
+                  << bytes / elapsed.size() << " mean cached payload bytes " << cache / elapsed.size() << '\n';
     }
 }
 

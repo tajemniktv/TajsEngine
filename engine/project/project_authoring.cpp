@@ -132,7 +132,9 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
             }
         }
     };
-    if (project != nullptr) {
+    // Draft records and the editor's index are immutable during this lookup.
+    // Only the disk-backed path reads manifests under the publication lock.
+    if (project != nullptr && !draft_assets) {
         project->asset_store().with_read_lock(index);
     } else {
         index();

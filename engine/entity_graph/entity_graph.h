@@ -12,6 +12,7 @@
 #include <optional>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -473,11 +474,24 @@ struct TransformSnapshot;
 // ordering change. Consumers share snapshots without copying matrices or ID maps.
 class TransformSystem {
 public:
-    [[nodiscard]] std::uint64_t evaluation_count() const { return evaluations_; }
+    TransformSystem() = default;
+    // Copies have a new registry epoch. They cannot consume the old cursor.
+    TransformSystem(TransformSystem const&) {}
+    TransformSystem& operator=(TransformSystem const&) {
+        snapshot_.reset();
+        cursor_ = {};
+        evaluations_ = 0;
+        return *this;
+    }
+    [[nodiscard]] std::uint64_t evaluation_count() const {
+        std::scoped_lock lock(mutex_);
+        return evaluations_;
+    }
 
 private:
     friend class EntityTransforms;
     std::shared_ptr<TransformSnapshot const> evaluate(EntityWorld const& world);
+    mutable std::mutex                       mutex_;
     std::shared_ptr<TransformSnapshot const> snapshot_;
     ecs::ChangeCursor                        cursor_{};
     std::uint64_t                            evaluations_ = 0;

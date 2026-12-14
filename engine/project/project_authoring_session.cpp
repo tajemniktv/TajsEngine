@@ -248,6 +248,109 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     next_version_ = 1;
 }
 
+ProjectAuthoringSession ProjectAuthoringSession::stage_import() const {
+    ProjectAuthoringSession next;
+    next.database_ = next.saved_database_ = database_;
+    next.scene_entity_ids_ = scene_entity_ids_;
+    return next;
+}
+
+void ProjectAuthoringSession::accept_import(ProjectAuthoringSession staged) {
+    if (staged.undo_.empty()) {
+        return;
+    }
+    if (staged.saved_database_ != database_) {
+        // Validate the entire group before touching live history. The same
+        // partially filled catalog page can contain unrelated authored edits.
+        auto rebased = stage_import();
+        for (auto& transaction : staged.undo_) {
+            for (auto const& edit : transaction.assets) {
+                auto const* old = edit.before ? &*edit.before : nullptr;
+                auto const* current = rebased.database_->find(edit.id);
+                if (changed(old, current) || (current && current->revision != old->revision)) {
+                    throw std::runtime_error("An import target changed. Retry the import.");
+                }
+            }
+            transaction.actions.clear();
+            rebased.perform(std::move(transaction), {});
+        }
+        staged = std::move(rebased);
+    }
+    // Validation already ran on these exact versions. Rebind the worker's
+    // independent action numbers to the live undo branches in source order.
+    auto const first = undo_.size();
+    auto const start = action_revisions_.size();
+    try {
+        for (auto& transaction : staged.undo_) {
+            auto const action = allocate_version();
+            auto       keys = std::move(transaction.actions);
+            transaction.actions.clear();
+            for (auto const& key : keys) {
+                track_action(transaction, key.key, action);
+            }
+            undo_.push_back(std::move(transaction));
+            for (auto const& key : undo_.back().actions) {
+                action_cursors_[static_cast<unsigned>(key.key.kind)].at(key.key.id).current = key.after;
+                asset_dirty_cache_.erase(key.key.id);
+            }
+        }
+    } catch (...) {
+        while (undo_.size() > first) {
+            for (auto const& key : undo_.back().actions) {
+                action_cursors_[static_cast<unsigned>(key.key.kind)].at(key.key.id).current = key.before;
+            }
+            undo_.pop_back();
+        }
+        action_revisions_.resize(start);
+        throw;
+    }
+    while (undo_.size() > 64) {
+        undo_.pop_front();
+    }
+    redo_.clear();
+    unsaved_actions_.reset();
+    database_ = std::move(staged.database_);
+    scene_entity_ids_ = std::move(staged.scene_entity_ids_);
+}
+
+ProjectAuthoringSession ProjectAuthoringSession::stage_save() const {
+    if (!project_) {
+        throw std::logic_error("A background save requires an open project.");
+    }
+    auto next = stage_import();
+    next.project_ = std::make_unique<NativeProject>(*project_);
+    next.saved_database_ = saved_database_;
+    next.asset_revisions_ = asset_revisions_;
+    next.destinations_ = destinations_;
+    next.settings_ = settings_;
+    next.saved_settings_ = saved_settings_;
+    next.action_cursors_ = action_cursors_;
+    return next;
+}
+
+void ProjectAuthoringSession::accept_save(ProjectAuthoringSession saved, SessionChange const& receipt) {
+    if (!project_ || !saved.project_ || project_->descriptor().id != saved.project_->descriptor().id) {
+        throw std::logic_error("The saved project is no longer open.");
+    }
+    // Only the saved baseline advances. Current records and cursors can have
+    // moved through edits, undo or redo while the journal was being written.
+    *project_ = std::move(*saved.project_);
+    saved_database_ = std::move(saved.saved_database_);
+    saved_settings_ = std::move(saved.saved_settings_);
+    asset_revisions_ = std::move(saved.asset_revisions_);
+    for (auto const& key : receipt.documents) {
+        auto const  index = static_cast<unsigned>(key.kind);
+        auto const& cursors = saved.action_cursors_[index];
+        auto const  it = cursors.find(key.id);
+        if (auto current = action_cursors_[index].find(key.id); current != action_cursors_[index].end()) {
+            current->second.saved = it == cursors.end() ? 0 : it->second.saved;
+        }
+        destinations_.erase(key.id);
+    }
+    asset_dirty_cache_.clear();
+    unsaved_actions_.reset();
+}
+
 AssetId ProjectAuthoringSession::publish_new_project(fs::path const& path, std::string name, AssetId startup) {
     if (project_) {
         throw std::invalid_argument("A project is already open.");

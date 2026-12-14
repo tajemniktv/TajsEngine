@@ -89,16 +89,17 @@ struct BatchRead {
 };
 
 struct ImportPublication {
-    scene::SessionChange           edited{};
-    scene::EntityId                placed{};
-    std::wstring                   save_error{};
-    assets::AssetId                selected{};
-    std::optional<ImportPlacement> placement{};
-    std::optional<ImportDraft>     draft{};
-    bool                           needs_choice = false;
+    scene::SessionChange            edited{};
+    scene::EntityId                 placed{};
+    std::wstring                    save_error{};
+    assets::AssetId                 selected{};
+    std::optional<ImportPlacement>  placement{};
+    std::optional<ImportDraft>      draft{};
+    bool                            needs_choice = false;
+    std::vector<scene::DocumentKey> save{};
 };
 
-// Requires exclusive ownership of the session until the result is collected.
+// Run on a private staging session. The editor accepts its transactions before persistence.
 ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uint64_t generation, AssetImport& reader,
                                std::span<BatchRead> batch, std::shared_ptr<ImportDraft> resolved, bool replace,
                                std::atomic_size_t& progress);

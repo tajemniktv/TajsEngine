@@ -179,7 +179,8 @@ void set_local_basis(EntityWorld& document, EntityId const entity, FXMMATRIX val
 } // namespace
 
 std::shared_ptr<TransformSnapshot const> TransformSystem::evaluate(EntityWorld const& world) {
-    auto const& registry = world.registry();
+    std::scoped_lock lock(mutex_);
+    auto const&      registry = world.registry();
     if (!snapshot_ || registry.structure_changed_since(cursor_) || registry.changed_since<TransformComponent>(cursor_) ||
         registry.changed_since<ParentComponent>(cursor_)) {
         EntityTransforms evaluated(world, 0, TransformComponent{}, 0);

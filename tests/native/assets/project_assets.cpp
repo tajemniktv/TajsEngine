@@ -91,6 +91,16 @@ void check_reimport_and_material_authoring(const std::filesystem::path& director
     const auto            first = assets::import_gltf_assets(database, source, assets::load_gltf(source));
     require(first.size() == 2 && first[0] && first[1] && first[0] != first[1],
             "Named source meshes must import as independent native assets.");
+    {
+        assets::AssetDatabase custom;
+        auto                  model = assets::load_gltf(source);
+        auto                  ids = assets::import_model_assets(custom, source, model, false, assets::SharedCollision::Sphere);
+        require(custom.find(ids.at(0))->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Sphere,
+                "Direct model imports must honor the caller's collision default.");
+        assets::import_gltf_scene(custom, source, model, true, assets::SharedCollision::None);
+        require(custom.find(ids.at(0))->get<assets::StaticMeshAsset>()->collision == assets::SharedCollision::Sphere,
+                "A later scene import must preserve the existing mesh policy.");
+    }
     const auto beacon = first[0];
     check_slot_commands(database, beacon);
     const auto original = *database.find(beacon)->get<assets::StaticMeshAsset>();

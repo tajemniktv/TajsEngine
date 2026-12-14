@@ -495,9 +495,10 @@ SceneAsset build_model_scene(fs::path const& input, GltfAsset const& gltf, std::
 }
 } // namespace
 
-std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
+std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport,
+                                         SharedCollision collision) {
     auto      staged = database;
-    ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
+    ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
     auto      imported = import_gltf_meshes(staged, gltf, run);
     static_cast<void>(import_model_environments(staged, gltf, run));
     static_cast<void>(import_model_animation(staged, gltf, run));
@@ -506,10 +507,11 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
     return imported;
 }
 
-AssetId import_model_scene(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
+AssetId import_model_scene(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport,
+                           SharedCollision collision) {
     TAJS_PROFILE_SCOPE_CATEGORY("Asset.Import.Publish", tajs::diagnostics::Category::Asset);
     auto       staged = database;
-    ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
+    ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport, .mesh_import_collision = collision};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
     auto const environments = import_model_environments(staged, gltf, run);
     auto const animation = import_model_animation(staged, gltf, run);
@@ -527,12 +529,14 @@ AssetId import_model_scene(AssetDatabase& database, fs::path const& input, Model
     return result;
 }
 
-std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
-    return import_model_assets(database, input, gltf, reimport);
+std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport,
+                                        SharedCollision collision) {
+    return import_model_assets(database, input, gltf, reimport, collision);
 }
 
-AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
-    return import_model_scene(database, input, gltf, reimport);
+AssetId import_gltf_scene(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport,
+                          SharedCollision collision) {
+    return import_model_scene(database, input, gltf, reimport, collision);
 }
 
 namespace {

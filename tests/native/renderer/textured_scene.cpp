@@ -523,8 +523,7 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
         holes += full.pixels[i] > opaque.pixels[i] + .02F;
     ASSERT_GT(holes, 8U) << "The off-screen cutout must cast a measurable shadow on the panels";
 
-    auto const cap = device.optional_growth_limit();
-    device.set_optional_growth_limit(0U);
+    device.set_optional_resources_enabled(false);
     close.draw(world.camera, frame);
     EXPECT_EQ(close.material_mips().requests, 2U);
     EXPECT_EQ(close.material_mips().requested_mip, 0U);
@@ -537,7 +536,7 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     EXPECT_EQ(overview.material_mips().shared, 1U);
     EXPECT_EQ(overview.material_mips().requested_mip, 2U);
     EXPECT_EQ(overview.material_mips().merged_mip, 0U);
-    device.set_optional_growth_limit(cap);
+    device.set_optional_resources_enabled(true);
     device.wait_idle();
     test::run_with_gpu_held(device, [&] {
         close.prepare(world.camera, frame);

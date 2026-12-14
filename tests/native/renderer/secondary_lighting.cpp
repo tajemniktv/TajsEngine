@@ -207,10 +207,9 @@ TEST(RendererSecondaryLightingHardware, ExactHitsExpireAcrossChangesAndPressure)
 
     auto pressure = glossy;
     pressure.secondary = {.entries = capacity, .measure = true};
-    auto const cap = device.optional_growth_limit();
-    device.set_optional_growth_limit(0U);
+    device.set_optional_resources_enabled(false);
     views.table.draw(camera, pressure);
-    device.set_optional_growth_limit(cap);
+    device.set_optional_resources_enabled(true);
     EXPECT_FALSE(views.table.frame_plan().effective.secondary.active());
     EXPECT_TRUE(views.table.frame_plan().effective.ray_reflections);
     EXPECT_EQ(mae(views.table.capture_linear(), one.lighting), 0.);

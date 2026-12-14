@@ -13,11 +13,11 @@ namespace {
 Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE const heap,
                                                        D3D12_RESOURCE_STATES const state, D3D12_CLEAR_VALUE const* clear,
                                                        wchar_t const* name, MemorySubsystem const subsystem, char const* operation,
-                                                       bool optional, bool& reused) {
+                                                       AllocationMode mode) {
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Resource.Create", diagnostics::Category::Memory);
     Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-    auto const hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, optional, reused, resource);
-    if (optional && hr == E_OUTOFMEMORY) {
+    auto const                             hr = allocate_resource(device, desc, heap, state, clear, name, subsystem, mode, resource);
+    if (mode != AllocationMode::Required && hr == E_OUTOFMEMORY) {
         return {};
     }
     check(hr, operation);
@@ -32,13 +32,13 @@ Microsoft::WRL::ComPtr<ID3D12Resource> allocate_native(ID3D12Device& device, D3D
 Microsoft::WRL::ComPtr<ID3D12Resource> create_gpu_resource(ID3D12Device& device, D3D12_RESOURCE_DESC const& desc, D3D12_HEAP_TYPE heap,
                                                            D3D12_RESOURCE_STATES state, D3D12_CLEAR_VALUE const* clear, wchar_t const* name,
                                                            MemorySubsystem subsystem, char const* operation) {
-    bool reused{};
-    return allocate_native(device, desc, heap, state, clear, name, subsystem, operation, false, reused);
+    return allocate_native(device, desc, heap, state, clear, name, subsystem, operation, AllocationMode::Required);
 }
 
 Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D3D12_RESOURCE_DESC const& preferred,
                                                                 D3D12_RESOURCE_STATES state, wchar_t const* name, MemorySubsystem subsystem,
-                                                                D3D12_RESOURCE_DESC const* reduced, D3D12_CLEAR_VALUE const* clear) {
+                                                                D3D12_RESOURCE_DESC const* reduced, D3D12_CLEAR_VALUE const* clear,
+                                                                std::uint64_t* group_remaining) {
     auto&      device = owner.native();
     auto const demand = [&](D3D12_RESOURCE_DESC const& desc) {
         auto const size = device.GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -53,7 +53,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
     // The resource ledger uses a different lock and may run inside allocation.
     std::scoped_lock lock(admission_mutex(device));
     auto const       budget = owner.video_memory_budget();
-    auto const       choice = plan_admission(budget, owner.optional_growth_limit(), request, fallback);
+    auto const       cap = group_remaining ? std::min(*group_remaining, owner.optional_growth_limit()) : owner.optional_growth_limit();
     auto const       finish = [&](AdmissionResult result, std::uint64_t charged) {
         record_admission(device, result, request.backing, charged, true);
         if (graphics_diagnostics_options().resource_events) {
@@ -75,18 +75,47 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_optional_resource(Device& owner, D
             static_cast<void>(diagnostics::record(event));
         }
     };
-    if (!choice.growth) {
-        finish(choice.result, 0);
+    if (!owner.optional_resources_enabled()) {
+        finish(AdmissionResult::Deferred, 0);
         return {};
     }
-    record_admission(device, choice.result, request.backing, choice.growth, false);
-    try {
-        auto const& desc = choice.result == AdmissionResult::Reduced ? *reduced : preferred;
-        bool        reused{};
-        auto        resource = allocate_native(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem,
-                                               "Create optional GPU resource", true, reused);
-        finish(resource ? choice.result : AdmissionResult::AllocationFailed, resource && !reused ? choice.growth : 0);
+    // A real allocation is the only reliable fit test for an aligned range.
+    // Hold that range through publication. Never infer reuse from free bytes.
+    auto attempt = [&](D3D12_RESOURCE_DESC const& desc, MemoryDemand cost, bool smaller) {
+        auto       choice = plan_admission(budget, cap, cost);
+        auto const accepted = smaller ? AdmissionResult::Reduced
+                                      : (budget && budget->budget_bytes ? AdmissionResult::Preferred : AdmissionResult::Unmeasured);
+        auto       allocate = [&](AllocationMode mode) {
+            return allocate_native(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, subsystem, "Create optional GPU resource",
+                                   mode);
+        };
+        auto resource = allocate(AllocationMode::ExistingBlock);
+        if (resource) {
+            finish(accepted, 0);
+            return resource;
+        }
+        if (choice.growth) {
+            record_admission(device, accepted, request.backing, choice.growth, false);
+            resource = allocate(AllocationMode::Dedicated);
+            if (resource) {
+                if (group_remaining)
+                    *group_remaining -= choice.growth;
+                finish(accepted, choice.growth);
+            } else {
+                record_admission(device, accepted, request.backing, 0, false);
+            }
+        }
         return resource;
+    };
+    try {
+        if (auto preferred_resource = attempt(preferred, request, false))
+            return preferred_resource;
+        if (reduced)
+            if (auto smaller = attempt(*reduced, *fallback, true))
+                return smaller;
+        auto const choice = plan_admission(budget, cap, request, fallback);
+        finish(choice.growth ? AdmissionResult::AllocationFailed : choice.result, 0);
+        return {};
     } catch (...) {
         finish(AdmissionResult::AllocationFailed, 0);
         throw;

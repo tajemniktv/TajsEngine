@@ -1,24 +1,24 @@
 #pragma once
-#include "engine/scene/navigation.h"
-#include <array>
-#include <memory>
-#include <span>
+#include "engine/scene/navigation_mesh.h"
+
 class dtNavMesh;
 namespace tajs::scene {
-struct RecastFloor {
-    unsigned column;
-    float    height;
-};
 class RecastNavigation {
 public:
-    RecastNavigation(NavigationSettings const& settings, unsigned columns, unsigned rows, std::span<RecastFloor const> floors);
+    RecastNavigation(NavigationSurface const& surface, std::span<std::uint32_t const> owners, std::uint32_t blocked,
+                     NavigationTileUpdate const& update);
+    NavigationTileStats stats() const { return stats_; }
     std::vector<std::array<DirectX::XMFLOAT3, 2>> edges(std::size_t limit) const;
     std::vector<DirectX::XMFLOAT3> path(DirectX::XMFLOAT3 start, DirectX::XMFLOAT3 goal) const;
 
 private:
-    std::shared_ptr<dtNavMesh> mesh_;
-    Bounds                     bounds_;
-    float                      limit_;
-    int                        nodes_{};
+    struct Tile;
+    std::vector<std::shared_ptr<Tile const>> tiles_;
+    std::shared_ptr<dtNavMesh>               mesh_;
+    NavigationTileStats                      stats_;
+    Bounds                                   bounds_;
+    std::array<float, 10>                    configuration_;
+    float                                    limit_;
+    int                                      nodes_{};
 };
 }

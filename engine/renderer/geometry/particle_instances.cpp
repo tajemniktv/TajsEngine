@@ -4,6 +4,7 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/graphics/memory/admission.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/visibility/indirect_draws.h"
@@ -45,6 +46,7 @@ struct Submission {
     ComPtr<ID3D12Resource>                   prototype;
     std::shared_ptr<ParticleInstances const> generation;
     std::shared_ptr<ParticleInstances const> previous{};
+    ComPtr<ID3D12Resource>                   output{};
 };
 } // namespace
 
@@ -94,7 +96,8 @@ ParticleInstanceBuilder::ParticleInstanceBuilder(Device& device, std::filesystem
 }
 
 std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::shared_ptr<scene::ParticleBatch const> batch,
-                                                                           InstanceData const& prototype, ParticleInstanceStatus& status) {
+                                                                           InstanceData const& prototype, ParticleInstanceStatus& status,
+                                                                           std::uint64_t* remaining) {
     if (!batch || !batch->count || batch->count > scene::particle_emitter_limit || !batch->prototype.mesh || !batch->emitter.rate)
         throw std::invalid_argument("Invalid GPU particle batch.");
     std::erase_if(active_, [](auto const& weak) { return weak.expired(); });
@@ -109,12 +112,18 @@ std::shared_ptr<ParticleInstances const> ParticleInstanceBuilder::generate(std::
     auto generation = std::make_shared<ParticleInstances>();
     generation->source = batch;
     generation->prototype = prototype;
+    auto budget = device_.optional_growth_limit();
     auto buffer = [&](std::size_t stride, wchar_t const* name) {
-        return graphics::create_buffer(device_.native(), batch->count * stride, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, name,
-                                       graphics::MemorySubsystem::Scene, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto desc = graphics::buffer_description(batch->count * stride, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        return graphics::create_optional_resource(device_, desc, D3D12_RESOURCE_STATE_COMMON, name, graphics::MemorySubsystem::Scene,
+                                                  nullptr, nullptr, remaining ? remaining : &budget);
     };
     generation->instances = buffer(sizeof(InstanceData), L"Particle placements");
+    if (!generation->instances)
+        return {};
     generation->bounds = buffer(sizeof(CullingBounds), L"Particle culling bounds");
+    if (!generation->bounds)
+        return {};
     auto const staging = device_.upload(std::as_bytes(std::span(&prototype, 1U)));
     auto       owner = std::make_shared<Submission>(Submission{root_, generate_, staging, generation});
     if (device_.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps)
@@ -193,7 +202,7 @@ void ParticleInstanceBuilder::history(std::shared_ptr<ParticleInstances const> c
         previous = current;
     auto& list = device_.recording_list();
     // Both generations and the history pipeline must survive the same fence.
-    device_.retain_recording_owner(std::make_shared<Submission>(Submission{root_, history_, {}, current, previous}));
+    device_.retain_recording_owner(std::make_shared<Submission>(Submission{root_, history_, {}, current, previous, &output}));
     list.SetComputeRootSignature(root_.Get());
     list.SetPipelineState(history_.Get());
     list.SetComputeRootShaderResourceView(0, current->instances->GetGPUVirtualAddress());

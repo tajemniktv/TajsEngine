@@ -299,7 +299,7 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     renderer::FrameOptions frame{.technique = renderer::Technique::Filtered, .ambient_occlusion = false};
     frame.gpu_occlusion_culling = true;
     frame.gpu_frustum_culling = false;
-    device.set_optional_growth_limit(0);
+    device.set_optional_resources_enabled(false);
     auto const before = device.gpu_memory_snapshot();
     {
         auto const world = extract();
@@ -420,6 +420,7 @@ TEST(AssetsPublicationGpu, TwoViewsRecoverAcrossCellUnloadAndReimport) {
     ASSERT_TRUE(preview);
     EXPECT_GT(preview->sample_count, 0U);
     slot.reset();
+    device.set_optional_resources_enabled(true);
     device.set_optional_growth_limit(8U * 1024U * 1024U);
     detail.draw(near_view, frame);
     overview.draw(far_view, frame);

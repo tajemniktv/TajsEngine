@@ -1,6 +1,8 @@
 #include "tests/support/environment.h"
 #include "engine/assets/decomposition.h"
 #include "engine/assets/collision.h"
+#include "engine/assets/derived_data.h"
+#include <fstream>
 
 #include <algorithm>
 #include <array>
@@ -60,6 +62,80 @@ TEST(PhysicsDecomposition, CookedCompoundPreservesNotchThatSingleHullFills) {
     EXPECT_NE(hull, compound);
     EXPECT_EQ(hull->parts, 1U);
     EXPECT_TRUE(hull->cast({1.25F, 1.25F, 2}, {0, 0, -2}));
+}
+
+TEST(PhysicsDecomposition, EmptyCutoutChunksDoNotProducePrimitiveCollision) {
+    using namespace tajs::assets;
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->vertices.resize(3);
+    mesh->max = {1, 1, 1};
+    for (auto mode : {SharedCollision::Bounds, SharedCollision::Sphere}) {
+        StaticMeshAsset source{.primitives = {{.mesh = mesh}}, .collision = mode};
+        EXPECT_FALSE(require_collision(source));
+    }
+}
+
+TEST(PhysicsDecomposition, PersistentProductsFollowGeometryAndPolicyAndRecoverFromCorruption) {
+    using namespace tajs::assets;
+    tajs::test::TestDirectory dir;
+    struct RestoreOptions {
+        DerivedDataOptions previous = derived_data_options();
+        ~RestoreOptions() { set_derived_data_options(previous); }
+    } restore;
+    DerivedDataOptions const cache{.directory = dir.path() / "products"};
+    set_derived_data_options(cache);
+
+    auto make = [](SharedCollision mode, float offset, float uv) {
+        auto mesh = std::make_shared<MeshAsset>();
+        mesh->min = {offset, 0, 0};
+        mesh->max = {2 + offset, 2, 1};
+        for (auto corner : elbow()) {
+            corner.x += offset;
+            mesh->indices.push_back(static_cast<unsigned>(mesh->vertices.size()));
+            mesh->vertices.push_back({.position = corner, .uv = {uv, 0}});
+        }
+        return StaticMeshAsset{.primitives = {{.mesh = mesh}}, .collision = mode};
+    };
+    for (auto mode :
+         {SharedCollision::Compound, SharedCollision::ConvexHull, SharedCollision::MeshTriangles, SharedCollision::SimplifiedMesh}) {
+        auto before = derived_data_usage(cache);
+        auto first = require_collision(make(mode, 0, 0));
+        ASSERT_TRUE(first);
+        auto bytes = derived_data_usage(cache);
+        ASSERT_GT(bytes, before);
+        auto second = require_collision(make(mode, 0, 1));
+        ASSERT_TRUE(second);
+        EXPECT_NE(first, second);
+        EXPECT_EQ(bytes, derived_data_usage(cache));
+        EXPECT_EQ(first->parts, second->parts);
+        EXPECT_EQ(first->dynamic, second->dynamic);
+        EXPECT_EQ(first->geometry.triangles.size(), second->geometry.triangles.size());
+        auto hit = second->cast({.5F, 1.5F, 2}, {0, 0, -2});
+        ASSERT_TRUE(hit);
+        EXPECT_NEAR(*hit, .5F, .001F);
+        auto moved = require_collision(make(mode, 5, 0));
+        ASSERT_TRUE(moved);
+        EXPECT_GT(derived_data_usage(cache), bytes);
+        EXPECT_FALSE(moved->cast({.5F, 1.5F, 2}, {0, 0, -2}));
+    }
+    ASSERT_GT(clear_derived_data(cache), 0U);
+    auto source = make(SharedCollision::Compound, 0, 0);
+    ASSERT_TRUE(require_collision(source));
+    auto bytes = derived_data_usage(cache);
+    ASSERT_GT(bytes, 0U);
+    for (auto const& entry : std::filesystem::directory_iterator(cache.directory)) {
+        if (entry.path().extension() == ".product") {
+            std::ofstream(entry.path(), std::ios::binary | std::ios::trunc) << "broken";
+        }
+    }
+    ASSERT_LT(derived_data_usage(cache), bytes);
+    auto repaired = require_collision(make(SharedCollision::Compound, 0, 0));
+    ASSERT_TRUE(repaired);
+    EXPECT_EQ(repaired->parts, 2U);
+    EXPECT_EQ(derived_data_usage(cache), bytes);
+    ASSERT_GT(clear_derived_data(cache), 0U);
+    EXPECT_TRUE(request_collision(source, true).get());
+    EXPECT_EQ(derived_data_usage(cache), bytes);
 }
 
 TEST(PhysicsDecomposition, ConcaveSolidRetainsOpeningWithEitherWinding) {

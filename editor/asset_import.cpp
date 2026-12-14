@@ -205,19 +205,6 @@ static ImportPublication commit_import(scene::ProjectAuthoringSession& session, 
     return ImportPublication{session.commit(std::move(publication)), placed, {}};
 }
 
-static std::wstring save_import(scene::ProjectAuthoringSession& session, std::vector<DocumentKey> const& documents) {
-    if (session.project() && !documents.empty()) {
-        try {
-            TAJS_PROFILE_SCOPE_CATEGORY("Import save", diagnostics::Category::Asset);
-            session.save(documents);
-        } catch (std::exception const& error) {
-            core::log_format(core::LogLevel::Warning, "editor", "Could not save imported assets: {}", error.what());
-            return wide(error.what());
-        }
-    }
-    return {};
-}
-
 static void collect_import(ImportPublication const& publication, ImportDraft const& draft, std::vector<DocumentKey>& save) {
     // Placement may modify an already dirty Scene. Never save it as a side effect.
     for (auto key : publication.edited.documents)
@@ -260,7 +247,7 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
             }
         }
         progress.store(batch.size(), std::memory_order_relaxed);
-        combined.save_error = save_import(session, save);
+        combined.save = std::move(save);
         return combined;
     }
     auto draft = resolved ? std::optional<ImportDraft>(std::move(*resolved)) : reader.take(session, generation);
@@ -274,7 +261,7 @@ ImportPublication write_import(scene::ProjectAuthoringSession& session, std::uin
     std::vector<DocumentKey> save;
     collect_import(result, *draft, save);
     progress.store(1, std::memory_order_relaxed);
-    result.save_error = save_import(session, save);
+    result.save = std::move(save);
     result.selected = draft->imported.asset;
     result.placement = draft->placement;
     result.draft = std::move(draft);

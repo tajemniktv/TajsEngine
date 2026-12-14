@@ -291,7 +291,9 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return capture_pending;
         case Action::PlayScene:
         case Action::PlaySceneWalking:
-            return level && !assets_busy && !capture_pending;
+            // Play pins its opening revision. Import publication resumes when
+            // the modal play loop returns to the editor.
+            return level && !capture_pending;
         case Action::SaveAs:
         case Action::NewSceneViewport:
         case Action::ViewModeMenu:

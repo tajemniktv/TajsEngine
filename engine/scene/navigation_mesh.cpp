@@ -22,7 +22,11 @@ bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfin
 
 } // namespace
 
-NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles, NavigationBackend backend) {
+NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bounds const> obstacles, NavigationBackend backend,
+                               NavigationTileUpdate update) {
+    if (backend == NavigationBackend::Native && (update.previous || update.resident)) {
+        throw std::invalid_argument("Streaming requires the Recast navigation backend.");
+    }
     auto const& settings = surface.settings_;
     projection_limit_ = std::max(settings.cell_m, settings.step_m);
     auto const& samples = surface.samples_;
@@ -41,7 +45,7 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
         return XMFLOAT3{navigation::boundary(x, low.x, high.x, settings.cell_m), y,
                         navigation::boundary(z, low.z, high.z, settings.cell_m)};
     };
-    std::vector<std::uint32_t> owners(samples.size(), missing);
+    std::vector<std::uint32_t> owners(backend == NavigationBackend::Native || !obstacles.empty() ? samples.size() : 0, missing);
     for (auto const& obstacle : obstacles) {
         auto const range = navigation::obstacle_columns(settings, columns, rows, obstacle);
         obstacle_column_visits_ += range.count();
@@ -63,12 +67,7 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
     }
 
     if (backend == NavigationBackend::RecastPrototype) {
-        std::vector<RecastFloor> floors;
-        floors.reserve(samples.size() - blocked_samples_);
-        for (size_t i = 0; i < samples.size(); ++i)
-            if (owners[i] != blocked)
-                floors.push_back({samples[i].column, samples[i].height});
-        recast_ = std::make_shared<RecastNavigation>(settings, columns, rows, floors);
+        recast_ = std::make_shared<RecastNavigation>(surface, owners, blocked, update);
         return;
     }
     // Merge consecutive equal-height runs. Keep stepped and stacked floors
@@ -152,6 +151,8 @@ NavigationMesh::NavigationMesh(NavigationSurface const& surface, std::span<Bound
         }
     }
 }
+
+NavigationTileStats NavigationMesh::tile_stats() const { return recast_ ? recast_->stats() : NavigationTileStats{}; }
 
 std::vector<std::array<XMFLOAT3, 2>> NavigationMesh::recast_edges(std::size_t limit) const {
     if (!recast_)

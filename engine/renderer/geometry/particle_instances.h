@@ -40,7 +40,8 @@ class ParticleInstanceBuilder {
 public:
     ParticleInstanceBuilder(graphics::Device& device, std::filesystem::path const& shaders);
     [[nodiscard]] std::shared_ptr<ParticleInstances const> generate(std::shared_ptr<scene::ParticleBatch const> batch,
-                                                                    InstanceData const& prototype, ParticleInstanceStatus& status);
+                                                                    InstanceData const& prototype, ParticleInstanceStatus& status,
+                                                                    std::uint64_t* remaining = nullptr);
     // Recorded after visibility geometry is prepared. The caller owns a
     // separate history destination per view and command slot.
     void history(std::shared_ptr<ParticleInstances const> current, std::shared_ptr<ParticleInstances const> previous,

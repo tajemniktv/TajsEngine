@@ -164,8 +164,8 @@ private:
 } // namespace detail
 
 // Storage is owned by this world; there is no second entity/object representation.
-// Worlds are externally synchronized. Read views guard against structural mutation on
-// the owning thread; they are not a concurrent scheduler or a synchronization primitive.
+// Published immutable worlds allow concurrent queries. The counter guards against
+// structural mutation in callbacks. Writers still require exclusive ownership.
 // A component reference lasts until its pool grows, erases, replaces, or the world resets.
 class World {
 public:
@@ -577,7 +577,7 @@ private:
     std::uint64_t                                                          epoch_;
     Revision                                                               revision_ = 0;
     Revision                                                               structural_revision_ = 0;
-    mutable std::size_t                                                    queries_ = 0;
+    mutable std::atomic_size_t                                             queries_{};
     std::size_t                                                            callbacks_ = 0;
 };
 

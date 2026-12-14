@@ -107,7 +107,7 @@ execute("reopen", [
 assert [path.read_bytes() for path in (first_path, second_path)] == saved_contents
 print("PASS: Startup selection changed only the descriptor; the real editor reopened the selected Level.", flush=True)
 
-warning = "assert\tstatus.message\tlabel\tStartup Scene missing. Choose a saved Scene in Content."
+warning = "assert\tstatus.message\tlabel\tStartup Scene unavailable. Check Content for missing dependencies."
 
 missing_descriptor = project.read_bytes()
 

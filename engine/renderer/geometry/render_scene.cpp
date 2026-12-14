@@ -179,13 +179,7 @@ ParticleInstanceStatus stage_particles(Device& device, scene::RenderWorldSnapsho
         source.terrain_lods)
         return cpu(ParticleRoute::CpuMesh);
 
-    // Account for committed buffer alignment, all in-flight surface slots and
-    // both immutable streams before selecting the optional placement route.
-    constexpr auto align = std::uint64_t{D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
-    auto           allocation = [&](std::size_t stride) { return ((batch.count * stride + align - 1U) / align) * align; };
-    auto const     bytes = allocation(sizeof(InstanceData)) + allocation(sizeof(CullingBounds)) +
-                           graphics::CommandQueue::slot_count * allocation(sizeof(GpuSurfaceInstance));
-    if (!graphics::plan_admission(device.video_memory_budget(), device.optional_growth_limit(), {bytes}).growth)
+    if (!device.optional_resources_enabled())
         return cpu(ParticleRoute::CpuBudget);
 
     // CPU consumers see conservative metadata only. Real transforms, normals
@@ -693,7 +687,41 @@ bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows, bool defer_rays,
                                       bool stream_materials) {
     resources_.prune();
-    auto       particle_status = stage_particles(graphics_, world, ray_queries);
+    auto                                         particle_status = stage_particles(graphics_, world, ray_queries);
+    std::shared_ptr<ParticleInstances const>     generated;
+    std::optional<MaterialTextures::Publication> particle_textures;
+    auto                                         surfaces = particle_surfaces_;
+    if (world.particle_batch) {
+        // Secure actual allocations before committing to GPU placement.
+        // Partial reservations are private and can be dropped on a miss.
+        auto reserve = [&] {
+            auto remaining = graphics_.optional_growth_limit();
+            auto count = world.particle_batch->count;
+            for (auto& surface : surfaces) {
+                if (surface && surface->GetDesc().Width >= count * sizeof(GpuSurfaceInstance))
+                    continue;
+                auto desc = graphics::buffer_description(std::bit_ceil(count) * sizeof(GpuSurfaceInstance),
+                                                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                surface = graphics::create_optional_resource(graphics_, desc, D3D12_RESOURCE_STATE_COMMON, L"Particle surface history",
+                                                             graphics::MemorySubsystem::Scene, nullptr, nullptr, &remaining);
+                if (!surface)
+                    return false;
+            }
+            MaterialTextures::validate_bindings(world.sections);
+            particle_textures.emplace(material_textures_.prepare(world.sections, stream_materials && !ray_queries));
+            auto const prototype = gpu_instance(world.sections.front(), *particle_textures, 0U);
+            generated =
+                resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining);
+            return bool(generated);
+        };
+        if (!reserve()) {
+            particle_textures.reset();
+            surfaces = {};
+            particle_status = {.route = ParticleRoute::CpuBudget, .count = world.particle_batch->count};
+            world.sections.clear();
+            scene::materialize_particles(world);
+        }
+    }
     bool const particle_change = world.particle_batch != (particles_ ? particles_->source : nullptr);
     auto&      sections = world.sections;
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
@@ -837,17 +865,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             blended_refractive_layers |= sections[row].material.alpha_blend && refractive(sections[row]);
         }
     }
-    auto textures = material_textures_.prepare(sections, stream_materials && !ray_queries);
+    auto textures =
+        particle_textures ? std::move(*particle_textures) : material_textures_.prepare(sections, stream_materials && !ray_queries);
     stats.texture_uploads = textures.uploads;
     std::vector<InstanceData>        new_data;
     std::vector<GpuAdvancedMaterial> new_advanced;
     new_data.reserve(sections.size());
     new_advanced.reserve(sections.size());
-    std::shared_ptr<ParticleInstances const> generated;
-    if (world.particle_batch) {
-        auto const prototype = gpu_instance(sections.front(), textures, 0U);
-        generated = resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status);
-        new_data.assign(sections.size(), prototype);
+    if (generated) {
+        new_data.assign(sections.size(), generated->prototype);
         new_advanced.assign(sections.size(), gpu_advanced_material(sections.front(), textures));
     } else {
         for (unsigned i = 0U; i < sections.size(); ++i) {
@@ -1161,6 +1187,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     instances_ = std::move(sections);
     if (bool(particles_) != bool(generated))
         reset_surface_history();
+    if (generated)
+        particle_surfaces_ = std::move(surfaces);
     particles_ = std::move(generated);
     particle_status_ = particle_status;
     instance_data_ = std::move(new_data);
@@ -1192,14 +1220,8 @@ ParticleInstanceStatus RenderScene::particle_instances() const {
 
 D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot) {
     if (particles_) {
-        auto&      surface = particle_surfaces_.at(frame_slot);
-        auto const count = particles_->source->count;
-        auto const bytes = count * sizeof(GpuSurfaceInstance);
-        if (!surface || surface->GetDesc().Width < bytes) {
-            surface = graphics::create_buffer(graphics_.native(), std::bit_ceil(count) * sizeof(GpuSurfaceInstance),
-                                              D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, L"Particle surface history",
-                                              graphics::MemorySubsystem::Scene, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        }
+        auto&          surface = particle_surfaces_.at(frame_slot);
+        auto const     count = particles_->source->count;
         auto&          list = graphics_.recording_list();
         auto const     offset = visibility_geometry_ ? visibility_geometry_->atlas->offset(*particles_->source->prototype.mesh) : 0U;
         constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;

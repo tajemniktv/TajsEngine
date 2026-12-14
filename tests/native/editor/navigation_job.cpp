@@ -2,6 +2,7 @@
 #include "editor/navigation_job.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/navigation.h"
+#include "engine/scene/navigation_mesh.h"
 #include "engine/scene/scene_instances.h"
 
 #include <chrono>
@@ -32,6 +33,14 @@ TEST(EditorNavigationJob, PublishesOneDetachedResultOrReportsFailure) {
     EXPECT_GT(samples->sample_count, 0U);
     EXPECT_FALSE(samples->tile_failed);
     EXPECT_FALSE(samples->edges.empty());
+    ASSERT_TRUE(samples->preview_mesh);
+    EXPECT_GT(samples->preview_mesh->tile_stats().rebuilt, 0U);
+    NavigationJob repeat(inputs, false, samples->preview_mesh);
+    auto const    cached = repeat.take(inputs);
+    ASSERT_TRUE(cached && cached->preview_mesh);
+    EXPECT_EQ(cached->preview_mesh->tile_stats().rebuilt, 0U);
+    EXPECT_EQ(cached->preview_mesh->tile_stats().reused, samples->preview_mesh->tile_stats().resident);
+    EXPECT_EQ(cached->edges.size(), samples->edges.size());
     EXPECT_EQ(samples->sample_count, samples->samples.size());
     auto const serial_start = std::chrono::steady_clock::now();
     auto const serial = scene::bake_navigation(*inputs.document, *inputs.catalog, *inputs.document->navigation).sample_positions(4800U);

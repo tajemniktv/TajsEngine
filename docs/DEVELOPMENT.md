@@ -87,11 +87,18 @@ at position 82, a broken OBJ and generated textures.
 $probe = "tools/validation/import_responsiveness.py"
 python $probe $exe --artifacts .codex/temp/import-control
 python $probe $exe --artifacts .codex/temp/import-catalog --bulk --reference
+python $probe $exe --artifacts .codex/temp/import-edit --bulk --batch 8 --edit
 python $probe $exe --artifacts .codex/temp/import-cancel --bulk --batch 8 --cancel
 python $probe $exe --artifacts .codex/temp/import-model --node $node
-python $probe $exe --artifacts .codex/temp/import-batch --node $node --batch 123
+python $probe $exe --artifacts .codex/temp/import-batch --node $node --batch 123 --frame-limit 15 --interval-ms 60
 ```
 
+For the long batch, pace presentation and heartbeat sampling to keep
+the complete trace within the capture and export limits. Compare runs at
+the same frame limit and sample interval. The interval contributes to the
+reported heartbeat gap. Zero FPS leaves presentation unlimited.
+Use `--edit` to exercise a camera edit, Undo, Redo, presentation and Save
+during the import, then verify the saved edit on reopen.
 Use a trusted local `TajsEngine.exe`. Compare `report.json`, `heartbeat.csv`
 and `wheel.csv` on the same machine and volume. The probe sends wheel
 messages to the content grid only while its window is enabled. Dispatch

@@ -58,7 +58,11 @@ public:
         JobSystemWithBarrier::Init(cMaxPhysicsBarriers);
         jobs_.Init(cMaxPhysicsJobs, cMaxPhysicsJobs);
     }
-    int GetMaxConcurrency() const override { return 3; }
+    void configure(unsigned helpers) {
+        std::scoped_lock lock(mutex_);
+        limit_ = helpers;
+    }
+    int GetMaxConcurrency() const override { return static_cast<int>(1 + limit_); }
     JobHandle CreateJob(char const* name, ColorArg color, JobFunction const& fn, uint32 dependencies) override {
         auto id = jobs_.ConstructObject(name, color, this, fn, dependencies);
         if (id == FixedSizeFreeList<Job>::cInvalidObjectIndex)
@@ -77,8 +81,8 @@ public:
             jobs[i]->AddRef();
             ready_.push_back(jobs[i]);
         }
-        // Batch tiny continuations, with at most two helpers per update.
-        while (helpers_ < 2 && helpers_ < ready_.size()) {
+        // Limit dispatch overhead for chains of tiny continuations.
+        while (helpers_ < limit_ && helpers_ < ready_.size()) {
             ++helpers_;
             if (!core::try_schedule(core::Priority::Simulation, [owner = shared_from_this()]() noexcept { owner->drain(true); })) {
                 --helpers_;
@@ -105,7 +109,7 @@ public:
 private:
     std::mutex       mutex_;
     std::deque<Job*> ready_;
-    unsigned         helpers_{};
+    unsigned         helpers_{}, limit_{};
 };
 constexpr ObjectLayer static_layer = 0;
 // Cosmetic panels can drape over the static world without pushing players or rigid bodies.
@@ -144,7 +148,31 @@ public:
     std::vector<TriggerEvent>                         events;
     std::unordered_map<SubShapeIDPair, std::uint64_t> contacts;
     std::unordered_map<std::uint64_t, unsigned>       counts;
+    // Jolt may report distinct contact pairs concurrently. Defer the
+    // many-to-one reduction until the fixed-step barrier.
+    struct Change {
+        SubShapeIDPair pair;
+        bool           entered;
+    };
+    std::mutex          change_mutex;
+    std::vector<Change> changes;
     void record(SubShapeIDPair const& pair, bool entered) {
+        if (triggers.empty() || (!triggers.contains(pair.GetBody1ID().GetIndexAndSequenceNumber()) &&
+                                 !triggers.contains(pair.GetBody2ID().GetIndexAndSequenceNumber())))
+            return;
+        std::scoped_lock lock(change_mutex);
+        changes.push_back({pair, entered});
+    }
+    void publish() {
+        // Process new contacts before removals so switching subshapes
+        // inside one sensor doesn't create a spurious exit/enter pair.
+        std::stable_sort(changes.begin(), changes.end(),
+                         [](auto const& a, auto const& b) { return a.entered != b.entered ? a.entered : a.pair < b.pair; });
+        for (auto const& change : changes)
+            apply(change.pair, change.entered);
+        changes.clear();
+    }
+    void apply(SubShapeIDPair const& pair, bool entered) {
         auto a = pair.GetBody1ID();
         auto b = pair.GetBody2ID();
         auto trigger = triggers.find(a.GetIndexAndSequenceNumber());
@@ -251,6 +279,7 @@ struct PhysicsWorld::Impl {
     BroadFilter                                                   broad_filter;
     TempAllocatorImpl                                             allocator{16 * 1024 * 1024};
     JobSystemSingleThreaded                                       jobs{cMaxPhysicsJobs};
+    std::shared_ptr<PhysicsJobs>                                  parallel;
     TriggerListener                                               listener;
     CharacterTriggerListener                                      character_listener{listener};
     PhysicsSystem                                                 system;
@@ -703,23 +732,22 @@ void PhysicsWorld::step(float seconds) {
         // The free vertices each have unit mass.
         p.system.GetBodyInterface().AddForce(panel.body, vector(panel.wind_mps2) * static_cast<float>(scene::cloth_vertices));
     }
-    // Contact callbacks aggregate transitions in order. Keep sensor worlds
-    // serial, as well as tiny worlds where dispatch costs more than the step.
-    JobSystem*        jobs = &p.jobs;
-    static std::mutex pool_mutex;
-    std::unique_lock  lease(pool_mutex, std::defer_lock);
-    if (p.triggers.empty() && (!p.panels.empty() || p.bodies.size() >= 64) && std::thread::hardware_concurrency() >= 8 &&
-        lease.try_lock()) {
-        // One process budget, even with multiple live worlds. The caller
-        // participates at the barrier. A competing world never waits here.
-        static auto const pool = std::make_shared<PhysicsJobs>();
-        jobs = pool.get();
+    // Each world owns its barriers and job storage. Concurrent updates
+    // compete for the same bounded engine worker slots without a global lease.
+    JobSystem* jobs = &p.jobs;
+    if (!p.panels.empty() || p.bodies.size() >= 64) {
+        if (!p.parallel)
+            p.parallel = std::make_shared<PhysicsJobs>();
+        unsigned const helpers = p.bodies.size() >= 1024 ? 6U : p.bodies.size() >= 384 ? 4U : 2U;
+        p.parallel->configure(std::min(helpers, core::worker_count() - 1));
+        jobs = p.parallel.get();
     }
     TAJS_PROFILE_SCOPE_CATEGORY("Physics step", diagnostics::Category::Scene);
     auto const update = p.system.Update(seconds, 1, &p.allocator, jobs);
     // Drop queued references even if the barrier executed every job first.
     if (jobs != &p.jobs)
         static_cast<PhysicsJobs*>(jobs)->drain(false);
+    p.listener.publish();
     if (update != EPhysicsUpdateError::None)
         throw std::runtime_error("Physics update capacity exceeded.");
 }

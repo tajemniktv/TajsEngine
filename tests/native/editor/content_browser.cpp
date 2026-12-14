@@ -309,7 +309,19 @@ TEST(EditorContentBrowser, ImportChecksProjectAndTargetWhileRebasingUnrelatedEdi
     session.commit({.database = draft});
     wait_for_reader();
     std::atomic_size_t progress{};
-    auto const         imported = editor::write_import(session, 2, reader, {}, nullptr, false, progress);
+    auto               stage = session.stage_import();
+    auto const         imported = editor::write_import(stage, 2, reader, {}, nullptr, false, progress);
+    EXPECT_EQ(session.database()->find(imported.selected), nullptr);
+    // The append touches the same page as an unrelated edit on the owner.
+    auto concurrent = std::make_shared<assets::AssetDatabase>(*session.database());
+    concurrent->rename(material, "Still editing");
+    session.commit({.database = concurrent});
+    session.accept_import(std::move(stage));
+    EXPECT_EQ(session.database()->find(material)->name, "Still editing");
+    session.restore(scene::HistoryDirection::Undo);
+    EXPECT_EQ(session.database()->find(imported.selected), nullptr);
+    EXPECT_EQ(session.database()->find(material)->name, "Still editing");
+    session.restore(scene::HistoryDirection::Redo);
     EXPECT_EQ(progress.load(), 1U);
     ASSERT_TRUE(imported.selected);
     ASSERT_NE(session.database()->find(material), nullptr);
@@ -323,6 +335,46 @@ TEST(EditorContentBrowser, ImportChecksProjectAndTargetWhileRebasingUnrelatedEdi
     wait_for_reader();
     EXPECT_THROW(static_cast<void>(reader.take(session, 2)), std::runtime_error);
     EXPECT_EQ(session.database(), draft);
+}
+
+TEST(EditorContentBrowser, BackgroundSavePreservesEditsUndoAndImportConflicts) {
+    test::TestDirectory temp;
+    auto const          descriptor = fs::absolute(temp.path()) / "Live.tproject";
+    scene::create_native_project(descriptor, "Live");
+    editor::EditorProject project;
+    project.open(descriptor);
+    auto&              session = project.session();
+    auto               draft = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto               id = draft->create("Version A", assets::MaterialAsset{});
+    scene::DocumentKey key{scene::DocumentKind::Asset, id};
+    session.commit({.database = draft});
+    auto save = session.stage_save();
+    auto stale = session.stage_import();
+    auto change = [&](auto& owner, std::string name) {
+        auto catalog = std::make_shared<assets::AssetDatabase>(*owner.database());
+        catalog->rename(id, std::move(name));
+        owner.commit({.database = catalog});
+    };
+    change(stale, "Reimported");
+    change(session, "Version B");
+    EXPECT_THROW(session.accept_import(std::move(stale)), std::runtime_error);
+    auto receipt = save.save(key);
+    session.accept_save(std::move(save), receipt);
+    EXPECT_EQ(session.database()->find(id)->name, "Version B");
+    EXPECT_TRUE(session.dirty(key));
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+    EXPECT_EQ(scene::NativeProject(descriptor).asset_store().load(id).name, "Version A");
+    auto second = session.stage_save();
+    session.restore(scene::HistoryDirection::Undo);
+    auto next = second.save(key);
+    session.accept_save(std::move(second), next);
+    EXPECT_EQ(session.database()->find(id)->name, "Version A");
+    EXPECT_TRUE(session.dirty(key));
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+    EXPECT_EQ(scene::NativeProject(descriptor).asset_store().load(id).name, "Version B");
+    session.restore(scene::HistoryDirection::Redo);
+    EXPECT_FALSE(session.dirty(key));
+    EXPECT_EQ(session.unsaved_actions(), 0U);
 }
 
 TEST(EditorContentBrowser, FailedGroupSavePreservesCommittedDrafts) {
@@ -345,9 +397,12 @@ TEST(EditorContentBrowser, FailedGroupSavePreservesCommittedDrafts) {
     while (!slot.reader.ready())
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     std::atomic_size_t progress{};
-    auto const         result = editor::write_import(session, project.generation(), reader, group, nullptr, false, progress);
+    auto               stage = session.stage_import();
+    auto const         result = editor::write_import(stage, project.generation(), reader, group, nullptr, false, progress);
+    session.accept_import(std::move(stage));
     EXPECT_TRUE(slot.error.empty());
-    EXPECT_FALSE(result.save_error.empty());
+    auto save = session.stage_save();
+    EXPECT_THROW(static_cast<void>(save.save(result.save)), std::exception);
     ASSERT_TRUE(result.selected);
     EXPECT_TRUE(session.dirty({scene::DocumentKind::Scene, result.selected}));
     auto const paths = project.content_paths();

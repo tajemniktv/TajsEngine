@@ -40,7 +40,9 @@ target_include_directories(tajs_foundations SYSTEM PUBLIC
     "${vendor}/enkiTS" "${vendor}/D3D12MA" "${vendor}/mikktspace" "${vendor}/DirectXTex")
 target_compile_features(tajs_foundations PRIVATE cxx_std_23)
 target_compile_options(tajs_foundations PRIVATE /W0)
-target_compile_definitions(tajs_foundations PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+# Three root queues and two ordered fork/join levels. Keep the enkiTS ABI
+# identical in TaskScheduler.cpp and its engine consumer.
+target_compile_definitions(tajs_foundations PUBLIC ENKITS_TASK_PRIORITIES_NUM=5 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 set_target_properties(tajs_foundations PROPERTIES CXX_CLANG_TIDY "" CXX_SCAN_FOR_MODULES OFF)
 
 add_library(tajs_engine STATIC

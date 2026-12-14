@@ -39,6 +39,11 @@ public:
     using SceneViews = std::unordered_map<assets::AssetId, SessionScene, assets::AssetIdHash>;
 
     void reset(std::unique_ptr<NativeProject> project = {}, AssetCatalog database = {});
+    // Worker snapshots never own live views or history. Publish on the editor thread.
+    [[nodiscard]] ProjectAuthoringSession stage_import() const;
+    void accept_import(ProjectAuthoringSession staged);
+    [[nodiscard]] ProjectAuthoringSession stage_save() const;
+    void accept_save(ProjectAuthoringSession saved, SessionChange const& receipt);
     assets::AssetId publish_new_project(std::filesystem::path const& path, std::string name, assets::AssetId startup);
     [[nodiscard]] NativeProject* project() { return project_.get(); }
     [[nodiscard]] NativeProject const* project() const { return project_.get(); }

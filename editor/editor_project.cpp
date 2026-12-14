@@ -132,16 +132,18 @@ assets::AssetId EditorProject::save_as_project(fs::path const& destination, asse
     return saved;
 }
 
-std::vector<ContentAssetPath> EditorProject::content_paths() const {
+std::vector<ContentAssetPath> EditorProject::content_paths() const { return content_paths(session_); }
+
+std::vector<ContentAssetPath> EditorProject::content_paths(scene::ProjectAuthoringSession const& session) {
     std::vector<ContentAssetPath> paths;
-    if (!session_.project())
+    if (!session.project())
         return paths;
-    auto const& store = session_.project()->asset_store();
-    paths.reserve(session_.database()->records().size());
+    auto const& store = session.project()->asset_store();
+    paths.reserve(session.database()->records().size());
     std::unordered_set<fs::path> drawn;
     DraftRoots                   draft_roots;
-    for (auto const& record : session_.database()->records()) {
-        paths.push_back(display_path(session_, record, draft_roots));
+    for (auto const& record : session.database()->records()) {
+        paths.push_back(display_path(session, record, draft_roots));
         drawn.insert(paths.back().path);
     }
     // Hide old locations of draft moves/deletions. Incomplete manifests instead

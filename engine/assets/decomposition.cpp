@@ -60,6 +60,7 @@ std::vector<Soup> islands(std::span<XMFLOAT3 const> points) {
 struct Split {
     XMVECTOR plane;
     float    epsilon;
+    float    score;
 };
 Split split_plane(Soup const& part) {
     auto lo = XMLoadFloat3(part.data()), hi = lo;
@@ -95,7 +96,7 @@ Split split_plane(Soup const& part) {
             best = depth * area;
         }
     }
-    return {result, epsilon};
+    return {result, epsilon, best};
 }
 
 // Clip crossing triangles instead of assigning by centroid. This retains
@@ -155,33 +156,49 @@ std::vector<Soup> decompose(std::span<DirectX::XMFLOAT3 const> triangles) {
         std::ranges::any_of(triangles, [](auto p) { return !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z); })) {
         throw std::invalid_argument("Compound collision needs 1 to 65536 finite triangles.");
     }
-    auto              parts = islands(triangles);
-    std::vector<Soup> result;
-    auto              spare = hull_limit - parts.size();
-    size_t            remaining = 8 * triangles.size();
-    auto              visit = [&](auto&& self, Soup part, bool reversed, unsigned depth) -> void {
-        if (spare && depth < 6 && part.size() <= remaining) {
+    auto parts = islands(triangles);
+    struct Candidate {
+        Split    split;
+        bool     reversed;
+        unsigned depth;
+    };
+    size_t                 remaining = 8 * triangles.size();
+    std::vector<Candidate> candidates;
+    auto                   assess = [&](Soup const& part, bool reversed, unsigned depth) {
+        Split split{XMVectorZero(), 0, 0};
+        if (depth < 6 && part.size() <= remaining) {
             remaining -= part.size();
-            auto const split = split_plane(part);
-            if (!XMVector4Equal(split.plane, XMVectorZero())) {
-                auto children = cut(part, split, reversed);
-                if (!children[0].empty() && !children[1].empty()) {
-                    --spare;
-                    self(self, std::move(children[0]), reversed, depth + 1);
-                    self(self, std::move(children[1]), reversed, depth + 1);
-                    return;
-                }
-            }
+            split = split_plane(part);
         }
+        return Candidate{split, reversed, depth};
+    };
+    for (auto const& part : parts) {
+        candidates.push_back(assess(part, inward(part), 0));
+    }
+    // Spend the next hull on the strongest remaining concavity. A depth-first
+    // walk could spend the entire budget before reaching a second island.
+    while (parts.size() < hull_limit) {
+        auto best = std::ranges::max_element(candidates, {}, [](auto& c) { return c.split.score; });
+        if (!(best->split.score > 0)) {
+            break;
+        }
+        auto slot = static_cast<size_t>(best - candidates.begin());
+        auto const [split, reversed, depth] = *best;
+        auto children = cut(parts[slot], split, reversed);
+        if (children[0].empty() || children[1].empty()) {
+            best->split.score = 0;
+            continue;
+        }
+        parts[slot] = std::move(children[0]);
+        parts.push_back(std::move(children[1]));
+        *best = assess(parts[slot], reversed, depth + 1);
+        candidates.push_back(assess(parts.back(), reversed, depth + 1));
+    }
+    for (auto& part : parts) {
         std::ranges::sort(part, {}, key);
         auto duplicates = std::ranges::unique(part, {}, key);
         part.erase(duplicates.begin(), duplicates.end());
-        result.push_back(std::move(part));
-    };
-    for (auto& part : parts) {
-        auto const reversed = inward(part);
-        visit(visit, std::move(part), reversed, 0);
     }
-    return result;
+    return parts;
 }
 }

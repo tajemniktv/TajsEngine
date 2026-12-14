@@ -27,6 +27,7 @@ public:
     assets::AssetId save_as_project(std::filesystem::path const& destination, assets::AssetId startup);
     void refresh_scenes();
     [[nodiscard]] std::vector<ContentAssetPath> content_paths() const;
+    [[nodiscard]] static std::vector<ContentAssetPath> content_paths(scene::ProjectAuthoringSession const& session);
     scene::SessionChange refresh();
 
 private:

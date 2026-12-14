@@ -2,6 +2,8 @@
 
 Run with TajsEngine.exe --artifacts <new directory> for a tiny control. Add --node
 <pinned GLB> for a heavy model, --batch 123 to put it at file 82 of a mixed batch.
+Use --bulk --batch 8 --edit to move the active camera, undo, redo and save
+while the import progress window is visible.
 """
 
 import argparse
@@ -138,6 +140,15 @@ def verify_reopen(exe, project, paths, env, mode):
 
 def prepare_workload(args, root, project, env):
     subprocess.run([args.exe, "--project", project, "--init-project", "Import"], env=env, shell=False, check=True, timeout=60)
+    # Live rendering can wrap the default 8K event history while the initial
+    # diagnostics manifest is being prepared on a busy machine.
+    descriptor = json.loads(project.read_text(encoding="utf-8"))
+    descriptor["diagnostics_settings"].update(event_capacity=65536, frame_capacity=8192)
+    if args.batch > 32:
+        # Keep room for late save groups without exceeding the session
+        # exporter's byte budget on the documented paced workload.
+        descriptor["diagnostics_settings"]["capture_event_limit"] = 350000
+    project.write_text(json.dumps(descriptor, indent=2), encoding="utf-8")
     paths = []
     for i in range(args.batch):
         source = root / f"Sample{i:03}.tga"
@@ -170,6 +181,13 @@ def write_script(args, root, paths, summary, mode):
              f"wait-file\t{start}", "perform\tmodal.save\tactivate"]
     if args.cancel:
         summary = "Imported "
+    if args.edit:
+        steps += [f"wait-file\t{root / 'editing'}", "perform\toutliner.entity.1\tactivate",
+                  "remember\tinitial_frames\tscene_frames", "perform\tdetails.field.1\tset-value\t2",
+                  "assert\tdocument.tab.1\tlabel\tMain *", "perform\tcommand.109\tactivate",
+                  "assert\tdocument.tab.1\tlabel\tMain", "perform\tcommand.110\tactivate",
+                  "assert\tdocument.tab.1\tlabel\tMain *", "wait-state\tscene_frames\tgt\t$initial_frames",
+                  "snapshot\tedited", "perform\tstatus.save\tactivate", "perform\tcommand.101.menu\tactivate"]
     steps += [f"wait-for\tstatus.message\tlabel-prefix\t{summary}\t600000", "snapshot\tfinished", f"wait-file\t{stop}"]
     script = root / "import.tsv"
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
@@ -197,6 +215,7 @@ class Probe:
     next_check: float = 0
     next_wheel: float = 0
     progress_ms: float | None = None
+    edit_ms: float | None = None
     status: str | None = None
     samples: list = field(default_factory=list)
     wheels: list = field(default_factory=list)
@@ -215,6 +234,9 @@ class Probe:
             (self.root / "start").touch()
         elif event.get("id") == "modal.save":
             self.active = True
+        elif event.get("label") == "edited":
+            assert progress_window(self.pid), "The editor did not present the edit during import"
+            self.edit_ms = self.elapsed() - self.progress_ms
         elif event.get("label") == "finished":
             self.status = next(node["label"] for node in event["nodes"] if node["id"] == "status.message")
 
@@ -224,6 +246,7 @@ class Probe:
         if not dialog:
             return
         self.progress_ms = self.elapsed()
+        (self.root / "editing").touch()
         if self.cancel and not user32.PostMessageW(dialog, 0x0111, 2, 0):  # WM_COMMAND / IDCANCEL
             raise ctypes.WinError()
 
@@ -243,7 +266,7 @@ class Probe:
         self.samples.append((self.elapsed(), latency, enabled))
 
 
-def monitor(editor, events, probe):
+def monitor(editor, events, probe, interval_ms):
     deadline = time.monotonic() + 660
     for updates in read_events(events):
         if time.monotonic() >= deadline:
@@ -259,7 +282,7 @@ def monitor(editor, events, probe):
             return editor.returncode
         # The heartbeat cadence is part of the measurement. Windows process
         # waits can round 5 ms up to a full system tick (about 16 ms).
-        time.sleep(.005)
+        time.sleep(interval_ms / 1000)
 
 
 def measure(args, root, project, env, paths, summary, mode):
@@ -270,7 +293,7 @@ def measure(args, root, project, env, paths, summary, mode):
             command, env=env, shell=False, stdout=output, stderr=subprocess.STDOUT) as editor:
         probe = Probe(editor.pid, root, args.cancel)
         try:
-            if monitor(editor, events, probe) or not probe.status:
+            if monitor(editor, events, probe, args.interval_ms) or not probe.status:
                 raise RuntimeError(log.read_text(encoding="utf-8", errors="replace")[-450:])
         finally:
             if editor.poll() is None:
@@ -295,6 +318,7 @@ def write_report(root, args, mode, probe):
     assert probe.wheels, "No wheel event dispatched while enabled"
     disabled = sum(b[0] - a[0] for a, b in zip(probe.samples, probe.samples[1:]) if not a[2])
     timings = {}
+    threads = {}
     with (root / "diag" / "events.csv").open(encoding="utf-8") as events:
         for event in csv.DictReader(events):
             if event["status"] == "valid" and event["elapsed_ms"] and (
@@ -302,14 +326,18 @@ def write_report(root, args, mode, probe):
                         "Project refresh_for_write", "Project stage", "Project validate_scenes",
                         "Project encode", "Project publish", "Project write"}):
                 timings.setdefault(event["label"], []).append(float(event["elapsed_ms"]))
-    report = {"status": probe.status, "mode": mode, "files": args.batch,
+                threads.setdefault(event["label"], set()).add(int(event["thread"]))
+    report = {"status": probe.status, "mode": mode, "files": args.batch, "frame_limit": args.frame_limit,
+              "interval_ms": args.interval_ms,
               "model": "Bulk.obj" if args.bulk else args.node.name if args.node else None,
-              "progress_ms": probe.progress_ms, "samples": len(probe.samples), "elapsed_ms": probe.samples[-1][0],
+              "progress_ms": probe.progress_ms, "edit_undo_redo_ms": probe.edit_ms,
+              "samples": len(probe.samples), "elapsed_ms": probe.samples[-1][0],
               "disabled_ms": disabled, "wheel_samples": len(probe.wheels),
               "max_wheel_dispatch_ms": max(ms for _, ms in probe.wheels),
               "max_wheel_gap_ms": max_gap(probe.wheels),
               "max_round_trip_ms": max(ms for _, ms, _ in probe.samples),
               "max_gap_ms": max_gap(probe.samples),
+              "stage_threads": {name: sorted(ids) for name, ids in threads.items()},
               "stages_ms": {name: {"count": len(v), "max": max(v), "total": sum(v)} for name, v in timings.items()}}
     print(json.dumps(report, indent=2))
     (root / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -322,9 +350,15 @@ def verify_stages(report, processed):
     groups = (processed + 3) // 4
     expected = {"Import read": processed, "Import apply": processed,
                 "Import commit": processed - int(report["files"] > 2),
-                "Import save": groups, "Import handoff": groups, "Import refresh": groups}
+                "Import save": groups + int(report["edit_undo_redo_ms"] is not None),
+                "Import handoff": groups, "Import refresh": groups}
     actual = {name: data["count"] for name, data in report["stages_ms"].items() if name in expected}
     assert expected == actual, (expected, actual)
+    threads = report["stage_threads"]
+    owner = threads["Import handoff"]
+    assert len(owner) == 1 and owner == threads["Import refresh"], threads
+    for stage in ("Import read", "Import apply", "Import commit", "Import save", "Import rebase"):
+        assert owner[0] not in threads.get(stage, []), (stage, threads)
 
 
 def main():
@@ -336,7 +370,12 @@ def main():
     workload.add_argument("--node", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--cancel", action="store_true", help="Cancel a heavy batch after the current group")
+    parser.add_argument("--edit", action="store_true", help="Edit, undo, redo and save during the bulk import")
     parser.add_argument("--reference", action="store_true")
+    parser.add_argument("--interval-ms", type=int, default=5, choices=range(1, 101), metavar="MS",
+                        help="Delay between WM_NULL probes (default 5 ms, up to 100 ms)")
+    parser.add_argument("--frame-limit", type=int, default=0, choices=range(1001), metavar="FPS",
+                        help="Set the disposable editor presentation limit (0 is unlimited)")
     parser.add_argument("--max-gap-ms", type=float, default=1000)
     parser.add_argument("--max-elapsed-ms", type=float, help="Optional end-to-end import time budget")
     args = parser.parse_args()
@@ -344,9 +383,15 @@ def main():
         parser.error("--batch must be positive")
     if args.cancel and (args.batch < 8 or not (args.bulk or args.node)):
         parser.error("--cancel requires --bulk or --node and a batch of at least 8")
+    if args.edit and (not args.bulk or args.cancel):
+        parser.error("--edit requires --bulk without --cancel")
     root = args.artifacts.resolve()
     root.mkdir(parents=True)
     env = dict(os.environ, LOCALAPPDATA=str(root / "profile"))
+    if args.frame_limit:
+        settings = root / "profile" / "Programs" / "TajemnikTV" / "TajsEngine" / "settings.ini"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(f"frame_limit={args.frame_limit}\n", encoding="utf-8")
     project = root / "Project" / "Heartbeat.tproject"
     paths, summary = prepare_workload(args, root, project, env)
     mode = "reference" if args.reference else "managed"
@@ -361,6 +406,13 @@ def main():
             assert not (project.parent / "Content" / path.stem).exists(), path
         paths = paths[:processed]
     verify_reopen(args.exe, project, paths, env, "standalone" if args.reference else "managed")
+    if args.edit:
+        assert probe.edit_ms is not None
+        scene = project.parent / "Content" / "Scenes" / "Main.tscene"
+        entities = json.loads(scene.read_text(encoding="utf-8"))["payload"]["graph"]["entities"]
+        camera = next(entity for entity in entities if entity["id"] == 1)
+        assert camera["position"][0] == 2, camera
+    assert report["disabled_ms"] == 0, "Import disabled the editor"
     verify_stages(report, len(paths))
     if args.max_elapsed_ms is not None:
         assert report["elapsed_ms"] <= args.max_elapsed_ms, "Import time exceeded budget"

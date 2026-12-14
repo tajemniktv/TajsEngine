@@ -116,9 +116,18 @@ TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmiss
         if (!try_schedule(Priority::Background, [gate]() noexcept { gate.wait(); }))
             break;
     }
-    bool const admitted = try_schedule(Priority::Simulation, []() noexcept {});
+    auto urgent = async(Priority::Simulation, [] { return current_priority(); });
+    auto interactive = async(Priority::Interactive, [] { return current_priority(); });
+    auto simulation_status = urgent.wait_for(std::chrono::seconds(2));
+    auto interactive_status = interactive.wait_for(std::chrono::seconds(2));
+    auto loaded = task_stats();
     release.set_value();
-    EXPECT_TRUE(admitted);
+    EXPECT_EQ(simulation_status, std::future_status::ready);
+    EXPECT_EQ(interactive_status, std::future_status::ready);
+    EXPECT_EQ(urgent.get(), Priority::Simulation);
+    EXPECT_EQ(interactive.get(), Priority::Interactive);
+    EXPECT_LE(loaded.reserved, loaded.workers);
+    EXPECT_GT(loaded.waiting_background, 0U);
     EXPECT_GT(accepted, 0U);
     EXPECT_LE(accepted, 512U);
     EXPECT_GT(task_stats().rejected, before.rejected);
@@ -126,4 +135,38 @@ TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmiss
     while (task_stats().outstanding && std::chrono::steady_clock::now() < until)
         std::this_thread::yield();
     EXPECT_EQ(task_stats().outstanding, 0U);
+}
+
+TEST(CoreFrameWorker, NestedWorkInheritsPriorityAcrossSteals) {
+    using namespace tajs::core;
+    for (auto priority : {Priority::Simulation, Priority::Interactive, Priority::Background}) {
+        auto result = async(priority, [priority] {
+            std::atomic_uint correct{};
+            parallel_invoke(24, [&] {
+                parallel_invoke(3, [&] {
+                    if (current_priority() == priority)
+                        ++correct;
+                });
+            });
+            return correct.load();
+        });
+        EXPECT_EQ(result.get(), 72U);
+    }
+}
+
+TEST(CoreFrameWorker, OwnerJoinsCompletedWorkWithAllInteractiveWorkersBlocked) {
+    using namespace tajs::core;
+    std::promise<void> release;
+    auto               gate = release.get_future().share();
+    for (unsigned i = 1; i < worker_count(); ++i)
+        EXPECT_TRUE(try_schedule(Priority::Interactive, [gate]() noexcept { gate.wait(); }));
+    auto owner = std::async(std::launch::async, [] {
+        std::atomic_uint ran{};
+        parallel_invoke(24, [&] { ++ran; });
+        return ran.load();
+    });
+    auto status = owner.wait_for(std::chrono::seconds(2));
+    release.set_value();
+    EXPECT_EQ(status, std::future_status::ready);
+    EXPECT_EQ(owner.get(), 24U);
 }

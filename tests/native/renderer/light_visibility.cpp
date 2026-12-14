@@ -763,7 +763,7 @@ TEST(RendererLightVisibilityHardware, ScratchAdmissionPreservesLighting) {
     FrameOptions frame{.technique = Technique::Filtered, .ambient_occlusion = false};
     frame.gpu_occlusion_culling = true;
     frame.gpu_frustum_culling = false;
-    device.set_optional_growth_limit(0);
+    device.set_optional_resources_enabled(false);
     auto const before = device.gpu_memory_snapshot().admission.denials;
     test::publish(viewer, world, false);
     viewer.draw(world.camera, frame);
@@ -781,6 +781,7 @@ TEST(RendererLightVisibilityHardware, ScratchAdmissionPreservesLighting) {
     auto const fallback = viewer.capture_linear();
     EXPECT_GT(radiance_sum(fallback), 0.0);
     auto const ids = viewer.capture_surface_ids().pixels;
+    device.set_optional_resources_enabled(true);
     device.set_optional_growth_limit(8U * 1024U * 1024U);
     // Invalidate the cached light through a real scene change before retrying.
     world.lights[0].position.x += 1;
@@ -799,13 +800,14 @@ TEST(RendererLightVisibilityHardware, ScratchAdmissionPreservesLighting) {
     device.wait_idle();
     auto const warm = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility);
     viewer.resize(193, 127);
-    device.set_optional_growth_limit(0);
+    device.set_optional_resources_enabled(false);
     viewer.draw(world.camera, frame);
     EXPECT_FALSE(viewer.frame_plan().executes(Stage::DepthPyramid));
     device.wait_idle();
     auto const cold = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Visibility);
     EXPECT_LT(cold.allocated_bytes, warm.allocated_bytes);
     auto const resized = viewer.capture_linear();
+    device.set_optional_resources_enabled(true);
     device.set_optional_growth_limit(8U * 1024U * 1024U);
     viewer.draw(world.camera, frame);
     EXPECT_TRUE(viewer.frame_plan().executes(Stage::DepthPyramid));

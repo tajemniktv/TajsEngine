@@ -67,13 +67,15 @@ void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacem
 
 // IDs follow ModelSource::mesh_sources. Empty entries represent unused meshes.
 std::vector<AssetId> import_model_assets(AssetDatabase& database, std::filesystem::path const& input, ModelSource const& model,
-                                         bool reimport = false);
-AssetId import_model_scene(AssetDatabase& database, std::filesystem::path const& input, ModelSource const& model, bool reimport = false);
+                                         bool reimport = false, SharedCollision collision = SharedCollision::Bounds);
+AssetId import_model_scene(AssetDatabase& database, std::filesystem::path const& input, ModelSource const& model, bool reimport = false,
+                           SharedCollision collision = SharedCollision::Bounds);
 
 // Compatibility entry points for existing glTF callers.
 std::vector<AssetId> import_gltf_assets(AssetDatabase& database, std::filesystem::path const& input, GltfAsset const& gltf,
-                                        bool reimport = false);
-AssetId import_gltf_scene(AssetDatabase& database, std::filesystem::path const& input, GltfAsset const& gltf, bool reimport = false);
+                                        bool reimport = false, SharedCollision collision = SharedCollision::Bounds);
+AssetId import_gltf_scene(AssetDatabase& database, std::filesystem::path const& input, GltfAsset const& gltf, bool reimport = false,
+                          SharedCollision collision = SharedCollision::Bounds);
 
 // Source decoding happens before any database change. A reimport keeps authored import settings.
 AssetPayload read_texture_source(std::filesystem::path const& source, AssetKind kind);

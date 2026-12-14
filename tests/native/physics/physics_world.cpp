@@ -385,7 +385,7 @@ TEST(PhysicsWorld, StreamingLoadsUnloadsAndReloadsTerrainCollision) {
     EXPECT_LT(disabled.character_position(falling).y, -1.F);
 }
 
-TEST(PhysicsWorld, IndependentIslandsMatchSerialSensorWorldAtEveryTick) {
+TEST(PhysicsWorld, IndependentIslandsMatchSensorWorldAtEveryTick) {
     assets::AssetDatabase database;
     scene::SceneDocument  level;
     box(level, {0, -.5F, 0}, {24, 1, 24});
@@ -397,7 +397,7 @@ TEST(PhysicsWorld, IndependentIslandsMatchSerialSensorWorldAtEveryTick) {
         bodies[i] = parallel.create_dynamic_box(center, {.8F, .8F, .8F});
         ASSERT_EQ(serial.create_dynamic_box(center, {.8F, .8F, .8F}), bodies[i]);
     }
-    // A distant sensor selects ordered contact delivery without touching any island.
+    // A distant sensor exercises contact filtering without touching any island.
     serial.create_trigger_box({100, 100, 100}, {1, 1, 1});
     for (int tick = 0; tick < 90; ++tick) {
         parallel.step(.02F);
@@ -426,8 +426,7 @@ TEST(PhysicsWorld, ConcurrentWorldsShareJobBudgetWithoutSharingState) {
         ASSERT_EQ(second.create_dynamic_box(center, {.8F, .8F, .8F}), bodies[i]);
     }
 
-    // Both worlds qualify for the pool. A competing update falls back to
-    // its local job system and must advance only its own bodies.
+    // Both worlds share workers and must advance only their own bodies.
     std::latch start(2);
     auto       advance = [&](physics::PhysicsWorld& world, int ticks) {
         start.arrive_and_wait();
@@ -442,5 +441,39 @@ TEST(PhysicsWorld, ConcurrentWorldsShareJobBudgetWithoutSharingState) {
         EXPECT_NEAR(first.body_position(id).y, .4F, .05F);
         EXPECT_GT(second.body_position(id).y, 1.F);
         EXPECT_LT(second.body_position(id).y, 2.F);
+    }
+}
+
+TEST(PhysicsWorld, RigidWorkloadScalingAndSensorDelivery) {
+    using namespace std::chrono;
+    for (unsigned count : {128U, 1024U, 4096U}) {
+        assets::AssetDatabase database;
+        scene::SceneDocument  level;
+        box(level, {0, -.5F, 0}, {120, 1, 120});
+        for (bool sensors : {false, true}) {
+            physics::PhysicsWorld world(level, database);
+            if (sensors)
+                world.create_trigger_box({0, 1.8F, 0}, {120, .2F, 120});
+            for (unsigned i = 0; i < count; ++i)
+                world.create_dynamic_box({float(i % 64) - 32, 2, float(i / 64) - 32}, {.75F, .75F, .75F});
+            std::array<double, 80> times{};
+            for (auto& time : times) {
+                auto begin = steady_clock::now();
+                world.step(1.F / 60);
+                time = duration<double, std::micro>(steady_clock::now() - begin).count();
+            }
+            auto events = world.take_trigger_events();
+            ASSERT_EQ(events.size(), sensors ? 2 * count : 0);
+            if (sensors)
+                for (unsigned j = 0; j < count; ++j) {
+                    ASSERT_EQ(events[j].body, j);
+                    ASSERT_TRUE(events[j].entered);
+                    ASSERT_EQ(events[j + count].body, j);
+                    ASSERT_FALSE(events[j + count].entered);
+                }
+            EXPECT_NEAR(world.body_position(count - 1).y, .375F, .05F);
+            std::ranges::sort(times);
+            std::cout << "bodies " << count << " sensors " << sensors << " median_us " << times[40] << " p95_us " << times[75] << '\n';
+        }
     }
 }

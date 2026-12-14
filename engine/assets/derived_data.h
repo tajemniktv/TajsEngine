@@ -34,7 +34,7 @@ struct DerivedDataKey {
 };
 
 std::vector<std::uint8_t> derived_bytes(DerivedDataKey const& key, DerivedDataOptions const& options,
-                                        std::function<std::vector<std::uint8_t>()> const& generate);
+                                        std::function<std::vector<std::uint8_t>()> const& generate, bool regenerate = false);
 bool derived_data_directory_usable(DerivedDataOptions const& options);
 std::uint64_t derived_data_usage(DerivedDataOptions const& options);
 // Clears managed product files and returns the number of bytes removed.

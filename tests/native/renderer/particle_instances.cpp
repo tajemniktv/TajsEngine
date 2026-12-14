@@ -217,7 +217,7 @@ TEST(RendererParticleInstancesGpu, ViewsShadowsAndExactFallback) {
     EXPECT_EQ(first.particle_instances().route, ParticleRoute::CpuLayer);
     layer.prototype.material.alpha_blend = false;
     world.particle_batch = std::make_shared<scene::ParticleBatch const>(layer);
-    device.set_optional_growth_limit(0U);
+    device.set_optional_resources_enabled(false);
     first.set_world(world, false);
     EXPECT_EQ(first.particle_instances().route, ParticleRoute::CpuBudget);
     world.sections.push_back(test::section(99));

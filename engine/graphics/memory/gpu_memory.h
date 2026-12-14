@@ -90,6 +90,7 @@ struct AdmissionStats {
     std::uint64_t   reserved_growth_bytes = 0;
     std::uint64_t   peak_requested_bytes = 0;
     std::uint64_t   peak_growth_bytes = 0;
+    std::uint64_t   reuses = 0;
     std::uint64_t   reductions = 0;
     std::uint64_t   denials = 0;
 };

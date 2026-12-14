@@ -437,6 +437,10 @@ void EditorDiagnostics::sample_telemetry() {
     view_->gpu_memory = policy.gpu_memory ? std::optional{device_.gpu_memory_snapshot()} : std::nullopt;
     view_->upload = device_.upload_staging_stats();
     auto const tasks = core::task_stats();
+    diagnostics::counter("Task worker slots in use", tasks.reserved, "workers", diagnostics::Category::General);
+    diagnostics::counter("Simulation tasks queued", tasks.waiting_simulation, "tasks", diagnostics::Category::General);
+    diagnostics::counter("Interactive tasks queued", tasks.waiting_interactive, "tasks", diagnostics::Category::General);
+    diagnostics::counter("Background tasks queued", tasks.waiting_background, "tasks", diagnostics::Category::General);
     diagnostics::counter("Tasks outstanding", static_cast<double>(tasks.outstanding), "tasks", diagnostics::Category::General);
     diagnostics::counter("Tasks running", static_cast<double>(tasks.active), "tasks", diagnostics::Category::General);
     diagnostics::counter("Tasks completed", static_cast<double>(tasks.completed), "tasks", diagnostics::Category::General);
@@ -459,6 +463,8 @@ void EditorDiagnostics::sample_telemetry() {
         diagnostics::counter("GPU backing blocks", static_cast<double>(memory->block_count), "blocks", diagnostics::Category::Memory);
         memory_counter("GPU allocation bytes", memory->total.allocated_bytes);
         memory_counter("GPU pending retirement bytes", memory->total.pending_retirement_bytes);
+        diagnostics::counter("GPU optional range reuses", static_cast<double>(memory->admission.reuses), "allocations",
+                             diagnostics::Category::Memory);
         memory_counter("GPU optional growth reserved", memory->admission.reserved_growth_bytes);
         memory_counter("GPU peak optional request", memory->admission.peak_requested_bytes);
         memory_counter("GPU peak optional growth", memory->admission.peak_growth_bytes);

@@ -151,13 +151,9 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             }
             required += bytes;
         }
-        auto const cap = device.optional_growth_limit();
-        if (growth > cap || !graphics::plan_admission(device.video_memory_budget(), cap - growth, {required}).growth) {
-            fail(MeshPageFallback::Admission);
-            original();
-            return;
-        }
     }
+    auto                    remaining = device.optional_growth_limit() - std::min<std::uint64_t>(growth, device.optional_growth_limit());
+    auto const              initial = remaining;
     std::vector<PageUpload> pending;
     std::size_t             committed = 0, added = 0;
     auto const              admit = [&](std::size_t group, std::uint8_t level,
@@ -176,11 +172,8 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
             fail(MeshPageFallback::BackingLimit);
             return {};
         }
-        if (growth + added > device.optional_growth_limit() || bytes > device.optional_growth_limit() - growth - added) {
-            fail(MeshPageFallback::Admission);
-            return {};
-        }
-        auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group);
+        auto buffer = graphics::create_optional_resource(device, desc, D3D12_RESOURCE_STATE_COMMON, L"Indexed mesh page", page_group,
+                                                         nullptr, nullptr, &remaining);
         if (!buffer) {
             fail(MeshPageFallback::Admission);
             return {};
@@ -222,7 +215,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     stats.page_rows += count * entry.instances;
     stats.committed_bytes += committed;
     alive += added;
-    growth += added;
+    growth += initial - remaining;
     if (!reuse || next != *entry.published) {
         entry.published = std::make_shared<MeshPageSet const>(std::move(next));
         entry.pinned = std::move(pinned);
