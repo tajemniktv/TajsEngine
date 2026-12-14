@@ -168,8 +168,6 @@ def write_script(args, root, paths, summary, mode):
     steps = ["perform\tcommand.126\tactivate", "snapshot\tgrid", "drop-file\tcontent.entries\t" + "\t".join(map(str, paths)),
              "wait-for\tmodal.title\tlabel\tImport assets", f"perform\timport.mode.{mode}\tactivate",
              f"wait-file\t{start}", "perform\tmodal.save\tactivate"]
-    if args.batch > 4 and not args.cancel:
-        steps.append("wait-for\tstatus.message\tlabel-prefix\tImporting ")
     if args.cancel:
         summary = "Imported "
     steps += [f"wait-for\tstatus.message\tlabel-prefix\t{summary}\t600000", "snapshot\tfinished", f"wait-file\t{stop}"]

@@ -2028,14 +2028,16 @@ private:
             shown_progress_ = slot;
             progress_->detail(import_detail(slot));
         }
-        if (progress_->cancelled())
-            cancel_batch_ = true;
     }
 
     bool poll_import_write(platform::MessageTimer& timer, Clock::time_point tick) {
         if (!writer_.valid())
             return true;
-        if (writer_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        auto const ready = writer_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        // A cancellation can arrive between the last pending poll and completion.
+        if (progress_ && progress_->cancelled())
+            cancel_batch_ = true;
+        if (!ready) {
             update_import_progress();
             timer.wait_until(tick + std::chrono::milliseconds(3));
             return false;
