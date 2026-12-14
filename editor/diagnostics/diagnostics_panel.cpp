@@ -312,9 +312,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         if (choice.requested == renderer::FrameProvider::Unavailable) {
             continue;
         }
-        row(rows, name,
-            std::format(L"{} → {}{}{}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective),
-                        choice.fallback == renderer::FrameFallback::None ? L"" : L" · ", renderer::fallback_label(choice.fallback)));
+        row(rows, name, std::format(L"{} → {}", renderer::provider_label(choice.requested), renderer::provider_label(choice.effective)));
+    }
+    for (auto reason : frame->plan.fallback_reasons()) {
+        row(rows, L"Constraint", std::wstring(renderer::fallback_label(reason)));
     }
     auto const& detail = frame->workload.detail_pages;
     if (detail.pages) {
@@ -369,10 +370,9 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         }
     }
     row(rows, L"Frame generation inputs",
-        !frame->plan.requested.frame_generation ? L"Off"
-        : frame->plan.effective.frame_generation
-            ? L"Requested · ready"
-            : std::format(L"Requested · unavailable · {}", renderer::fallback_label(frame->plan.generation_fallback)));
+        !frame->plan.requested.frame_generation  ? L"Off"
+        : frame->plan.effective.frame_generation ? L"Requested · ready"
+                                                 : L"Requested · unavailable");
     heading(rows, L"Scene stage intervals", L"Excludes UI composition and display latency");
     double const total = completed_scene_ms(*frame);
     for (std::size_t index = 0; index < frame->timings.available.size(); ++index) {

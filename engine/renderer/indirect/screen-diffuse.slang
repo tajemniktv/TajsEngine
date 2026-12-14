@@ -3,6 +3,7 @@ module screen_diffuse;
 import frame.frame_data;
 import frame.atmosphere_view;
 import emitters.environment;
+import materials.environment_lighting;
 import indirect.probe_grid;
 
 Texture2D<float4> diffuse_source : register(t2);
@@ -152,7 +153,7 @@ public float3 compose_screen_diffuse(float3 color, float2 pixel, float radius, f
     const bool directional = screen && probe_dimensions.w != 0u;
     ProbeIrradiance probes = probe_irradiance(world, geometry.xyz, directional);
     const float residual = (1.0 - probes.coverage) * response.a;
-    const float3 baseline = probes.value + environment_diffuse(normalize(normal)) * residual;
+    const float3 baseline = diffuse_baseline(normalize(normal), probes.value, probes.coverage, response.a);
     if (directional && residual > 0.0)
     {
         // Fill unwritten or nonresident cells only. A valid black probe is

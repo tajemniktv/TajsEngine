@@ -139,6 +139,36 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "screen_diffuse_unavailable";
         case FrameFallback::SpecularResponseUnavailable:
             return "specular_response_unavailable";
+        case FrameFallback::ConflictingPrimary:
+            return "conflicting_primary";
+        case FrameFallback::PathOwnsLighting:
+            return "path_owns_lighting";
+        case FrameFallback::ReferenceDenoiseBypassed:
+            return "reference_denoise_bypassed";
+        case FrameFallback::MeshLightBounceLimit:
+            return "mesh_light_bounce_limit";
+        case FrameFallback::RasterCullingRequired:
+            return "raster_culling_required";
+        case FrameFallback::DepthPyramidUnavailable:
+            return "depth_pyramid_unavailable";
+        case FrameFallback::ShadowCullingUnavailable:
+            return "shadow_culling_unavailable";
+        case FrameFallback::WaveCullingUnavailable:
+            return "wave_culling_unavailable";
+        case FrameFallback::MeshClustersUnavailable:
+            return "mesh_clusters_unavailable";
+        case FrameFallback::DepthPredictionUnsupported:
+            return "depth_prediction_unsupported";
+        case FrameFallback::DepthHistoryUnavailable:
+            return "depth_history_unavailable";
+        case FrameFallback::LightTrialUnavailable:
+            return "light_trial_unavailable";
+        case FrameFallback::SecondaryTrialUnavailable:
+            return "secondary_trial_unavailable";
+        case FrameFallback::ProposalReuseUnavailable:
+            return "proposal_reuse_unavailable";
+        case FrameFallback::ReflectionAllocationUnavailable:
+            return "reflection_allocation_unavailable";
         case FrameFallback::SpatialLightsUnsupported:
             return "spatial_lights_unsupported";
         case FrameFallback::IndirectViewUnavailable:
@@ -306,6 +336,13 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
                        name(requested.geometry_detail), name(requested.shadow_updates), name(requested.indirect_work),
                        effective.static_mesh_lod_error_pixels, effective.mesh_page_budget_kib, effective.shadow_update_budget,
                        effective.probe_updates_per_frame, reason(plan.ray_layout_fallback), reason(plan.ray_builder_fallback));
+    out << "         \"fallback_reasons\": [";
+    bool first_reason = true;
+    for (auto fallback : plan.fallback_reasons()) {
+        out << (first_reason ? "" : ", ") << json_string(fallback_id(fallback));
+        first_reason = false;
+    }
+    out << "],\n";
     write_residency(out, report);
     write_shadow_receiver(out, report);
     out << std::format("         \"history\": {{\"previous_surface_available\": {}, \"taa_history_used\": {}, "
@@ -369,6 +406,47 @@ void write_work_limits(std::ostream& out, FrameReport const& report) {
         first = false;
     }
     out << "]},\n         ";
+}
+
+// Derive consumers from the completed plan. A cached producer keeps its
+// identity, but its own inputs were not consumed this frame.
+void write_products(std::ostream& out, FramePlan const& plan) {
+    out << "         \"products\": {";
+    bool first = true;
+    for (auto const& [product, name, external] : frame_products()) {
+        char const* producer = nullptr;
+        bool        cached = false;
+        if (includes(plan.published, product))
+            producer = product == FrameProduct::PreviousDepthPyramid ? "depth_pyramid" : "scene_publication";
+        for (unsigned index = 0; index < stages.size(); ++index) {
+            auto const& pass = plan.passes[index];
+            if (pass.required && includes(pass.writes, product)) {
+                producer = stages[index].key;
+                cached = !pass.execute;
+                break;
+            }
+        }
+        if (!producer)
+            continue;
+        out << (first ? "\n" : ",\n");
+        first = false;
+        out << std::format("           \"{}\": {{\"producer\": \"{}\", \"source\": \"{}\", \"consumers\": [", name, producer,
+                           product == FrameProduct::PreviousDepthPyramid ? "previous_frame"
+                           : cached                                      ? "cache"
+                           : includes(plan.published, product)           ? "publication"
+                                                                         : "frame");
+        bool comma = false;
+        for (unsigned index = 0; index < stages.size(); ++index) {
+            auto const& pass = plan.passes[index];
+            if (pass.execute && includes(pass.reads, product)) {
+                out << (comma ? ", " : "") << json_string(stages[index].key);
+                comma = true;
+            }
+        }
+        out << "], \"export\": " << (external ? json_string(external) : "null")
+            << ", \"selected\": " << (plan.available() && plan.output_product == product ? "true" : "false") << "}";
+    }
+    out << "\n         },\n";
 }
 
 void write_frame(std::ostream& out, const FrameReport& report) {
@@ -488,8 +566,10 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            stages[index].key, pass.required, pass.execute, pass.required && !pass.execute,
                            measured ? std::format("{}", ms) : "null", index + 1 == stages.size() ? "" : ",");
     }
+    out << "         },\n";
+    write_products(out, plan);
     auto const& scaling = report.upscaling;
-    out << std::format("         }},\n         \"upscaling\": {{\"requested_quality\": {}, \"effective_quality\": {}, "
+    out << std::format("         \"upscaling\": {{\"requested_quality\": {}, \"effective_quality\": {}, "
                        "\"render_size\": [{}, {}], \"display_size\": [{}, {}], \"provider\": {}, \"unavailable_reason\": {}, "
                        "\"jitter_phases\": {}, \"frames\": {}, \"resets\": {}}}}}",
                        scaling.requested_quality, scaling.effective_quality, scaling.render_width, scaling.render_height,

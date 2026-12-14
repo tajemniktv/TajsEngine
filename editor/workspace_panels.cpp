@@ -2496,21 +2496,16 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 detail_row("providers", L"Render a view to check provider availability.");
             }
             std::wstring reasons;
-            for (auto const reason :
-                 {preview.output_producer.fallback, preview.primary.fallback, preview.visibility.fallback, preview.diffuse.fallback,
-                  preview.occlusion.fallback, preview.reflections.fallback, preview.reconstruction.fallback, preview.generation_fallback,
-                  preview.ray_layout_fallback, preview.ray_builder_fallback, preview.direct_sampling_fallback}) {
+            for (auto const reason : preview.fallback_reasons()) {
                 using enum renderer::FrameFallback;
-                if (reason == None || (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion)) {
+                if (!quality_preview && reason != ProgressiveUpscaling && reason != IneligibleOcclusion && reason != PathOwnsLighting &&
+                    reason != MeshLightBounceLimit) {
                     continue;
                 }
-                auto const text = renderer::fallback_label(reason);
-                if (!reasons.contains(text)) {
-                    if (!reasons.empty()) {
-                        reasons += L" · ";
-                    }
-                    reasons += text;
+                if (!reasons.empty()) {
+                    reasons += L" · ";
                 }
+                reasons += renderer::fallback_label(reason);
             }
             if (!reasons.empty()) {
                 detail_row("fallback", reasons);

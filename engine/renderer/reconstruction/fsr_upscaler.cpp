@@ -8,13 +8,11 @@
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
-#include "engine/renderer/reconstruction/projection_jitter.h"
 #include "thirdparty/amd-fsr-api/api/include/dx12/ffx_api_dx12.h"
 #include "thirdparty/amd-fsr-api/upscalers/include/ffx_upscale.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -28,8 +26,6 @@ using Microsoft::WRL::ComPtr;
 constexpr auto sampled = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto writable = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-
-bool same_matrix(XMFLOAT4X4 const& left, XMFLOAT4X4 const& right) { return std::memcmp(&left, &right, sizeof(left)) == 0; }
 } // namespace
 
 FsrUpscaler::FsrUpscaler(Device& device, std::filesystem::path const& shaders, graphics::DescriptorHeap const& scene_views,
@@ -260,16 +256,14 @@ XMMATRIX FsrUpscaler::begin(XMMATRIX const& projection, scene::Camera const& cam
     XMFLOAT4X4 stable{};
     auto const unjittered = camera.projection(static_cast<float>(status_.display_width) / static_cast<float>(status_.display_height));
     XMStoreFloat4x4(&stable, camera.view() * unjittered);
-    if (!have_view_ || !same_matrix(stable, stable_view_))
+    if (!have_view_ || !same_history_transform(stable, stable_view_))
         settle_ = status_.jitter_phases;
-    if (have_view_ &&
-        (!same_temporal_lighting_inputs(options, previous_options_) || camera.near_distance_m != previous_camera_.near_distance_m ||
-         camera.far_distance_m != previous_camera_.far_distance_m || camera.vertical_fov_degrees != previous_camera_.vertical_fov_degrees ||
-         camera.aspect_ratio != previous_camera_.aspect_ratio || camera.reflected_y != previous_camera_.reflected_y)) {
+    TemporalProjection const lens(unjittered, camera.near_distance_m, camera.far_distance_m);
+    if (have_view_ && (!same_temporal_lighting_inputs(options, previous_options_) || lens != previous_projection_)) {
         invalidate();
     }
     stable_view_ = stable;
-    previous_camera_ = camera;
+    previous_projection_ = lens;
     previous_options_ = options;
     have_view_ = true;
     auto const now = std::chrono::steady_clock::now();

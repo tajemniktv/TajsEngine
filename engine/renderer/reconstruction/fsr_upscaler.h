@@ -3,6 +3,7 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/shaders/fsr_api.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/reconstruction/projection_jitter.h"
 #include "engine/scene/document.h"
 
 #include <chrono>
@@ -60,7 +61,7 @@ private:
     bool                                        reset_ = true, last_reset_ = true, have_view_ = false;
     DirectX::XMFLOAT2                           jitter_{};
     DirectX::XMFLOAT4X4                         stable_view_{};
-    scene::Camera                               previous_camera_{};
+    TemporalProjection                          previous_projection_{};
     FrameOptions                                previous_options_{};
     float                                       delta_ms_ = 16.666667F;
     std::chrono::steady_clock::time_point       last_frame_{};

@@ -27,7 +27,7 @@ LightingTargets ShadePrimaryScreenDiffuse(float4 position : SV_Position, float2 
     surface.source_row = primary.hit.instance;
     surface.position = position;
     surface.world = primary.hit.position;
-    const float visibility = pass_input.Load(int3(pixel, 0)).r;
+    const float visibility = primary_visibility(int3(pixel, 0), show_probe_diffuse);
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(int3(pixel, 0)) : 1.0;
     return shade_surface(surface, primary_evaluated_material(primary), primary.material.geometric_normal,
             visibility, openness, trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);

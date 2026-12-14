@@ -4,11 +4,9 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
-#include "engine/renderer/reconstruction/projection_jitter.h"
 
 #include <algorithm>
 #include <cmath>
-#include <span>
 
 namespace tajs::renderer {
 namespace {
@@ -17,11 +15,6 @@ using namespace frame_layout;
 using graphics::create_texture_2d;
 using graphics::Device;
 using Microsoft::WRL::ComPtr;
-
-bool same_view(XMFLOAT4X4 const& left, XMFLOAT4X4 const& right) {
-    static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
-    return std::ranges::equal(std::as_bytes(std::span(&left, 1U)), std::as_bytes(std::span(&right, 1U)));
-}
 
 float radical_inverse(unsigned value, unsigned const base) {
     auto const inverse = 1.0F / static_cast<float>(base);
@@ -87,14 +80,12 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
     ensure_temporal_history();
     XMFLOAT4X4 stable_view{};
     XMStoreFloat4x4(&stable_view, view * projection);
-    if (!same_temporal_lighting_inputs(options, temporal_inputs_) || camera.near_distance_m != temporal_near_ ||
-        camera.far_distance_m != temporal_far_ || camera.reflected_y != temporal_reflected_y_) {
+    TemporalProjection const lens(projection, camera.near_distance_m, camera.far_distance_m);
+    if (!same_temporal_lighting_inputs(options, temporal_inputs_) || lens != temporal_projection_) {
         temporal_frames_ = 0U;
     }
-    temporal_near_ = camera.near_distance_m;
-    temporal_far_ = camera.far_distance_m;
-    temporal_reflected_y_ = camera.reflected_y;
-    if (temporal_frames_ == 0U || !same_view(stable_view, temporal_camera_)) {
+    temporal_projection_ = lens;
+    if (temporal_frames_ == 0U || !same_history_transform(stable_view, temporal_camera_)) {
         temporal_settle_ = temporal_phases;
         temporal_camera_ = stable_view;
     }
@@ -115,7 +106,7 @@ void ViewHistory::begin_path(XMFLOAT4X4 const& view_projection, scene::Camera co
         path_reprojection_ != options.reproject_light_proposals || path_mesh_light_sampling_ != options.mesh_light_sampling ||
         path_spectral_absorption_ != options.spectral_absorption || path_direct_light_sampling_ != options.direct_light_sampling ||
         path_light_trial_ != options.light_trial || path_near_ != camera.near_distance_m || path_far_ != camera.far_distance_m ||
-        medium_changed || !same_view(path_view_, view_projection)) {
+        medium_changed || !same_history_transform(path_view_, view_projection)) {
         path_view_ = view_projection;
         path_bounces_ = options.reference_bounces;
         path_raster_primary_ = raster_primary;

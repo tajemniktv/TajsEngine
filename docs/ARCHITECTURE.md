@@ -1170,6 +1170,35 @@ completed plan drives diagnostics and captures. Settings preview uses the
 last reported capabilities and can differ from a later frame. A pass declares
 the products it reads and writes. Each read must follow a producer or a valid
 published cache entry. A skipped pass cannot make stale data available.
+A capture's `products` object records each logical version, its producer,
+source, executing consumers and any external use. An export identifies a
+supported readback or host interface. It does not imply a CPU transfer.
+An empty consumer list can occur for a published scene that the view does
+not need, or an unused attachment of a shared output layout.
+
+#### Frame ownership
+
+The Scene publishes evaluated inputs. The planner owns dependencies and
+provider admission. Each pass owns its declared outputs. The recorder
+finalizes reuse and phase decisions, then target allocation checks the
+resulting order for missing inputs, duplicate producers and invalid cache
+claims. A cache hit keeps the original producer and omits that pass's reads.
+Only compatible completed or queue-ordered products can satisfy a read.
+
+| Boundary | Producer and handoff |
+| --- | --- |
+| Coverage | The camera pass writes depth unless a prepass supplied it. With prediction, the prepass supplies provisional depth to the pyramid. The current-frame retest alone publishes recovered depth and primitive identity. |
+| Surface | One primary provider supplies the guides. Visibility resolve reads the winning triangles without replaying compacted geometry. Native points and lines still need their own coverage. |
+| Direct lighting | Shadow owners supply visibility. Unshadowed lighting uses unit visibility without a texture. A visibility diagnostic can request the constant image explicitly. The sky initializes the HDR target and surface lighting supplies the lit result. |
+| Indirect lighting | Lighting supplies eligible receiver responses together with base radiance. Composition consumes the active estimates and replaces their covered shares. The immutable opaque result seeds ordered view layers, which publish final color and picking IDs. |
+| Transport | A full path batch supplies reference radiance directly. A partial batch supplies a phase to the resolver. Denoising and presentation never write into the raw accumulation. |
+| Display | Reconstruction owns its resolved color. FSR can produce presentation guides during upscaling or in a separate native-resolution recording. Metering reads the selected color. Preview produces display color and, when needed, separate scene and overlay images. |
+
+A product describes a value, independent of texture identity or pass count.
+An ordered overwrite may reuse storage once the previous value has no
+remaining readers. Independent controls can share a draw or dispatch. A
+change to grouping must preserve those dependencies and be evaluated with
+matched inputs, completed GPU timestamps and linear output checks.
 
 **Quality and limits** in Project Settings resolves three independent presets
 for Final using the last view's capabilities. Custom is the default in each
@@ -1200,7 +1229,9 @@ of the consumer, so individual camera, shadow-map and ray samples can differ.
 
 [Analytic lights](../engine/renderer/emitters/lights.slang) supply a unit
 direction from receiver to emitter, distance in meters and scene-linear
-illuminance perpendicular to the ray. Local lights apply inverse-square
+illuminance perpendicular to the ray. Light publication normalizes the
+authored hue to unit Rec.709 luminance so tint preserves photometric
+intensity. Local lights apply inverse-square
 falloff, range and cone profile here. Directional lights have unbounded
 distance. Visibility and scattering are separate factors. Each BSDF lobe
 includes its projected cosine once. The geometric plane separates reflection
@@ -1221,6 +1252,12 @@ Direct lighting owns visibility to analytic
 lights. Shadows Off leaves those lights unoccluded. Disabling diffuse indirect
 removes reflected diffuse from the environment, screen and probes while
 preserving direct lighting and transmission.
+
+Authored material occlusion attenuates ambient radiance at the shaded
+surface, including secondary hits. It leaves emission and analytic direct
+light intact. The optional visibility estimator attenuates only the
+uncovered environment diffuse share. A screen-refracting layer owns its
+transmission and skips the environment slab estimate.
 
 **Diffuse indirect** starts with probe lobes and fills missing coverage from
 the environment. Screen-space hits replace the covered directional share.
@@ -1457,6 +1494,34 @@ across compatible frames. Disabling their last producer replaces sampled
 descriptors with typed null views. Earlier submissions retain their own
 descriptor snapshots and resources through fence retirement. A newly
 allocated target cannot inherit history from a disabled provider.
+
+#### Cache ownership
+
+A cache hit requires both compatible inputs and a published result. The
+direct queue can consume earlier writes in order before fence retirement.
+Canceling a recording leaves its diagnostic plan inspectable, but withdraws
+its preview and readbacks. The next recording resets dependent view histories
+and probe stamps. Independent map and sky owners reject interrupted writes.
+Storage can outlive valid data. Scratch buffers never authorize a cache hit.
+
+| Owner and scope | Valid data | Retention and invalidation |
+| --- | --- | --- |
+| [RenderResources](../engine/renderer/geometry/render_resources.h) per device | Immutable meshes, texture and mip streams, environments, ray and visibility atlases with matching sources, layout and sampling policy | Views hold published generations. Prune expired weak entries. Drop unclaimed build tickets and reject stale results. |
+| Device pipeline caches and view pipeline jobs | Compiled state for the shader set, binding capacity and variant | Share published pipelines for the resource pool lifetime. The requesting view owns pending work, failures and retries. |
+| Geometry selection per view | Displacement, LODs, clusters and pages from the current source, transform and selection inputs | Discard unseen source entries. Keep pinned coverage and admit refinements within the page budget. Replacing source geometry replaces its derived data. |
+| RenderScene and RayScene per view | Current placements, materials, lights, draw batches, acceleration and path sampling tables | Hold the current publication. Refit compatible topology, rebuild incompatible geometry, and invalidate path tables on geometry or material edits. Readers that outrun the bounded World change history refresh fully. |
+| Surface history and depth prediction per view | Previous surface transforms or poses by stable key. Prediction requires the immediately preceding completed compatible visibility frame. | Replace poses on a surface frame. Reject changed identities and incompatible poses. Discard history on cuts or resize. Missing depth evidence disables prediction. |
+| ShadowSystem per view | Assigned projections, matching caster coverage and valid map pages | Keep maps across inactive frames. Dirty affected pages on caster or projection changes and replace resized atlases. |
+| GpuAtmosphere per view | Medium tables, directional sky and filtered lighting for the evaluated sky recipe | Retain the latest set. Rebuild changed inputs. Only continuous interactive playback may lag the filtered lighting by up to three updates. |
+| DiffuseProbes per view | World cell stamps, spacing, radius and known lighting coverage | Scroll overlapping cells in two neighborhoods. Replace the least recently used neighborhood. Invalidate influenced cells or refresh fully on unknown reach or changed shading. |
+| Reflection scheduling per view | Previously sampled slots in a stable unjittered view | Rotate through the retained target. Reject changed inputs, allocation, unsettled lighting or an intervening incompatible frame. |
+| SecondaryCache per view | Exact secondary direct response for matching hit, bias, visibility and publication | Read only the previous bank. Never reinsert reused answers. Drop both banks on disable, layout change or history reset. |
+| ViewHistory and FSR per view | Reprojectable color and guides for the same unjittered projection, clip range and effective lighting | Keep provider storage while compatible. Reject discontinuities, provider changes, changed shadow coverage or probe updates. Ordinary camera motion uses reprojection and per-pixel rejection. |
+| ViewHistory path accumulation per view | Completed samples for a fixed scene, camera, medium and estimator | Keep the latest batch across idle frames. Restart on changed inputs. Only the diagnostic reprojection trial may carry a validated proposal through motion for one frame independently of radiance. |
+| EyeAdaptation per view | Exposure from the preceding metered frame | Keep one meter through motion. Reset on bypass or a surface history cut. |
+| Completion diagnostics per view and process | Terminal submission records with explicit status and frame identity | Evict oldest records at capacity. Only successful matching measurements may feed scheduling decisions. |
+
+#### Progressive updates
 
 Visible composable views keep rendering after temporal and probe convergence.
 Large path batches span multiple queue submissions. Each submission traces

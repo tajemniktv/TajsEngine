@@ -30,7 +30,7 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
     const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives);
     const float3 geometric_normal = material_geometric_normal(input.surface, front_face, derivatives);
     const int3 texel = int3(int2(pixel.xy), 0);
-    const float visibility = pass_input.Load(texel).r;
+    const float visibility = primary_visibility(texel, show_probe_diffuse);
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(texel) : 1.0;
     return shade_surface(input.surface, material, geometric_normal, visibility, openness,
             trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);

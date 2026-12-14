@@ -1,9 +1,13 @@
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 
+#include "engine/platform/pfm_image.h"
+
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <memory>
+#include <numbers>
 
 namespace {
 using namespace tajs;
@@ -136,6 +140,65 @@ TEST(RendererScreenDiffuseGpu, AmbientVisibilityOnlyAttenuatesEnvironmentDiffuse
     EXPECT_EQ(direct[2], 0.);
     for (bool ray : {false, true}) {
         EXPECT_EQ(measure(true, ray), direct);
+    }
+}
+
+TEST(RendererScreenDiffuseGpu, AuthoredOcclusionFollowsTheShadedSurface) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned width = 65, height = 49;
+    constexpr auto     center = ((height / 2U) * width + width / 2U) * 4U;
+    viewer.resize(width, height);
+
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.environment.strength = 1.F;
+    auto& light = world.lights.front().properties;
+    light.intensity = 1.F;
+    light.color = {0, 1, 0};
+    light.shadows = false;
+    auto wall = test::section(1);
+    test::set_scale(wall, {4, 3, .1F});
+    wall.material.specular_factor = 0;
+    wall.material.base_color = {1, 1, 0};
+    wall.material.emission = {0, 0, .25F};
+    auto occlusion = std::make_shared<assets::ImageAsset>();
+    occlusion->encoded = platform::encode_pfm({.width = 1U, .height = 1U, .pixels = {0, 1, 1, 1}});
+    wall.material.occlusion_texture.image = occlusion;
+    wall.material.occlusion_texture.color_space = assets::TextureColorSpace::Linear;
+
+    auto mirror = test::section(2);
+    test::set_scale(mirror, {4, 3, .1F});
+    mirror.material.metallic = 1;
+    mirror.material.roughness = .06F;
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
+    for (bool reflected : {false, true}) {
+        SCOPED_TRACE(reflected);
+        // Observe the same Lambertian wall first directly, then behind the
+        // camera via the mirror. Both normals lie on the environment equator.
+        test::set_translation(wall, {0, 0, reflected ? -8.F : 0.F});
+        light.direction = {0, 0, reflected ? 1.F : -1.F};
+        world.sections = {wall};
+        if (reflected)
+            world.sections.push_back(mirror);
+        frame.output = reflected ? Output::Reflections : Output::Lighting;
+        frame.specular_indirect = reflected ? scene::SpecularIndirect::RayTraced : scene::SpecularIndirect::Environment;
+        for (float strength : {0.F, .5F, 1.F}) {
+            SCOPED_TRACE(strength);
+            world.sections.front().material.occlusion_strength = strength;
+            static_cast<void>(test::publish(viewer, world, reflected));
+            viewer.draw(world.camera, frame);
+            auto const image = viewer.capture_linear(frame.output);
+            // Raw reflected radiance precedes the mirror's own BSDF. The
+            // occlusion map affects ambient, leaving direct and emission intact.
+            if (reflected)
+                EXPECT_NEAR(image.pixels[center + 3], 1.F, .0001F);
+            EXPECT_NEAR(image.pixels[center], .185F * (1.F - strength), .001F);
+            // One lux of pure green is 1 / 0.7152 in linear Rec.709 G.
+            constexpr float direct_green = std::numbers::inv_pi_v<float> / .7152F;
+            EXPECT_NEAR(image.pixels[center + 1], .205F * (1.F - strength) + direct_green, .001F);
+            EXPECT_NEAR(image.pixels[center + 2], .25F, .001F);
+        }
     }
 }
 

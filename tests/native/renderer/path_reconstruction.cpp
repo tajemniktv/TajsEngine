@@ -18,7 +18,7 @@ using namespace tajs;
 
 using tajs::test::require;
 
-void verify_reconstruction(renderer::Renderer& renderer) {
+void verify_reconstruction(renderer::Renderer& renderer, graphics::Device& device) {
     auto world = test::world();
     world.camera.position = {0, 0, -6};
     world.lights.front().properties.direction = {0, 0, -1};
@@ -38,6 +38,16 @@ void verify_reconstruction(renderer::Renderer& renderer) {
     frame.reference_samples_per_frame = 3;
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 3, "A path frame must add its authored sample budget.");
+    auto const first_batch = renderer.capture_linear(renderer::Output::PathReference);
+    renderer.prepare(world.camera, frame);
+    static_cast<void>(device.begin());
+    renderer.record(world.camera, frame);
+    device.cancel_recording();
+    EXPECT_EQ(renderer.path_samples(), 0U);
+    EXPECT_THROW(static_cast<void>(renderer.capture_linear(renderer::Output::PathReference)), std::logic_error);
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 3 && renderer.capture_linear(renderer::Output::PathReference).pixels == first_batch.pixels,
+            "An interrupted path batch must restart from the first samples without reading the canceled target.");
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 5, "The last path batch must stop exactly at the capture sample limit.");
     auto const batched = renderer.capture_linear(renderer::Output::PathReference);
@@ -199,7 +209,7 @@ TEST(RendererPathReconstructionGpu, Contracts) {
     graphics::Device   device(validation);
     renderer::Renderer renderer(device, tajs::test::shader_assets());
     renderer.resize(41, 31);
-    verify_reconstruction(renderer);
+    verify_reconstruction(renderer, device);
     device.wait_idle();
 }
 

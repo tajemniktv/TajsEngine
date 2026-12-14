@@ -20,7 +20,6 @@ public struct PrimarySurface
 {
     public RayHit hit;
     public RaySurfaceMaterial material;
-    public float ao;
     public float3 uncoated_emission;
 };
 
@@ -67,7 +66,7 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
             row, float4(tangent, 1.0), true);
     output.uncoated_emission = material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, coordinates);
     output.material.emission = pbr_emission(output.material.pbr, output.uncoated_emission, view);
-    output.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
+    output.material.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
     return true;
 }
 
@@ -80,6 +79,6 @@ public EvaluatedMaterial primary_evaluated_material(PrimarySurface primary)
     material.normal = primary.material.pbr.normal;
     material.pbr = primary.material.pbr;
     material.emission = primary.uncoated_emission;
-    material.ao = primary.ao;
+    material.ao = primary.material.ao;
     return material;
 }

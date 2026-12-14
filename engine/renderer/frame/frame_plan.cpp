@@ -3,11 +3,63 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 
 namespace tajs::renderer {
 namespace {
 using Product = FrameProduct;
 using Provider = FrameProvider;
+
+constexpr std::array products{
+    FrameProductInfo{Product::RasterScene, "raster_scene"},
+    FrameProductInfo{Product::RayScene, "ray_scene"},
+    FrameProductInfo{Product::VisibleInstances, "visible_instances", "draw_counts"},
+    FrameProductInfo{Product::DirectionalShadow, "directional_shadow"},
+    FrameProductInfo{Product::LocalShadows, "local_shadows"},
+    FrameProductInfo{Product::CameraDepth, "camera_depth"},
+    FrameProductInfo{Product::SurfaceNormals, "surface_normals", "linear_capture"},
+    FrameProductInfo{Product::GeometricNormals, "geometric_normals"},
+    FrameProductInfo{Product::MotionVectors, "motion_vectors", "linear_capture"},
+    FrameProductInfo{Product::SurfaceId, "surface_id", "picking"},
+    FrameProductInfo{Product::Visibility, "visibility"},
+    FrameProductInfo{Product::Occlusion, "occlusion"},
+    FrameProductInfo{Product::ProbeAtlas, "probe_atlas"},
+    FrameProductInfo{Product::ProbeDiffuse, "probe_diffuse", "linear_capture"},
+    FrameProductInfo{Product::Lighting, "lighting"},
+    FrameProductInfo{Product::Reflections, "reflections", "linear_capture"},
+    FrameProductInfo{Product::MaterialPreview, "material_preview"},
+    FrameProductInfo{Product::ReferenceRadiance, "reference_radiance", "linear_capture"},
+    FrameProductInfo{Product::ReconstructedLighting, "reconstructed_lighting"},
+    FrameProductInfo{Product::DisplayImage, "display_image", "display"},
+    FrameProductInfo{Product::OpaqueRadiance, "opaque_radiance"},
+    FrameProductInfo{Product::CompositedRadiance, "composited_radiance"},
+    FrameProductInfo{Product::DenoisedRadiance, "denoised_radiance"},
+    FrameProductInfo{Product::SurfaceMaterial, "surface_material"},
+    FrameProductInfo{Product::PrimitiveVisibility, "primitive_visibility", "visibility_readback"},
+    FrameProductInfo{Product::DepthPyramid, "depth_pyramid", "depth_prediction"},
+    FrameProductInfo{Product::OcclusionVisibleInstances, "occlusion_visible_instances", "draw_counts"},
+    FrameProductInfo{Product::UpscaledRadiance, "upscaled_radiance"},
+    FrameProductInfo{Product::PresentationGuides, "presentation_guides", "frame_generation"},
+    FrameProductInfo{Product::ScreenDiffuseInputs, "screen_diffuse_inputs"},
+    FrameProductInfo{Product::ExposureState, "exposure_state"},
+    FrameProductInfo{Product::ShadowDraws, "shadow_draws", "shadow_draw_counts"},
+    FrameProductInfo{Product::SpecularResponse, "specular_response"},
+    FrameProductInfo{Product::ReceiverLights, "receiver_lights", "light_readback"},
+    FrameProductInfo{Product::Sky, "sky"},
+    FrameProductInfo{Product::PathPhase, "path_phase"},
+    FrameProductInfo{Product::SkyRadiance, "sky_radiance"},
+    FrameProductInfo{Product::OpaqueSurfaceId, "opaque_surface_id"},
+    FrameProductInfo{Product::PreviousDepthPyramid, "previous_depth_pyramid"},
+    FrameProductInfo{Product::PredictedDepth, "predicted_depth"},
+    FrameProductInfo{Product::PresentationLayers, "presentation_layers", "frame_generation"},
+};
+static_assert([] {
+    for (unsigned index = 0; index < products.size(); ++index)
+        if (static_cast<std::uint64_t>(products[index].product) != (1ULL << index))
+            return false;
+    return true;
+}());
 
 FramePass& pass(FramePlan& plan, Stage stage) { return plan.passes[static_cast<unsigned>(stage)]; }
 
@@ -231,16 +283,15 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
                                           : Diffuse::Off;
 }
 
-void describe_output(FramePlan& plan, FrameAvailability const& availability) {
+void describe_output(FramePlan& plan) {
     if (plan.path_transport) {
         plan.output_product = plan.effective.reference_denoise ? Product::DenoisedRadiance : Product::ReferenceRadiance;
         auto const provider = plan.raster_path_primary ? Provider::RasterPath : Provider::SoftwarePath;
-        bool const medium_override =
-            availability.has_medium_interfaces && plan.requested.output != Output::PathReference && !plan.requested.software_primary;
-        auto const requested_provider = medium_override ? Provider::RasterPath : provider;
+        auto const requested_provider = plan.requested.output == Output::PathReference || plan.requested.software_primary
+                                            ? Provider::SoftwarePath
+                                            : Provider::RasterPath;
         plan.output_producer = includes(plan.published, Product::RayScene)
-                                   ? ProviderChoice{requested_provider, provider,
-                                                    medium_override ? FrameFallback::MediumInterfacePrimary : FrameFallback::None}
+                                   ? ProviderChoice{requested_provider, provider, plan.primary.fallback}
                                    : fallback(requested_provider);
         return;
     }
@@ -324,10 +375,9 @@ void schedule_shadows(FramePlan& plan, FrameAvailability const& availability, bo
     auto       inputs = Product::RasterScene;
     plan.effective.gpu_shadow_culling =
         plan.requested.gpu_shadow_culling && availability.has_instances && availability.shadow_culling_supported;
-    if (plan.effective.gpu_shadow_culling) {
-        schedule(plan, Stage::ShadowCulling, Product::RasterScene, Product::ShadowDraws, writes != Product::None);
-        if (writes != Product::None)
-            inputs = inputs | Product::ShadowDraws;
+    if (plan.effective.gpu_shadow_culling && writes != Product::None) {
+        schedule(plan, Stage::ShadowCulling, Product::RasterScene, Product::ShadowDraws);
+        inputs = inputs | Product::ShadowDraws;
     }
     if (directional_map)
         schedule(plan, Stage::Shadow, inputs, Product::DirectionalShadow, plan.update_directional_shadow);
@@ -339,6 +389,30 @@ void schedule_shadows(FramePlan& plan, FrameAvailability const& availability, bo
     if (local_maps && availability.local_shadows_cached) {
         plan.published = plan.published | Product::LocalShadows;
     }
+}
+
+// The retest rebuilds the draw list from all rows. It replaces the frustum
+// list and, when prediction is enabled, owns the recovered camera coverage.
+Product schedule_coverage(FramePlan& plan, bool depth_prepass) {
+    bool const culling = plan.effective.gpu_frustum_culling;
+    auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
+    bool const prediction = plan.effective.depth_prediction != DepthPrediction::Off;
+    auto const coverage = Product::CameraDepth | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility : Product::None);
+    if (prediction)
+        plan.published = plan.published | Product::PreviousDepthPyramid;
+    if (culling) {
+        schedule(plan, Stage::Culling, Product::RasterScene | (prediction ? Product::PreviousDepthPyramid : Product::None),
+                 Product::VisibleInstances);
+    }
+    if (depth_prepass) {
+        schedule(plan, Stage::DepthPrepass, frustum_geometry, prediction ? Product::PredictedDepth : coverage);
+    }
+    if (plan.effective.gpu_occlusion_culling) {
+        schedule(plan, Stage::DepthPyramid, prediction ? Product::PredictedDepth : Product::CameraDepth, Product::DepthPyramid);
+        schedule(plan, Stage::OcclusionCulling, Product::RasterScene | Product::DepthPyramid,
+                 Product::OcclusionVisibleInstances | (prediction ? coverage : Product::None));
+    }
+    return plan.effective.gpu_occlusion_culling ? Product::RasterScene | Product::OcclusionVisibleInstances : frustum_geometry;
 }
 
 void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, Product geometry, bool scene_lighting, bool local_maps) {
@@ -354,7 +428,9 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         return;
     }
 
-    auto inputs = geometry | Product::CameraDepth | Product::Visibility;
+    auto inputs = geometry | Product::CameraDepth;
+    if (plan.executes(Stage::Visibility))
+        inputs = inputs | Product::Visibility;
     if (plan.requested.light_trial == AnalyticLightTrial::ReceiverClusters && plan.effective.visibility_buffer &&
         availability.receiver_lists_supported && !availability.has_nontriangles && !availability.has_view_layers &&
         plan.requested.output == Output::Lighting) {
@@ -544,6 +620,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective = requested;
     plan.effective.material_mip_upload_kib = availability.interactive_materials ? mip_upload_budget(requested) : 0U;
     plan.path_transport = frame_uses_path_transport(requested);
+    plan.effective.path_transport = plan.path_transport;
+    plan.effective.reference_denoise = plan.path_transport && requested.reference_denoise;
     auto const target = requested.path_phase_target_ms;
     plan.effective.path_phase_target_ms = plan.path_transport && requested.output == Output::Lighting && std::isfinite(target) && target > 0
                                               ? std::clamp(target, 0.1F, 50.F)
@@ -599,6 +677,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     FrameNeeds const needs{
         .lighting = !plan.path_transport && uses_lighting(requested),
         .visibility = !plan.path_transport && uses_visibility(requested),
+        // Preserve the request for diagnostics even when path transport owns visibility.
         .occlusion = uses_occlusion(requested),
         .reflections = uses_reflections(requested),
         .probes = uses_probes(requested),
@@ -632,7 +711,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                               (plan.composite_reflections || plan.effective.uses_screen_diffuse() || plan.effective.temporal_antialiasing ||
                                plan.effective.fsr_quality != 0U || plan.effective.frame_generation || availability.has_view_layers);
 
-    describe_output(plan, availability);
+    describe_output(plan);
     if (availability.ray_build_pending && !ray_ready) {
         for (auto* choice : {&plan.output_producer, &plan.primary, &plan.visibility, &plan.diffuse, &plan.occlusion, &plan.reflections}) {
             if (choice->fallback == FrameFallback::RaySceneUnavailable) {
@@ -687,6 +766,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.effective.mesh_cluster_culling =
         plan.available() && availability.has_instances && uses_mesh_clusters(requested) && uses_mesh_clusters(plan.effective);
     if (!plan.available()) {
+        plan.effective.gpu_frustum_culling = false;
+        plan.effective.gpu_occlusion_culling = false;
         plan.effective.frame_generation = false;
         schedule(plan, Stage::Preview, Product::None, Product::DisplayImage);
         return plan;
@@ -707,6 +788,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     if (culling && !reference && plan.effective.gpu_occlusion_culling && plan.effective.visibility_buffer &&
         !availability.has_nontriangles && !availability.has_view_layers) {
         plan.effective.depth_prediction = requested.depth_prediction;
+    } else if (requested.depth_prediction != DepthPrediction::Off) {
+        plan.depth_prediction_fallback = FrameFallback::DepthPredictionUnsupported;
     }
     bool const raster_visibility = needs.visibility && maps_shadows(plan.effective.technique);
     bool const ray_visibility = needs.visibility && traces_shadows(plan.effective.technique);
@@ -715,28 +798,20 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     schedule_shadows(plan, availability, directional_map, local_maps);
     plan.effective.wave_culling = requested.wave_culling && availability.wave_operations &&
                                   (culling || plan.effective.gpu_occlusion_culling || plan.effective.gpu_shadow_culling);
-    auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
-    auto const geometry = frustum_geometry | (plan.effective.gpu_occlusion_culling ? Product::OcclusionVisibleInstances : Product::None);
-    if (culling) {
-        schedule(plan, Stage::Culling, Product::RasterScene, Product::VisibleInstances);
-    }
-    if (depth_prepass) {
-        schedule(plan, Stage::DepthPrepass, frustum_geometry,
-                 Product::CameraDepth | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility : Product::None));
-    }
-    if (plan.effective.gpu_occlusion_culling) {
-        schedule(plan, Stage::DepthPyramid, Product::CameraDepth, Product::DepthPyramid);
-        schedule(plan, Stage::OcclusionCulling, Product::RasterScene | Product::DepthPyramid, Product::OcclusionVisibleInstances);
-    }
+    auto const geometry = schedule_coverage(plan, depth_prepass);
+    bool const layers = plan.composite_radiance && availability.has_view_layers && plan.effective.indirect_debug == IndirectDebug::None;
+    auto const primary_ids = layers ? Product::OpaqueSurfaceId : Product::SurfaceId;
     if (surfaces) {
-        schedule(plan, Stage::Surface,
-                 plan.effective.software_primary
-                     ? Product::RayScene
-                     : geometry | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility | Product::CameraDepth : Product::None),
-                 Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals | Product::MotionVectors | Product::SurfaceId |
-                     (plan.shared_surfaces ? Product::SurfaceMaterial : Product::None));
+        // A prepassed surface reads depth, including the native point/line tail.
+        // Predicted coverage is provisional until the current-depth retest.
+        auto inputs = plan.effective.software_primary ? Product::RayScene | Product::RasterScene : geometry;
+        if (plan.effective.visibility_buffer)
+            inputs = (availability.has_nontriangles ? geometry : Product::RasterScene) | Product::PrimitiveVisibility;
+        schedule(plan, Stage::Surface, inputs | (depth_prepass ? Product::CameraDepth : Product::None),
+                 (depth_prepass ? Product::None : Product::CameraDepth) | Product::SurfaceNormals | Product::GeometricNormals |
+                     Product::MotionVectors | primary_ids | (plan.shared_surfaces ? Product::SurfaceMaterial : Product::None));
     }
-    if (needs.visibility) {
+    if (needs.visibility && (plan.effective.technique != Technique::Off || output == Output::Visibility)) {
         auto source = ray_visibility ? Product::RayScene | Product::GeometricNormals : Product::None;
         if (raster_visibility) {
             auto const receivers =
@@ -764,7 +839,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
             inputs = inputs | Product::RayScene;
         }
         if (plan.effective.adaptive_reflections || plan.effective.reflection_allocation_mask) {
-            inputs = inputs | Product::MotionVectors | Product::SurfaceId;
+            inputs = inputs | Product::MotionVectors | primary_ids;
         }
         schedule(plan, Stage::Reflections, inputs, Product::Reflections);
     }
@@ -778,7 +853,7 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         study.entries = study.reduce_normals ? 0U : std::bit_floor(std::min(65536U, study.entries));
     }
     if (plan.output_product == Product::MaterialPreview) {
-        auto const source = plan.effective.software_primary ? Product::SurfaceMaterial | Product::RayScene : geometry;
+        auto const source = plan.effective.software_primary ? shared_interaction | Product::RayScene : geometry;
         schedule(plan, Stage::Materials, source | Product::CameraDepth, Product::MaterialPreview);
     }
     if (reference) {
@@ -805,10 +880,11 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
             }
             inputs = inputs | Product::ScreenDiffuseInputs | Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals;
         }
-        bool const layers = availability.has_view_layers && plan.effective.indirect_debug == IndirectDebug::None;
-        schedule(plan, Stage::Composition, inputs, Product::CompositedRadiance | (layers ? Product::OpaqueRadiance : Product::None));
+        // The opaque image seeds the layer target by copy. Only the ordered
+        // layer pass publishes final radiance and the corresponding picking IDs.
+        schedule(plan, Stage::Composition, inputs, layers ? Product::OpaqueRadiance : Product::CompositedRadiance);
         if (layers) {
-            auto layer_inputs = Product::OpaqueRadiance | Product::CameraDepth | Product::RasterScene;
+            auto layer_inputs = Product::OpaqueRadiance | Product::OpaqueSurfaceId | Product::CameraDepth | Product::RasterScene;
             if (raster_visibility) {
                 layer_inputs = layer_inputs | Product::DirectionalShadow;
             }
@@ -831,9 +907,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     }
     if (plan.effective.fsr_quality != 0U) {
         schedule(plan, Stage::Upscaling, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
-                 Product::UpscaledRadiance);
-    }
-    if (plan.effective.frame_generation) {
+                 Product::UpscaledRadiance | (plan.effective.frame_generation ? Product::PresentationGuides : Product::None));
+    } else if (plan.effective.frame_generation) {
         schedule(plan, Stage::PresentationInputs, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
                  Product::PresentationGuides);
     }
@@ -853,8 +928,60 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
         schedule(plan, Stage::EyeAdaptation, plan.output_product, Product::ExposureState);
         preview_inputs = preview_inputs | Product::ExposureState;
     }
-    schedule(plan, Stage::Preview, preview_inputs, Product::DisplayImage);
+    schedule(plan, Stage::Preview, preview_inputs,
+             Product::DisplayImage | (plan.effective.frame_generation ? Product::PresentationLayers : Product::None));
     return plan;
+}
+
+std::span<FrameProductInfo const> frame_products() { return products; }
+
+FrameProduct FramePlan::checked_writes() const {
+    // The target allocator needs this union anyway. Check the final recording
+    // order here, after cache hits, recovery and phase scheduling are known.
+    constexpr auto known = static_cast<Product>((1ULL << products.size()) - 1ULL);
+    constexpr auto external = Product::RasterScene | Product::RayScene | Product::PreviousDepthPyramid;
+    constexpr auto cacheable =
+        Product::DirectionalShadow | Product::LocalShadows | Product::ProbeAtlas | Product::SkyRadiance | Product::ReferenceRadiance;
+    auto ready = published;
+    auto declared = external;
+    auto writes = Product::None;
+    for (unsigned index = 0; index < passes.size(); ++index) {
+        auto const& entry = passes[index];
+        auto const  error = [index](char const* reason) { return std::logic_error(std::string(stages[index].key) + " - " + reason); };
+        if (!entry.required) {
+            if (entry.execute || entry.reads != Product::None || entry.writes != Product::None)
+                throw error("Inactive frame stage declares work.");
+            continue;
+        }
+        if (entry.writes == Product::None || !includes(known, entry.writes | entry.reads) ||
+            (static_cast<std::uint64_t>(declared) & static_cast<std::uint64_t>(entry.writes)) != 0)
+            throw error("Frame products must be named and have a single producer.");
+        declared = declared | entry.writes;
+        if (!entry.execute) {
+            if (!includes(cacheable, entry.writes) || !includes(published, entry.writes))
+                throw error("Skipped frame producer has no retained product.");
+            continue;
+        }
+        if (!includes(ready, entry.reads))
+            throw error("Frame input is missing or produced too late.");
+        if ((static_cast<std::uint64_t>(published) & static_cast<std::uint64_t>(entry.writes)) != 0)
+            throw error("Frame product cannot be both retained and regenerated.");
+        ready = ready | entry.writes;
+        writes = writes | entry.writes;
+    }
+    if (!includes(declared, published) || !includes(writes, Product::DisplayImage) ||
+        (available() && (output_product == Product::None || !includes(pass(Stage::Preview).reads, output_product))))
+        throw std::logic_error("Frame publication or final display has no declared source.");
+    return writes;
+}
+
+void FramePlan::disable_depth_prediction() {
+    if (effective.depth_prediction == DepthPrediction::Off)
+        return;
+    effective.depth_prediction = DepthPrediction::Off;
+    published = static_cast<Product>(static_cast<std::uint64_t>(published) & ~static_cast<std::uint64_t>(Product::PreviousDepthPyramid));
+    depth_prediction_fallback = FrameFallback::DepthHistoryUnavailable;
+    schedule_coverage(*this, true);
 }
 
 void FramePlan::set_probes_cached(bool const cached) { set_cached(*this, Stage::Probes, Product::ProbeAtlas, cached); }
@@ -957,6 +1084,63 @@ std::wstring_view provider_label(FrameProvider const provider) {
     return L"Unavailable";
 }
 
+std::vector<FrameFallback> FramePlan::fallback_reasons() const {
+    // Read the resolved plan, including recording-time changes. A disabled
+    // feature, empty scene or cache hit alone is not a provider failure.
+    using enum FrameFallback;
+    std::vector<FrameFallback> reasons;
+    auto const                 add = [&](FrameFallback reason) {
+        if (reason != None && !std::ranges::contains(reasons, reason))
+            reasons.push_back(reason);
+    };
+    for (auto reason : {output_producer.fallback, primary.fallback, visibility.fallback, occlusion.fallback, reflections.fallback,
+                        diffuse.fallback, reconstruction.fallback, direct_sampling_fallback, generation_fallback, ray_layout_fallback,
+                        ray_builder_fallback, depth_prediction_fallback})
+        add(reason);
+    if (!available())
+        return reasons;
+
+    if (requested.software_primary && requested.visibility_buffer && requested.output != Output::PathReference)
+        add(ConflictingPrimary);
+    if (path_transport) {
+        if (requested.ambient_occlusion || requested.has_reflections() ||
+            requested.diffuse_indirect != scene::DiffuseIndirect::Environment || requested.technique != Technique::Hard)
+            add(PathOwnsLighting);
+        if (requested.reference_denoise && !effective.reference_denoise)
+            add(ReferenceDenoiseBypassed);
+        if (requested.mesh_light_sampling && !effective.mesh_light_sampling)
+            add(MeshLightBounceLimit);
+    }
+    // A coordinated request can lose both providers. The per-provider
+    // fallback carries the probe reason in that case.
+    if (diffuse.requested == Provider::CoordinatedDiffuse && !effective.uses_screen_diffuse())
+        add(ScreenDiffuseUnavailable);
+    if (availability.has_instances) {
+        if (requested.output != Output::ShadowMap && requested.output != Output::PathReference) {
+            if (requested.gpu_occlusion_culling && !effective.gpu_occlusion_culling)
+                add(effective.software_primary ? RasterCullingRequired : DepthPyramidUnavailable);
+            if (requested.mesh_cluster_culling && !effective.mesh_cluster_culling)
+                add(MeshClustersUnavailable);
+        }
+        if (requested.gpu_shadow_culling && !effective.gpu_shadow_culling && (update_directional_shadow || update_local_shadows))
+            add(ShadowCullingUnavailable);
+        if (requested.wave_culling && !effective.wave_culling &&
+            (executes(Stage::Culling) || executes(Stage::OcclusionCulling) || executes(Stage::ShadowCulling)))
+            add(WaveCullingUnavailable);
+    }
+    if (requested.light_trial != AnalyticLightTrial::None && requested.light_trial != effective.light_trial)
+        add(LightTrialUnavailable);
+    if ((requested.secondary.entries && !effective.secondary.entries) || (requested.secondary.measure && !effective.secondary.measure) ||
+        (requested.secondary.reduce_normals && !effective.secondary.reduce_normals))
+        add(SecondaryTrialUnavailable);
+    if (requested.reproject_light_proposals && !effective.reproject_light_proposals)
+        add(ProposalReuseUnavailable);
+    if ((requested.adaptive_reflections && !effective.adaptive_reflections) ||
+        (requested.reflection_allocation_mask && !effective.reflection_allocation_mask))
+        add(ReflectionAllocationUnavailable);
+    return reasons;
+}
+
 std::wstring_view fallback_label(FrameFallback const fallback_reason) {
     switch (fallback_reason) {
         case FrameFallback::None:
@@ -989,6 +1173,36 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"Screen diffuse inputs exceed the available memory budget";
         case FrameFallback::SpecularResponseUnavailable:
             return L"Specular response is unavailable, retaining the environment";
+        case FrameFallback::ConflictingPrimary:
+            return L"Only one primary visibility method is supported. Software rays take priority.";
+        case FrameFallback::PathOwnsLighting:
+            return L"Path transport replaces composable shadow, AO and indirect lighting methods.";
+        case FrameFallback::ReferenceDenoiseBypassed:
+            return L"Path Reference displays unfiltered radiance.";
+        case FrameFallback::MeshLightBounceLimit:
+            return L"Mesh light sampling needs at least two bounces.";
+        case FrameFallback::RasterCullingRequired:
+            return L"Camera occlusion culling requires raster primary visibility.";
+        case FrameFallback::DepthPyramidUnavailable:
+            return L"Camera occlusion culling has no depth pyramid. All surviving draws are retained.";
+        case FrameFallback::ShadowCullingUnavailable:
+            return L"GPU shadow culling is unavailable. Shadow maps use direct draws.";
+        case FrameFallback::WaveCullingUnavailable:
+            return L"Wave operations are unavailable. Culling uses the scalar path.";
+        case FrameFallback::MeshClustersUnavailable:
+            return L"Mesh clusters require raster primary visibility and GPU camera culling.";
+        case FrameFallback::DepthPredictionUnsupported:
+            return L"Depth prediction requires a triangle-only visibility buffer with both camera culling passes and no view layers.";
+        case FrameFallback::DepthHistoryUnavailable:
+            return L"Depth prediction needs compatible completed depth history.";
+        case FrameFallback::LightTrialUnavailable:
+            return L"The direct-light comparison is incompatible with this view or scene.";
+        case FrameFallback::SecondaryTrialUnavailable:
+            return L"The secondary-lighting comparison cannot run as requested with the active providers and diagnostics.";
+        case FrameFallback::ProposalReuseUnavailable:
+            return L"Proposal reprojection needs reservoir reuse and opaque raster-assisted paths.";
+        case FrameFallback::ReflectionAllocationUnavailable:
+            return L"Adaptive reflection work requires budgeted software rays and temporal AA. Allocation masks also need counters and a free target.";
         case FrameFallback::SpatialLightsUnsupported:
             return L"Using all lights. Spatial sampling requires opaque triangle surfaces in Final path lighting.";
         case FrameFallback::IndirectViewUnavailable:

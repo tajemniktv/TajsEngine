@@ -2,6 +2,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/graphics/shaders/fsr_api.h"
 #include "engine/platform/png.h"
+#include "engine/renderer/indirect/probe_updates.h"
 
 #include <array>
 #include <cmath>
@@ -51,6 +52,21 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
         require(std::abs(color.pixels[center + channel] - expected[channel]) < .025F,
                 "FSR must preserve uniform scene-linear radiance without an extra gamma or exposure conversion.");
     }
+    // A changed indirect estimate must invalidate FSR even on successive
+    // frames with identical settings. Once the atlas settles it is reusable.
+    auto probes = frame;
+    probes.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    probes.probe_updates_per_frame = renderer::probe_cells_per_volume / 2U;
+    view.draw(world.camera, probes);
+    require(view.probes_pending(), "The first half of a probe volume must leave work pending.");
+    auto const probe_resets = view.upscaling_status().resets;
+    view.draw(world.camera, probes);
+    require(!view.probes_pending() && view.frame_plan().lighting_history_invalidated && view.upscaling_status().resets == probe_resets + 1U,
+            "The remaining probe updates must invalidate the previous FSR lighting history.");
+    view.draw(world.camera, probes);
+    require(!view.frame_plan().lighting_history_invalidated && view.upscaling_status().resets == probe_resets + 1U,
+            "Reusing the completed probe atlas must allow FSR accumulation.");
+    view.draw(world.camera, frame);
     auto const resets = view.upscaling_status().resets;
     for (unsigned step = 0; step < 3U; ++step) {
         world.camera.position.x += .03F;

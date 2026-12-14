@@ -20,20 +20,20 @@ float sheen_substrate_weight(PbrSurface material, float nv)
 
 public float3 material_diffuse_tint(PbrSurface material, float3 view)
 {
-    if (material.hair)
+    const float nv = saturate(dot(material.normal, view));
+    if (material.hair || nv <= 0.0)
     {
         return 0.0;
     }
-    const float nv = saturate(dot(material.normal, view));
-    float3 tint = material.base_color *((1.0 - material.metallic) *(1.0 - material.transmission) *(1.0 - material.diffuse_transmission) * pbr_diffuse_transmittance(
-                    material, nv) *
-           sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
+    material.scatter_volume = false;
+    float3 tint = material.base_color * ((1.0 - material.metallic) *
+            (1.0 - material.transmission) * (1.0 - material.diffuse_transmission));
     if (pbr_thin_scatter(material) > 0.0)
     {
-        tint += pbr_scatter_albedo(material, false) * (pbr_diffuse_transmittance(material, nv) *
-                sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
+        tint += pbr_scatter_albedo(material, false);
     }
-    return tint;
+    return tint * (pbr_diffuse_transmittance(material, nv) *
+            sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
 }
 
 // A prefiltered source supplies directional radiance. The analytic
@@ -68,17 +68,16 @@ public float3 reflection_environment(float3 direction, float roughness)
             hemisphere_radiance(direction, pbr_roughness_alpha(roughness));
 }
 
-public float3 material_environment_diffuse(PbrSurface material, float3 view)
+// World irradiance already includes probe coverage. Only the uncovered
+// fraction can use environment visibility. Lighting and screen replacement
+// must evaluate the same baseline before applying the receiver tint.
+public float3 diffuse_baseline(float3 normal, float3 world, float coverage, float environment_weight)
 {
-    if (material.hair)
-    {
-        return 0.0;
-    }
-    material.scatter_volume = false;
-    return environment_diffuse(material.normal) * material_diffuse_tint(material, view) * environment_diffuse_weight(material);
+    const float residual = (1.0 - coverage) * environment_weight;
+    return residual > 0.0 ? world + environment_diffuse(normal) * residual : world;
 }
 
-public float3 material_environment_transmission(PbrSurface material, float3 view)
+float3 material_environment_transmission(PbrSurface material, float3 view)
 {
     material.scatter_volume = false;
     const float transmission = pbr_specular_transmission(material) *(1.0 - material.metallic);
@@ -105,7 +104,9 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
                     view) * sheen_substrate_weight(material, nv));
 }
 
-public float3 material_environment(PbrSurface material, float3 view, bool diffuse_indirect = true, float diffuse_visibility = 1.0)
+// Front diffuse is resolved by the caller. A refractive view layer owns
+// transmission exclusively, so its environment approximation is omitted.
+public float3 material_environment(PbrSurface material, float3 view, float3 front_diffuse, bool screen_transmission = false)
 {
     if (material.hair)
     {
@@ -147,8 +148,7 @@ public float3 material_environment(PbrSurface material, float3 view, bool diffus
                     environment_diffuse_weight(material));
         ambient = (reflected * substrate_reflectance(material, nv) + back) *
                 (coat_weight * sheen_substrate_weight(material, nv));
-        if (diffuse_indirect)
-            ambient += material_environment_diffuse(material, view) * diffuse_visibility;
+        ambient += front_diffuse;
         if (pbr_max_component(material.sheen_color) > 0.0)
             ambient += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
                     material.sheen_roughness) * environment_diffuse(material.normal);
@@ -159,5 +159,7 @@ public float3 material_environment(PbrSurface material, float3 view, bool diffus
         ambient += material.coat * coat_radiance * pbr_environment_specular(float4(float3(pbr_dielectric_f0), 1.0),
                 nc, material.coat_roughness);
     }
-    return ambient + material_environment_transmission(material, view);
+    if (!screen_transmission)
+        ambient += material_environment_transmission(material, view);
+    return ambient;
 }

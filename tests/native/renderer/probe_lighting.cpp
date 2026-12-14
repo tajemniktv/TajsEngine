@@ -172,8 +172,23 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     auto const environment_fallback = viewer.capture_linear();
     require(energy(environment_fallback) > 0.01, "The fixture must have visible environment illumination.");
     frame.diffuse_indirect = scene::DiffuseIndirect::Probes;
+    // A canceled command list must not publish the fully refreshed atlas,
+    // a camera surface or an image that was never submitted to the GPU.
+    auto canceled = frame;
+    canceled.probe_updates_per_frame = 512U;
+    canceled.temporal_antialiasing = true;
+    viewer.prepare(world.camera, canceled);
+    static_cast<void>(device.begin());
+    viewer.record(world.camera, canceled);
+    device.cancel_recording();
+    EXPECT_EQ(viewer.frame_plan().indirect.probe_updates, 512U);
+    EXPECT_EQ(viewer.preview_texture().resource, nullptr);
+    EXPECT_THROW(static_cast<void>(viewer.capture_linear()), std::logic_error);
+
     frame.probe_updates_per_frame = 1U;
     viewer.draw(world.camera, frame);
+    EXPECT_FALSE(viewer.frame_plan().previous_surface_available);
+    EXPECT_EQ(viewer.frame_plan().indirect.probe_updates, 1U);
     require(viewer.probes_pending() == 511U, "The first one-cell GPU batch must leave the other cells pending.");
     same_image(viewer.capture_linear(), environment_fallback,
                "A visible surface with no written neighboring probes must retain its environment diffuse.");

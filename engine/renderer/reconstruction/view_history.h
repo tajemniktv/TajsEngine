@@ -2,6 +2,7 @@
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/reconstruction/path_schedule.h"
+#include "engine/renderer/reconstruction/projection_jitter.h"
 #include "engine/scene/document.h"
 
 namespace tajs::graphics {
@@ -65,8 +66,7 @@ private:
     unsigned                       temporal_frames_ = 0;
     unsigned                       temporal_settle_ = 0;
     bool                           temporal_resolved_ = false;
-    float                          temporal_near_ = 0, temporal_far_ = 0;
-    bool                           temporal_reflected_y_ = false;
+    TemporalProjection             temporal_projection_{};
 
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_denoise_;

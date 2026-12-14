@@ -2,7 +2,32 @@
 
 #include <DirectXMath.h>
 
+#include <cstring>
+
 namespace tajs::renderer {
+inline bool same_history_transform(DirectX::XMFLOAT4X4 const& left, DirectX::XMFLOAT4X4 const& right) {
+    static_assert(sizeof(left) == 16U * sizeof(float));
+    return std::memcmp(&left, &right, sizeof(left)) == 0;
+}
+
+// Both temporal providers can reproject camera motion, but their history
+// belongs to a particular unjittered lens and depth convention. Keep the
+// clip distances exact even when projection coefficients round together.
+struct TemporalProjection {
+    DirectX::XMFLOAT4X4 matrix{};
+    float               near_m = 0, far_m = 0;
+
+    TemporalProjection() = default;
+    TemporalProjection(DirectX::XMMATRIX const& projection, float near_distance, float far_distance)
+        : near_m(near_distance), far_m(far_distance) {
+        DirectX::XMStoreFloat4x4(&matrix, projection);
+    }
+
+    bool operator==(TemporalProjection const& other) const {
+        return near_m == other.near_m && far_m == other.far_m && same_history_transform(matrix, other.matrix);
+    }
+};
+
 // Jitter is a displacement of the projected image, in render pixels (+Y down).
 // Use the display aspect to build the unjittered projection, never to scale the
 // offset. The clip translation multiplies W in perspective and orthographic.

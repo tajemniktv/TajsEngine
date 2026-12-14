@@ -21,6 +21,8 @@ using Provider = FrameProvider;
 using tajs::test::require;
 
 void verify_dependencies(const FramePlan& plan) {
+    auto const writes = plan.checked_writes();
+    require(includes(writes, Product::DisplayImage), "The display must be recorded for this frame.");
     auto produced = plan.published;
     for (unsigned index = 0; index < static_cast<unsigned>(Stage::Count); ++index) {
         const auto& pass = plan.pass(static_cast<Stage>(index));
@@ -34,6 +36,71 @@ void verify_dependencies(const FramePlan& plan) {
     if (plan.available()) {
         require(includes(produced, plan.output_product), "The available selected output must be produced.");
     }
+}
+
+TEST(RendererFramePlan, ProductVersionsFollowPhysicalRecording) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_view_layers = true};
+    FrameOptions      frame;
+    frame.technique = Technique::Off;
+    frame.temporal_antialiasing = true;
+    auto plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_FALSE(plan.pass(Stage::Visibility).required);
+    EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::Visibility));
+    EXPECT_TRUE(includes(plan.pass(Stage::Surface).writes, Product::OpaqueSurfaceId));
+    EXPECT_EQ(plan.pass(Stage::Composition).writes, Product::OpaqueRadiance);
+    EXPECT_TRUE(includes(plan.pass(Stage::ViewLayers).reads, Product::OpaqueRadiance | Product::OpaqueSurfaceId));
+    EXPECT_EQ(plan.pass(Stage::ViewLayers).writes, Product::SurfaceId | Product::CompositedRadiance);
+    EXPECT_TRUE(includes(plan.pass(Stage::Reconstruction).reads, Product::CompositedRadiance | Product::SurfaceId));
+    frame.output = Output::Visibility;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(plan.executes(Stage::Visibility));
+    EXPECT_EQ(plan.visibility.effective, Provider::UnoccludedLights);
+
+    frame.output = Output::Lighting;
+    frame.visibility_buffer = true;
+    frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Enabled;
+    world.has_view_layers = false;
+    plan = make_frame_plan(frame, world);
+    verify_dependencies(plan);
+    EXPECT_TRUE(includes(plan.published, Product::PreviousDepthPyramid));
+    EXPECT_EQ(plan.pass(Stage::DepthPrepass).writes, Product::PredictedDepth);
+    EXPECT_TRUE(includes(plan.pass(Stage::OcclusionCulling).writes, Product::CameraDepth | Product::PrimitiveVisibility));
+    EXPECT_FALSE(includes(plan.pass(Stage::Surface).writes, Product::CameraDepth));
+    plan.disable_depth_prediction();
+    verify_dependencies(plan);
+    EXPECT_FALSE(includes(plan.published, Product::PreviousDepthPyramid));
+    EXPECT_EQ(plan.pass(Stage::DepthPrepass).writes, Product::CameraDepth | Product::PrimitiveVisibility);
+    EXPECT_EQ(plan.pass(Stage::DepthPyramid).reads, Product::CameraDepth);
+    EXPECT_EQ(plan.pass(Stage::OcclusionCulling).writes, Product::OcclusionVisibleInstances);
+}
+
+TEST(RendererFramePlan, RejectConflictingMissingAndStaleProducts) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    FrameOptions      frame;
+    auto              plan = make_frame_plan(frame, world);
+    plan.passes[static_cast<unsigned>(Stage::Lighting)].writes = Product::SurfaceId;
+    EXPECT_THROW(static_cast<void>(plan.checked_writes()), std::logic_error);
+    plan = make_frame_plan(frame, world);
+    plan.passes[static_cast<unsigned>(Stage::Surface)].reads = Product::Lighting;
+    EXPECT_THROW(static_cast<void>(plan.checked_writes()), std::logic_error);
+    plan = make_frame_plan(frame, world);
+    plan.passes[static_cast<unsigned>(Stage::Shadow)].execute = false;
+    EXPECT_THROW(static_cast<void>(plan.checked_writes()), std::logic_error);
+    frame.output = Output::PathReference;
+    plan = make_frame_plan(frame, world);
+    plan.set_reference_cached(false, true);
+    verify_dependencies(plan);
+    EXPECT_TRUE(includes(plan.checked_writes(), Product::PathPhase | Product::ReferenceRadiance));
+    plan.set_reference_cached(true);
+    verify_dependencies(plan);
+    EXPECT_FALSE(includes(plan.checked_writes(), Product::ReferenceRadiance));
+    EXPECT_FALSE(plan.pass(Stage::PathResolve).required);
+    plan.set_reference_cached(false);
+    verify_dependencies(plan);
+    EXPECT_TRUE(includes(plan.checked_writes(), Product::ReferenceRadiance));
 }
 
 TEST(RendererFramePlan, SkyRadianceIsSharedAcrossProviders) {
@@ -252,7 +319,8 @@ void verify_reference_override() {
     requested.output = Output::Lighting;
     auto const normal = make_frame_plan(requested, available);
     verify_dependencies(normal);
-    require(normal.effective.visibility_buffer && normal.executes(Stage::Upscaling) && normal.executes(Stage::PresentationInputs) &&
+    require(normal.effective.visibility_buffer && normal.executes(Stage::Upscaling) && !normal.executes(Stage::PresentationInputs) &&
+                includes(normal.pass(Stage::Upscaling).writes, Product::UpscaledRadiance | Product::PresentationGuides) &&
                 normal.executes(Stage::Lighting),
             "Leaving reference must restore ordinary requested visibility, lighting, reconstruction and presentation choices.");
     auto optical = available;
@@ -320,7 +388,8 @@ void verify_visibility_modes() {
     plan = make_frame_plan(options, present);
     verify_dependencies(plan);
     require(!plan.executes(Stage::Culling) && plan.executes(Stage::DepthPyramid) && plan.executes(Stage::OcclusionCulling) &&
-                includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
+                includes(plan.pass(Stage::Surface).reads, Product::CameraDepth | Product::PrimitiveVisibility) &&
+                !includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
             "Current-depth occlusion must remain independently selectable from the preserved frustum control.");
     options.output = Output::Lighting;
     plan = make_frame_plan(options, present);
@@ -1581,3 +1650,86 @@ TEST(RendererFramePlan, NontrianglePrimary) { verify_nontriangle_primary(); }
 TEST(RendererFramePlan, MediumPrimary) { verify_medium_primary(); }
 
 TEST(RendererFramePlan, Combinations) { verify_combinations(); }
+
+TEST(RendererFramePlan, ConcurrentFallbacksRetainEachCauseOnce) {
+    using enum FrameFallback;
+    FrameOptions frame;
+    frame.technique = Technique::RayTraced;
+    frame.diffuse_indirect = DiffuseIndirect::Coordinated;
+    frame.specular_indirect = SpecularIndirect::Hybrid;
+    frame.indirect_ray_budget = 480;
+    frame.gpu_occlusion_culling = true;
+    frame.depth_prediction = DepthPrediction::Enabled;
+    frame.visibility_buffer = true;
+    FrameAvailability limits{
+        .has_instances = true, .shadow_culling_supported = false, .depth_pyramid_supported = false, .screen_diffuse_supported = false};
+    auto const plan = make_frame_plan(frame, limits);
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.diffuse.effective, Provider::EnvironmentDiffuse);
+    EXPECT_EQ(plan.reflections.effective, Provider::ScreenSpaceReflections);
+    EXPECT_FALSE(plan.executes(Stage::DepthPyramid));
+    EXPECT_FALSE(plan.executes(Stage::ShadowCulling));
+    auto const reasons = plan.fallback_reasons();
+    for (auto reason : {RaySceneUnavailable, ScreenDiffuseUnavailable, DepthPyramidUnavailable, DepthPredictionUnsupported,
+                        ShadowCullingUnavailable, WaveCullingUnavailable}) {
+        EXPECT_EQ(std::ranges::count(reasons, reason), 1);
+        EXPECT_FALSE(fallback_label(reason).empty());
+    }
+    limits.ray_scene = RaySceneStatus::Populated;
+    limits.ray_build = frame.ray_build;
+    limits.shadow_culling_supported = true;
+    limits.depth_pyramid_supported = true;
+    limits.screen_diffuse_supported = true;
+    limits.wave_operations = true;
+    frame.ambient_occlusion = false;
+    auto const ready = make_frame_plan(frame, limits);
+    EXPECT_TRUE(ready.fallback_reasons().empty());
+    EXPECT_EQ(ready.effective.depth_prediction, DepthPrediction::Enabled);
+}
+
+TEST(RendererFramePlan, PathConstraintsPreserveRequestedIntegrator) {
+    using enum FrameFallback;
+    FrameOptions frame;
+    frame.output = Output::PathReference;
+    frame.mesh_light_sampling = true;
+    frame.reference_bounces = 1;
+    frame.reference_denoise = true;
+    frame.diffuse_indirect = DiffuseIndirect::Probes;
+    FrameAvailability scene{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_nontriangles = true};
+    auto const        path = make_frame_plan(frame, scene);
+    verify_dependencies(path);
+    EXPECT_EQ(path.output_producer, (ProviderChoice{Provider::SoftwarePath, Provider::RasterPath, NonTriangleRasterPrimary}));
+    auto const reasons = path.fallback_reasons();
+    for (auto reason : {NonTriangleRasterPrimary, PathOwnsLighting, MeshLightBounceLimit, ReferenceDenoiseBypassed})
+        EXPECT_EQ(std::ranges::count(reasons, reason), 1);
+    EXPECT_FALSE(path.effective.mesh_light_sampling);
+    EXPECT_FALSE(path.effective.reference_denoise);
+    EXPECT_FALSE(path.executes(Stage::Occlusion));
+    frame.output = Output::Normals;
+    frame.path_transport = true;
+    auto const normals = make_frame_plan(frame, scene);
+    EXPECT_TRUE(normals.requested.path_transport);
+    EXPECT_FALSE(normals.effective.path_transport);
+    EXPECT_FALSE(normals.effective.reference_denoise);
+    EXPECT_FALSE(std::ranges::contains(normals.fallback_reasons(), MeshLightBounceLimit));
+}
+
+TEST(RendererFramePlan, ConflictingPrimariesAndInactiveCulling) {
+    using enum FrameFallback;
+    FrameOptions frame;
+    frame.software_primary = true;
+    frame.visibility_buffer = true;
+    frame.gpu_occlusion_culling = true;
+    frame.mesh_cluster_culling = true;
+    frame.secondary.measure = true;
+    frame.technique = Technique::Off;
+    auto const plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
+    verify_dependencies(plan);
+    EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
+    auto const reasons = plan.fallback_reasons();
+    for (auto reason : {ConflictingPrimary, RasterCullingRequired, MeshClustersUnavailable, SecondaryTrialUnavailable})
+        EXPECT_TRUE(std::ranges::contains(reasons, reason));
+    EXPECT_FALSE(std::ranges::contains(reasons, WaveCullingUnavailable));
+    EXPECT_FALSE(std::ranges::contains(reasons, DepthPyramidUnavailable));
+    EXPECT_FALSE(plan.executes(Stage::Culling));
+}

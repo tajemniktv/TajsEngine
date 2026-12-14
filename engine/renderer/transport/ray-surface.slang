@@ -11,6 +11,7 @@ import transport.ray_query;
 public struct RaySurfaceMaterial
 {
     public float3 emission;
+    public float ao;
     public float3 geometric_normal;
     public PbrSurface pbr;
 };
@@ -163,6 +164,7 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
     const uint tangent_binding = material_uses_hair(source.layers) ? 0u : source.textures.z;
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
             coordinates, hit.instance, ray_surface_frame(hit, normal, tangent_binding, true));
+    material.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
     material.emission = pbr_emission(material.pbr, ray_base_emission(hit), view);
     return material;
 }

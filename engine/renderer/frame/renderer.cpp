@@ -871,6 +871,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
     }
+    // Queue order makes earlier writes usable before fence retirement. A
+    // canceled list advanced CPU history without publishing its GPU writes.
+    if (interrupted_->exchange(false)) {
+        reset_surface_history();
+        probes_.invalidate();
+        last_plan_ = {};
+        camera_culling_ = false;
+    }
     lighting_draws_ = {};
     auto recorded = std::make_shared<CompletedRenderFrame>();
     struct FinishRecording {
@@ -983,8 +991,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     plan.lighting_history_invalidated = coverage_changed || (plan.uses_probes && probes_.needs_update());
     if (plan.lighting_history_invalidated) {
         history_.lighting_changed();
-    }
-    if (coverage_changed) {
         fsr_.invalidate(true);
     }
     auto const& options = plan.effective;
@@ -1111,7 +1117,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             previous->frame_id != last_recorded_frame_id_ || previous->status != diagnostics::Status::Valid ||
             previous->render_width != targets_.width_ || previous->render_height != targets_.height_ ||
             previous->camera.projection_kind != camera.projection_kind || !last_plan_.effective.visibility_buffer) {
-            plan.effective.depth_prediction = DepthPrediction::Off;
+            plan.disable_depth_prediction();
         }
     }
     plan.temporal_history_used = temporal && history_.temporal_valid();
@@ -1183,10 +1189,12 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     if (plan.path_transport)
         recorded->shader_variant = pipelines_.path_shader(plan, instrument_rays);
-    graphics_.observe_recording(
-        [recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_](auto const& submission) {
-            complete_render_frame(recorded, timestamps, counters, receiver, destination, submission);
-        });
+    graphics_.observe_recording([recorded, timestamps = slot.timestamps, counters, receiver, destination = diagnostic_state_,
+                                 interrupted = interrupted_](auto const& submission) {
+        if (!submission.complete() || submission.error != graphics::SubmissionError::None)
+            interrupted->store(true);
+        complete_render_frame(recorded, timestamps, counters, receiver, destination, submission);
+    });
     record_publication_pending(*recorded);
     graphics::GpuStageEvents stage_events(list);
     auto                     stamp_stage = [&](Stage stage) {
@@ -1388,17 +1396,17 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         history_.record_temporal(list, *pipelines_.temporal_pipeline_.Get());
     }
     stamp_stage(Stage::Upscaling);
-    if (plan.executes(Stage::Upscaling)) {
+    auto const record_fsr = [&] {
+        // A single recording prepares both upscaling and generation guides.
         fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
                     *targets_.motion_.Get(), camera, options, recorded->frame_id);
         bind_view(list, slot.constants->GetGPUVirtualAddress());
-    }
+    };
+    if (plan.executes(Stage::Upscaling))
+        record_fsr();
     stamp_stage(Stage::PresentationInputs);
-    if (plan.executes(Stage::PresentationInputs) && !plan.executes(Stage::Upscaling)) {
-        fsr_.record(list, slot.constants->GetGPUVirtualAddress(), *targets_.composited_radiance_.Get(), *targets_.view_depth_.Get(),
-                    *targets_.motion_.Get(), camera, options, recorded->frame_id);
-        bind_view(list, slot.constants->GetGPUVirtualAddress());
-    }
+    if (plan.executes(Stage::PresentationInputs))
+        record_fsr();
     stamp_stage(Stage::EyeAdaptation);
     auto const source = [&]() -> ViewHistory::Image {
         if (plan.executes(Stage::Upscaling)) {
@@ -1480,7 +1488,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
 
 void Renderer::record_preview_overlay(Bounds const* selection, std::span<OverlayTriangle const> const overlay) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.PreviewOverlay", diagnostics::Category::Render);
-    if (!last_plan_.executes(Stage::Preview)) {
+    if (interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
         return;
     }
     auto&                   list = graphics_.recording_list();
@@ -1523,26 +1531,26 @@ void Renderer::bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDR
 }
 
 PreviewTexture Renderer::preview_texture() const {
-    if (!last_plan_.executes(Stage::Preview)) {
+    if (interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
         return {};
     }
     return {.resource = targets_.preview_.Get(), .width = targets_.display_width_, .height = targets_.display_height_};
 }
 
 PreviewTexture Renderer::hudless_texture() const {
-    if (!last_plan_.effective.frame_generation || !targets_.hudless_preview_)
+    if (interrupted_->load() || !last_plan_.effective.frame_generation || !targets_.hudless_preview_)
         return {};
     return {.resource = targets_.hudless_preview_.Get(), .width = targets_.display_width_, .height = targets_.display_height_};
 }
 
 PreviewTexture Renderer::overlay_texture() const {
-    if (!last_plan_.effective.frame_generation || !targets_.overlay_preview_)
+    if (interrupted_->load() || !last_plan_.effective.frame_generation || !targets_.overlay_preview_)
         return {};
     return {.resource = targets_.overlay_preview_.Get(), .width = targets_.display_width_, .height = targets_.display_height_};
 }
 
 std::optional<graphics::FrameGenerationInput> Renderer::frame_generation_inputs() const {
-    if (!last_plan_.effective.frame_generation || !fsr_.inputs_ready())
+    if (interrupted_->load() || !last_plan_.effective.frame_generation || !fsr_.inputs_ready())
         return std::nullopt;
     auto const& camera = last_camera_;
     auto const& size = fsr_.status();
@@ -1585,6 +1593,7 @@ void Renderer::reset_surface_history() {
     eye_adaptation_.reset();
     scene_.reset_surface_history();
     previous_surface_valid_ = false;
+    proposal_scene_revision_ = 0;
     secondary_.reset();
     reflection_history_.reset();
     reflection_cursor_ = 0;
@@ -2063,14 +2072,19 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& pl
     Device::transition(list, *image, D3D12_RESOURCE_STATE_RENDER_TARGET, PreviewTexture::state);
 }
 
-std::vector<std::uint8_t> Renderer::capture() {
-    if (!last_plan_.executes(Stage::Preview)) {
-        throw std::logic_error("Draw a frame before capturing its preview.");
+void Renderer::require_frame_products() const {
+    if (interrupted_->load() || !last_plan_.executes(Stage::Preview)) {
+        throw std::logic_error("Draw a frame before capturing its products.");
     }
+}
+
+std::vector<std::uint8_t> Renderer::capture() {
+    require_frame_products();
     return graphics_.read_rgba(*targets_.preview_.Get(), PreviewTexture::state);
 }
 
 std::vector<unsigned> Renderer::capture_culling_counts() {
+    require_frame_products();
     if (!camera_culling_) {
         throw std::logic_error("The current frame did not execute GPU camera culling.");
     }
@@ -2078,6 +2092,7 @@ std::vector<unsigned> Renderer::capture_culling_counts() {
 }
 
 SecondaryMeasurements Renderer::capture_secondary() {
+    require_frame_products();
     auto const completed = latest_completed_frame();
     if (!completed || completed->frame_id != last_recorded_frame_id_ || completed->scene_revision != scene_revision_ ||
         !last_plan_.effective.secondary.measure) {
@@ -2087,6 +2102,7 @@ SecondaryMeasurements Renderer::capture_secondary() {
 }
 
 std::vector<std::uint8_t> Renderer::capture_receiver_lights() {
+    require_frame_products();
     if (!last_plan_.executes(Stage::ReceiverLights)) {
         throw std::logic_error("The current frame did not use receiver light lists.");
     }
@@ -2094,6 +2110,7 @@ std::vector<std::uint8_t> Renderer::capture_receiver_lights() {
 }
 
 DepthPredictionCounts Renderer::capture_depth_prediction() {
+    require_frame_products();
     if (last_plan_.effective.depth_prediction != DepthPrediction::Measure) {
         throw std::logic_error("The current frame did not measure previous-depth prediction.");
     }
@@ -2101,6 +2118,7 @@ DepthPredictionCounts Renderer::capture_depth_prediction() {
 }
 
 Renderer::VisibilityReadback Renderer::capture_visibility() {
+    require_frame_products();
     if (!last_plan_.effective.visibility_buffer || !last_plan_.executes(Stage::DepthPrepass)) {
         throw std::logic_error("The current frame has no visibility buffer.");
     }
@@ -2108,9 +2126,13 @@ Renderer::VisibilityReadback Renderer::capture_visibility() {
             graphics_.read_texture_2d(*targets_.visibility_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
 }
 
-std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() { return scene_.capture_shadow_counts(); }
+std::vector<std::vector<unsigned>> Renderer::capture_shadow_culling_counts() {
+    require_frame_products();
+    return scene_.capture_shadow_counts();
+}
 
 SurfaceIdImage Renderer::capture_surface_ids() {
+    require_frame_products();
     if (!last_plan_.executes(Stage::Surface)) {
         throw std::logic_error("The current frame has no surface IDs.");
     }
@@ -2129,6 +2151,7 @@ SurfaceIdImage Renderer::capture_surface_ids() {
 }
 
 platform::LinearImage Renderer::capture_linear(Output const output) {
+    require_frame_products();
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     if (output == Output::Lighting && last_plan_.executes(Stage::Upscaling))
         return graphics::read_hdr_texture(graphics_, *fsr_.output(), sampled);

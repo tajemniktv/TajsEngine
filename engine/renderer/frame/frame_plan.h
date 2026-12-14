@@ -5,7 +5,9 @@
 #include "engine/renderer/shadows/shadow_stats.h"
 
 #include <cstdint>
+#include <span>
 #include <string_view>
+#include <vector>
 
 namespace tajs::renderer {
 enum class RaySceneStatus { Unavailable, Empty, Populated };
@@ -89,6 +91,10 @@ enum class FrameProduct : std::uint64_t {
     Sky = 1ULL << 34,
     PathPhase = 1ULL << 35,
     SkyRadiance = 1ULL << 36,
+    OpaqueSurfaceId = 1ULL << 37,
+    PreviousDepthPyramid = 1ULL << 38,
+    PredictedDepth = 1ULL << 39,
+    PresentationLayers = 1ULL << 40,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -98,6 +104,16 @@ constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
 constexpr bool includes(FrameProduct products, FrameProduct required) {
     return (static_cast<std::uint64_t>(products) & static_cast<std::uint64_t>(required)) == static_cast<std::uint64_t>(required);
 }
+
+// These are logical versions. Some share a physical attachment, for
+// example sky and lit geometry, or the opaque and layered picking IDs.
+struct FrameProductInfo {
+    FrameProduct product;
+    char const*  name;
+    char const*  external_consumer = nullptr;
+};
+
+[[nodiscard]] std::span<FrameProductInfo const> frame_products();
 
 enum class FrameProvider {
     Unavailable,
@@ -153,7 +169,22 @@ enum class FrameFallback {
     ScreenDiffuseUnavailable,
     SpecularResponseUnavailable,
     IndirectViewUnavailable,
-    SpatialLightsUnsupported
+    SpatialLightsUnsupported,
+    ConflictingPrimary,
+    PathOwnsLighting,
+    ReferenceDenoiseBypassed,
+    MeshLightBounceLimit,
+    RasterCullingRequired,
+    DepthPyramidUnavailable,
+    ShadowCullingUnavailable,
+    WaveCullingUnavailable,
+    MeshClustersUnavailable,
+    DepthPredictionUnsupported,
+    DepthHistoryUnavailable,
+    LightTrialUnavailable,
+    SecondaryTrialUnavailable,
+    ProposalReuseUnavailable,
+    ReflectionAllocationUnavailable
 };
 
 struct ProviderChoice {
@@ -186,6 +217,7 @@ struct FramePlan {
     ProviderChoice       diffuse;
     ProviderChoice       primary;
     ProviderChoice       reconstruction;
+    FrameFallback        depth_prediction_fallback = FrameFallback::None;
     FrameFallback        direct_sampling_fallback = FrameFallback::None;
     FrameFallback        generation_fallback = FrameFallback::None;
     FrameFallback        ray_layout_fallback = FrameFallback::None;
@@ -216,6 +248,12 @@ struct FramePlan {
     [[nodiscard]] char const* path_integrator() const {
         return complex_path_transport ? "optical_media" : thin_path_transport ? "thin_surface" : "opaque_vacuum";
     }
+    // Includes provider and option constraints in display order, once per reason.
+    [[nodiscard]] std::vector<FrameFallback> fallback_reasons() const;
+    // Called after resource admission and cache decisions, before recording.
+    // Throws for missing inputs or multiple owners of a logical version.
+    [[nodiscard]] FrameProduct checked_writes() const;
+    void disable_depth_prediction();
     void set_probes_cached(bool cached);
     void set_reference_cached(bool cached, bool phased = false);
 };

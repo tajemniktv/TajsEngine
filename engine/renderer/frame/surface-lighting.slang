@@ -17,6 +17,13 @@ import indirect.probe_grid;
 Texture2D<uint4> receiver_lights : register(t152);
 #endif
 
+// Unoccluded lighting has unit visibility and probe inspection bypasses
+// direct light entirely. Neither needs a visibility attachment.
+public float primary_visibility(int3 pixel, uint show_probe_diffuse)
+{
+    return composable_shadows_enabled() && show_probe_diffuse == 0u ? pass_input.Load(pixel).r : 1.0;
+}
+
 bool next_receiver_light(inout LightIterator iterator, uint4 tile, inout uint slot, out uint row)
 {
     const uint count = tile.x & 255u;
@@ -79,17 +86,13 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
         return output;
     }
     const bool diffuse_indirect = composable_diffuse_indirect_enabled();
-    // AO estimates front-side diffuse environment visibility. Reflections,
-    // transmission and independently gathered indirect light own their visibility.
-    float3 ambient = material_environment(material.pbr, view, diffuse_indirect, openness);
-    if (screen_transmission)
-    {
-        ambient = max(0.0, ambient - material_environment_transmission(material.pbr, view));
-    }
+    const float3 diffuse_tint = material_diffuse_tint(material.pbr, view);
+    const float environment_weight = openness * environment_diffuse_weight(material.pbr);
+    float3 front_diffuse = 0.0;
     if (diffuse_indirect || show_probe_diffuse != 0u)
     {
         const ProbeIrradiance probes = probe_irradiance(input.world, geometric_normal);
-        const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probes.value;
+        const float3 probe_diffuse = diffuse_tint * probes.value;
         if (show_probe_diffuse != 0u)
         {
             output.lighting.rgb = probe_diffuse;
@@ -101,12 +104,9 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
             output.diffuse_source.rgb = probe_diffuse;
         }
 #endif
-        if (probes.coverage > 0.0)
-        {
-            ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
-                            view) * (probes.coverage * openness)) + probe_diffuse;
-        }
+        front_diffuse = diffuse_tint * diffuse_baseline(material.normal, probes.value, probes.coverage, environment_weight);
     }
+    const float3 ambient = material_environment(material.pbr, view, front_diffuse, screen_transmission);
 
     LightIterator iterator = light_iterator(input.world);
     const float3 primary_radiance = iterator.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
@@ -206,8 +206,8 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     {
         output.diffuse_source.rgb = direct_diffuse + emission;
     }
-    output.diffuse_response.rgb = material_diffuse_tint(material.pbr, view) * material.ao;
-    output.diffuse_response.a = openness * environment_diffuse_weight(material.pbr);
+    output.diffuse_response.rgb = diffuse_tint * material.ao;
+    output.diffuse_response.a = environment_weight;
 #endif
 #ifndef TAJS_DIFFUSE_ONLY
     output.specular_response.rgb = material_reflection_response(material.pbr, view) * material.ao;

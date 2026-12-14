@@ -59,6 +59,36 @@ void verify_png_in_mta(const std::filesystem::path& target) {
 }
 }
 
+TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInputs) {
+    using namespace tajs;
+    using namespace renderer;
+    capture::CaptureReport report{.width = 16, .height = 16};
+    auto&                  frames = report.scenes.emplace_back().captures;
+    FrameOptions           frame;
+    frame.output = Output::PathReference;
+    auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated});
+    plan.set_reference_cached(false, true);
+    frames.emplace_back().plan = plan;
+    plan.set_reference_cached(true);
+    frames.emplace_back().plan = plan;
+    std::ostringstream stream;
+    capture::write_capture_report(stream, report);
+    auto const  data = document_json::Json::parse(stream.str());
+    auto const& captures = data.at("scenes").at(0).at("captures");
+    auto const& active = captures.at(0).at("products");
+    EXPECT_EQ(active.at("reference_radiance").at("producer"), "path_resolve");
+    EXPECT_EQ(active.at("path_phase").at("producer"), "reference");
+    EXPECT_EQ(active.at("path_phase").at("consumers").at(0), "path_resolve");
+    auto const& cached = captures.at(1).at("products");
+    EXPECT_FALSE(cached.contains("path_phase"));
+    EXPECT_TRUE(cached.at("ray_scene").at("consumers").empty());
+    auto const& radiance = cached.at("reference_radiance");
+    EXPECT_EQ(radiance.at("producer"), "reference");
+    EXPECT_EQ(radiance.at("source"), "cache");
+    EXPECT_EQ(radiance.at("consumers").at(0), "preview");
+    EXPECT_EQ(radiance.at("selected"), true);
+}
+
 TEST(RendererCaptureReport, ShadowReceiverUsesZeroBasedPixelsAndEvaluatedLightSlots) {
     auto const origin = parse_capture(receiver_arguments(L"0,0,0"));
     ASSERT_TRUE(origin.shadow_receiver);
@@ -245,6 +275,11 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(limits.at("geometry_detail"), "custom");
     EXPECT_EQ(limits.at("shadow_views_per_frame"), frame.plan.effective.shadow_update_budget);
     EXPECT_EQ(limits.at("ray_builder_fallback"), "ray_scene_unavailable");
+    auto const reasons = captured.at("fallback_reasons").get<std::vector<std::string>>();
+    EXPECT_EQ(std::ranges::count(reasons, "ray_scene_unavailable"), 1);
+    EXPECT_EQ(reasons.size(), frame.plan.fallback_reasons().size());
+    for (auto const& reason : reasons)
+        EXPECT_FALSE(reason.empty());
     auto const& work = captured.at("shadow_work");
     EXPECT_EQ(work.at("local_deferred"), 0U);
     EXPECT_EQ(work.at("requests").size(), work.at("local_requested").get<unsigned>());
@@ -260,6 +295,15 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_EQ(captured.at("specular_indirect").at("effective"), "environment");
     EXPECT_EQ(captured.at("providers").at("reflections").at("effective"), "environment_specular");
     EXPECT_FALSE(captured.at("stages").at("reflections").at("executed").get<bool>());
+    auto const& products = captured.at("products");
+    EXPECT_FALSE(products.contains("reflections"));
+    EXPECT_EQ(products.at("raster_scene").at("source"), "publication");
+    EXPECT_EQ(products.at("display_image").at("producer"), "preview");
+    EXPECT_EQ(products.at("display_image").at("export"), "display");
+    EXPECT_EQ(products.at("visibility").at("producer"), "visibility");
+    EXPECT_EQ(products.at("visibility").at("consumers").size(), 1U);
+    EXPECT_EQ(products.at("visibility").at("consumers").at(0), "lighting");
+    EXPECT_EQ(products.at("directional_shadow").at("source"), "frame");
     EXPECT_EQ(captured.at("frame_generation_inputs").at("requested"), false);
     EXPECT_EQ(captured.at("frame_generation_inputs").at("effective"), false);
     EXPECT_TRUE(captured.at("frame_generation_inputs").at("fallback").is_null());

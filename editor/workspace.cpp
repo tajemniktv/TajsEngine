@@ -2085,18 +2085,15 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                 gpu_timing = std::format(L"Scene GPU {:.2f} ms", ms);
             }
         }
-        for (auto const& choice :
-             {plan.output_producer, plan.primary, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse, plan.reconstruction}) {
-            if (choice.fallback != renderer::FrameFallback::None && choice.fallback != renderer::FrameFallback::IneligibleOcclusion) {
-                fallback = renderer::fallback_label(choice.fallback);
+        for (auto const reason : plan.fallback_reasons()) {
+            using enum renderer::FrameFallback;
+            // Keep normal transport exclusions and history warmup in the
+            // detailed report instead of a persistent viewport warning.
+            if (reason != IneligibleOcclusion && reason != PathOwnsLighting && reason != ReferenceDenoiseBypassed &&
+                reason != DepthHistoryUnavailable) {
+                fallback = renderer::fallback_label(reason);
                 break;
             }
-        }
-        if (fallback.empty() && plan.direct_sampling_fallback != renderer::FrameFallback::None) {
-            fallback = renderer::fallback_label(plan.direct_sampling_fallback);
-        }
-        if (fallback.empty() && plan.generation_fallback != renderer::FrameFallback::None) {
-            fallback = renderer::fallback_label(plan.generation_fallback);
         }
     }
     if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback) {

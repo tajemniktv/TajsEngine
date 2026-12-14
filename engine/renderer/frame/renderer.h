@@ -25,6 +25,7 @@
 #include "engine/renderer/visibility/depth_pyramid.h"
 
 #include <array>
+#include <atomic>
 #include <span>
 
 namespace tajs::renderer {
@@ -118,8 +119,8 @@ public:
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     [[nodiscard]] unsigned sky_lighting_age() const { return atmosphere_.lighting_age(); }
-    unsigned path_samples() const { return history_.path_samples(); }
-    unsigned path_phase() const { return history_.path_phase(); }
+    unsigned path_samples() const { return interrupted_->load() ? 0U : history_.path_samples(); }
+    unsigned path_phase() const { return interrupted_->load() ? 0U : history_.path_phase(); }
     scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
     scene::RayGeometryMode ray_geometry_mode() const { return scene_.ray_geometry_mode(); }
     unsigned material_capacity() const { return material_capacity_; }
@@ -155,6 +156,7 @@ private:
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants, bool ray_diagnostics = false) const;
     void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
+    void require_frame_products() const;
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
@@ -191,6 +193,7 @@ private:
         IndirectDebug diagnostic;
         bool operator==(ReflectionHistoryKey const&) const = default;
     };
+    std::shared_ptr<std::atomic_bool>        interrupted_ = std::make_shared<std::atomic_bool>(false);
     std::optional<ReflectionHistoryKey>      reflection_history_;
     unsigned                                 reflection_cursor_ = 0;
     scene::WorldRevision                     probe_cursor_;

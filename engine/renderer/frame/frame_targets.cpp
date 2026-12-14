@@ -127,12 +127,7 @@ void FrameTargets::retire(Microsoft::WRL::ComPtr<ID3D12Resource>& target) {
 
 void FrameTargets::prepare_passes(FramePlan const& plan) {
     using Product = FrameProduct;
-    auto writes = Product::None;
-    for (auto const& pass : plan.passes) {
-        if (pass.execute) {
-            writes = writes | pass.writes;
-        }
-    }
+    auto const writes = plan.checked_writes();
     auto const produces = [writes](Product product) { return includes(writes, product); };
     auto&      device = graphics_.native();
     auto const null_view = [&](unsigned slot, DXGI_FORMAT format) {

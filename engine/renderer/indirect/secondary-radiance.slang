@@ -43,8 +43,13 @@ public float3 secondary_hit_radiance(RayHit hit, float3 view, float bias, uint p
 #endif
     // A probe approximates the next bounce with diffuse lighting. Fibers
     // have no diffuse substrate, so keep their directional environment.
+    float3 front_diffuse = 0.0;
+    if (!glossy || composable_diffuse_indirect_enabled())
+    {
+        front_diffuse = material_diffuse_tint(material.pbr, view) *
+                diffuse_baseline(material.pbr.normal, float3(0.0), 0.0, environment_diffuse_weight(material.pbr));
+    }
     const float3 ambient = glossy || material.pbr.hair
-            ? material_environment(material.pbr, view, !glossy || composable_diffuse_indirect_enabled())
-            : material_environment_diffuse(material.pbr, view);
-    return material.emission + direct + ambient;
+            ? material_environment(material.pbr, view, front_diffuse) : front_diffuse;
+    return material.emission + direct + ambient * material.ao;
 }

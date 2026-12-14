@@ -363,14 +363,18 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     check("providers", L"Filtered shadows");
     check("fallback", L"Ray scene is unavailable");
     check("fallback", L"published ray scene");
-    workspace.set_quality_preview(renderer::FrameAvailability{
-        .ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true, .ray_build = settings->values.ray_build()});
+    check("fallback", L"Wave operations are unavailable");
+    workspace.set_quality_preview(renderer::FrameAvailability{.ray_scene = renderer::RaySceneStatus::Populated,
+                                                              .has_instances = true,
+                                                              .ray_build = settings->values.ray_build(),
+                                                              .wave_operations = true});
     workspace.set_completed_frame(nullptr);
     check("limits", L"256 probes/frame");
     check("providers", L"Hybrid shadows");
     if (auto const* reason = workspace.semantic_tree().find("project.quality.fallback")) {
         EXPECT_EQ(reason->label.find(L"Ray scene is unavailable"), std::wstring::npos);
         EXPECT_EQ(reason->label.find(L"published ray scene"), std::wstring::npos);
+        EXPECT_EQ(reason->label.find(L"Wave operations are unavailable"), std::wstring::npos);
     }
     workspace.set_quality_preview(std::nullopt);
     check("providers", L"Render a view");
