@@ -376,7 +376,8 @@ SessionChange ProjectAuthoringSession::refresh() {
     // Hold the project lock through discovery, reads, and validation. Swap the
     // session after releasing it so that the lock owner is still alive.
     project.asset_store().with_read_lock([&] {
-        auto current = std::make_unique<NativeProject>(project.path());
+        auto catalog = std::make_shared<AssetDatabase>();
+        auto current = std::make_unique<NativeProject>(project.path(), catalog.get());
         if (current->descriptor().id != project.descriptor().id) {
             throw std::runtime_error("The project identity changed on disk. Reopen the project.");
         }
@@ -395,7 +396,7 @@ SessionChange ProjectAuthoringSession::refresh() {
         if (dirty()) {
             throw std::runtime_error("The project changed on disk. Save or discard your drafts before refreshing.");
         }
-        next.reset(std::move(current));
+        next.reset(std::move(current), std::move(catalog));
     });
     if (!change.documents.empty()) {
         change.render_inputs = change.documents;

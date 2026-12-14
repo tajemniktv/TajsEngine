@@ -2,6 +2,7 @@
 
 #include "engine/core/log.h"
 #include "engine/platform/atomic_file.h"
+#include "engine/platform/parallel_files.h"
 
 #include <windows.h>
 
@@ -338,18 +339,26 @@ void publish_files(fs::path const& root, std::span<FileEdit const> edits) {
             auto const  previous = edit.previous.empty() ? fs::path{} : *relative_to(edit.previous, root);
             auto const  destination = edit.destination.empty() ? fs::path{} : *relative_to(edit.destination, root);
             journal << std::quoted(path_text(previous)) << ' ' << std::quoted(path_text(destination)) << '\n';
-            if (!edit.destination.empty()) {
-                write_text(staged_path(directory, L"new-", index), edit.contents);
-            }
         }
+        // Until the journal exists, recovery can discard all staged files.
+        // Keep backups and final moves serial in the journal's original order.
+        platform::parallel_files(edits.size(), [&](std::size_t index) {
+            if (!edits[index].destination.empty()) {
+                write_text(staged_path(directory, L"new-", index), edits[index].contents);
+            }
+        });
         write_text(directory / L"journal", journal.str());
+        std::set<fs::path, PathLess> directories;
         for (std::size_t index = 0U; index < edits.size(); ++index) {
             auto const& edit = edits[index];
             if (!edit.previous.empty()) {
                 move_file(edit.previous, staged_path(directory, L"old-", index));
             }
             if (!edit.destination.empty()) {
-                static_cast<void>(fs::create_directories(edit.destination.parent_path()));
+                auto const parent = edit.destination.parent_path();
+                if (directories.insert(parent).second) {
+                    static_cast<void>(fs::create_directories(parent));
+                }
                 move_file(staged_path(directory, L"new-", index), edit.destination);
             }
         }

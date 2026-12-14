@@ -376,8 +376,7 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
         }
         check_edits(staged.files);
         assets_.encode(staged);
-        publish_files(root, staged.files);
-        assets_.accept(staged, deletions);
+        assets_.publish(staged, deletions);
         if (!documents.empty()) {
             static_assert(std::is_nothrow_move_assignable_v<NativeProjectDescriptor>);
             descriptor_ = std::move(next);

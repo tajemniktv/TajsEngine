@@ -1,5 +1,7 @@
 #include "tests/support/environment.h"
 #include "engine/assets/native_asset_store.h"
+#include "engine/platform/native_file_transaction.h"
+#include "engine/platform/parallel_files.h"
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring.h"
 #include "engine/scene/components.h"
@@ -10,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -437,6 +440,86 @@ void check_content_folder_relocation(fs::path const& base) {
 TEST(AssetsNativeTransactions, ProjectSlots) {
     tajs::test::TestDirectory temp;
     check_project_slots(temp.path());
+}
+
+TEST(AssetsNativeTransactions, StagingFailure) {
+    expect_failure(
+        [] {
+            tajs::platform::parallel_files(256, [](std::size_t index) {
+                if (index == 42) {
+                    throw std::runtime_error("staging failed");
+                }
+            });
+        },
+        "staging failed");
+}
+
+TEST(AssetsNativeTransactions, BatchRollbackAndRetry) {
+    namespace files = tajs::project::native_files;
+    tajs::test::TestDirectory    temp;
+    auto const                   root = fs::absolute(temp.path());
+    std::vector<files::FileEdit> edits;
+    for (unsigned i = 0; i < 150; ++i) {
+        auto const folder = root / (i % 2 == 0 ? L"A" : L"B");
+        auto const name = std::to_string(i);
+        edits.push_back({{}, folder / (name + ".tasset"), name});
+    }
+    // Fail during commit after moving the staged siblings into place.
+    auto const previous = root / L"old.tasset";
+    edits.push_back({previous, {}, {}});
+    auto const publish = [&] { files::with_transaction_lock(root, [&] { files::publish_files(root, edits); }); };
+    EXPECT_THROW(publish(), fs::filesystem_error);
+    EXPECT_FALSE(fs::exists(root / files::transaction_directory));
+    for (auto const& edit : edits) {
+        if (!edit.destination.empty()) {
+            EXPECT_FALSE(fs::exists(edit.destination));
+        }
+    }
+
+    write_text(previous, "removed");
+    publish();
+    EXPECT_FALSE(fs::exists(previous));
+    EXPECT_FALSE(fs::exists(root / files::transaction_directory));
+    for (auto const& edit : edits) {
+        if (!edit.destination.empty()) {
+            EXPECT_EQ(read_text(edit.destination), edit.contents);
+        }
+    }
+}
+
+TEST(AssetsNativeTransactions, PublishedIndexMatchesRescan) {
+    tajs::test::TestDirectory temp;
+    auto const                descriptor = temp.path() / L"Publish.tproject";
+    assets::AssetDatabase     catalog;
+    auto const                startup = catalog.create("Main", assets::SceneAsset{scene::create_default_scene()});
+    auto const                old = catalog.create("Original", assets::MaterialAsset{});
+    auto const                instance = catalog.create("Variant", assets::MaterialInstanceAsset{.parent = old});
+    scene::create_native_project(descriptor, "Publish", catalog, startup);
+    scene::NativeProject project(descriptor);
+    auto const&          store = project.asset_store();
+    auto const           revision = store.find(instance)->metadata.revision;
+    auto const           next = catalog.create("New", assets::MaterialAsset{});
+    catalog.replace(instance, assets::MaterialInstanceAsset{.parent = next});
+    std::array writes{assets::NativeAssetWrite{*catalog.find(next), {}, L"Content/Z/New.tasset"},
+                      assets::NativeAssetWrite{*catalog.find(instance), revision, L"Content/A/Moved.tasset"}};
+    std::array deletions{assets::NativeAssetDelete{old, store.find(old)->metadata.revision}};
+    project.write(writes, {}, deletions);
+
+    scene::NativeProject const reopened(descriptor);
+    auto const&                fresh = reopened.asset_store();
+    EXPECT_TRUE(project.changed_assets(reopened).empty());
+    EXPECT_FALSE(store.find(old));
+    EXPECT_TRUE(store.references_to(old).empty());
+    EXPECT_EQ(store.references_to(next), std::vector{instance});
+    ASSERT_EQ(store.entries().size(), fresh.entries().size());
+    for (std::size_t i = 0; i < fresh.entries().size(); ++i) {
+        auto const& expected = fresh.entries()[i];
+        auto const& actual = store.entries()[i];
+        EXPECT_EQ(actual.path, expected.path);
+        EXPECT_EQ(actual.metadata.id, expected.metadata.id);
+        EXPECT_EQ(actual.missing_dependency, expected.missing_dependency);
+        EXPECT_EQ(store.load(actual.metadata.id).revision, expected.metadata.revision);
+    }
 }
 
 TEST(AssetsNativeTransactions, StartupCatalog) {

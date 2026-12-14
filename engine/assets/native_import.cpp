@@ -968,7 +968,12 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     for (auto const& key : ambiguous) {
         result.diagnostics.push_back("Index-only source match may be ambiguous, retained authored assignment for " + key + ".");
     }
-    staged.validate();
+    // Inserts already check source and name uniqueness. A fresh import
+    // cannot change dependencies of pre-existing records. Reimports can.
+    if (selected)
+        staged.validate();
+    else
+        staged.validate_changes(staged.change_candidates(database));
     if (!managed_root.empty()) {
         copy_managed_source(source, options.project_root, managed_root, parent);
     }
