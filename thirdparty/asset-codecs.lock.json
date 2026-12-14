@@ -27,6 +27,14 @@
           "sha256": "719303b6970398631e30724e8eebc6cd2e7e08b67fe8ab7cbf7eecafdaa08616"
         },
         {
+          "path": "src/vcacheoptimizer.cpp",
+          "sha256": "618429ef4db8ab9b16fde4e73dcf425d89452acbf103085478bc8b1761fa6689"
+        },
+        {
+          "path": "src/vfetchoptimizer.cpp",
+          "sha256": "aa534bb8150ca27ae229c58a0dc51f85f9acccbc5d4214f4c82edd91fc08e478"
+        },
+        {
           "path": "src/vertexcodec.cpp",
           "sha256": "6af26a85ed38daffb97d988e9704ffc257c690af05048304044bfc786699550f"
         },

@@ -4,5 +4,10 @@ thirdparty/draco/** -text
 thirdparty/basis_universal/** -text
 thirdparty/libwebp/** -text
 thirdparty/tinyexr/** -text
+thirdparty/enkiTS/** -text
+thirdparty/D3D12MA/** -text
+thirdparty/DirectXTex/** -text
+thirdparty/mikktspace/** -text
+thirdparty/recastnavigation/** -text
 thirdparty/jolt/** -text
 projects/Hillside/Bulk/*.bin -text
