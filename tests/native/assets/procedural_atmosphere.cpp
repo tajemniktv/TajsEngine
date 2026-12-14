@@ -1,5 +1,5 @@
 #include "tests/support/environment.h"
-#include "engine/assets/procedural_sky.h"
+#include "tests/native/assets/sky_reference.h"
 
 #include <algorithm>
 #include <array>
@@ -182,13 +182,11 @@ void clouds_and_night() {
     state.moon.direction = {0.F, 0.F, 0.F};
     require(assets::bake_procedural_sky(sky, sun, state).pixels == night.pixels,
             "A lunar disc must never add a direct source to the environment bake.");
-    auto const night_hdr = assets::procedural_sky_environment(sky, sun, state);
     sky.star_strength = 0.F;
     require(assets::bake_procedural_sky(sky, sun, state).pixels == night.pixels && night.pixels[0] > 0.F,
             "Star visibility must leave the diffuse night background and environment lighting unchanged.");
-    EXPECT_EQ(assets::procedural_sky_environment(sky, sun, state), night_hdr);
     sky.star_strength = -1.F;
-    EXPECT_THROW(static_cast<void>(assets::procedural_sky_environment(sky, sun, state)), std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(assets::bake_procedural_sky(sky, sun, state)), std::invalid_argument);
     sky.star_strength = 0.F;
     sky.night_exposure_ev = 2.F;
     auto const brighter_night = assets::bake_procedural_sky(sky, sun, state);

@@ -41,6 +41,8 @@ struct FrameAvailability {
     bool                    receiver_lists_supported = false;
     bool                    ray_counters = false;
     bool                    secondary_supported = true;
+    bool                    procedural_sky = false;
+    bool                    atmosphere_cached = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -86,6 +88,7 @@ enum class FrameProduct : std::uint64_t {
     ReceiverLights = 1ULL << 33,
     Sky = 1ULL << 34,
     PathPhase = 1ULL << 35,
+    SkyRadiance = 1ULL << 36,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {

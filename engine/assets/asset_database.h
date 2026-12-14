@@ -144,8 +144,7 @@ struct Texture2DAsset {
 
 struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;
-    // Encoded stores the default-sun preview. A Level evaluates this recipe
-    // against its active directional sun and caches the resulting HDR image.
+    // A procedural recipe is evaluated on the GPU and carries no image bulk.
     std::optional<ProceduralSkyParameters>       sky{};
     std::shared_ptr<ImageBasedEnvironment const> image_based{};
 };

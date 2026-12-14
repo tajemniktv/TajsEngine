@@ -34,6 +34,21 @@ void verify_dependencies(const FramePlan& plan) {
     }
 }
 
+TEST(RendererFramePlan, SkyRadianceIsSharedAcrossProviders) {
+    for (bool path : {false, true}) {
+        for (bool cached : {false, true}) {
+            FrameAvailability world{
+                .ray_scene = RaySceneStatus::Populated, .has_instances = true, .procedural_sky = true, .atmosphere_cached = cached};
+            FrameOptions options;
+            options.path_transport = path;
+            auto const plan = make_frame_plan(options, world);
+            verify_dependencies(plan);
+            EXPECT_EQ(plan.executes(Stage::Atmosphere), !cached);
+            EXPECT_TRUE(includes(plan.pass(path ? Stage::Reference : Stage::Sky).reads, Product::SkyRadiance));
+        }
+    }
+}
+
 void verify_unknown_shadow_technique() {
     FrameOptions options;
     options.technique = static_cast<Technique>(-1);

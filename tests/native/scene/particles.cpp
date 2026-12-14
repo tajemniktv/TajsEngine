@@ -131,7 +131,7 @@ TEST(SceneParticles, CompactLayerPublicationMatchesExactSections) {
     level.set(owner, ParticleEmitterComponent{.seed = 713U, .rate = 16U, .prewarm = false, .lifetime_s = 1.F});
     ASSERT_TRUE(assign_data_layer(level, owner, layer));
     auto compact = [&](auto time) {
-        return extract_render_world(level, database, nullptr, nullptr, nullptr, {}, time, {}, ParticleExtraction::Compact);
+        return extract_render_world(level, database, nullptr, nullptr, {}, time, {}, ParticleExtraction::Compact);
     };
     auto initial = compact(0ns);
     ASSERT_TRUE(initial.particle_batch);
@@ -140,7 +140,7 @@ TEST(SceneParticles, CompactLayerPublicationMatchesExactSections) {
     auto next = compact(1250ms);
     ASSERT_TRUE(next.particle_batch);
     EXPECT_EQ(next.particle_batch->count, 16U);
-    auto const control = extract_render_world(level, database, nullptr, nullptr, nullptr, {}, 1250ms);
+    auto const control = extract_render_world(level, database, nullptr, nullptr, {}, 1250ms);
     auto const bounds = next.bounds;
     materialize_particles(next);
     ASSERT_FALSE(next.particle_batch);

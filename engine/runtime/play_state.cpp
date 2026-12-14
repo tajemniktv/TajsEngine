@@ -160,9 +160,6 @@ std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, 
             require_fields(*sky, {"entity", "date", "hours", "playing"});
             session->simulation_.set_sky_time(read_unsigned(sky->at("entity")), read_unsigned<std::uint32_t>(sky->at("date")),
                                               read_number(sky->at("hours")), sky->at("playing").get<bool>());
-            // The first restored frame must use the saved sky, even when the
-            // initial session constructor already published its authored sky.
-            session->sky_bake_.reset();
         }
         restore_playback(session->animation_, session->level(), session->database_, value.at("animations"));
         session->simulation_changed_ = true;

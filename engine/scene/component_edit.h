@@ -22,7 +22,7 @@ enum class ComponentFamily { TAJS_SCENE_COMPONENTS(TAJS_COMPONENT_FAMILY) };
 #define TAJS_EDIT_COMMAND_Light(X, Symbol, Type, Field, Key, Label) \
     X(PointLight, Symbol, Type, "point-light", "Point Light", LightKind::Point, nullptr, true) \
     X(SpotLight, Symbol, Type, "spot-light", "Spot Light", LightKind::Spot, nullptr, true) \
-    X(DirectionalLight, Symbol, Type, "directional-light", "Directional Light", LightKind::Directional, &SceneDocument::active_sun, true)
+    X(DirectionalLight, Symbol, Type, "directional-light", "Directional Light", LightKind::Directional, nullptr, true)
 #define TAJS_EDIT_COMMAND_Hidden(X, Symbol, Type, Field, Key, Label)
 #define TAJS_EDIT_COMMAND_Test(X, Symbol, Type, Field, Key, Label) \
     X(Symbol, Symbol, Type, Key, Label, {}, nullptr, false)

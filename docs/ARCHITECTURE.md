@@ -58,12 +58,8 @@ without treating any one counter as the clock for all of them.
 
 [Background requests](../engine/core/background_request.h) carry cancellation
 through the owner's final check, even after worker completion. Navigation
-rejects a second request until the first drains. The sky worker keeps one
-active bake and only the latest pending input. A compatible intermediate sky
-can still advance the displayed clock. Reset detaches the work before asking
-it to stop. Workers never need an owner callback to finish.
-
-Both owners admit one large input into an available slot. Queue bytes measure
+rejects a second request until the first drains. Workers never need an
+owner callback to finish. Queue bytes measure
 the fixed request record, excluding referenced assets, detached Scene data
 and worker scratch. Wait, execution and age at collection are separate
 intervals. None of these intervals advances simulation time.
@@ -126,7 +122,7 @@ startup or an explicit Scene.
 A Scene is an ordinary catalog record with a persistent UUID, kind
 `AssetKind::Scene` and a `SceneAsset` payload. Its
 [SceneDocument](../engine/entity_graph/scene_document.h) contains the authored
-ECS graph, the next entity ID, active camera, environment and sun selectors,
+ECS graph, the next entity ID, active camera and environment selectors,
 foliage and navigation settings. The native store uses the same revision,
 source provenance and dependency checks as other assets. A `.tscene` may live
 anywhere under a mounted content root. Its folder and root count have no
@@ -390,17 +386,47 @@ Otherwise an authored camera designation wins, followed by the camera with the
 lowest local persistent entity ID. New cameras inherit project clipping settings
 unless overridden. Previously authored clip distances remain explicit.
 
-The global Environment owns the selected sky source and local procedural
-settings. An HDRI references an environment texture. A procedural sky's
-generated lighting is derived from the authoring parameters. The editor
-samples a playing sky clock every 125 ms. After the first HDR for a recipe,
-clock and orientation edits publish the image, orientation and celestial
-lights together when the worker finishes.
+### Environment and atmospheric lighting
 
-The Environment is global. Moving its icon cannot move the sky or fog.
-Rotation affects HDRIs and procedural skies, while solid color and disabled
-skies are direction independent. Transform edits still update spatial
-components on the same entity and its descendants.
+The global Environment owns its sky source and celestial state. A procedural
+sky is a local or shared recipe. An HDRI supplies image data. Solid color,
+disabled sky and ordinary HDRIs produce no celestial lights. An independent
+directional light always contributes its own illumination. A new default
+Scene includes one such light.
+
+The editor advances a playing clock on viewport updates. Play advances the
+clock at fixed simulation steps. With the clock disabled a procedural sky
+uses the default noon state. [Scene extraction](../engine/scene/render_world.cpp)
+evaluates both bodies once, rotates their directions with the Environment,
+and inserts at most one directional per body with positive direct illuminance.
+The stronger one takes the primary shadow cascades. The remaining directionals
+use the local shadow budget. Sky strength scales background and indirect
+radiance. Sun and moon illuminance control the direct sources. Moving the
+Environment icon leaves the sky and fog in place. Transform edits still
+affect spatial components and descendants.
+
+Each renderer owns [GPU atmosphere tables](../engine/renderer/frame/gpu_atmosphere.cpp).
+The frame plan publishes one radiance atlas before its first consumer.
+
+- Medium changes rebuild transmittance and optional multiple scattering.
+  The live sky integrates the spherical atmosphere with cloud cover, altitude,
+  wind drift and night exposure. The camera adds discs and stars separately
+  so secondary rays and probes cannot sample a second solar disc. A thin
+  spherical cloud layer attenuates these details via the sky texture's alpha
+  channel and contributes to indirect lighting. There is no spatial cloud
+  shadow map for direct light on the ground.
+- The upper 512 × 256 texels store scene-linear sky radiance. Four 128 × 64
+  tiles below it store three GGX lobes and cosine-weighted diffuse lighting.
+  The texture shares the HDRI binding, including on Tier 1 hardware.
+- During continuous interactive playback the filter may lag by three rendered
+  updates. A change of recipe, a clock jump, a stationary frame, synchronous
+  drawing and path transport require matched results. Unchanged products
+  persist across frames. Canceling a recording invalidates speculative work.
+  The double-precision [reference integrator](../tests/native/assets/sky_reference.cpp)
+  is test-only. Recipe width and height apply only to that reference.
+- Finite camera segments use aerial perspective and a separate height fog
+  column. A sky miss already includes atmospheric extinction. Fog still
+  applies up to its authored distance.
 
 ### Registering an authored component
 
@@ -522,7 +548,7 @@ The UI schedules updates, so an OS modal loop can interrupt dispatch.
 
 The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
 language selection. Opening it clears held movement and pointer input.
-Lighting controls edit the live World and skip lights driven by the sky clock.
+Lighting controls edit independent lights in the live World. The Environment owns celestial lighting.
 The host composites the panel over the display image after rendering, so
 metering and path accumulation never see the interface.
 
@@ -659,7 +685,7 @@ The fixed tick ends at Jolt's update barrier. Worlds with trigger callbacks
 stay serial to preserve ordered contact aggregation. Small rigid worlds
 and concurrent callers that cannot immediately lease the pool also use the
 serial job system. This keeps physics independent of the pipeline, ray
-build, sky and import workers.
+build and import workers.
 
 Explicit boxes retain orientation and axis scale. Spheres use their scaled
 diameter. Shear and unequal sphere diameters fall back to enclosing world

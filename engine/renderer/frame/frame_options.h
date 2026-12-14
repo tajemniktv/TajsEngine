@@ -42,6 +42,7 @@ enum class Output {
 };
 
 enum class Stage : unsigned {
+    Atmosphere,
     Culling,
     ShadowCulling,
     Shadow,
@@ -77,6 +78,7 @@ struct StageInfo {
 };
 
 inline constexpr std::array stages{
+    StageInfo{"atmosphere", L"Atmosphere and sky lighting"},
     StageInfo{"culling", L"Camera culling"},
     StageInfo{"shadow_culling", L"Shadow culling"},
     StageInfo{"shadow", L"Directional shadow maps"},

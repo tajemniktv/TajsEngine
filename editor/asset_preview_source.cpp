@@ -153,7 +153,7 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
                     .far_distance_m = radius * 6.0F};
     XMStoreFloat3(&world.camera.position, center - direction * (radius * 2.65F));
     scene::validate_camera_clip(world.camera);
-    if (!world.environment.texture && world.lights.empty()) {
+    if (!world.environment.texture && !world.environment.sky && world.lights.empty()) {
         world.lights.push_back({.kind = scene::LightKind::Directional, .properties = {{.intensity = 4.F}, {.35F, .8F, -.48F}}});
     }
     for (auto& light : world.lights) {
@@ -189,6 +189,15 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
         return preview_texture(*texture, extent, square);
     }
     if (auto const* environment = record->get<assets::EnvironmentTextureAsset>()) {
+        if (environment->sky) {
+            // A shared atmosphere is a recipe. Preview it with the same renderer
+            // and default noon clock as a Scene without a running clock.
+            scene::SceneDocument preview;
+            scene::set_scene_environment(preview, database, {.texture = id, .source = scene::EnvironmentSource::Texture});
+            auto world = scene::extract_render_world(preview, database);
+            world.camera.pitch = .32F;
+            return world;
+        }
         return preview_environment(*environment, extent, square);
     }
     scene::RenderWorldSnapshot world;

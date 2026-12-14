@@ -513,7 +513,6 @@ private:
                 };
                 next.document.active_camera = mounted_entity(source_scene.active_camera);
                 next.document.active_environment = mounted_entity(source_scene.active_environment);
-                next.document.active_sun = mounted_entity(source_scene.active_sun);
             }
             cached = std::move(next);
         }
@@ -545,9 +544,10 @@ private:
 
     void publish_source_edit(assets::AssetId id, SceneDocument source, assets::AssetDatabase catalog) {
         catalog.replace(id, assets::SceneAsset{std::move(source)});
-        auto const kind = DocumentKind::Scene;
-        auto const changed = project_.session().commit(
-            {.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog)), .history_owner = DocumentKey{kind, id}});
+        scene::SessionEdit publication;
+        publication.history_owner = DocumentKey{DocumentKind::Scene, id};
+        publication.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog));
+        auto const changed = project_.session().commit(std::move(publication));
         publish_asset_changes(changed, {});
     }
 
@@ -1016,7 +1016,7 @@ private:
         auto const  selected_render = diagnostic.selected_frame();
         auto const* selected_snapshot = diagnostic.snapshot();
         auto const  clock_seconds = [](std::optional<scene::CelestialSky> const& sky) {
-            return sky ? static_cast<std::uint64_t>(std::lround(sky->hours * 3600.F)) : 0U;
+            return sky ? static_cast<std::uint64_t>(std::lround(sky->clock.hours * 3600.F)) : 0U;
         };
         auto const preview_clock =
             asset_drag_scene_ && asset_drag_scene_->world && asset_drag_scene_->edit.property == "environment.clock.hours"
@@ -2089,9 +2089,13 @@ private:
         if (authored) {
             authored = authored_level_edit(*authored);
         }
-        auto const edited = project_.session().commit({.scene = authored ? active_level_id() : assets::AssetId{},
-                                                       .document = std::move(authored),
-                                                       .database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
+        scene::SessionEdit publication;
+        if (authored) {
+            publication.scene = active_level_id();
+            publication.document = std::move(authored);
+        }
+        publication.database = std::make_shared<assets::AssetDatabase const>(std::move(database));
+        auto const edited = project_.session().commit(std::move(publication));
         if (authored_selection) {
             level_view().selected_entity = authored_selection->id;
         }
@@ -2208,8 +2212,7 @@ private:
     }
 
     std::optional<scene::RenderWorldSnapshot> build_drag_world(DocumentView const& view, AssetEvent const& edit,
-                                                               assets::AssetDatabase const& database,
-                                                               scene::SkyBakeQueue*         sky_bake = nullptr) {
+                                                               assets::AssetDatabase const& database) {
         if (edit.action == AssetAction::Place) {
             return std::get<scene::RenderWorldSnapshot>(build_asset_preview(database, edit.asset, 0, false));
         }
@@ -2243,14 +2246,12 @@ private:
         auto const  visibility = viewport_scene(graph, view.level_state->hidden);
         auto const& visible = visibility.document(graph);
         auto const  runtime = level_runtimes_.find(view.id);
-        auto const  clock =
-            !sky_bake && runtime != level_runtimes_.end() ? runtime->second.viewport.edit_preview_clock(visible) : std::nullopt;
-        return scene::extract_render_world(visible, database, nullptr, sky_bake, clock ? &*clock : nullptr);
+        auto const  clock = runtime != level_runtimes_.end() ? runtime->second.viewport.edit_preview_clock(visible) : std::nullopt;
+        return scene::extract_render_world(visible, database, nullptr, clock ? &*clock : nullptr);
     }
 
     void clear_drag_world(ViewId view) {
         if (auto const level = level_runtimes_.find(view); level != level_runtimes_.end()) {
-            level->second.viewport.end_sky_preview();
             level->second.viewport.set_drag_world(nullptr, 0);
             level->second.viewport.invalidate_overlay();
         }
@@ -2290,35 +2291,21 @@ private:
         auto const document = level ? level->document : nullptr;
         bool const same = active && hover && asset_drag_scene_ && key(asset_drag_scene_->edit) == key(*hover) &&
                           asset_drag_scene_->catalog == database && asset_drag_scene_->level == document;
-        bool const sky_scrub =
-            level && hover->action == AssetAction::SetEntityProperty &&
-            (hover->property == "environment.clock.hours" || hover->property.starts_with("transform.rotation.") ||
-             hover->property == "environment.yaw" || hover->property == "environment.pitch" || hover->property == "environment.roll");
-        auto* const sky_preview = sky_scrub ? &level_runtimes_.at(view->id).viewport : nullptr;
         try {
-            if (!same || (sky_preview && sky_preview->sky_preview_queue().ready())) {
-                auto       previous = std::exchange(asset_drag_scene_, std::nullopt);
-                bool const continued_scrub = sky_preview && previous && previous->world && previous->edit.view == view->id &&
-                                             previous->edit.entity == hover->entity && previous->edit.property == hover->property &&
-                                             previous->catalog == database && previous->level == document;
-                if (previous && !continued_scrub) {
+            if (!same) {
+                auto previous = std::exchange(asset_drag_scene_, std::nullopt);
+                if (previous && (!active || previous->edit.view != view->id)) {
                     clear_drag_world(previous->edit.view);
                 }
                 if (!active || !hover) {
                     return;
                 }
-                if (sky_preview && !continued_scrub) {
-                    sky_preview->begin_sky_preview();
-                }
                 asset_drag_scene_.emplace(
                     AssetDragScene{.edit = *hover, .catalog = database, .level = document, .revision = ++asset_drag_revision_});
-                asset_drag_scene_->world =
-                    build_drag_world(*view, asset_drag_scene_->edit, *database, sky_preview ? &sky_preview->sky_preview_queue() : nullptr);
-                if (continued_scrub && previous->world && !asset_drag_scene_->world)
+                asset_drag_scene_->world = build_drag_world(*view, asset_drag_scene_->edit, *database);
+                if (previous && previous->edit.view == view->id && previous->world &&
+                    (!asset_drag_scene_->world || hover->action == AssetAction::Place)) {
                     clear_drag_world(view->id);
-                if (continued_scrub && previous->world && asset_drag_scene_->world && hover->property == "environment.clock.hours" &&
-                    previous->world->environment == asset_drag_scene_->world->environment) {
-                    asset_drag_scene_->revision = previous->revision;
                 }
             }
             if (level && hover && asset_drag_scene_ && asset_drag_scene_->world) {

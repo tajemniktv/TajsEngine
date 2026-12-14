@@ -113,7 +113,7 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
     if (authored_sky) {
         world.camera.pitch = .17F;
         world.environment.sky = assets::ProceduralSkyParameters{.cloud_coverage = .35F};
-        world.environment.encoded = assets::procedural_sky_environment(*world.environment.sky);
+        world.environment.celestial = scene::evaluate_sky_clock({});
     }
     if (has_silhouette) {
         auto& object = world.sections.emplace_back(test::section(1));
@@ -121,13 +121,24 @@ void check_primary_provider_parity(renderer::Renderer& view, bool has_silhouette
         object.material.base_color = {0.72F, .08F, .03F};
         test::set_scale(object, {3.0F, 3.0F, .25F});
     }
-    static_cast<void>(test::publish(view, world, true));
-
     FrameOptions frame{.ambient_occlusion = false, .reference_samples = 1U, .reference_bounces = 1U};
+    float        builtin_red = 0.F;
+    if (authored_sky) {
+        auto control = world;
+        control.environment = {};
+        static_cast<void>(test::publish(view, control, true));
+        view.draw(control.camera, frame);
+        builtin_red = view.capture_linear().pixels[0];
+    }
+    static_cast<void>(test::publish(view, world, true));
     view.draw(world.camera, frame);
     auto const forward = view.capture_linear();
     auto const center = 4U * ((forward.height / 2U) * forward.width + forward.width / 2U);
-    if (!authored_sky) {
+    if (authored_sky) {
+        // The corner misses the silhouette. Require a visible difference well above FP16 rounding
+        // so agreement between providers cannot hide a shared fallback to the built-in gradient.
+        EXPECT_GT(std::abs(forward.pixels[0] - builtin_red), .01F);
+    } else {
         EXPECT_NEAR(forward.pixels[0], static_cast<float>((ground[0] + zenith[0]) * .5), 1e-5F);
     }
     EXPECT_NEAR(forward.pixels[center], has_silhouette ? .72F : forward.pixels[0], 1e-5F);

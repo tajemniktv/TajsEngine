@@ -133,7 +133,7 @@ void PlayHud::refresh() {
         std::vector<scene::EntityId> active;
         auto const&                  level = play_.session().level();
         for (auto const& light : play_.session().world().lights) {
-            if (!light.entity || (play_.session().world().environment.celestial && light.entity == level.active_sun)) {
+            if (!light.entity) {
                 continue;
             }
             auto const* source = level.try_get<scene::LightComponent>(light.entity);

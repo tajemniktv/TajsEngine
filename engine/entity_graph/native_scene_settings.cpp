@@ -17,12 +17,6 @@ void validate_active_components(SceneDocument const& document) {
     if (document.active_environment && !deferred(document.active_environment) && !document.has<Environment>(document.active_environment)) {
         throw std::invalid_argument("The active environment entity needs an environment component.");
     }
-    if (document.active_sun && !deferred(document.active_sun)) {
-        auto const* light = document.try_get<LightComponent>(document.active_sun);
-        if (!light || light->kind != LightKind::Directional) {
-            throw std::invalid_argument("The active sun entity needs a directional light component.");
-        }
-    }
 }
 
 void validate_scene_foliage(SceneDocument const& document) {
@@ -145,9 +139,6 @@ Json encode_scene_settings(SceneDocument const& document) {
     if (document.active_camera != 0U) {
         value["active_camera"] = document.active_camera;
     }
-    if (document.active_sun != 0U) {
-        value["active_sun"] = document.active_sun;
-    }
     if (document.active_environment != 0U) {
         value["active_environment"] = document.active_environment;
     }
@@ -182,9 +173,8 @@ Json encode_scene_settings(SceneDocument const& document) {
 }
 
 void decode_scene_settings(Json const& value, SceneDocument& document) {
-    require_fields(value, {"active_camera", "active_sun", "active_environment", "foliage", "navigation"});
+    require_fields(value, {"active_camera", "active_environment", "foliage", "navigation"});
     read_field(value, "active_camera", document.active_camera);
-    read_field(value, "active_sun", document.active_sun);
     read_field(value, "active_environment", document.active_environment);
     if (auto const record = value.find("foliage"); record != value.end()) {
         require_foliage_array(*record);
@@ -198,7 +188,7 @@ void decode_scene_settings(Json const& value, SceneDocument& document) {
 }
 
 void inspect_scene_settings(Json const& value, std::vector<assets::AssetId>& dependencies) {
-    require_fields(value, {"active_camera", "active_sun", "active_environment", "foliage", "navigation"});
+    require_fields(value, {"active_camera", "active_environment", "foliage", "navigation"});
     if (auto const record = value.find("navigation"); record != value.end()) {
         static_cast<void>(read_navigation(*record));
     }

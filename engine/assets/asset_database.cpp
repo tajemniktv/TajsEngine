@@ -288,17 +288,17 @@ void check_payload(AssetPayload const& payload) {
                     throw std::invalid_argument("BC5 requires linear or automatic color space.");
                 }
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-                if (asset.image_based) {
-                    if (asset.sky) {
-                        throw std::invalid_argument("An environment cannot use both a procedural sky and authored image-based lighting.");
-                    }
-                    validate_image_based_environment(*asset.image_based);
-                }
                 if (asset.sky) {
+                    if (asset.image_based || !asset.encoded.empty()) {
+                        throw std::invalid_argument("A procedural sky cannot also contain image data.");
+                    }
                     validate_procedural_sky(*asset.sky);
-                }
-                if (asset.encoded.empty()) {
-                    throw std::invalid_argument("An environment texture needs HDR image data.");
+                } else {
+                    if (asset.encoded.empty()) {
+                        throw std::invalid_argument("An environment texture needs HDR image data.");
+                    }
+                    if (asset.image_based)
+                        validate_image_based_environment(*asset.image_based);
                 }
             } else if constexpr (std::is_same_v<T, SceneAsset>) {
                 if (asset.graph.scene_projection) {

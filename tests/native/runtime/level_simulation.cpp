@@ -27,8 +27,7 @@ scene::SkyClock const& active_clock(scene::SceneDocument const& level) {
 TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
     assets::AssetDatabase                 assets;
     assets::ProceduralSkyParameters const recipe{.width = 32, .height = 16, .multiple_scattering = false};
-    auto const sky = assets.create("Runtime sky",
-                                   assets::EnvironmentTextureAsset{.encoded = *assets::procedural_sky_environment(recipe), .sky = recipe});
+    auto const                            sky = assets.create("Runtime sky", assets::EnvironmentTextureAsset{.encoded = {}, .sky = recipe});
     scene::SkyClock const authored_clock{.date = 20240229, .hours = 23.9375F, .minutes_per_second = 187.5F, .playing = true};
     auto                  authored = scene::create_default_scene();
     authored.active_environment = add_environment(authored, authored_clock, sky);
@@ -51,9 +50,9 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
 
     ASSERT_EQ(regular_samples.size(), 8U);
     EXPECT_EQ(regular_samples, uneven_samples);
-    EXPECT_EQ(regular_samples.front().date, 20240301U);
-    EXPECT_EQ(regular_samples.front().hours, 0.F);
-    EXPECT_EQ(regular_samples.back().hours, 0.4375F);
+    EXPECT_EQ(regular_samples.front().clock.date, 20240301U);
+    EXPECT_EQ(regular_samples.front().clock.hours, 0.F);
+    EXPECT_EQ(regular_samples.back().clock.hours, 0.4375F);
     EXPECT_NE(regular_samples.front().sun.direction, regular_samples.back().sun.direction);
     EXPECT_NE(regular_samples.front().moon.direction, regular_samples.back().moon.direction);
 
@@ -63,8 +62,8 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
     ASSERT_TRUE(first_view.environment.celestial);
     EXPECT_EQ(first_view.environment.celestial, second_view.environment.celestial);
     EXPECT_EQ(first_view.environment.celestial, replay_view.environment.celestial);
-    EXPECT_EQ(first_view.environment.celestial->date, 20240301U);
-    EXPECT_EQ(first_view.environment.celestial->hours, 0.4375F);
+    EXPECT_EQ(first_view.environment.celestial->clock.date, 20240301U);
+    EXPECT_EQ(first_view.environment.celestial->clock.hours, 0.4375F);
     EXPECT_EQ(active_clock(authored), authored_clock);
 }
 

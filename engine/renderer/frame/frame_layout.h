@@ -31,7 +31,8 @@ constexpr unsigned    screen_diffuse_response_rtv = overlay_preview_rtv + 1;
 constexpr unsigned    path_phase_rtv = screen_diffuse_response_rtv + 1;
 constexpr unsigned    specular_response_rtv = path_phase_rtv + 1;
 constexpr unsigned    receiver_lights_rtv = specular_response_rtv + 1;
-constexpr unsigned    frame_rtv_count = receiver_lights_rtv + 1;
+constexpr unsigned    atmosphere_rtv = receiver_lights_rtv + 1;
+constexpr unsigned    frame_rtv_count = atmosphere_rtv + 4;
 constexpr unsigned    receiver_tile_size = 8U;
 constexpr DXGI_FORMAT receiver_list_format = DXGI_FORMAT_R32G32B32A32_UINT;
 constexpr unsigned    view_layer_depth_dsv = 3;
@@ -98,7 +99,8 @@ constexpr unsigned eye_adaptation_srv = fsr_output_srv + 1;
 constexpr unsigned path_data_srv = eye_adaptation_srv + 1;
 constexpr unsigned path_phase_srv = path_data_srv + 1;
 constexpr unsigned specular_response_srv = path_phase_srv + 1;
-constexpr unsigned material_texture_srv = specular_response_srv + 1;
+constexpr unsigned atmosphere_srv = specular_response_srv + 1;
+constexpr unsigned material_texture_srv = atmosphere_srv + 3;
 constexpr unsigned pass_constant_count = 16;
 
 constexpr bool diffuse_inputs(FrameOptions const& frame) {

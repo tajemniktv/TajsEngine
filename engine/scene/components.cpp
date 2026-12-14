@@ -83,7 +83,6 @@ EntityId select_runtime_camera(SceneDocument const& document) {
 }
 
 CameraComponent const* authored_camera(SceneDocument const& document) { return document.try_get<CameraComponent>(document.active_camera); }
-LightComponent const* authored_sun(SceneDocument const& document) { return document.try_get<LightComponent>(document.active_sun); }
 Environment const* authored_environment(SceneDocument const& document) {
     return document.try_get<Environment>(document.active_environment);
 }

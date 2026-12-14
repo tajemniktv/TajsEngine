@@ -314,7 +314,6 @@ bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
 
 bool same_render_inputs(SceneDocument const& first, SceneDocument const& second) {
     return first.active_camera == second.active_camera && first.active_environment == second.active_environment &&
-           first.active_sun == second.active_sun && first.foliage == second.foliage &&
-           same_render_inputs(static_cast<EntityWorld const&>(first), second);
+           first.foliage == second.foliage && same_render_inputs(static_cast<EntityWorld const&>(first), second);
 }
 } // namespace tajs::scene

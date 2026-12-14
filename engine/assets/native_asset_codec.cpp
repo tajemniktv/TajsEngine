@@ -989,15 +989,14 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
                                   .extent = extent};
         }
         case AssetKind::EnvironmentTexture: {
-            EnvironmentTextureAsset result{.encoded = load_bulk(root, payload.at("image"))};
             if (auto const recipe = payload.find("sky"); recipe != payload.end()) {
-                result.sky = scene::native_graph_json::read_sky(*recipe);
-                result.encoded = *procedural_sky_environment(*result.sky);
-            }
-            if (auto const image_based = payload.find("image_based"); image_based != payload.end()) {
-                if (result.sky) {
-                    throw std::runtime_error("An environment has conflicting sky and image-based lighting sources.");
+                if (payload.contains("image") || payload.contains("image_based")) {
+                    throw std::runtime_error("A procedural sky cannot also contain image data.");
                 }
+                return EnvironmentTextureAsset{.encoded = {}, .sky = scene::native_graph_json::read_sky(*recipe)};
+            }
+            EnvironmentTextureAsset result{.encoded = load_bulk(root, payload.at("image"))};
+            if (auto const image_based = payload.find("image_based"); image_based != payload.end()) {
                 result.image_based = read_image_based_environment(*image_based, root);
             }
             return result;
@@ -1013,6 +1012,19 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
             return decode_animation_asset(payload);
     }
     throw std::runtime_error("Unknown native asset kind.");
+}
+
+Json write_environment(EnvironmentTextureAsset const& asset, std::filesystem::path const& project_root) {
+    if (asset.sky) {
+        if (asset.image_based || !asset.encoded.empty())
+            throw std::invalid_argument("A procedural sky cannot also contain image data.");
+        return {{"sky", scene::native_graph_json::write_sky(*asset.sky)}};
+    }
+    Json result{{"image", publish_bulk(project_root, asset.encoded)}};
+    if (asset.image_based) {
+        result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
+    }
+    return result;
 }
 
 Json write_payload(AssetPayload const& payload, std::filesystem::path const& project_root) {
@@ -1053,14 +1065,7 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
                         {"generate_mips", asset.generate_mips},
                         {"image", publish_bulk(project_root, asset.image->encoded)}};
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-                Json result{{"image", publish_bulk(project_root, asset.encoded)}};
-                if (asset.sky) {
-                    result["sky"] = scene::native_graph_json::write_sky(*asset.sky);
-                }
-                if (asset.image_based) {
-                    result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
-                }
-                return result;
+                return write_environment(asset, project_root);
             } else if constexpr (std::is_same_v<T, SceneAsset>) {
                 scene::validate_active_components(asset.graph);
                 scene::validate_scene_foliage(asset.graph);

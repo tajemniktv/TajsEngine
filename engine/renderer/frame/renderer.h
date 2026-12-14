@@ -7,6 +7,7 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/frame/frame_pipelines.h"
+#include "engine/renderer/frame/gpu_atmosphere.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_targets.h"
@@ -81,7 +82,7 @@ public:
     }
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
     // Scene publication and resizes take place between lists.
-    void record(scene::Camera const& camera, FrameOptions requested, scene::Bounds const* selection = nullptr,
+    void record(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection = nullptr,
                 std::span<OverlayTriangle const> overlay = {});
     // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
     void record_preview_overlay(scene::Bounds const* selection, std::span<OverlayTriangle const> overlay = {});
@@ -116,6 +117,7 @@ public:
     std::vector<std::vector<unsigned>> capture_shadow_culling_counts();
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
+    [[nodiscard]] unsigned sky_lighting_age() const { return atmosphere_.lighting_age(); }
     unsigned path_samples() const { return history_.path_samples(); }
     unsigned path_phase() const { return history_.path_phase(); }
     scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
@@ -158,6 +160,8 @@ private:
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
     void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
                        DiagnosticBuffer const* receiver);
+    void record_frame(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection,
+                      std::span<OverlayTriangle const> overlay, bool allow_sky_reuse);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,
                           bool instrument, bool preserve, bool secondary) const;
@@ -233,6 +237,7 @@ private:
     FramePipelines                 pipelines_;
     FrameTargets                   targets_;
     DepthPyramid                   depth_pyramid_;
+    GpuAtmosphere                  atmosphere_;
     DiffuseProbes                  probes_;
     SecondaryCache                 secondary_;
     ViewHistory                    history_;

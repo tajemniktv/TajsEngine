@@ -13,9 +13,8 @@ namespace {
 constexpr float eye_height_m = physics::CharacterSettings{}.height_m * .9F;
 }
 
-PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings,
-                         scene::SkyBakeQueue::BakeImage sky_baker)
-    : database_(database), settings_(settings), sky_bake_(std::move(sky_baker)),
+PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderSettings settings)
+    : database_(database), settings_(settings),
       simulation_(scene::instantiate_scene(root, database_), {},
                   {.fixed = {[this](scene::SceneDocument&, FixedTick const& tick) {
                        step_camera(tick.step);
@@ -37,11 +36,11 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
                            simulation_changed_ = true;
                        }
                    }}}),
-      world_(scene::extract_render_world(
-          level(), database_, &animation_, &sky_bake_, nullptr, {.clipping = settings_.camera_clipping()}, {}, {},
-          settings_.gpu_particle_instances && !settings_.final_uses_rays() ? scene::ParticleExtraction::Compact
-                                                                           : scene::ParticleExtraction::Sections)),
-      requested_clock_(scene::scene_environment(level()).sky_clock) {
+      world_(scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings_.camera_clipping()}, {}, {},
+                                         settings_.gpu_particle_instances && !settings_.final_uses_rays()
+                                             ? scene::ParticleExtraction::Compact
+                                             : scene::ParticleExtraction::Sections)),
+      published_clock_(scene::scene_environment(level()).sky_clock) {
     if (settings_.terrain_cell_proxies && settings_.lighting_transport == scene::LightingTransport::Composable) {
         world_.terrain_cell_proxies = true;
         scene::stream_render_cells(world_, world_.camera.position);
@@ -114,8 +113,7 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
     }
 
     auto const& clock = scene::scene_environment(level()).sky_clock;
-    bool const  sky_changed = world_.environment.celestial && clock != requested_clock_;
-    if (simulation_changed_ || sky_bake_.ready() || (sky_changed && !sky_bake_.pending())) {
+    if (simulation_changed_) {
         std::vector<scene::ClothPose> cloth;
         if (cloth_active_) {
             cloth = simulation_.physics_world()->cloth_poses();
@@ -130,24 +128,27 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
             }
         }
         auto next = scene::extract_render_world(
-            level(), database_, &animation_, &sky_bake_, nullptr, {.clipping = settings_.camera_clipping()}, particle_time_, cloth,
+            level(), database_, &animation_, nullptr, {.clipping = settings_.camera_clipping()}, particle_time_, cloth,
             settings_.gpu_particle_instances && !settings_.final_uses_rays() ? scene::ParticleExtraction::Compact
                                                                              : scene::ParticleExtraction::Sections);
-        requested_clock_ = clock;
-        if (simulation_changed_ || next.environment != world_.environment) {
-            next.camera = world_.camera;
-            next.terrain_cell_proxies = world_.terrain_cell_proxies;
-            scene::stream_render_cells(next, next.camera.position);
-            world_ = std::move(next);
-            simulation_changed_ = false;
-            ++scene_revision_;
-            return;
-        }
+        published_clock_ = clock;
+        next.camera = world_.camera;
+        next.terrain_cell_proxies = world_.terrain_cell_proxies;
+        scene::stream_render_cells(next, next.camera.position);
+        world_ = std::move(next);
+        simulation_changed_ = false;
+        ++scene_revision_;
+        return;
     }
 
+    bool const sky_changed = world_.environment.celestial && clock && clock != published_clock_;
+    if (sky_changed) {
+        scene::update_sky_clock(world_, *clock);
+        published_clock_ = clock;
+    }
     auto const& position = world_.camera.position;
     bool const  moved = position.x != previous_position.x || position.y != previous_position.y || position.z != previous_position.z;
-    if (moved && scene::stream_render_cells(world_, position)) {
+    if ((moved && scene::stream_render_cells(world_, position)) || sky_changed) {
         ++scene_revision_;
     }
 }

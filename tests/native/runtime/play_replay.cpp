@@ -22,7 +22,7 @@ struct Route {
 
     Route() {
         auto       level = scene::create_default_scene(scene::Camera{.position = {0, 0, -4}});
-        auto const sun = level.active_sun;
+        auto const sun = level.entities()[1];
         scene::create_entity(level, catalog, scene::EntityTemplate::Sphere, {});
         tape.scene = catalog.create_with_id({0x1234, 0x5678}, "Replay", assets::SceneAsset{std::move(level)});
         tape.source_sha256 = digest();

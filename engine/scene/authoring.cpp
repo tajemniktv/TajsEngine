@@ -714,8 +714,8 @@ bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatab
         return false;
     }
     document.patch<Environment>(entity, [&](auto& value) {
-        // A newly attached local sky enables its clock. A shared environment
-        // starts with its authored light until the author sets a clock.
+        // Avoid exposing a default playback clock when switching to an HDRI.
+        // A procedural texture without a clock evaluates the same fixed noon.
         if (value.sky_source() == EnvironmentSource::ProceduralAtmosphere && value.sky_clock == SkyClock{}) {
             value.sky_clock.reset();
         }

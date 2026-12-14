@@ -4,7 +4,6 @@
 #include "editor/scene_tools.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/animation.h"
-#include "engine/scene/sky_bake_queue.h"
 
 #include <atomic>
 
@@ -45,12 +44,9 @@ public:
     void animation_seek(scene::EntityId player, float seconds);
     void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
-    [[nodiscard]] scene::CelestialSky const* displayed_sky_clock(scene::EntityId entity) const;
+    [[nodiscard]] scene::SkyClock const* displayed_sky_clock(scene::EntityId entity) const;
     [[nodiscard]] bool sky_clock_finished() const;
     [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::SceneDocument const& document) const;
-    scene::SkyBakeQueue& sky_preview_queue() { return *sky_preview_bake_; }
-    void begin_sky_preview();
-    void end_sky_preview() { sky_preview_bake_->reset(); }
 
     void invalidate_publication() { publication_pending_ = true; }
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
@@ -119,12 +115,10 @@ private:
     scene::RenderWorldSnapshot                        world_;
     renderer::FrameOptions                            frame_;
     scene::AnimationSystem                            animation_;
-    std::unique_ptr<scene::SkyBakeQueue>              sky_bake_ = std::make_unique<scene::SkyBakeQueue>();
-    std::unique_ptr<scene::SkyBakeQueue>              sky_preview_bake_ = std::make_unique<scene::SkyBakeQueue>();
     scene::EntityId                                   clock_entity_ = 0;
     std::optional<scene::SkyClock>                    authored_clock_, playback_clock_;
     double                                            playback_minutes_ = 0.0;
-    float                                             playback_sample_elapsed_ = 0.F;
+    bool                                              sky_pending_ = false;
     bool                                              animation_pending_ = false;
     bool                                              dirty_ = true;
     SIZE                                              extent_{};

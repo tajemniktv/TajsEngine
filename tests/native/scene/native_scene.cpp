@@ -332,13 +332,13 @@ TEST(SceneNativeComponents, ComponentClipboardPreservesBindingsAndRoles) {
     auto const           target = world.insert({.name = "Target"});
     scene::edit_entity_component(world, source, ComponentOperation::Attach, "point-light");
     scene::edit_entity_component(world, target, ComponentOperation::Attach, "directional-light");
-    scene::edit_entity_component(world, target, ComponentOperation::Activate, "directional-light");
+    EXPECT_THROW(scene::edit_entity_component(world, target, ComponentOperation::Activate, "directional-light"), std::invalid_argument);
     auto const point = scene::copy_component_values(world.record(source).components, ComponentKind::PointLight);
     ASSERT_TRUE(point);
     auto const before_mismatch = world.registry().cursor();
     EXPECT_THROW(scene::set_component_values(world, target, "directional-light", &*point), std::invalid_argument);
     EXPECT_FALSE(world.registry().changed_since(before_mismatch));
-    EXPECT_EQ(world.active_sun, target);
+    EXPECT_EQ(world.get<scene::LightComponent>(target).kind, scene::LightKind::Directional);
     EXPECT_FALSE(scene::copy_component_values(world.record(target).components, ComponentKind::PointLight));
 
     auto const source_mesh = assets::new_asset_id();
@@ -385,7 +385,7 @@ TEST(SceneNativeComponents, ComponentClipboardPreservesBindingsAndRoles) {
     scene::set_component_values(world, target, "terrain", nullptr);
     EXPECT_EQ(world.get<scene::TerrainComponent>(target).surface.mesh, target_mesh);
     EXPECT_TRUE(world.get<scene::TerrainComponent>(target).surface.visible);
-    EXPECT_EQ(world.active_sun, target);
+    EXPECT_EQ(world.get<scene::LightComponent>(target).kind, scene::LightKind::Directional);
 #ifdef TAJS_SCENE_TEST_COMPONENT
     EXPECT_FALSE(scene::component_descriptor(ComponentKind::TestLink).show_in_inspector);
 #endif

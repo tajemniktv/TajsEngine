@@ -1894,10 +1894,11 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             auto const& sky = *environment_asset->sky;
             label(list, "asset_inspector.sky.title", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Atmosphere", text, true);
             y += row;
-            readout("asset_inspector.sky.sun", L"Illumination", L"Atmosphere sun");
+            readout("asset_inspector.sky.sun", L"Illumination", L"Environment sun and moon");
             procedural_parameter(AssetAction::SetSkyParameter, "rayleigh_density", L"Air density",
                                  std::format(L"{:.6g}", sky.rayleigh_density));
-            procedural_parameter(AssetAction::SetSkyParameter, "mie_density", L"Aerosol density", std::format(L"{:.6g}", sky.mie_density));
+            procedural_parameter(AssetAction::SetSkyParameter, "mie_density", L"Haze (Mie density)",
+                                 std::format(L"{:.6g}", sky.mie_density));
             procedural_parameter(AssetAction::SetSkyParameter, "mie_anisotropy", L"Aerosol directionality",
                                  std::format(L"{:.6g}", sky.mie_anisotropy));
             procedural_parameter(AssetAction::SetSkyParameter, "ozone_density", L"Ozone density",
@@ -1921,19 +1922,18 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 procedural_parameter(AssetAction::SetSkyParameter, channels[channel], labels[channel],
                                      std::format(L"{:.6g}", sky.ground_albedo[channel]));
             }
-            procedural_parameter(AssetAction::SetSkyParameter, "width", L"Bake width", std::to_wstring(sky.width));
-            procedural_parameter(AssetAction::SetSkyParameter, "height", L"Bake height", std::to_wstring(sky.height));
-            procedural_parameter(AssetAction::SetSkyParameter, "cloud_coverage", L"Cloud coverage",
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_coverage", L"Cloud cover (0–1)",
                                  std::format(L"{:.6g}", sky.cloud_coverage));
             procedural_parameter(AssetAction::SetSkyParameter, "cloud_height_m", L"Cloud altitude", sky.cloud_height_m);
-            procedural_parameter(AssetAction::SetSkyParameter, "cloud_drift_mps", L"Cloud drift (m/s)",
+            procedural_parameter(AssetAction::SetSkyParameter, "cloud_drift_mps", L"Wind speed (m/s)",
                                  std::format(L"{:.6g}", sky.cloud_drift_mps));
             procedural_parameter(AssetAction::SetSkyParameter, "star_strength", L"Star intensity",
                                  std::format(L"{:.6g}", sky.star_strength));
             procedural_parameter(AssetAction::SetSkyParameter, "night_exposure_ev", L"Night exposure (EV)",
                                  std::format(L"{:.6g}", sky.night_exposure_ev));
+        } else {
+            readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
         }
-        readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
     }
     if (!dependencies.empty()) {
         label(list, "asset_inspector.dependencies", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Dependencies", text, true);

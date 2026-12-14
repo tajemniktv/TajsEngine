@@ -90,6 +90,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     visibility_ = std::move(staged);
     dirty_ = true;
     animation_pending_ = false;
+    sky_pending_ = false;
 }
 
 void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
@@ -115,19 +116,18 @@ void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets:
         playback_clock_ = scene::advance_sky_clock(*playback_clock_, 0.0);
     }
     playback_minutes_ = 0.0;
-    playback_sample_elapsed_ = 0.F;
 }
 
 scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                                              SceneDocumentViewState const& view) {
     sync_sky_clock(document, database);
     auto const preview = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
-    return scene::extract_render_world(document, database, &animation_, sky_bake_.get(), playback_clock_ ? &*playback_clock_ : nullptr,
+    return scene::extract_render_world(document, database, &animation_, playback_clock_ ? &*playback_clock_ : nullptr,
                                        {.entity = preview, .clipping = view.camera_clipping});
 }
 
-scene::CelestialSky const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
-    return entity == clock_entity_ && world_.environment.celestial ? &*world_.environment.celestial : nullptr;
+scene::SkyClock const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
+    return entity == clock_entity_ && world_.environment.celestial ? &world_.environment.celestial->clock : nullptr;
 }
 
 bool LevelViewport::sky_clock_finished() const {
@@ -151,8 +151,6 @@ std::optional<scene::SkyClock> LevelViewport::edit_preview_clock(scene::SceneDoc
     return clock;
 }
 
-void LevelViewport::begin_sky_preview() { sky_preview_bake_->seed_from(*sky_bake_); }
-
 void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
@@ -167,7 +165,7 @@ void LevelViewport::set_edit_preview(scene::SceneDocument const& document, asset
     auto const  visibility = viewport_scene(document, hidden);
     auto const& visible = visibility.document(document);
     auto const  clock = edit_preview_clock(visible);
-    auto        preview = scene::extract_render_world(visible, database, &animation_, nullptr, clock ? &*clock : nullptr, {.entity = 0U});
+    auto        preview = scene::extract_render_world(visible, database, &animation_, clock ? &*clock : nullptr, {.entity = 0U});
     preview.camera = world_.camera;
     preview.terrain_cell_proxies = terrain_proxies(frame_);
     scene::stream_render_cells(preview, preview.camera.position);
@@ -196,6 +194,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     if (next.near_distance_m != view.camera.near_distance_m || world_.cell_source) {
         scene::RenderWorldSnapshot staged;
         staged.cell_source = world_.cell_source;
+        staged.environment = world_.environment;
         staged.excluded_cells = world_.excluded_cells;
         staged.terrain_cell_proxies = world_.terrain_cell_proxies;
         staged.proxy_cells = world_.proxy_cells;
@@ -205,7 +204,6 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
                 staged = world_;
             } else {
                 staged.camera_entity = world_.camera_entity;
-                staged.environment = world_.environment;
                 staged.bounds = world_.bounds;
             }
             staged.camera = next;
@@ -231,18 +229,20 @@ void LevelViewport::tick_animation(graphics::Device const& device, scene::SceneD
     animation_pending_ |= animation_.advance(elapsed);
     if (sky_clock_playing()) {
         playback_minutes_ += static_cast<double>(elapsed) * authored_clock_->minutes_per_second;
-        playback_sample_elapsed_ += elapsed;
-        constexpr float sample_period = 0.125F;
-        if (playback_sample_elapsed_ >= sample_period) {
-            playback_sample_elapsed_ = std::fmod(playback_sample_elapsed_, sample_period);
-            auto const next = scene::advance_sky_clock(*authored_clock_, playback_minutes_);
-            animation_pending_ |= playback_clock_ != next;
-            playback_clock_ = next;
-        }
+        auto const next = scene::advance_sky_clock(*authored_clock_, playback_minutes_);
+        sky_pending_ |= playback_clock_ != next;
+        playback_clock_ = next;
     }
-    animation_pending_ |= sky_bake_->ready();
-    if (animation_pending_ && device.submission_complete(renderer_->submission)) {
-        stage(document, database, view, frame_);
+    if ((animation_pending_ || sky_pending_) && device.submission_complete(renderer_->submission)) {
+        if (animation_pending_) {
+            stage(document, database, view, frame_);
+        } else {
+            // Advancing the clock changes the celestial lights without rebuilding geometry.
+            scene::update_sky_clock(world_, *playback_clock_);
+            publication_ = std::make_shared<scene::RenderWorldSnapshot const>(world_);
+            dirty_ = true;
+            sky_pending_ = false;
+        }
     }
 }
 
@@ -303,8 +303,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
         !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
     overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
-    bool const live_updates =
-        animation_.playing() || animation_pending_ || sky_bake_->pending() || sky_preview_bake_->pending() || sky_clock_playing();
+    bool const                    live_updates = animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
     bool const                    can_record = device.submission_complete(renderer_->submission);
     renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
     if (pipelines.state == renderer::PipelinePreparation::State::Failed && !dirty_) {
@@ -312,7 +311,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     }
     return {.render = can_record && scene_pending,
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
-            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_ || animation_pending_),
+            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_ || animation_pending_ || sky_pending_),
             .pipelines = pipelines,
             .pending = scene_pending || overlay_dirty_ || live_updates,
             .live_updates = live_updates};
