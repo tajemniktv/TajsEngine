@@ -221,11 +221,10 @@ void reconcile(TerrainEdits& edits, Grid const& grid, EntityId priority, EntityI
             }
         }
     }
+    // Complete both sides of each shared border before moving any mesh into
+    // the catalog. A moved-from neighbor can look like a flat region.
     for (auto const& r : order) {
-        auto&       next = work.at({r.coord.x, r.coord.z});
-        auto const  id = edits.asset(r.id);
-        auto const& old = require_region(edits.catalog, id);
-        auto&       source = *next.terrain;
+        auto& source = *work.at({r.coord.x, r.coord.z}).terrain;
         source.uv_origin_m = {r.coord.x * source.width_m, r.coord.z * source.depth_m};
         for (unsigned side = 0; side < 4; ++side) {
             auto const delta = directions[side];
@@ -242,7 +241,13 @@ void reconcile(TerrainEdits& edits, Grid const& grid, EntityId priority, EntityI
                 }
             }
         }
-        auto const changed = [](PaintedMeshSurface const& a, PaintedMeshSurface const& b) {
+    }
+    for (auto const& r : order) {
+        auto&       next = work.at({r.coord.x, r.coord.z});
+        auto const  id = edits.asset(r.id);
+        auto const& old = require_region(edits.catalog, id);
+        auto&       source = *next.terrain;
+        auto const  changed = [](PaintedMeshSurface const& a, PaintedMeshSurface const& b) {
             return a.weights != b.weights || a.override_weights != b.override_weights;
         };
         bool paint_changed = next.paint && changed(*next.paint, *old.paint);
@@ -261,7 +266,6 @@ void reconcile(TerrainEdits& edits, Grid const& grid, EntityId priority, EntityI
             rebuild_terrain_geometry(next, std::move(recipe));
         }
         if (geometry_changed || paint_changed || modifiers_changed) {
-            // Keep the reconciled samples available to the following region's halo.
             edits.catalog.replace(id, std::move(next));
         }
     }

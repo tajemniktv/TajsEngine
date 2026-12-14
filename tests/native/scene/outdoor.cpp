@@ -383,8 +383,16 @@ TEST(SceneOutdoor, PublishedCaveWalkAndReturn) {
         session.commit({.scene = startup, .document = sample.level, .database = std::move(catalog)});
         session.save_all();
     }
-    auto  reopened = open_scene(file);
-    auto& level = reopened.document;
+    auto       reopened = open_scene(file);
+    auto&      level = reopened.document;
+    auto const west = terrain_data(level, reopened.assets, sample.west);
+    auto const east = terrain_data(level, reopened.assets, sample.east);
+    ASSERT_EQ(east->terrain->halo[0].size(), 65U);
+    ASSERT_EQ(west->terrain->halo[1].size(), 65U);
+    for (std::size_t row = 0; row < 65; ++row) {
+        EXPECT_EQ(east->terrain->halo[0][row], west->terrain->heights[row * 65 + 63]);
+        EXPECT_EQ(west->terrain->halo[1][row], east->terrain->heights[row * 65 + 1]);
+    }
     EXPECT_EQ(level.foliage, sample.level.foliage);
     EXPECT_GT(level.foliage.size(), 40U);
     ASSERT_TRUE(level.navigation && level.navigation->bake);
