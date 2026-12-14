@@ -544,9 +544,10 @@ private:
 
     void publish_source_edit(assets::AssetId id, SceneDocument source, assets::AssetDatabase catalog) {
         catalog.replace(id, assets::SceneAsset{std::move(source)});
-        auto const kind = DocumentKind::Scene;
-        auto const changed = project_.session().commit(
-            {.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog)), .history_owner = DocumentKey{kind, id}});
+        scene::SessionEdit publication;
+        publication.history_owner = DocumentKey{DocumentKind::Scene, id};
+        publication.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog));
+        auto const changed = project_.session().commit(std::move(publication));
         publish_asset_changes(changed, {});
     }
 
@@ -1015,7 +1016,7 @@ private:
         auto const  selected_render = diagnostic.selected_frame();
         auto const* selected_snapshot = diagnostic.snapshot();
         auto const  clock_seconds = [](std::optional<scene::CelestialSky> const& sky) {
-            return sky ? static_cast<std::uint64_t>(std::lround(sky->hours * 3600.F)) : 0U;
+            return sky ? static_cast<std::uint64_t>(std::lround(sky->clock.hours * 3600.F)) : 0U;
         };
         auto const preview_clock =
             asset_drag_scene_ && asset_drag_scene_->world && asset_drag_scene_->edit.property == "environment.clock.hours"
@@ -2088,9 +2089,13 @@ private:
         if (authored) {
             authored = authored_level_edit(*authored);
         }
-        auto const edited = project_.session().commit({.scene = authored ? active_level_id() : assets::AssetId{},
-                                                       .document = std::move(authored),
-                                                       .database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
+        scene::SessionEdit publication;
+        if (authored) {
+            publication.scene = active_level_id();
+            publication.document = std::move(authored);
+        }
+        publication.database = std::make_shared<assets::AssetDatabase const>(std::move(database));
+        auto const edited = project_.session().commit(std::move(publication));
         if (authored_selection) {
             level_view().selected_entity = authored_selection->id;
         }

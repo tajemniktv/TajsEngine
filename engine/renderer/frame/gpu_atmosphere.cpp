@@ -9,19 +9,33 @@ using graphics::Device;
 namespace {
 constexpr auto     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto     target = D3D12_RESOURCE_STATE_RENDER_TARGET;
-constexpr unsigned width = 512, height = 256, filter_height = 64;
+constexpr unsigned width = 512;
+constexpr unsigned height = 256;
+constexpr unsigned filter_height = 64;
 struct Layer {
-    unsigned       w, h;
+    unsigned       w;
+    unsigned       h;
     wchar_t const* name;
 };
-constexpr Layer layers[]{{256, 64, L"Atmosphere transmittance"},
-                         {32, 32, L"Atmosphere multiple scattering"},
-                         {width, height, L"Live sky radiance"},
-                         {width, height + filter_height, L"Sky and filtered lighting"}};
+constexpr std::array<Layer, 4> layers{{{256, 64, L"Atmosphere transmittance"},
+                                       {32, 32, L"Atmosphere multiple scattering"},
+                                       {width, height, L"Live sky radiance"},
+                                       {width, height + filter_height, L"Sky and filtered lighting"}}};
 bool same_medium(scene::ProceduralSkyParameters const& a, scene::ProceduralSkyParameters const& b) {
     return a.rayleigh_density == b.rayleigh_density && a.mie_density == b.mie_density && a.ozone_density == b.ozone_density &&
            a.ground_albedo == b.ground_albedo && a.multiple_scattering == b.multiple_scattering;
 }
+bool continuous_playback(scene::CelestialSky const& previous, scene::CelestialSky const& current) {
+    double const delta = current.elapsed_hours - previous.elapsed_hours;
+    if (!current.clock.playing || delta <= 0.0 || delta >= 0.05)
+        return false;
+    // The calendar may roll over. Every non-time input must stay fixed.
+    auto expected = previous.clock;
+    expected.date = current.clock.date;
+    expected.hours = current.clock.hours;
+    return current.clock == expected;
+}
+
 bool same_recipe(scene::EvaluatedEnvironment const& a, scene::EvaluatedEnvironment const& b) {
     auto recipe = *a.sky;
     recipe.star_strength = b.sky->star_strength; // camera-only
@@ -93,10 +107,8 @@ void GpuAtmosphere::record(Device& device, ID3D12GraphicsCommandList& list, Heap
     Device::transition(list, atlas, D3D12_RESOURCE_STATE_COPY_DEST, sampled);
     // Only continuous interactive playback may reuse the filtered strip.
     // Always converge on an unchanged frame, a discontinuity or a capture.
-    bool const reuse = interactive && age_ < 3 && last_ && same_recipe(*last_, environment) && environment.celestial &&
-                       environment.celestial->playing && last_->celestial &&
-                       environment.celestial->elapsed_hours != last_->celestial->elapsed_hours &&
-                       std::abs(environment.celestial->elapsed_hours - last_->celestial->elapsed_hours) < 0.05;
+    bool const reuse = interactive && age_ < 3 && last_ && same_recipe(*last_, environment) && environment.celestial && last_->celestial &&
+                       continuous_playback(*last_->celestial, *environment.celestial);
     if (!reuse) {
         list.SetGraphicsRootDescriptorTable(1, srvs.gpu(atmosphere_srv + 2));
         draw(3, pipelines.filter, height);

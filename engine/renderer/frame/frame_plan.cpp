@@ -752,12 +752,12 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                  Product::PresentationGuides);
     }
     if (availability.procedural_sky) {
-        for (auto consumer :
-             {Stage::Probes, Stage::Sky, Stage::Lighting, Stage::Reflections, Stage::Reference, Stage::Composition, Stage::ViewLayers}) {
-            auto& target = pass(plan, consumer);
-            if (!target.required)
+        using enum Stage;
+        for (auto consumer : {Probes, Sky, Lighting, Reflections, Reference, Composition, ViewLayers}) {
+            auto& input_pass = pass(plan, consumer);
+            if (!input_pass.required)
                 continue;
-            target.reads = target.reads | Product::SkyRadiance;
+            input_pass.reads = input_pass.reads | Product::SkyRadiance;
             schedule(plan, Stage::Atmosphere, Product::RasterScene, Product::SkyRadiance);
         }
         set_cached(plan, Stage::Atmosphere, Product::SkyRadiance, availability.atmosphere_cached);

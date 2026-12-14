@@ -67,9 +67,7 @@ struct CelestialSky {
     float                    moon_direct_illuminance = 0;
     float                    moon_phase = 0;
     float                    sun_altitude_sine = 0; // Relative to the local atmosphere horizon.
-    bool                     playing = false;
-    float                    hours = 12;
-    std::uint32_t            date = 20260320U;
+    SkyClock                 clock{};               // Retain source settings to distinguish edits from continuous playback.
     double                   elapsed_hours = 12;
 
     bool operator==(CelestialSky const&) const = default;

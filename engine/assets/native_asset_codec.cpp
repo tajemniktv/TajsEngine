@@ -1014,6 +1014,19 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
     throw std::runtime_error("Unknown native asset kind.");
 }
 
+Json write_environment(EnvironmentTextureAsset const& asset, std::filesystem::path const& project_root) {
+    if (asset.sky) {
+        if (asset.image_based || !asset.encoded.empty())
+            throw std::invalid_argument("A procedural sky cannot also contain image data.");
+        return {{"sky", scene::native_graph_json::write_sky(*asset.sky)}};
+    }
+    Json result{{"image", publish_bulk(project_root, asset.encoded)}};
+    if (asset.image_based) {
+        result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
+    }
+    return result;
+}
+
 Json write_payload(AssetPayload const& payload, std::filesystem::path const& project_root) {
     return std::visit(
         [&]<class T>(T const& asset) -> Json {
@@ -1052,16 +1065,7 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
                         {"generate_mips", asset.generate_mips},
                         {"image", publish_bulk(project_root, asset.image->encoded)}};
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-                if (asset.sky) {
-                    if (asset.image_based || !asset.encoded.empty())
-                        throw std::invalid_argument("A procedural sky cannot also contain image data.");
-                    return {{"sky", scene::native_graph_json::write_sky(*asset.sky)}};
-                }
-                Json result{{"image", publish_bulk(project_root, asset.encoded)}};
-                if (asset.image_based) {
-                    result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
-                }
-                return result;
+                return write_environment(asset, project_root);
             } else if constexpr (std::is_same_v<T, SceneAsset>) {
                 scene::validate_active_components(asset.graph);
                 scene::validate_scene_foliage(asset.graph);

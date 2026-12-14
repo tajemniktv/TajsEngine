@@ -3,7 +3,9 @@
 #include "engine/assets/procedural_sky.h"
 #include "engine/core/image_pixels.h"
 
-// Independent double precision reference for validating the GPU sky.
+// Only clear-sky scattering is compared numerically with the GPU. The CPU
+// cloud model checks invariants with three noise octaves and its own density
+// curve. The GPU uses four octaves and fades distant clouds to mean coverage.
 namespace tajs::assets {
 struct ProceduralSkyState {
     ProceduralSkySun moon{.illuminance = 0.0F};

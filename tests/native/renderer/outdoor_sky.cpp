@@ -240,9 +240,33 @@ TEST(RendererOutdoorSkyGpu, ClearSkyAgainstDoublePrecisionReference) {
             auto const  actual = capture_outdoor(view, world, false);
             auto const* rgb = expected.pixels.data() + 4 * (y * sky.width + x);
             auto const  ref = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+            // The GPU uses 24 solar steps versus 48 here, FP16 tables and bilinear
+            // angular interpolation. Allow 6% for these approximations while still
+            // detecting a wrong sky direction or missing scattering contribution.
             EXPECT_NEAR(center_luminance(actual), ref, .06 * ref);
         }
     }
+}
+
+TEST(RendererOutdoorSkyGpu, LunarScatteringUsesSourceIlluminance) {
+    graphics::Device   device(test::validation());
+    renderer::Renderer view(device, test::shader_assets());
+    view.resize(64, 40);
+    scene::RenderWorldSnapshot world;
+    world.camera.pitch = .35F; // Well clear of the lunar disc.
+    world.camera.vertical_fov_degrees = 12.F;
+    world.environment.sky = assets::ProceduralSkyParameters{.star_strength = 0.F};
+    auto& sky = world.environment.celestial.emplace(scene::evaluate_sky_clock({.hours = 0.F, .sun_lux = 0.F}));
+    sky.moon.direction = {0.F, .085F, std::sqrt(1.F - .085F * .085F)};
+    sky.moon.illuminance = .1F;
+    sky.moon_direct_illuminance = .05F;
+    auto const faded = center_luminance(capture_outdoor(view, world, false));
+    sky.moon_direct_illuminance = 0.F;
+    auto const indirect = center_luminance(capture_outdoor(view, world, false));
+    // Away from the disc, changing direct fade should leave the same FP16 texels.
+    EXPECT_EQ(indirect, faded);
+    sky.moon.illuminance = 0.F;
+    EXPECT_GT(indirect, center_luminance(capture_outdoor(view, world, false)));
 }
 
 TEST(RendererOutdoorSkyGpu, PublicationCadenceAndCancellation) {
@@ -268,6 +292,9 @@ TEST(RendererOutdoorSkyGpu, PublicationCadenceAndCancellation) {
     EXPECT_FALSE(record());
     world.environment.sky->star_strength += .1F;
     EXPECT_FALSE(record());
+    scene::update_sky_clock(world, {.playing = true});
+    EXPECT_TRUE(record());
+    EXPECT_EQ(view.sky_lighting_age(), 0U);
     for (unsigned i = 1; i <= 5; ++i) {
         scene::update_sky_clock(world, {.hours = 12.F + .01F * i, .playing = true});
         EXPECT_TRUE(record());
@@ -276,6 +303,19 @@ TEST(RendererOutdoorSkyGpu, PublicationCadenceAndCancellation) {
     view.draw(world.camera, frame);
     EXPECT_EQ(view.sky_lighting_age(), 0U);
     EXPECT_FALSE(record());
+    // A small rewind and a forward tick with changed clock inputs must both
+    // refresh the filtered strip. Unedited forward ticks still amortize it.
+    auto tick = [&](scene::SkyClock clock, unsigned expected_age) {
+        scene::update_sky_clock(world, clock);
+        EXPECT_TRUE(record());
+        EXPECT_EQ(view.sky_lighting_age(), expected_age);
+    };
+    tick({.hours = 12.049F, .playing = true}, 0);
+    tick({.hours = 12.05F, .sun_lux = 0.F, .playing = true}, 0);
+    tick({.hours = 12.06F, .sun_lux = 0.F, .playing = true}, 1);
+    tick({.hours = 12.07F, .latitude_degrees = 20.F, .sun_lux = 0.F, .playing = true}, 0);
+    tick({.hours = 23.99F, .playing = true}, 0);
+    tick({.date = 20260321U, .hours = .01F, .playing = true}, 1);
     world.environment.sky->ozone_density = .2F;
     EXPECT_TRUE(record());
     EXPECT_EQ(view.sky_lighting_age(), 0U);
@@ -299,7 +339,7 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
             auto const start = Clock::now();
             auto const world = scene::extract_render_world(fixture.level, fixture.assets);
             std::cout << mode << ' ' << names[index] << " environment evaluation " << milliseconds(start) << " ms\n";
-            require(world.environment.celestial && world.environment.celestial->hours == hours[index],
+            require(world.environment.celestial && world.environment.celestial->clock.hours == hours[index],
                     "Each captured clock state must be the one evaluated for both environment and lights.");
             if (mask.pixels.empty()) {
                 static_cast<void>(capture_outdoor(renderer, world, false));
@@ -340,6 +380,8 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
         auto const lamps_image = capture_outdoor(renderer, lamps, path);
         auto const direct_luminance = mean_luminance(direct_image, mask, fixture.near_object);
         EXPECT_GT(direct_luminance, 0.0);
+        // Allow .002 linear luminance for FP16 rounding and camera sampling on
+        // the receiver. An extra or missing direct sun would exceed this by far.
         EXPECT_NEAR(direct_luminance, mean_luminance(lamps_image, mask, fixture.near_object), .002);
 
         // A second authored directional adds energy to receivers but must leave
@@ -348,6 +390,8 @@ TEST(RendererOutdoorSkyGpu, MatchedRasterAndSoftwarePath) {
         combined.lights.push_back(lamps.lights.front());
         auto const combined_image = capture_outdoor(renderer, combined, path);
         EXPECT_GT(mean_luminance(combined_image, mask, fixture.near_object), mean_luminance(clear_image, mask, fixture.near_object));
+        // Allow .002 for subpixel variation near the jittered sky mask boundary,
+        // well below the background shift if the lamp also drove the atmosphere.
         EXPECT_NEAR(mean_luminance(combined_image, mask, 0), mean_luminance(clear_image, mask, 0), .002);
         auto indirect = clear;
         indirect.lights.clear();

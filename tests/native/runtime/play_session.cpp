@@ -165,7 +165,7 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
             EXPECT_EQ(live.get<scene::Environment>(linked_sky).sky_clock, authored_clock);
             EXPECT_FLOAT_EQ(play.world().camera.position.x, 5.F);
             ASSERT_TRUE(play.world().environment.celestial);
-            EXPECT_FLOAT_EQ(play.world().environment.celestial->hours, authored_clock.hours);
+            EXPECT_FLOAT_EQ(play.world().environment.celestial->clock.hours, authored_clock.hours);
             auto const light = std::ranges::find(play.world().lights, linked_lamp, &scene::EvaluatedLight::entity);
             ASSERT_NE(light, play.world().lights.end());
             EXPECT_FLOAT_EQ(light->properties.intensity, 240.F);
@@ -186,7 +186,7 @@ TEST(RuntimePlaySession, ResolvesDraftsIntoOneWorldAndDiscardsLiveChangesOnStop)
             EXPECT_FLOAT_EQ(restored_light->properties.intensity, 17.F);
             EXPECT_FLOAT_EQ(restored->level().get<scene::Environment>(linked_sky).sky_clock->hours, 8.02F);
             ASSERT_TRUE(restored->world().environment.celestial);
-            EXPECT_FLOAT_EQ(restored->world().environment.celestial->hours, 8.02F);
+            EXPECT_FLOAT_EQ(restored->world().environment.celestial->clock.hours, 8.02F);
             restored->advance(20ms);
             EXPECT_FLOAT_EQ(restored->world().camera.position.z, play.world().camera.position.z);
             EXPECT_FLOAT_EQ(restored->level().get<scene::Environment>(linked_sky).sky_clock->hours, 8.04F);

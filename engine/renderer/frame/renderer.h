@@ -82,7 +82,7 @@ public:
     }
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
     // Scene publication and resizes take place between lists.
-    void record(scene::Camera const& camera, FrameOptions requested, scene::Bounds const* selection = nullptr,
+    void record(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection = nullptr,
                 std::span<OverlayTriangle const> overlay = {});
     // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
     void record_preview_overlay(scene::Bounds const* selection, std::span<OverlayTriangle const> overlay = {});
@@ -160,7 +160,7 @@ private:
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options) const;
     void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, D3D12_GPU_VIRTUAL_ADDRESS constants,
                        DiagnosticBuffer const* receiver);
-    void record_frame(scene::Camera const& camera, FrameOptions requested, scene::Bounds const* selection,
+    void record_frame(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection,
                       std::span<OverlayTriangle const> overlay, bool allow_sky_reuse);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FrameProvider provider,

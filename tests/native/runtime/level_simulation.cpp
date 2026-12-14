@@ -50,9 +50,9 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
 
     ASSERT_EQ(regular_samples.size(), 8U);
     EXPECT_EQ(regular_samples, uneven_samples);
-    EXPECT_EQ(regular_samples.front().date, 20240301U);
-    EXPECT_EQ(regular_samples.front().hours, 0.F);
-    EXPECT_EQ(regular_samples.back().hours, 0.4375F);
+    EXPECT_EQ(regular_samples.front().clock.date, 20240301U);
+    EXPECT_EQ(regular_samples.front().clock.hours, 0.F);
+    EXPECT_EQ(regular_samples.back().clock.hours, 0.4375F);
     EXPECT_NE(regular_samples.front().sun.direction, regular_samples.back().sun.direction);
     EXPECT_NE(regular_samples.front().moon.direction, regular_samples.back().moon.direction);
 
@@ -62,8 +62,8 @@ TEST(RuntimeLevelSimulation, ReplaysSkyAcrossFrameCadences) {
     ASSERT_TRUE(first_view.environment.celestial);
     EXPECT_EQ(first_view.environment.celestial, second_view.environment.celestial);
     EXPECT_EQ(first_view.environment.celestial, replay_view.environment.celestial);
-    EXPECT_EQ(first_view.environment.celestial->date, 20240301U);
-    EXPECT_EQ(first_view.environment.celestial->hours, 0.4375F);
+    EXPECT_EQ(first_view.environment.celestial->clock.date, 20240301U);
+    EXPECT_EQ(first_view.environment.celestial->clock.hours, 0.4375F);
     EXPECT_EQ(active_clock(authored), authored_clock);
 }
 

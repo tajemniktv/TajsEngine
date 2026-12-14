@@ -228,7 +228,10 @@ struct FrameConstants {
     XMFLOAT4                      height_fog_controls;
     XMFLOAT4                      hybrid_shadow_controls;
     LocalShadowCoverage           local_shadow_coverage;
-    XMFLOAT4                      sky_medium, sky_ground, sky_solar_flux, sky_lunar_flux;
+    XMFLOAT4                      sky_medium;
+    XMFLOAT4                      sky_ground;
+    XMFLOAT4                      sky_solar_flux;
+    XMFLOAT4                      sky_lunar_flux;
     XMUINT4                       indirect_work;
 };
 
@@ -264,6 +267,55 @@ static_assert(sizeof(FrameConstants) == 1440U);
 constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
 static_assert(std::has_single_bit(frame_alignment));
 constexpr auto frame_alignment_mask = frame_alignment - 1U;
+void set_environment_constants(FrameConstants& frame, scene::EvaluatedEnvironment const& environment, bool has_texture) {
+    auto const& atmosphere = environment.atmosphere;
+    frame.aerial_controls = {atmosphere.aerial_strength, atmosphere.rayleigh_density, atmosphere.mie_density,
+                             atmosphere.observer_altitude_m};
+    frame.height_fog_controls = {atmosphere.fog_density_per_m, atmosphere.fog_base_height_m, atmosphere.fog_height_falloff_m,
+                                 atmosphere.fog_range_m};
+    float const yaw = XMConvertToRadians(environment.yaw_degrees);
+    frame.environment_controls = {std::cos(yaw), std::sin(yaw), environment.strength, has_texture ? 1.0F : 0.0F};
+    auto const& orientation = environment.world_to_environment;
+    frame.environment_rotation = {orientation[0], orientation[1], orientation[2], orientation[3]};
+    if (auto const& image_based = environment.image_based; has_texture && image_based) {
+        frame.environment_controls.w = 2.F;
+        for (std::size_t index = 0; index < image_based->irradiance.size(); ++index) {
+            auto const coefficient = image_based->irradiance[index];
+            frame.environment_irradiance[index] = {coefficient.x, coefficient.y, coefficient.z, 0};
+        }
+    }
+    if (environment.sky) {
+        auto const& sky = *environment.sky;
+        auto const& celestial = *environment.celestial;
+        auto const& sun = celestial.sun;
+        frame.environment_controls.w = 3.F;
+        frame.aerial_controls = {atmosphere.aerial_strength, sky.rayleigh_density, sky.mie_density, sky.observer_altitude_m};
+        float const altitude = celestial.sun_altitude_sine;
+        frame.sky_medium = {sky.mie_anisotropy, sky.ozone_density, sky.multiple_scattering ? 1.F : 0.F, altitude};
+        frame.sky_ground = {sky.ground_albedo[0], sky.ground_albedo[1], sky.ground_albedo[2], 0.F};
+        auto const solar = photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, sun.illuminance);
+        frame.sky_solar_flux = {solar.x, solar.y, solar.z, 0.F};
+        auto const solar_illuminance = celestial.sun_direct_illuminance;
+        auto const solar_radiance =
+            photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, solar_illuminance / solar_disc_solid_angle_sr);
+        frame.sky_sun_direction = {sun.direction[0], sun.direction[1], sun.direction[2], 0.0F};
+        frame.sky_sun_radiance = {solar_radiance.x, solar_radiance.y, solar_radiance.z, 0.0F};
+        frame.sky_cloud_controls = {sky.cloud_coverage, sky.cloud_height_m, sky.observer_altitude_m,
+                                    assets::procedural_cloud_drift(sky.cloud_drift_mps, celestial.elapsed_hours)};
+        frame.sky_night_controls = {0.0F, sky.star_strength, 1.0F, 1.0F};
+        auto const& moon = celestial.moon;
+        auto const  moon_flux = photometric_rgb({moon.color[0], moon.color[1], moon.color[2]}, moon.illuminance);
+        frame.sky_lunar_flux = {moon_flux.x, moon_flux.y, moon_flux.z, 0.F};
+        auto const moon_phase = celestial.moon_phase;
+        auto const moon_peak = 18.0F * celestial.moon_direct_illuminance / std::max(0.06F, moon_phase);
+        auto const lunar = photometric_rgb({moon.color[0], moon.color[1], moon.color[2]}, moon_peak);
+        frame.sky_moon_direction_phase = {moon.direction[0], moon.direction[1], moon.direction[2], moon_phase};
+        frame.sky_moon_radiance = {lunar.x, lunar.y, lunar.z, 0.0F};
+        frame.sky_night_controls.x = assets::procedural_night_weight(altitude);
+        frame.sky_night_controls.w = std::exp2(sky.night_exposure_ev * frame.sky_night_controls.x);
+    }
+}
+
 constexpr auto frame_buffer_bytes = (sizeof(FrameConstants) + frame_alignment_mask) & ~frame_alignment_mask;
 
 struct PreviewConstants {
@@ -881,11 +933,12 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
     } while (wait && last_plan_.executes(Stage::Reference) && history_.path_phase() != 0U);
 }
 
-void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const* selection, std::span<OverlayTriangle const> overlay) {
+void Renderer::record(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
+                      std::span<OverlayTriangle const> overlay) {
     record_frame(camera, requested, selection, overlay, interactive_world_);
 }
-void Renderer::record_frame(Camera const& camera, FrameOptions requested, Bounds const* selection, std::span<OverlayTriangle const> overlay,
-                            bool allow_sky_reuse) {
+void Renderer::record_frame(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
+                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
     auto const begin_ticks = diagnostics::now();
     auto const begin_ns = graphics::diagnostics_nanoseconds();
@@ -1057,11 +1110,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions requested, Bounds
     frame.camera_medium_scattering = {
         camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
         static_cast<float>((scene_.has_medium_interfaces() ? 1U : 0U) | (scene_.has_complex_path_transport() ? 2U : 0U))};
-    auto const& atmosphere = scene_.environment().atmosphere;
-    frame.aerial_controls = {atmosphere.aerial_strength, atmosphere.rayleigh_density, atmosphere.mie_density,
-                             atmosphere.observer_altitude_m};
-    frame.height_fog_controls = {atmosphere.fog_density_per_m, atmosphere.fog_base_height_m, atmosphere.fog_height_falloff_m,
-                                 atmosphere.fog_range_m};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
     frame.local_shadow_coverage = shadows_.local_coverage();
@@ -1102,47 +1150,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions requested, Bounds
                                    camera.reflected_y ? 1.0F : 0.0F};
     frame.previous_surface_view_projection = previous_surface_view_;
     frame.surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, plan.path_transport ? 1.0F : 0.0F};
-    float const yaw = XMConvertToRadians(scene_.environment().yaw_degrees);
-    frame.environment_controls = {std::cos(yaw), std::sin(yaw), scene_.environment().strength, scene_.has_environment() ? 1.0F : 0.0F};
-    auto const& orientation = scene_.environment().world_to_environment;
-    frame.environment_rotation = {orientation[0], orientation[1], orientation[2], orientation[3]};
-    if (auto const& image_based = scene_.environment().image_based; scene_.has_environment() && image_based) {
-        frame.environment_controls.w = 2.F;
-        for (std::size_t index = 0; index < image_based->irradiance.size(); ++index) {
-            auto const coefficient = image_based->irradiance[index];
-            frame.environment_irradiance[index] = {coefficient.x, coefficient.y, coefficient.z, 0};
-        }
-    }
-    if (auto const& environment = scene_.environment(); environment.sky) {
-        auto const& sky = *environment.sky;
-        auto const& celestial = *environment.celestial;
-        auto const& sun = celestial.sun;
-        frame.environment_controls.w = 3.F;
-        frame.aerial_controls = {atmosphere.aerial_strength, sky.rayleigh_density, sky.mie_density, sky.observer_altitude_m};
-        float const altitude = celestial.sun_altitude_sine;
-        frame.sky_medium = {sky.mie_anisotropy, sky.ozone_density, sky.multiple_scattering ? 1.F : 0.F, altitude};
-        frame.sky_ground = {sky.ground_albedo[0], sky.ground_albedo[1], sky.ground_albedo[2], 0.F};
-        auto const solar = photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, sun.illuminance);
-        frame.sky_solar_flux = {solar.x, solar.y, solar.z, 0.F};
-        auto const solar_illuminance = celestial.sun_direct_illuminance;
-        auto const solar_radiance =
-            photometric_rgb({sun.color[0], sun.color[1], sun.color[2]}, solar_illuminance / solar_disc_solid_angle_sr);
-        frame.sky_sun_direction = {sun.direction[0], sun.direction[1], sun.direction[2], 0.0F};
-        frame.sky_sun_radiance = {solar_radiance.x, solar_radiance.y, solar_radiance.z, 0.0F};
-        frame.sky_cloud_controls = {sky.cloud_coverage, sky.cloud_height_m, sky.observer_altitude_m,
-                                    assets::procedural_cloud_drift(sky.cloud_drift_mps, celestial.elapsed_hours)};
-        frame.sky_night_controls = {0.0F, sky.star_strength, 1.0F, 1.0F};
-        auto const& moon = celestial.moon;
-        auto const  moon_flux = photometric_rgb({moon.color[0], moon.color[1], moon.color[2]}, celestial.moon_direct_illuminance);
-        frame.sky_lunar_flux = {moon_flux.x, moon_flux.y, moon_flux.z, 0.F};
-        auto const moon_phase = celestial.moon_phase;
-        auto const moon_peak = 18.0F * celestial.moon_direct_illuminance / std::max(0.06F, moon_phase);
-        auto const lunar = photometric_rgb({moon.color[0], moon.color[1], moon.color[2]}, moon_peak);
-        frame.sky_moon_direction_phase = {moon.direction[0], moon.direction[1], moon.direction[2], moon_phase};
-        frame.sky_moon_radiance = {lunar.x, lunar.y, lunar.z, 0.0F};
-        frame.sky_night_controls.x = assets::procedural_night_weight(altitude);
-        frame.sky_night_controls.w = std::exp2(sky.night_exposure_ev * frame.sky_night_controls.x);
-    }
+    set_environment_constants(frame, scene_.environment(), scene_.has_environment());
     // Bit zero marks a populated ray scene. Bits 1-25 carry the emitter count
     // Bits 26-27 select direct lighting. Bits 28/29 write/read tagged
     // proposals. Bits 30-31 mark spectra and grids.

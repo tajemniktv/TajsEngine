@@ -83,6 +83,25 @@ bool same_vertices(MeshAsset const& a, MeshAsset const& b) {
     return a.indices == b.indices && std::ranges::equal(std::as_bytes(std::span(a.vertices)), std::as_bytes(std::span(b.vertices)));
 }
 
+auto verify_lights(RenderWorldSnapshot const& view, std::size_t light_count, float intensity) {
+    std::vector<std::pair<EntityId, float>> authored;
+    float                                   total = 0.F;
+    for (auto const& light : view.lights) {
+        EXPECT_EQ(light.kind, LightKind::Directional);
+        if (light.celestial == CelestialBody::None) {
+            total += light.properties.intensity;
+            authored.emplace_back(light.entity, light.properties.intensity);
+        }
+    }
+    EXPECT_EQ(authored.size(), light_count);
+    EXPECT_EQ(total, intensity);
+    auto const& sky = *view.environment.celestial;
+    EXPECT_GT(sky.sun_direct_illuminance, 0.F);
+    EXPECT_EQ(std::ranges::count(view.lights, CelestialBody::Sun, &EvaluatedLight::celestial), 1);
+    EXPECT_EQ(std::ranges::count(view.lights, CelestialBody::Moon, &EvaluatedLight::celestial), sky.moon_direct_illuminance > 0 ? 1 : 0);
+    return authored;
+}
+
 void composition_sky() {
     AssetDatabase                 database;
     ProceduralSkyParameters const recipe{.width = 32U, .height = 16U};
@@ -109,13 +128,11 @@ void composition_sky() {
     auto const verify = [&](std::size_t light_count, float intensity) {
         replace_scene_graph(database, source, graph);
         auto const projection = resolve_scene_instances(placed, database);
-        auto const select = [&](EntityId id) {
-            auto const path = std::vector{SceneEntityKey{source, id}};
-            auto const found = std::ranges::find_if(
-                projection.origins, [&](auto const& origin) { return origin.instance == placement && origin.path == path; });
-            return found == projection.origins.end() ? EntityId{0} : found->entity;
-        };
-        placed.active_environment = select(environment);
+        auto const path = std::vector{SceneEntityKey{source, environment}};
+        auto const found = std::ranges::find_if(projection.origins,
+                                                [&](auto const& origin) { return origin.instance == placement && origin.path == path; });
+        ASSERT_NE(found, projection.origins.end());
+        placed.active_environment = found->entity;
         auto const    world = extract_render_world(placed, database);
         auto const    preview = extract_render_world(graph, database);
         SceneDocument level;
@@ -125,24 +142,9 @@ void composition_sky() {
         require(world.environment.sky && !world.environment.encoded && world.environment.celestial &&
                     world.environment == preview.environment && world.environment == reference.environment,
                 "Linked, preview and standalone skies must publish the same celestial state.");
-        for (auto const* view : {&world, &preview, &reference}) {
-            float       total = 0.F;
-            std::size_t authored = 0;
-            for (auto const& light : view->lights) {
-                EXPECT_EQ(light.kind, LightKind::Directional);
-                if (light.celestial == CelestialBody::None) {
-                    total += light.properties.intensity;
-                    ++authored;
-                }
-            }
-            EXPECT_EQ(authored, light_count);
-            EXPECT_EQ(total, intensity);
-            auto const& sky_state = *view->environment.celestial;
-            EXPECT_GT(sky_state.sun_direct_illuminance, 0.F);
-            EXPECT_EQ(std::ranges::count(view->lights, CelestialBody::Sun, &EvaluatedLight::celestial), 1);
-            EXPECT_EQ(std::ranges::count(view->lights, CelestialBody::Moon, &EvaluatedLight::celestial),
-                      sky_state.moon_direct_illuminance > 0 ? 1 : 0);
-        }
+        verify_lights(world, light_count, intensity);
+        auto const preview_lights = verify_lights(preview, light_count, intensity);
+        EXPECT_EQ(preview_lights, verify_lights(reference, light_count, intensity));
     };
     verify(2U, 14.F);
     auto const saved_sun = graph.get<LightComponent>(sun);
@@ -318,9 +320,13 @@ void history_and_reopen(std::filesystem::path const& root) {
     session.restore(HistoryDirection::Redo);
 
     document = *session.find_scene(level)->document;
-    apply_property_edit(document, {.entity = document.entities()[1], .property = "light.intensity", .value = "9"});
+    auto const lamp = document.entities()[1];
+    apply_property_edit(document, {.entity = lamp, .property = "light.intensity", .value = "9"});
     session.commit({.scene = level, .document = std::move(document)});
     auto const bright_world = extract_render_world(*session.find_scene(level)->document, *session.database());
+    auto const edited = std::ranges::find(bright_world.lights, lamp, &EvaluatedLight::entity);
+    ASSERT_NE(edited, bright_world.lights.end());
+    EXPECT_FLOAT_EQ(edited->properties.intensity, 9.F);
     require(bright_world.environment == first_world.environment,
             "An independent light edit must leave the procedural atmosphere unchanged.");
     session.save_all();

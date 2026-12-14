@@ -14,7 +14,10 @@ class GpuAtmosphere {
 public:
     using Heap = graphics::DescriptorHeap;
     struct Pipelines {
-        ID3D12PipelineState *transmittance, *scattering, *radiance, *filter;
+        ID3D12PipelineState* transmittance;
+        ID3D12PipelineState* scattering;
+        ID3D12PipelineState* radiance;
+        ID3D12PipelineState* filter;
     };
     void prepare(graphics::Device& graphics, Heap const& rtvs, Heap const& srvs);
     bool current(scene::EvaluatedEnvironment const& environment) const;

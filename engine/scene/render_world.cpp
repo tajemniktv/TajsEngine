@@ -390,9 +390,7 @@ CelestialSky evaluate_sky_clock(SkyClock const& clock) {
             .moon_direct_illuminance = lunar_source * altitude_fade(static_cast<float>(moon[1]), .17F),
             .moon_phase = moon_phase,
             .sun_altitude_sine = sun_height,
-            .playing = clock.playing,
-            .hours = clock.hours,
-            .date = clock.date,
+            .clock = clock,
             .elapsed_hours = static_cast<double>(civil_day - sky_clock_days(SkyClock{}.date)) * 24.0 + clock.hours};
 }
 
@@ -559,17 +557,16 @@ void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document
     if (environment.texture && !texture) {
         throw std::invalid_argument("An environment needs an Environment Texture asset.");
     }
-    auto const* sky = source == EnvironmentSource::ProceduralAtmosphere ? &active_environment.procedural_sky
-                      : texture && texture->sky                         ? &*texture->sky
-                                                                        : nullptr;
-    if (visible && sky) {
-        environment.sky = *sky;
+    if (visible && source == EnvironmentSource::ProceduralAtmosphere) {
+        environment.sky = active_environment.procedural_sky;
+    } else if (visible && texture) {
+        environment.sky = texture->sky;
+    }
+    if (auto const& sky = environment.sky) {
         environment.atmosphere.aerial_strength = active_environment.aerial_strength;
         environment.atmosphere.rayleigh_density = sky->rayleigh_density;
         environment.atmosphere.mie_density = sky->mie_density;
         environment.atmosphere.observer_altitude_m = sky->observer_altitude_m;
-    }
-    if (environment.sky) {
         // A disabled clock freezes the atmosphere at its default noon. No
         // authored directional is consulted or modified by a sky recipe.
         update_sky_clock(world, playback_clock && active_environment.sky_clock ? *playback_clock

@@ -60,7 +60,7 @@ TEST(SceneCelestialLighting, EnvironmentAndDirectionalAreIndependent) {
     auto const fixed = scene::extract_render_world(level, database);
     verify_celestial_lights(fixed);
     ASSERT_TRUE(fixed.environment.celestial);
-    EXPECT_EQ(fixed.environment.celestial->hours, 12.F);
+    EXPECT_EQ(fixed.environment.celestial->clock.hours, 12.F);
     scene::apply_property_edit(level, {environment, "environment.yaw", "80"});
     auto const rotated = scene::extract_render_world(level, database);
     verify_celestial_lights(rotated);
@@ -85,7 +85,7 @@ TEST(SceneCelestialLighting, ClockTransitionsReplaceOnlyCelestialLights) {
     auto                  world = scene::extract_render_world(level, database);
     for (auto const hour : {0.F, 6.F, 12.F, 18.F, 23.F, 0.F, 12.F}) {
         scene::SkyClock clock{.date = 20260402U, .hours = hour};
-        level.patch<scene::Environment>(environment, [&](auto& value) { value.sky_clock = clock; });
+        level.patch<scene::Environment>(environment, [clock](auto& value) { value.sky_clock = clock; });
         scene::update_sky_clock(world, clock);
         auto const fresh = scene::extract_render_world(level, database);
         EXPECT_EQ(world.environment, fresh.environment);

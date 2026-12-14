@@ -159,7 +159,7 @@ TEST(SceneCameraEnvironmentCpu, LocalSkyAndCameraOwnership) {
     EXPECT_FLOAT_EQ(automatic.camera.near_distance_m, .2F);
     EXPECT_FLOAT_EQ(automatic.camera.far_distance_m, 120.F);
     ASSERT_TRUE(automatic.environment.celestial);
-    EXPECT_FLOAT_EQ(automatic.environment.celestial->hours, 15.F);
+    EXPECT_FLOAT_EQ(automatic.environment.celestial->clock.hours, 15.F);
     EXPECT_FALSE(automatic.environment.encoded);
     ASSERT_TRUE(automatic.environment.sky);
     EXPECT_TRUE(scene::graph_asset_references(restored).empty());

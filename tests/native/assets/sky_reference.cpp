@@ -72,6 +72,14 @@ double ground_distance(Vector const& origin, Vector const& direction) {
     return -projected - std::sqrt(discriminant);
 }
 
+double cloud_distance(double delta, double projected, double root) {
+    // Use the conjugate root when subtracting nearly equal distances.
+    if (delta < 0.0) {
+        return -delta / (root - projected);
+    }
+    return projected > 0.0 ? delta / (projected + root) : root - projected;
+}
+
 double cloud_opacity(ProceduralSkyParameters const& sky, Vector const& direction, double drift, bool ground_hit) {
     if (sky.cloud_coverage == 0.0F) {
         return 0.0;
@@ -85,7 +93,7 @@ double cloud_opacity(ProceduralSkyParameters const& sky, Vector const& direction
         return 0.0;
     }
     double const root = std::sqrt(discriminant);
-    double const distance = delta < 0.0 ? -delta / (root - projected) : (projected > 0.0 ? delta / (projected + root) : root - projected);
+    double const distance = cloud_distance(delta, projected, root);
     double const x = direction[0] * distance / cloud_cell_m + drift;
     double const z = direction[2] * distance / cloud_cell_m + drift;
     double const noise =
@@ -149,7 +157,7 @@ struct IntegratedLight {
 
 class AtmosphereTables {
 public:
-    explicit AtmosphereTables(ProceduralSkyParameters parameters) : parameters_(parameters) {
+    explicit AtmosphereTables(ProceduralSkyParameters const& parameters) : parameters_(parameters) {
         // Distance to the top boundary parameterises unoccluded rays. Unlike
         // a uniform zenith-angle grid, this resolves the grazing paths near the
         // horizon without interpolating across the solid planet (Bruneton 2017).
@@ -168,20 +176,7 @@ public:
                                                        -1.0, 1.0)
                                           : 1.0;
                 Vector const direction{std::sqrt(std::max(0.0, 1.0 - cosine * cosine)), cosine, 0.0};
-                Vector       depth{};
-                constexpr unsigned samples = 64U;
-                for (unsigned sample = 0U; sample < samples; ++sample) {
-                    double const start = interval_edge(sample, samples, distance);
-                    double const end = interval_edge(sample + 1U, samples, distance);
-                    auto const   medium = sample_medium(parameters_, along(origin, direction, (start + end) * 0.5));
-                    for (unsigned channel = 0U; channel < 3U; ++channel) {
-                        depth[channel] += medium.extinction[channel] * (end - start);
-                    }
-                }
-                auto& entry = transmittance_[y * transmittance_width + x];
-                for (unsigned channel = 0U; channel < 3U; ++channel) {
-                    entry[channel] = std::exp(-depth[channel]);
-                }
+                transmittance_[y * transmittance_width + x] = integrate_transmittance(origin, direction, distance);
             }
         }
         if (!parameters_.multiple_scattering || (parameters_.rayleigh_density == 0.F && parameters_.mie_density == 0.F)) {
@@ -191,29 +186,10 @@ public:
             double const height_fraction = static_cast<double>(y) / (scattering_height - 1U);
             Vector const origin{0.0, planet_radius + 0.01 + height_fraction * height_fraction * (atmosphere_height - 0.02), 0.0};
             for (unsigned x = 0U; x < scattering_width; ++x) {
-                double const       signed_fraction = 2.0 * x / (scattering_width - 1U) - 1.0;
-                double const       cosine = std::copysign(signed_fraction * signed_fraction, signed_fraction);
-                Vector const       light{std::sqrt(std::max(0.0, 1.0 - cosine * cosine)), cosine, 0.0};
-                IntegratedLight    total;
-                constexpr unsigned directions = 64U;
-                for (unsigned sample = 0U; sample < directions; ++sample) {
-                    double const up = 1.0 - 2.0 * (static_cast<double>(sample) + 0.5) / directions;
-                    double const phi = 2.0 * std::numbers::pi * sample * 0.6180339887498948482;
-                    double const horizontal = std::sqrt(std::max(0.0, 1.0 - up * up));
-                    Vector const direction{horizontal * std::cos(phi), up, horizontal * std::sin(phi)};
-                    auto const   contribution = integrate(origin, direction, light, true, 32U);
-                    for (unsigned channel = 0U; channel < 3U; ++channel) {
-                        total.radiance[channel] += contribution.radiance[channel] / directions;
-                        total.transferred[channel] += contribution.transferred[channel] / directions;
-                    }
-                }
-                auto& entry = scattering_[y * scattering_width + x];
-                for (unsigned channel = 0U; channel < 3U; ++channel) {
-                    // Hillaire 2020, equations 5-10. The angular average uses
-                    // isotropic scattering; higher orders form a geometric sum.
-                    // Analytic segment integration keeps the transfer below one.
-                    entry[channel] = total.radiance[channel] / std::max(1e-9, 1.0 - total.transferred[channel]);
-                }
+                double const signed_fraction = 2.0 * x / (scattering_width - 1U) - 1.0;
+                double const cosine = std::copysign(signed_fraction * signed_fraction, signed_fraction);
+                Vector const light{std::sqrt(std::max(0.0, 1.0 - cosine * cosine)), cosine, 0.0};
+                scattering_[y * scattering_width + x] = integrate_scattering(origin, light);
             }
         }
     }
@@ -269,6 +245,48 @@ public:
     }
 
 private:
+    Vector integrate_transmittance(Vector const& origin, Vector const& direction, double distance) const {
+        Vector             depth{};
+        constexpr unsigned samples = 64U;
+        for (unsigned sample = 0U; sample < samples; ++sample) {
+            double const start = interval_edge(sample, samples, distance);
+            double const end = interval_edge(sample + 1U, samples, distance);
+            auto const   medium = sample_medium(parameters_, along(origin, direction, (start + end) * 0.5));
+            for (unsigned channel = 0U; channel < 3U; ++channel) {
+                depth[channel] += medium.extinction[channel] * (end - start);
+            }
+        }
+        Vector entry{};
+        for (unsigned channel = 0U; channel < 3U; ++channel) {
+            entry[channel] = std::exp(-depth[channel]);
+        }
+        return entry;
+    }
+
+    Vector integrate_scattering(Vector const& origin, Vector const& light) const {
+        IntegratedLight    total;
+        constexpr unsigned directions = 64U;
+        for (unsigned sample = 0U; sample < directions; ++sample) {
+            double const up = 1.0 - 2.0 * (static_cast<double>(sample) + 0.5) / directions;
+            double const phi = 2.0 * std::numbers::pi * sample * 0.6180339887498948482;
+            double const horizontal = std::sqrt(std::max(0.0, 1.0 - up * up));
+            Vector const direction{horizontal * std::cos(phi), up, horizontal * std::sin(phi)};
+            auto const   contribution = integrate(origin, direction, light, true, 32U);
+            for (unsigned channel = 0U; channel < 3U; ++channel) {
+                total.radiance[channel] += contribution.radiance[channel] / directions;
+                total.transferred[channel] += contribution.transferred[channel] / directions;
+            }
+        }
+        Vector entry{};
+        for (unsigned channel = 0U; channel < 3U; ++channel) {
+            // Hillaire 2020, equations 5-10. The angular average uses
+            // isotropic scattering; higher orders form a geometric sum.
+            // Analytic segment integration keeps the transfer below one.
+            entry[channel] = total.radiance[channel] / std::max(1e-9, 1.0 - total.transferred[channel]);
+        }
+        return entry;
+    }
+
     Vector transmittance_to_sun(Vector const& position, Vector const& light) const {
         if (ground_distance(position, light) >= 0.0) {
             return {};
@@ -291,8 +309,10 @@ private:
         return interpolate<scattering_width, scattering_height>(scattering_, u, v);
     }
 
-    static constexpr unsigned                                      transmittance_width = 256U, transmittance_height = 64U;
-    static constexpr unsigned                                      scattering_width = 32U, scattering_height = 32U;
+    static constexpr unsigned                                      transmittance_width = 256U;
+    static constexpr unsigned                                      transmittance_height = 64U;
+    static constexpr unsigned                                      scattering_width = 32U;
+    static constexpr unsigned                                      scattering_height = 32U;
     ProceduralSkyParameters                                        parameters_;
     std::array<Vector, transmittance_width * transmittance_height> transmittance_{};
     std::array<Vector, scattering_width * scattering_height>       scattering_{};
@@ -319,77 +339,93 @@ std::shared_ptr<AtmosphereTables const> atmosphere_tables(ProceduralSkyParameter
     cache.push_back(result);
     return result;
 }
+
+Vector color_for(ProceduralSkySun const& light) {
+    if (!std::isfinite(light.illuminance) || light.illuminance < 0.0F || light.illuminance > 1e9F ||
+        !std::ranges::all_of(light.color, [](float value) { return std::isfinite(value) && value >= 0.0F; })) {
+        throw std::invalid_argument("The procedural sky requires finite nonnegative directional lights.");
+    }
+    double const luminance = std::max(1e-12, 0.2126 * light.color[0] + 0.7152 * light.color[1] + 0.0722 * light.color[2]);
+    double const exposure = light.illuminance / luminance;
+    return {light.color[0] * exposure, light.color[1] * exposure, light.color[2] * exposure};
+}
+
+// All worker lanes read the same view until they join inside bake_procedural_sky.
+struct ReferenceSky {
+    ProceduralSkyParameters const&          parameters;
+    ProceduralSkyState const&               state;
+    Vector                                  light;
+    Vector                                  moon;
+    Vector                                  sun_color;
+    Vector                                  moon_color;
+    bool                                    sun_scattering;
+    bool                                    moon_scattering;
+    std::shared_ptr<AtmosphereTables const> tables = sun_scattering || moon_scattering ? atmosphere_tables(parameters) : nullptr;
+    Vector                                  origin{0.0, planet_radius + parameters.observer_altitude_m, 0.0};
+    double                                  drift = procedural_cloud_drift(parameters.cloud_drift_mps, state.elapsed_hours);
+    double                                  cloud_daylight = smooth_unit((light[1] + 0.07) / 0.30);
+    double                                  cloud_moonlight = smooth_unit((moon[1] + 0.03) / 0.30);
+    double                                  night_exposure = std::exp2(parameters.night_exposure_ev * state.night);
+
+    ReferenceSky(ProceduralSkyParameters const& recipe, ProceduralSkyState const& sky_state, ProceduralSkySun const& sun)
+        : parameters(recipe), state(sky_state), light(normalized({sun.direction[0], sun.direction[1], sun.direction[2]})),
+          moon(state.moon.illuminance > 0.0F ? normalized({state.moon.direction[0], state.moon.direction[1], state.moon.direction[2]})
+                                             : Vector{0.0, 1.0, 0.0}),
+          sun_color(color_for(sun)), moon_color(color_for(state.moon)), sun_scattering(sun.illuminance > 0.0F && state.night < 1.0F),
+          moon_scattering(state.moon.illuminance > 0.0F) {
+        double const solar_weight = 1.0 - smooth_unit((state.night - 0.8) / 0.2);
+        for (auto& channel : sun_color) {
+            channel *= solar_weight;
+        }
+    }
+
+    void sample(Vector const& direction, float* pixel) const {
+        auto const   solar = sun_scattering ? tables->integrate(origin, direction, light, false, 48U).radiance : Vector{};
+        auto const   lunar = moon_scattering ? tables->integrate(origin, direction, moon, false, 32U).radiance : Vector{};
+        bool const   ground_hit = (state.night > 0.0F || parameters.cloud_coverage > 0.0F) && ground_distance(origin, direction) >= 0.0;
+        double const cloud = cloud_opacity(parameters, direction, drift, ground_hit);
+        double const sun_glow = cloud > 0.0 ? cloud_daylight * (0.18 + 0.18 * std::pow(std::max(0.0, dot(direction, light)), 6.0)) : 0.0;
+        constexpr Vector night_zenith{0.00028, 0.00040, 0.00066};
+        constexpr Vector night_horizon{0.00060, 0.00056, 0.00057};
+        double const     night_weight = ground_hit ? 0.0 : state.night;
+        for (unsigned channel = 0U; channel < 3U; ++channel) {
+            double const night =
+                night_weight * std::lerp(night_horizon[channel], night_zenith[channel], std::clamp(direction[1], 0.0, 1.0));
+            double const sky =
+                std::max(0.0, solar[channel]) * sun_color[channel] + std::max(0.0, lunar[channel]) * moon_color[channel] + night;
+            double const cloud_radiance = sun_glow * sun_color[channel] + 0.22 * cloud_moonlight * moon_color[channel] + 0.28 * night;
+            pixel[channel] = static_cast<float>(night_exposure * std::lerp(sky, cloud_radiance, cloud));
+        }
+        pixel[3] = 1.0F;
+    }
+};
 } // namespace
 
 core::LinearImage bake_procedural_sky(ProceduralSkyParameters const& parameters, ProceduralSkySun const& sun,
                                       ProceduralSkyState const& state) {
     validate_procedural_sky(parameters);
-    auto const color_for = [](ProceduralSkySun const& light) -> Vector {
-        if (!std::isfinite(light.illuminance) || light.illuminance < 0.0F || light.illuminance > 1e9F ||
-            !std::ranges::all_of(light.color, [](float value) { return std::isfinite(value) && value >= 0.0F; })) {
-            throw std::invalid_argument("The procedural sky requires finite nonnegative directional lights.");
-        }
-        double const luminance = std::max(1e-12, 0.2126 * light.color[0] + 0.7152 * light.color[1] + 0.0722 * light.color[2]);
-        double const exposure = light.illuminance / luminance;
-        return {light.color[0] * exposure, light.color[1] * exposure, light.color[2] * exposure};
-    };
     if (!std::isfinite(state.elapsed_hours) || std::abs(state.elapsed_hours) > 1e9 || !std::isfinite(state.night) || state.night < 0.0F ||
         state.night > 1.0F) {
         throw std::invalid_argument("The procedural sky requires a finite clock and twilight weight.");
     }
-    auto const   light = normalized({sun.direction[0], sun.direction[1], sun.direction[2]});
-    auto const   moon = state.moon.illuminance > 0.0F
-                            ? normalized({state.moon.direction[0], state.moon.direction[1], state.moon.direction[2]})
-                            : Vector{0.0, 1.0, 0.0};
-    auto         sun_color = color_for(sun);
-    auto const   moon_color = color_for(state.moon);
-    double const daylight = 1.0 - smooth_unit((state.night - 0.8) / 0.2);
-    for (auto& channel : sun_color) {
-        channel *= daylight;
-    }
-    bool const        sun_scattering = sun.illuminance > 0.0F && state.night < 1.0F;
-    bool const        moon_scattering = state.moon.illuminance > 0.0F;
-    core::LinearImage image{.width = parameters.width,
-                            .height = parameters.height,
-                            .pixels = std::vector<float>(static_cast<std::size_t>(parameters.width) * parameters.height * 4U)};
-    auto const        tables = sun_scattering || moon_scattering ? atmosphere_tables(parameters) : nullptr;
-    Vector const      origin{0.0, planet_radius + parameters.observer_altitude_m, 0.0};
-    double const      drift = procedural_cloud_drift(parameters.cloud_drift_mps, state.elapsed_hours);
-    double const      cloud_daylight = smooth_unit((light[1] + 0.07) / 0.30);
-    double const      cloud_moonlight = smooth_unit((moon[1] + 0.03) / 0.30);
-    double const      night_exposure = std::exp2(parameters.night_exposure_ev * state.night);
-    auto const        samples = static_cast<std::size_t>(parameters.width) * parameters.height;
-    unsigned const    lanes = tables && samples >= 16'384U ? std::clamp(std::thread::hardware_concurrency(), 1U, 4U) : 1U;
+    ReferenceSky const sky{parameters, state, sun};
+    core::LinearImage  image{.width = parameters.width,
+                             .height = parameters.height,
+                             .pixels = std::vector<float>(static_cast<std::size_t>(parameters.width) * parameters.height * 4U)};
+    auto const         samples = static_cast<std::size_t>(parameters.width) * parameters.height;
+    unsigned const     lanes = sky.tables && samples >= 16'384U ? std::clamp(std::thread::hardware_concurrency(), 1U, 4U) : 1U;
     // Interleave latitude rows to distribute expensive near-horizon rays. Each
     // pixel keeps the same integration order and is written by only one lane.
-    auto const integrate_rows = [&](unsigned first_row) {
-        for (unsigned y = first_row; y < parameters.height; y += lanes) {
-            double const theta = (static_cast<double>(y) + 0.5) / parameters.height * std::numbers::pi;
-            double const vertical = std::cos(theta), horizontal = std::sin(theta);
-            for (unsigned x = 0U; x < parameters.width; ++x) {
-                double const phi = ((static_cast<double>(x) + 0.5) / parameters.width - 0.5) * 2.0 * std::numbers::pi;
+    auto const integrate_rows = [&image, &sky, lanes](unsigned first_row) {
+        for (unsigned y = first_row; y < image.height; y += lanes) {
+            double const theta = (static_cast<double>(y) + 0.5) / image.height * std::numbers::pi;
+            double const vertical = std::cos(theta);
+            double const horizontal = std::sin(theta);
+            for (unsigned x = 0U; x < image.width; ++x) {
+                double const phi = ((static_cast<double>(x) + 0.5) / image.width - 0.5) * 2.0 * std::numbers::pi;
                 Vector const direction{std::sin(phi) * horizontal, vertical, -std::cos(phi) * horizontal};
-                auto const   solar = sun_scattering ? tables->integrate(origin, direction, light, false, 48U).radiance : Vector{};
-                auto const   lunar = moon_scattering ? tables->integrate(origin, direction, moon, false, 32U).radiance : Vector{};
-                auto*        pixel = image.pixels.data() + (static_cast<std::size_t>(y) * parameters.width + x) * 4U;
-                bool const   ground_hit =
-                    (state.night > 0.0F || parameters.cloud_coverage > 0.0F) && ground_distance(origin, direction) >= 0.0;
-                double const cloud = cloud_opacity(parameters, direction, drift, ground_hit);
-                double const sun_glow =
-                    cloud > 0.0 ? cloud_daylight * (0.18 + 0.18 * std::pow(std::max(0.0, dot(direction, light)), 6.0)) : 0.0;
-                constexpr Vector night_zenith{0.00028, 0.00040, 0.00066};
-                constexpr Vector night_horizon{0.00060, 0.00056, 0.00057};
-                double const     night_weight = ground_hit ? 0.0 : state.night;
-                for (unsigned channel = 0U; channel < 3U; ++channel) {
-                    double const night =
-                        night_weight * std::lerp(night_horizon[channel], night_zenith[channel], std::clamp(vertical, 0.0, 1.0));
-                    double const sky =
-                        std::max(0.0, solar[channel]) * sun_color[channel] + std::max(0.0, lunar[channel]) * moon_color[channel] + night;
-                    double const cloud_radiance =
-                        sun_glow * sun_color[channel] + 0.22 * cloud_moonlight * moon_color[channel] + 0.28 * night;
-                    pixel[channel] = static_cast<float>(night_exposure * std::lerp(sky, cloud_radiance, cloud));
-                }
-                pixel[3] = 1.0F;
+                auto*        pixel = image.pixels.data() + (static_cast<std::size_t>(y) * image.width + x) * 4U;
+                sky.sample(direction, pixel);
             }
         }
     };

@@ -126,8 +126,8 @@ scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::SceneDocumen
                                        {.entity = preview, .clipping = view.camera_clipping});
 }
 
-scene::CelestialSky const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
-    return entity == clock_entity_ && world_.environment.celestial ? &*world_.environment.celestial : nullptr;
+scene::SkyClock const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
+    return entity == clock_entity_ && world_.environment.celestial ? &world_.environment.celestial->clock : nullptr;
 }
 
 bool LevelViewport::sky_clock_finished() const {
