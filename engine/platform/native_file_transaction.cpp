@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <format>
 #include <iomanip>
@@ -206,7 +207,8 @@ static bool native_extension(fs::path const& path) {
 void check_edits(std::span<FileEdit const> edits) {
     std::set<fs::path, PathLess> paths;
     for (auto const& edit : edits) {
-        if ((!edit.previous.empty() && (!native_extension(edit.previous) || !paths.insert(edit.previous).second)) ||
+        if ((edit.previous.empty() && edit.destination.empty()) ||
+            (!edit.previous.empty() && (!native_extension(edit.previous) || !paths.insert(edit.previous).second)) ||
             (!edit.destination.empty() && !same_path(edit.previous, edit.destination) &&
              (!native_extension(edit.destination) || !paths.insert(edit.destination).second))) {
             throw std::invalid_argument("The transaction contains conflicting or unsupported project paths.");
@@ -316,10 +318,59 @@ void with_transaction_lock(fs::path const& root, std::function<void()> const& ac
     action();
 }
 
+// new-N is private to the transaction until the journal is published.
+// Write once, without an extra temporary file and rename for each manifest.
+// An interrupted pre-journal write is removed by recover_transaction.
+static void stage_manifest(fs::path const& path, std::string_view contents) {
+    auto const file =
+        CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+    auto const fail = [&](DWORD error) {
+        throw fs::filesystem_error("Stage native manifest", path, std::error_code(static_cast<int>(error), std::system_category()));
+    };
+    if (file == INVALID_HANDLE_VALUE)
+        fail(GetLastError());
+    while (!contents.empty()) {
+        auto const count = static_cast<DWORD>((std::min)(contents.size(), static_cast<std::size_t>(MAXDWORD)));
+        DWORD      written = 0;
+        auto const ok = WriteFile(file, contents.data(), count, &written, nullptr);
+        if (!ok || written == 0) {
+            auto const error = ok ? ERROR_WRITE_FAULT : GetLastError();
+            CloseHandle(file);
+            fail(error);
+        }
+        contents.remove_prefix(written);
+    }
+    if (!CloseHandle(file))
+        fail(GetLastError());
+}
+
+static void publish_staged(fs::path const& directory, std::span<FileEdit const> edits) {
+    std::set<fs::path, PathLess> directories;
+    auto const                   prepare_parent = [&](fs::path const& destination) {
+        auto const parent = destination.parent_path();
+        if (directories.insert(parent).second) {
+            static_cast<void>(fs::create_directories(parent));
+        }
+    };
+    // Keep write-through moves in journal order. Concurrent renames in
+    // the same directories contend heavily on the large-model workload.
+    for (std::size_t index = 0; index < edits.size(); ++index) {
+        auto const& edit = edits[index];
+        if (!edit.previous.empty())
+            move_file(edit.previous, staged_path(directory, L"old-", index));
+        if (!edit.destination.empty()) {
+            prepare_parent(edit.destination);
+            move_file(staged_path(directory, L"new-", index), edit.destination);
+        }
+    }
+}
+
 void publish_files(fs::path const& root, std::span<FileEdit const> edits) {
     if (edits.empty()) {
         return;
     }
+    using Clock = std::chrono::steady_clock;
+    auto const start = Clock::now();
     check_edits(edits);
     for (auto const& edit : edits) {
         if (!edit.destination.empty() && !same_path(edit.destination, edit.previous) && present(edit.destination)) {
@@ -330,7 +381,16 @@ void publish_files(fs::path const& root, std::span<FileEdit const> edits) {
     if (!fs::create_directory(directory)) {
         throw std::runtime_error("Could not create the native project recovery directory.");
     }
+    auto const        preflight = Clock::now();
+    Clock::time_point staged, journaled, moved;
     try {
+        // Until the journal exists, recovery can discard all staged files.
+        platform::parallel_files(edits.size(), [&](std::size_t index) {
+            if (!edits[index].destination.empty()) {
+                stage_manifest(staged_path(directory, L"new-", index), edits[index].contents);
+            }
+        });
+        staged = Clock::now();
         std::ostringstream journal;
         journal.exceptions(std::ios::badbit | std::ios::failbit);
         journal << "tajs_native_transaction 1\n";
@@ -340,37 +400,29 @@ void publish_files(fs::path const& root, std::span<FileEdit const> edits) {
             auto const  destination = edit.destination.empty() ? fs::path{} : *relative_to(edit.destination, root);
             journal << std::quoted(path_text(previous)) << ' ' << std::quoted(path_text(destination)) << '\n';
         }
-        // Until the journal exists, recovery can discard all staged files.
-        // Keep backups and final moves serial in the journal's original order.
-        platform::parallel_files(edits.size(), [&](std::size_t index) {
-            if (!edits[index].destination.empty()) {
-                write_text(staged_path(directory, L"new-", index), edits[index].contents);
-            }
-        });
-        write_text(directory / L"journal", journal.str());
-        std::set<fs::path, PathLess> directories;
-        for (std::size_t index = 0U; index < edits.size(); ++index) {
-            auto const& edit = edits[index];
-            if (!edit.previous.empty()) {
-                move_file(edit.previous, staged_path(directory, L"old-", index));
-            }
-            if (!edit.destination.empty()) {
-                auto const parent = edit.destination.parent_path();
-                if (directories.insert(parent).second) {
-                    static_cast<void>(fs::create_directories(parent));
-                }
-                move_file(staged_path(directory, L"new-", index), edit.destination);
-            }
-        }
+        write_text(directory / L"journal", journal.view());
+        journaled = Clock::now();
+        publish_staged(directory, edits);
+        moved = Clock::now();
         write_text(directory / L"committed", "committed\n");
     } catch (...) {
         recover_transaction(root);
         throw;
     }
+    auto const committed = Clock::now();
     try {
         recover_transaction(root);
     } catch (std::exception const& error) {
         core::log_format(core::LogLevel::Warning, "assets", "Could not clear a committed project transaction: {}", error.what());
+    }
+    auto const finished = Clock::now();
+    if (finished - start >= std::chrono::milliseconds(100)) {
+        auto const ms = [](Clock::duration duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
+        core::log_format(core::LogLevel::Info, "assets",
+                         "Native transaction ({} files) {:.1f} ms total, preflight {:.1f}, staging {:.1f}, journal {:.1f}, "
+                         "moves {:.1f}, commit {:.1f}, recovery {:.1f} ms",
+                         edits.size(), ms(finished - start), ms(preflight - start), ms(staged - preflight), ms(journaled - staged),
+                         ms(moved - journaled), ms(committed - moved), ms(finished - committed));
     }
 }
 

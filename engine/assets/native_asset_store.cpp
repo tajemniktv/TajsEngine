@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_asset_store.h"
 #include "engine/platform/parallel_files.h"
 #include "engine/assets/engine_content.h"
@@ -402,6 +403,7 @@ fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const 
 }
 
 void NativeAssetStore::refresh_for_write(std::span<NativeAssetWrite const> assets, std::span<NativeAssetDelete const> deletions) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project refresh_for_write", diagnostics::Category::Asset);
     for (auto const& edit : assets) {
         if (edit.expected_revision) {
             check_unchanged(edit.record.id, *edit.expected_revision);
@@ -415,6 +417,7 @@ void NativeAssetStore::refresh_for_write(std::span<NativeAssetWrite const> asset
 
 NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrite const>  assets,
                                                        std::span<NativeAssetDelete const> deletions) const {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project stage", diagnostics::Category::Asset);
     std::unordered_set<AssetId, AssetIdHash> removed;
     for (auto const& edit : deletions) {
         if (!removed.insert(edit.id).second) {
@@ -597,6 +600,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
 }
 
 void NativeAssetStore::encode(StagedAssets& staged) const {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project encode", diagnostics::Category::Asset);
     // The codec writes immutable, content-addressed bulk before its referring descriptor.
     // Scene graph reads can mutate ECS caches even through const references.
     // Keep them on the transaction owner. Other descriptors have disjoint slots.
@@ -610,6 +614,7 @@ void NativeAssetStore::encode(StagedAssets& staged) const {
 }
 
 void NativeAssetStore::publish(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project publish", diagnostics::Category::Asset);
     if (staged.records.empty() && deletions.empty()) {
         publish_files(root_, staged.files);
         return;

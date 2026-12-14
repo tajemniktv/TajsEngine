@@ -454,6 +454,29 @@ TEST(AssetsNativeTransactions, StagingFailure) {
         "staging failed");
 }
 
+TEST(AssetsNativeTransactions, RecoverOutOfOrderCreates) {
+    namespace files = tajs::project::native_files;
+    tajs::test::TestDirectory temp;
+    auto const                root = temp.path();
+    auto const                transaction = root / files::transaction_directory;
+    fs::create_directory(transaction);
+    // Simulate interruption after the last move won the race. A different
+    // writer occupied the middle destination, so its staged file still exists.
+    write_text(transaction / L"journal", "tajs_native_transaction 1\n"
+                                         "\"\" \"first.tasset\"\n"
+                                         "\"\" \"middle.tasset\"\n"
+                                         "\"\" \"last.tasset\"\n");
+    write_text(transaction / L"new-0", "pending");
+    write_text(transaction / L"new-1", "blocked");
+    write_text(root / L"middle.tasset", "external");
+    write_text(root / L"last.tasset", "published");
+    files::with_transaction_lock(root, [] {});
+    EXPECT_FALSE(fs::exists(transaction));
+    EXPECT_FALSE(fs::exists(root / L"first.tasset"));
+    EXPECT_EQ(read_text(root / L"middle.tasset"), "external");
+    EXPECT_FALSE(fs::exists(root / L"last.tasset"));
+}
+
 TEST(AssetsNativeTransactions, BatchRollbackAndRetry) {
     namespace files = tajs::project::native_files;
     tajs::test::TestDirectory    temp;

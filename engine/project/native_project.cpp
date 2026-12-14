@@ -1,3 +1,4 @@
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/project/native_project.h"
 
 #include "engine/assets/engine_content.h"
@@ -265,6 +266,7 @@ void NativeProject::relocate_content_folder(fs::path const& source, fs::path con
 
 void NativeProject::validate_scenes(std::span<assets::AssetRecord const>       records,
                                     std::span<assets::NativeAssetDelete const> deletions) const {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project validate_scenes", diagnostics::Category::Asset);
     auto const removed = [&](assets::AssetId const id) { return std::ranges::contains(deletions, id, &assets::NativeAssetDelete::id); };
     std::unordered_map<assets::AssetId, assets::AssetRecord, assets::AssetIdHash> prospective;
     std::vector<assets::AssetId>                                                  scenes;
@@ -324,6 +326,7 @@ void NativeProject::validate_scenes(std::span<assets::AssetRecord const>       r
 
 void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std::span<project::NativeDocumentWrite const> documents,
                           std::span<assets::NativeAssetDelete const> deletions) {
+    TAJS_PROFILE_SCOPE_CATEGORY("Project write", diagnostics::Category::Asset);
     if (writes.empty() && documents.empty() && deletions.empty()) {
         return;
     }
